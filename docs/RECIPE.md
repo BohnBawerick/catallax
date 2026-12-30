@@ -675,6 +675,8 @@ Exactness: two planes give a cylinder. Two parallel cylinders meeting at a strai
 
 **Impossible.** `r <= 0`, section 1.5, or incompatible explicit keep-neighbours constraints under section 4.5.1. Foot points leaving the trimmed faces are valid roll-over geometry, not proof of impossibility.
 
+Strips that share no vertex build together when the regions they change stay apart, whatever their complete cylinders, tori and cones do beyond them. The B-rep bounds a straight strip by the hull of its two end sections, which reach to where its contacts meet a neighbouring strip's, an arc strip by the hull of its arcs less the cylinder inside them, and a whole ring by its turned section, and proves two regions apart by a plane or by one lying in the other's bore. Chamfers use the same test. Where the rounds of two edges meet on a face, the refusal names both edges and the radius at which they meet. That is `fillet.unsupported-overflow`, or `fillet.radius-too-large` with the same radius when a contact also leaves its face.
+
 The B-rep refuses `fillet.radius-too-large` when a strip construction fails and the radius reaches or exceeds a proved strict regular-contact limit, or one contact curve lies wholly outside its face past a sharp boundary. Equality can leave a singular centre path, such as tangent offset shadows, rather than no centres at all. The refusal carries the limit when the proof gives one. This does not construct the singular continuation or put the radius on the impossible list above: roll-over still defines a result. A regular-contact proof does not relabel cases already singular at radius zero.
 
 A convex partial oblique cylindrical rim can end on a vertical plane through the cylinder axis.
@@ -917,6 +919,8 @@ Exactness: two planes give a plane. A plane and a cylinder meeting at a circle g
 Use the continuation and regularised region rules of section 4.5.1 with distances `λ d1, λ d2` in place of radius. Each contact remains on its tube about the original selected edge and in that edge's normal section, continuing across a neighbour when it reaches a trim.
 
 At a vertex, close the active bevels by the planar facets of the convex hull of their endpoint contacts within each local material sector. Except for the three-plane mixed mitre below, form hulls separately in the incident convex sectors of a nonconvex fan and combine their oriented regions by convex removal and concave addition. The input face tangent planes cut out the sectors at the vertex, and the input material classifies them. Keep all incident active sectors. Take tangent-plane limits on the incident smooth face branches at a singular vertex. A collapsed facet makes no face.
+
+Where a chosen straight edge runs smoothly into a chosen arc, both bevels end on one straight section and need no corner face, so a rounded outline or a slot takes a bevel all round.
 
 On an exact source, the B-rep supports the following cases for straight bevels between planes.
 

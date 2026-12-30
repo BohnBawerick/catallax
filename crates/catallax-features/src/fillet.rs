@@ -5,7 +5,7 @@ use catallax_recipe::{Origin, StepId};
 use catallax_shapes::{
     BallSide, Circle, Curve, Cylinder, Ellipse, Isometry, Line, Plane, Point3, RollingPipe,
     RollingSaddle, RollingSaddleDefinition, RollingSphere, RollingSphereDefinition, RollingTorus,
-    Sphere, SplineSupport, Surface, Torus, TorusSheet, Vector3,
+    Sphere, SplineSupport, Surface, SweptRegion, Torus, TorusSheet, Vector3,
 };
 
 use crate::profile::sign;
@@ -533,8 +533,8 @@ impl FilletDefinition {
     /// lies in the triangle of its edge point and contacts, as for
     /// [`Self::cut_hull`]. The edge and both contacts are coaxial circles, and
     /// each of their arcs lies in the triangle of its ends and the meeting
-    /// point of their tangents. `None` for other strips and for an arc of half
-    /// a turn or more.
+    /// point of their tangents. An arc of half a turn or more is taken in two
+    /// halves. `None` for other strips.
     pub fn arc_hull(
         &self,
         [from, to]: [&Point3; 2],
@@ -545,21 +545,7 @@ impl FilletDefinition {
         else {
             return Ok(None);
         };
-        let [u, w] = [from, to].map(|p| p.minus(&edge.center));
-        if sign(&u.cross(&w).dot(&edge.normal), dec)? != Sign::Positive {
-            return Ok(None);
-        }
-        let size = root(&edge.radius_sq);
-        let [u, w] = [u, w].map(|v| v.scaled(&(&Real::one() / &size)));
-        let lift = &Real::one() + &u.dot(&w);
-        let mut points = Vec::with_capacity(9);
-        for circle in [edge, a, b] {
-            let radius = root(&circle.radius_sq);
-            points.push(circle.center.plus(&u.scaled(&radius)));
-            points.push(circle.center.plus(&w.scaled(&radius)));
-            points.push(circle.center.plus(&u.plus(&w).scaled(&(&radius / &lift))));
-        }
-        Ok(Some(points))
+        turned_points(edge, &[edge, a, b], [from, to], dec)
     }
 
     /// Encloses the complete circular sweep of the meridian triangle from
@@ -621,6 +607,66 @@ impl FilletDefinition {
                 })
                 .collect(),
         ))
+    }
+
+    /// The region of a whole ring strip. A meridian of a plane, cylinder or
+    /// cone is straight, and the section lies in the triangle of the edge and
+    /// both contacts, as for [`Self::cut_hull`]. A sphere's or a torus's
+    /// meridian is an arc between the edge and the contact, which lies in the
+    /// triangle of its ends and the meeting point of their tangents. The ball
+    /// crosses neither support, so its arc stays between them.
+    pub(crate) fn ring_region(&self, dec: &mut Decider) -> Result<Option<SweptRegion>, Refusal> {
+        let (Curve::Circle(edge), [Curve::Circle(a), Curve::Circle(b)]) =
+            (&self.edge, &self.contacts)
+        else {
+            return Ok(None);
+        };
+        let mut rims = vec![
+            (edge.center.clone(), edge.radius_sq.clone()),
+            (a.center.clone(), a.radius_sq.clone()),
+            (b.center.clone(), b.radius_sq.clone()),
+        ];
+        for (support, contact) in self.supports.iter().zip([a, b]) {
+            let (centre, major, tube_sq) = match support {
+                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => continue,
+                Surface::Sphere(s) => (&s.center, Real::zero(), s.radius.square()),
+                Surface::Torus(t) => (&t.center, t.major.clone(), t.minor.square()),
+                _ => return Ok(None),
+            };
+            let up = unit(&edge.normal);
+            let [from, to] = [edge, contact].map(|circle| {
+                [
+                    &root(&circle.radius_sq) - &major,
+                    circle.center.minus(centre).dot(&up),
+                ]
+            });
+            let lift = &(&tube_sq + &(&from[0] * &to[0])) + &(&from[1] * &to[1]);
+            if sign(&lift, dec)? != Sign::Positive {
+                return Ok(None);
+            }
+            let scale = &tube_sq / &lift;
+            let radius = &major + &(&(&from[0] + &to[0]) * &scale);
+            if sign(&radius, dec)? == Sign::Negative {
+                return Ok(None);
+            }
+            let height = &(&from[1] + &to[1]) * &scale;
+            rims.push((centre.plus(&up.scaled(&height)), radius.square()));
+        }
+        SweptRegion::ring(edge.normal.clone(), rims, dec).map(Some)
+    }
+
+    /// The region of an arc strip whose [`Self::arc_hull`] is `points`.
+    pub(crate) fn arc_region(
+        &self,
+        points: Vec<Point3>,
+        dec: &mut Decider,
+    ) -> Result<SweptRegion, Refusal> {
+        match (&self.edge, &self.contacts) {
+            (Curve::Circle(edge), [Curve::Circle(a), Curve::Circle(b)]) => {
+                SweptRegion::arc(points, &[edge, a, b], dec)
+            }
+            _ => Ok(SweptRegion::hull(points)),
+        }
     }
 
     /// Whether this strip and another consume overlapping bands of one shared
@@ -1122,60 +1168,49 @@ pub fn hull_clear(
     Ok(false)
 }
 
-/// Proves hull point sets apart by a supporting plane through three points.
-/// The five common triangular-prism faces are tried first for six points.
-/// Other triples remain necessary: six controls do not imply that ordering.
+/// Points whose convex hull holds the arcs of `circles`, all about the axis of
+/// `edge`, over its turn from `from` to `to`. `None` for a whole turn.
+pub(crate) fn turned_points(
+    edge: &Circle,
+    circles: &[&Circle],
+    [from, to]: [&Point3; 2],
+    dec: &mut Decider,
+) -> Result<Option<Vec<Point3>>, Refusal> {
+    let size = root(&edge.radius_sq);
+    let [u, w] = [from, to].map(|p| p.minus(&edge.center).scaled(&(&Real::one() / &size)));
+    let turns = match sign(&u.cross(&w).dot(&edge.normal), dec)? {
+        Sign::Positive => vec![[u, w]],
+        // The same point twice is a whole turn, not half of one.
+        Sign::Zero if sign(&u.dot(&w), dec)? == Sign::Positive => return Ok(None),
+        turn => {
+            let half = if turn == Sign::Zero {
+                unit(&edge.normal.cross(&u))
+            } else {
+                unit(&u.plus(&w)).scaled(&Real::from_i64(-1))
+            };
+            vec![[u, half.clone()], [half, w]]
+        }
+    };
+    let mut points = Vec::with_capacity(3 * circles.len() * turns.len());
+    for [u, w] in turns {
+        let lift = &Real::one() + &u.dot(&w);
+        for circle in circles {
+            let radius = root(&circle.radius_sq);
+            points.push(circle.center.plus(&u.scaled(&radius)));
+            points.push(circle.center.plus(&w.scaled(&radius)));
+            points.push(circle.center.plus(&u.plus(&w).scaled(&(&radius / &lift))));
+        }
+    }
+    Ok(Some(points))
+}
+
+/// Proves the convex hulls of two point sets apart.
 pub(crate) fn hulls_apart(
     first: &[Point3],
     second: &[Point3],
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    const FACES: [[usize; 3]; 5] = [[0, 1, 2], [3, 4, 5], [0, 1, 3], [0, 2, 3], [1, 2, 4]];
-    for (own, other) in [(first, second), (second, first)] {
-        let n = own.len();
-        let mut separates = |[i, j, k]: [usize; 3]| -> Result<bool, Refusal> {
-            let normal = own[j].minus(&own[i]).cross(&own[k].minus(&own[i]));
-            let mut side = Sign::Zero;
-            for p in own {
-                match (sign(&p.minus(&own[i]).dot(&normal), dec)?, side) {
-                    (Sign::Zero, _) => {}
-                    (s, Sign::Zero) => side = s,
-                    (s, side) if s != side => return Ok(false),
-                    _ => {}
-                }
-            }
-            if side == Sign::Zero {
-                return Ok(false);
-            }
-            let mut beyond = true;
-            for p in other {
-                let s = sign(&p.minus(&own[i]).dot(&normal), dec)?;
-                beyond &= s != Sign::Zero && s != side;
-            }
-            Ok(beyond)
-        };
-        if n == 6 {
-            for face in FACES {
-                if separates(face)? {
-                    return Ok(true);
-                }
-            }
-        }
-        for i in 0..n {
-            for j in i + 1..n {
-                for k in j + 1..n {
-                    let face = [i, j, k];
-                    if n == 6 && FACES.contains(&face) {
-                        continue;
-                    }
-                    if separates(face)? {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-    }
-    Ok(false)
+    SweptRegion::hull(first.to_vec()).apart(&SweptRegion::hull(second.to_vec()), dec)
 }
 
 /// Proves two hull point sets that share the point `touch` meet nowhere

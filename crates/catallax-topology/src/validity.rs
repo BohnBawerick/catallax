@@ -125,6 +125,27 @@ impl Model {
         body: BodyId,
         dec: &mut Decider,
     ) -> Result<ToleranceCheck, Refusal> {
+        self.check_tolerances_between(body, false, dec)
+    }
+
+    /// [`Self::check_tolerances`] for a body whose maker has proved that no
+    /// face runs into another. No pair of faces is searched for a place where
+    /// they cross, which is done in floating point and on long flat faces
+    /// takes minutes. Every other rule is applied.
+    pub(crate) fn check_tolerances_faces_apart(
+        &mut self,
+        body: BodyId,
+        dec: &mut Decider,
+    ) -> Result<ToleranceCheck, Refusal> {
+        self.check_tolerances_between(body, true, dec)
+    }
+
+    fn check_tolerances_between(
+        &mut self,
+        body: BodyId,
+        faces_apart: bool,
+        dec: &mut Decider,
+    ) -> Result<ToleranceCheck, Refusal> {
         let mut out = ToleranceCheck {
             faults: self.check(body),
             unread: Vec::new(),
@@ -134,7 +155,7 @@ impl Model {
             out.unread = read.unread.clone();
             read.fit(&mut out.faults, dec)?;
             let parts = read.parts(dec)?;
-            read.zones(&parts, &mut out.faults, dec)?;
+            read.zones(&parts, faces_apart, &mut out.faults, dec)?;
             if self.body(body).kind == BodyKind::Solid {
                 read.shells(&mut out.faults, dec)?;
                 // A line sees nothing of a face without a reading, and would
@@ -601,6 +622,7 @@ impl<'a> Read<'a> {
     fn zones(
         &self,
         parts: &Parts<'_>,
+        faces_apart: bool,
         faults: &mut Vec<TopologyFault>,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
@@ -620,6 +642,9 @@ impl<'a> Read<'a> {
             }
             let (one, two) = (&entities[a], &entities[b]);
             let faces = matches!((&one.what, &two.what), (What::Face(..), What::Face(..)));
+            if faces && faces_apart {
+                return;
+            }
             if !faces && one.tolerance + two.tolerance <= 0.0 || one.touches(two) {
                 return;
             }

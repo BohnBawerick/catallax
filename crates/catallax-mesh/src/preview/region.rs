@@ -36,8 +36,8 @@ pub(super) fn distance(a: P, b: P) -> f64 {
 }
 
 /// A face as its boundary gives it.
-pub(super) struct Region<'a> {
-    pub name: &'a str,
+pub(super) struct Region<'a, F> {
+    pub name: &'a F,
     pub same_sense: bool,
     /// Each boundary in its own direction, which keeps the face on its left,
     /// from a node back to the same mesh point.
@@ -333,11 +333,11 @@ fn corner_of(
 type Outline = (Vec<Vec<Node>>, bool, bool);
 
 /// Reads a face's outline, or finds the chords where its boundary crosses itself.
-fn outline<C: SurfaceSamples>(
-    region: &Region<'_>,
+fn outline<C: SurfaceSamples, F, E>(
+    region: &Region<'_, F>,
     surface: &Turning<'_, C>,
     sense: bool,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Result<Outline, Vec<[Node; 2]>>, Refusal> {
@@ -536,12 +536,12 @@ fn uncut(boundaries: &[Vec<Node>], periods: [Option<f64>; 2]) -> Option<Vec<Vec<
 /// as the `other`. Where its boundary's chords cross in the chart, `split` is
 /// given them, and says whether it asked for a finer boundary: the face is
 /// then left undrawn, for the pass that has one.
-pub(super) fn draw(
-    region: &Region<'_>,
+pub(super) fn draw<F: Clone, E>(
+    region: &Region<'_, F>,
     carrier: &impl SurfaceSamples,
     (other, shared): (bool, &mut Shared),
     mut split: impl FnMut(&[Vec<Node>], &mut Decider) -> Result<bool, Refusal>,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Option<Drawn>, Refusal> {
@@ -715,11 +715,11 @@ fn weld(loops: &mut [Vec<Node>]) {
 }
 
 /// Draws a face as the part of its surface its sense flag does not give.
-pub(super) fn draw_other(
-    region: &Region<'_>,
+pub(super) fn draw_other<F: Clone, E>(
+    region: &Region<'_, F>,
     carrier: &impl SurfaceSamples,
     shared: &mut Shared,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Drawn, Refusal> {
@@ -1361,12 +1361,12 @@ fn turn_to(mut rim: Vec<Node>, (station, turns): (usize, [i64; 2]), frame: &Fram
 /// of the other: a point made on a rim here would be missing from the face
 /// across the edge. A pole is a rim too, all in one point. The points made along
 /// the cut are display samples, not new pickable B-rep edges.
-fn open_band<C: SurfaceSamples>(
+fn open_band<C: SurfaceSamples, F, E>(
     [low, high]: [Vec<Node>; 2],
     holes: &[Vec<Node>],
     frame: &Frame,
     surface: &Turning<'_, C>,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
@@ -1456,10 +1456,10 @@ fn straight_cut([low, high]: [&[Node]; 2], frame: &Frame) -> Cut {
 /// Where the boundary was cut because it crosses itself, two pieces of it can lie on
 /// one line. Four triangles meet there, two that run the side each way: they cancel,
 /// and only what is left over counts.
-fn covered_once(
+fn covered_once<F, E>(
     (borders, cut): (&[Vec<usize>], bool),
     start: usize,
-    mesh: &PreviewMesh<String, String>,
+    mesh: &PreviewMesh<F, E>,
     dec: &mut Decider,
 ) -> Result<(bool, Vec<[usize; 2]>), Refusal> {
     dec.charge_traversal((mesh.triangles.len() - start) as u64)?;
@@ -1524,10 +1524,10 @@ fn covered_once(
 /// The outline of a face with no boundary of its own, cut open along its
 /// chart's limits. Two limits that are one curve in space share its points,
 /// and a limit that is one point in space is drawn as that point.
-fn domain_loop(
+fn domain_loop<F, E>(
     carrier: &impl SurfaceSamples,
     [[left, right], [low, high]]: [[f64; 2]; 2],
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
@@ -1674,10 +1674,10 @@ fn seam_places(
 }
 
 /// [`seam_places`] with a new mesh point at each.
-fn seam_line(
+fn seam_line<F, E>(
     carrier: &impl SurfaceSamples,
     ends: [Uv; 2],
-    body: &mut PreviewMesh<String, String>,
+    body: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {

@@ -482,8 +482,8 @@ impl EdgeCurve {
     }
 }
 
-pub(super) fn push(
-    mesh: &mut PreviewMesh<String, String>,
+pub(super) fn push<F, E>(
+    mesh: &mut PreviewMesh<F, E>,
     p: P,
     options: &PreviewOptions,
 ) -> Result<usize, Refusal> {
@@ -510,11 +510,11 @@ struct Segment {
     pieces: u32,
 }
 
-fn edge_segment(
+fn edge_segment<F, E>(
     curve: &EdgeCurve,
     segment: Segment,
     nodes: &mut Vec<(f64, usize)>,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &Decider,
 ) -> Result<(), Refusal> {
@@ -774,11 +774,11 @@ struct Seed {
 
 /// Adds a point to the face, and joins it along the creases it is on. None where a
 /// point is there, or a trim.
-fn seed(
+fn seed<F, E>(
     (cdt, creases): (&mut Cdt, &mut [Crease]),
     uv: Uv,
     position: P,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Option<Seed>, Refusal> {
@@ -882,12 +882,12 @@ impl SurfaceSamples for SourceChart {
 /// Seeds the inside of a face with the corners of cells flat enough for two
 /// triangles each. The corners make rows and columns, which join up in
 /// triangles as good as the cells are.
-pub(super) fn seed_rectangles(
+pub(super) fn seed_rectangles<F, E>(
     chart: &impl SurfaceSamples,
     bounds: [Uv; 2],
     loops: &[Vec<Node>],
     (cdt, creases): (&mut Cdt, &mut [Crease]),
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -1490,8 +1490,8 @@ impl Cover {
     }
 }
 
-pub(super) struct FaceOutput<'a> {
-    pub name: &'a str,
+pub(super) struct FaceOutput<'a, F> {
+    pub name: &'a F,
     pub same_sense: bool,
     pub shared: &'a mut Shared,
     /// Where the boundary crosses itself, how it was cut.
@@ -1619,10 +1619,10 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         deepest.map(|(_, middle)| middle)
     }
 
-    fn find(
+    fn find<F, E>(
         &mut self,
         triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<bool>, ()>,
-        mesh: &PreviewMesh<String, String>,
+        mesh: &PreviewMesh<F, E>,
         dec: &mut Decider,
     ) -> Result<Found, Refusal> {
         let (chart, chord, angle) = (self.chart, self.chord, self.angle);
@@ -1780,10 +1780,10 @@ impl<C: SurfaceSamples> Judge<'_, C> {
     /// A triangle that the boundary goes round backwards, where two edges of the face
     /// have changed sides: see [`super::untie`]. It is drawn facing back, and is to be
     /// no wider than what the drawing can show, across the edge that it lies on.
-    fn flap(
+    fn flap<F, E>(
         &mut self,
         triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<bool>, ()>,
-        mesh: &PreviewMesh<String, String>,
+        mesh: &PreviewMesh<F, E>,
         dec: &mut Decider,
     ) -> Result<Found, Refusal> {
         let nodes = triangle.vertices().map(|v| *v.data());
@@ -1828,12 +1828,12 @@ fn facing(mut vertices: [usize; 3], same_sense: bool) -> [usize; 3] {
     vertices
 }
 
-pub(super) fn finish_face(
-    mut output: FaceOutput<'_>,
+pub(super) fn finish_face<F: Clone, E>(
+    mut output: FaceOutput<'_, F>,
     chart: &impl SurfaceSamples,
     mut cdt: Cdt,
     loops: &[Vec<Node>],
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -1917,10 +1917,10 @@ pub(super) fn finish_face(
         mesh.triangles
             .extend(triangles.into_iter().map(|vertices| Triangle {
                 vertices,
-                face: output.name.into(),
+                face: output.name.clone(),
             }));
         mesh.faces.push(PreviewFace {
-            face: output.name.into(),
+            face: output.name.clone(),
             triangles: start..mesh.triangles.len(),
         });
         return Ok(());
@@ -1948,12 +1948,12 @@ struct Filling {
 
 impl Filling {
     /// Judges the triangles that are new.
-    fn look<C: SurfaceSamples>(
+    fn look<C: SurfaceSamples, F, E>(
         &mut self,
         cdt: &Cdt,
         judge: &mut Judge<'_, C>,
-        (output, loops): (&FaceOutput<'_>, &[Vec<Node>]),
-        mesh: &PreviewMesh<String, String>,
+        (output, loops): (&FaceOutput<'_, F>, &[Vec<Node>]),
+        mesh: &PreviewMesh<F, E>,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let fresh = std::mem::take(&mut self.fresh);
@@ -2017,12 +2017,12 @@ impl Filling {
     }
 
     /// Adds points to the face.
-    fn add(
+    fn add<F, E>(
         &mut self,
         places: impl IntoIterator<Item = Uv>,
         chart: &impl SurfaceSamples,
         (cdt, creases): (&mut Cdt, &mut [Crease]),
-        mesh: &mut PreviewMesh<String, String>,
+        mesh: &mut PreviewMesh<F, E>,
         options: &PreviewOptions,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {

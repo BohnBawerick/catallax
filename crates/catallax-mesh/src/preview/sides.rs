@@ -32,7 +32,7 @@ pub(super) struct Shared {
 
 impl Shared {
     /// Before the first face: the chords of the body's edges.
-    pub(super) fn of(mesh: &PreviewMesh<String, String>) -> Self {
+    pub(super) fn of<F, E>(mesh: &PreviewMesh<F, E>) -> Self {
         let chords = mesh.edges.iter().flat_map(|edge| edge.vertices.windows(2));
         Self {
             points: mesh.positions.len(),

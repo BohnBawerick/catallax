@@ -11,6 +11,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 
 use crate::{Mesh, MeshOptions, Triangle};
 
+mod body;
 mod crease;
 mod cut;
 pub(crate) mod edges;
@@ -25,6 +26,7 @@ mod table;
 mod tolerant;
 mod turning;
 mod untie;
+pub use body::preview_body;
 pub use imported::{StepPreview, preview_step};
 pub use tolerant::TolerantSkin;
 pub use tolerant::preview_tolerant_body;

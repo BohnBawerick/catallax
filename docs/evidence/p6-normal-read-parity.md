@@ -156,11 +156,55 @@ profile, on this change merged with main `eef441f97` and the
 | 00009442 | 28,770,073 | 77,996,249 | accepted, 34 of 34 | refused |
 | 00009272 | 188,827,396 | not reported | accepted, 20 of 20 | no answer, guard reached |
 
-All 17 open and pass there. 00009272 stops in the raw check, before its export
-work is reported. The raw checks of 00001054 and 00009442 end after 503 s and 451 s,
+All 17 open and pass there. 00009272 stops after its export is saved and
+before its export work is reported ([where](large-file-export-memory.md#results)). The raw checks of 00001054 and 00009442 end after 503 s and 451 s,
 near the limit, so a slower or busy machine may give no answer. None of the 17
 has a strict raw pass.
 This is not a census: the 2,689 above has not been counted again.
+
+### Again on 30 December 2026
+
+The same 17 files ran on main `c1ff99d88`, which holds the final form of the
+[work on large files](large-files.md), with the cures above merged on top. All
+17 open. 16 pass the normal read:
+
+| File | Open work | Export work | Normal read | Strict raw |
+| --- | ---: | ---: | --- | --- |
+| 00002176 | 17,989,675 | 35,018,330 | accepted, 4 of 4 | refused |
+| 00002042 | 17,989,675 | 35,018,330 | accepted, 4 of 4 | refused |
+| 00009757 | 1,102,414 | 3,738,924 | accepted, 2 of 2 | refused |
+| 00005235 | 1,359,789 | 3,449,784 | accepted, 9 of 9 | refused |
+| 00000118 | 764,173 | 1,958,078 | accepted, 6 of 6 | refused |
+| 00002784 | 759,871 | 1,958,077 | accepted, 6 of 6 | refused |
+| 00000604 | 759,914 | 1,958,080 | accepted, 6 of 6 | refused |
+| 00009392 | 5,037,146 | 16,886,246 | accepted, 147 of 147 | refused |
+| 00007177 | 5,223,962 | 14,884,658 | accepted, 1 of 1 | refused |
+| 00005427 | 76,215,551 | 217,675,684 | accepted, 505 of 505 | no answer in 600 s |
+| 00005604 | 5,332,517 | 19,134,109 | **not accepted**, 24 of 25 | refused |
+| 00007846 | 1,525,437 | 4,021,927 | accepted, 1 of 1 | refused |
+| 00008265 | 385,184 | 321,352 | accepted, 1 of 1 | refused |
+| 00002446 | 3,788,652 | 12,222,688 | accepted, 14 of 14 | refused |
+| 00001054 | 45,329,255 | 139,904,408 | accepted, 100 of 100 | refused |
+| 00009442 | 28,865,167 | 116,254,506 | accepted, 34 of 34 | refused |
+| 00009272 | 190,623,676 | not reported | accepted, 20 of 20 | no answer, guard reached |
+
+**00005604 lost one solid.** Main `c1ff99d88` without the cures gives the same
+24 of 25 at the same work, so the loss came with main. The face OpenCASCADE
+refuses is `#5957`, a quarter of a ball. Its edge `#48290` is an arc that
+passes through the ball's pole on its way. Since #1003 the export writes a
+curve in the ball's parameters for such an edge
+([fit.rs](../../crates/catallax-import/src/tolerant/admission/step/uv/fit.rs)).
+Before, it left the edge to the reader, by the rule of #908. The angle has to
+turn by half a turn at the pole, and the curve written there jumps about
+instead. This cause is read from the code and the document. No run without that
+change has proved it.
+
+Main `c1ff99d88` alone also gives 145 of 147 on 00009392 and reaches the guard
+on 00009272 with no document, so both cures are still needed.
+
+The raw checks of 00009442 and 00001054 end after 478 s and 483 s, near the
+limit. Main `6de993a9d` was merged after these runs. It changes one part of the
+edits, and the 17 files were not run again on it.
 
 ## Files
 

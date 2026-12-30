@@ -35,8 +35,18 @@ OpenCASCADE 8.0.1's normal read accepts it: valid whole, 20 of 20 solids valid,
 nothing left free. That reader takes 6.9 GiB of its own, which the guard does
 not cover.
 
-The strict raw check then reaches the guard, so this file has **no strict raw
-answer**. The export is saved before that check starts.
+The run then reaches the guard, so this file has **no strict raw answer**. A run
+without the guard shows where. The document is saved after 62 s. The observer,
+the census's own program, then goes on to more than 18 GB and was stopped before
+it wrote its answer. What it does there is compare the saved bytes and list its
+evidence as JSON. The list is the likely cause and was not measured apart. The
+kernel's opening and export are over by then.
+
+On main `c1ff99d88`, which has the large-file work in its final form, the file
+still reaches the guard without this change, at 6,146 MiB and with no document.
+With it, the census profile saves the document, and its highest resident memory
+up to then is 5,204 MiB. The 4,873 MiB above is from another kind of run, so the
+two do not compare. The normal read accepts 20 of 20 solids again.
 
 Six other files were saved with and without the change: `00002382`, `00004710`,
 `00005235`, `00005604`, `00008265` and `00009392`. Each document is the same to
@@ -44,7 +54,7 @@ the byte, at the same work.
 
 ## What is left
 
-- The margin under the guard is about 1,270 MiB. A larger file can still reach
+- The margin under the guard is about 940 MiB. A larger file can still reach
   it.
 - The document still carries the source's own topology beside the bodies that
   replace it. Leaving it out would change the bytes of every export.

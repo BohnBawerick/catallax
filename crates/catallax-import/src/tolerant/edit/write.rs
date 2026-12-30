@@ -4,10 +4,11 @@
 use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::Jet;
 
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
-    dot, mul, norm, unit,
+    dot, mul, norm, sub, unit,
 };
 use super::solid::{Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
@@ -272,6 +273,26 @@ pub(crate) enum Trace {
     Fit(Spline<2>),
 }
 impl Trace {
+    /// Moves one end of the path over a range, and the rest of it less and less.
+    fn move_end(&mut self, [a, b]: [f64; 2], low: bool, by: Uv) {
+        if let Self::Line { .. } = self {
+            *self = Self::Fit(Spline {
+                degree: 1,
+                knots: vec![a, a, b, b],
+                controls: vec![self.at(a), self.at(b)],
+                weights: None,
+                kept: Default::default(),
+            });
+        }
+        if let Self::Fit(s) = self {
+            let last = (s.controls.len() - 1) as f64;
+            for (k, p) in s.controls.iter_mut().enumerate() {
+                let share = k as f64 / last;
+                let share = if low { 1.0 - share } else { share };
+                *p = std::array::from_fn(|i| p[i] + share * by[i]);
+            }
+        }
+    }
     pub(super) fn at(&self, t: f64) -> Uv {
         match self {
             Self::Line { o, d } => [o[0] + d[0] * t, o[1] + d[1] * t],
@@ -375,11 +396,13 @@ fn as_written(s: &Surface) -> Surface {
 pub(super) const CLOSE: f64 = 1e-6;
 
 /// The parameters of an edge's points on a face, as one unbroken path that
-/// goes on from `last`.
+/// goes on from `last`. `seam` says that the face uses the edge twice, and
+/// `beside` how far the face's seams are from the borders of its patch.
+#[allow(clippy::too_many_arguments)]
 fn trace(
     surface: &Surface,
     solid: &Solid,
-    u: Use,
+    (u, seam, beside_border): (Use, bool, f64),
     last: Option<Uv>,
     round: Option<Round>,
     left: V,
@@ -417,6 +440,19 @@ fn trace(
             0.25 * w
         }
     };
+    // How far past a border of a patch an edge may be and still be at it: as far as
+    // its corners are loose. A file of few digits ends an edge that far past the
+    // seam, and a path that went on there would be a whole turn away.
+    let loose = 2.0
+        * (e.range.into_iter().zip(e.ends))
+            .map(|(t, v)| dist(e.curve.point(t), solid.vertices[v].p))
+            .fold(e.tol, f64::max)
+        + beside_border;
+    let past = |uv: Uv, i: usize, w: f64| -> f64 {
+        let (_, du, dv) = surface.at(uv);
+        let rate = norm(if i == 0 { du } else { dv }).max(f64::MIN_POSITIVE);
+        give(uv, i, w).max((loose / rate).clamp(1e-6 * w, 1e-3 * w))
+    };
     // What a point's own digits leave of a parameter there. The search for a
     // foot stops where the distance no longer falls in its last digits, and
     // sixteen times that is this much of the parameter: little where the
@@ -442,8 +478,8 @@ fn trace(
                     // that a whole turn brings past one by no more than it
                     // is known to is at the border.
                     Some(p) => {
-                        let (d, give) = (p.domain()[i], give(uv, i, w));
-                        if moved >= d[0] - give && moved <= d[1] + give {
+                        let (d, past) = (p.domain()[i], past(uv, i, w));
+                        if moved >= d[0] - past && moved <= d[1] + past {
                             moved.clamp(d[0], d[1])
                         } else {
                             uv[i]
@@ -465,15 +501,40 @@ fn trace(
     });
     let inside = |t: f64| t.clamp(a + short[0], b - short[1]);
     // How fast the place on the face moves along the edge, before and after a
-    // parameter. The edge's own curve may turn a corner at a knot.
+    // parameter. The edge's own curve may turn a corner at a knot. An edge beside
+    // its face, as in a file of few digits, is farther from the centre the face
+    // bends round, or nearer to it, and its place moves slower or faster by that. A
+    // path with the wrong pace at its nodes is close only in thousands of pieces.
     let pace = |t: f64, uv: Uv| -> [Uv; 2] {
-        let (_, du, dv) = surface.at(uv);
-        let (x, y, z) = (dot(du, du), dot(du, dv), dot(dv, dv));
-        let det = x * z - y * y;
+        let Jet { p, d: [du, dv], dd } = surface.jet(uv);
+        let off = sub(e.curve.point(t.clamp(a, b)), p);
+        let flat = [dot(du, du), dot(du, dv), dot(dv, dv)];
+        let bent: [f64; 3] = std::array::from_fn(|k| flat[k] - dot(off, dd[k]));
+        let area = |[x, y, z]: [f64; 3]| x * z - y * y;
+        // Past the centre no place is nearest, and beside a pole the angle has none.
+        let nearest =
+            bent[0] > 0.25 * flat[0] && bent[2] > 0.25 * flat[2] && area(bent) > 0.25 * area(flat);
+        let all = if nearest { bent } else { flat };
+        // Along a border that the edge is past, the place stays on the border.
+        let past: [bool; 2] = std::array::from_fn(|i| {
+            patch.is_some_and(|p| {
+                let [low, high] = p.domain()[i];
+                let d = if i == 0 { du } else { dv };
+                let out = dot(off, d) / norm(d).max(f64::MIN_POSITIVE);
+                uv[i] <= low && out < -1e-9 || uv[i] >= high && out > 1e-9
+            })
+        });
+        let [x, y, z] = all;
+        let det = area(all);
         [-1e-9, 1e-9].map(|side| {
             let c = e.curve.at((t + side * span).clamp(a, b)).1;
             let (g, h) = (dot(c, du), dot(c, dv));
-            if det > 1e-18 * x * z && det > 0.0 {
+            if past[0] || past[1] {
+                let one = |stays: bool, g: f64, x: f64| {
+                    if stays || x <= 0.0 { 0.0 } else { g / x }
+                };
+                [one(past[0], g, x), one(past[1], h, z)]
+            } else if det > 1e-18 * x * z && det > 0.0 {
                 [(g * z - h * y) / det, (h * x - g * y) / det]
             } else {
                 [0.0, if z > 0.0 { h / z } else { 0.0 }]
@@ -535,8 +596,8 @@ fn trace(
             match patch {
                 // A patch has no parameters past its borders.
                 Some(p) => {
-                    let (d, give) = (p.domain()[i], give(raw, i, w));
-                    if x >= d[0] - give && x <= d[1] + give {
+                    let (d, past) = (p.domain()[i], past(raw, i, w));
+                    if x >= d[0] - past && x <= d[1] + past {
                         first[i] = x.clamp(d[0], d[1]);
                     }
                 }
@@ -555,14 +616,19 @@ fn trace(
                 let turn = high - low;
                 let on = |x: f64| (x - low).min(high - x);
                 if closed[i]
-                    && on(first[i]) < give(first, i, turn)
-                    && on(next[i]) > give(next, i, turn)
+                    && on(first[i]) < past(first, i, turn)
+                    && on(next[i]) > past(next, i, turn)
                 {
-                    first[i] = if next[i] - low < high - next[i] {
+                    let side = if next[i] - low < high - next[i] {
                         low
                     } else {
                         high
                     };
+                    // A place that is on that side already, and a little inside, stays:
+                    // the path goes on from there, and would jump from the border.
+                    if on(first[i]) < give(first, i, turn) || (first[i] - side).abs() > 0.5 * turn {
+                        first[i] = side;
+                    }
                 }
             }
         }
@@ -647,8 +713,15 @@ fn trace(
         let p = patch.filter(|_| closed[i])?;
         let [low, high] = p.domain()[i];
         [low, high].into_iter().find(|border| {
-            path.iter()
-                .all(|(_, uv)| (uv[i] - border).abs() <= give(*uv, i, high - low))
+            path.iter().all(|(_, uv)| {
+                let wide = high - low;
+                let near = if seam {
+                    past(*uv, i, wide)
+                } else {
+                    give(*uv, i, wide)
+                };
+                (uv[i] - border).abs() <= near
+            })
         })
     });
     let on_border = |mut uv: Uv| -> Uv {
@@ -1196,6 +1269,48 @@ pub(crate) fn ready(
     Ok((in_first_turn(&solid), sources))
 }
 
+fn sub2(a: Uv, b: Uv) -> Uv {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+/// How far from the borders where its patch meets itself the seams of a face are, and
+/// how loose their corners are, in millimetres. A file of few digits puts a seam
+/// beside its border, and the edges that end there beside the seam.
+fn beside_border(solid: &Solid, i: usize, written: &Surface) -> f64 {
+    let Surface::Patch(patch) = written else {
+        return 0.0;
+    };
+    let uses: Vec<usize> = (solid.faces[i].loops.iter().flatten())
+        .map(|u| u.edge)
+        .collect();
+    let mut far = 0.0f64;
+    for (axis, _) in patch.closed().into_iter().enumerate().filter(|(_, on)| *on) {
+        let [low, high] = patch.domain()[axis];
+        for edge in &uses {
+            if uses.iter().filter(|other| *other == edge).count() < 2 {
+                continue;
+            }
+            let e = &solid.edges[*edge];
+            let places = [e.range[0], e.middle(), e.range[1]].map(|t| {
+                let uv = written.foot(e.curve.point(t), None).uv;
+                let (_, du, dv) = written.at(uv);
+                let off = (uv[axis] - low).min(high - uv[axis]).max(0.0);
+                (off, off * norm(if axis == 0 { du } else { dv }))
+            });
+            // Another edge used twice may cross the patch from border to border.
+            if places.iter().all(|(off, _)| *off <= 1e-3 * (high - low)) {
+                let ends = e.range.into_iter().zip(e.ends);
+                let loose = ends
+                    .map(|(t, v)| dist(e.curve.point(t), solid.vertices[v].p))
+                    .fold(e.tol, f64::max);
+                let off = places.iter().fold(0.0f64, |far, (_, mm)| far.max(*mm));
+                far = far.max(off + 2.0 * loose);
+            }
+        }
+    }
+    far
+}
+
 /// The path of every use of a face in the parameters of its surface as it is
 /// written, for each of its boundaries.
 pub(crate) fn paths(
@@ -1210,6 +1325,7 @@ pub(crate) fn paths(
     // the face's loops into one window from zero up.
     let mut traces: Vec<Vec<(usize, Trace)>> = Vec::new();
     let shape = super::outline::Shape::of(written);
+    let beside = beside_border(solid, i, written);
     for row in &face.loops {
         let mut last: Option<Uv> = None;
         // The edge of the use before, and its parameters at its middle.
@@ -1277,7 +1393,9 @@ pub(crate) fn paths(
             } else {
                 last.filter(|_| !at_pole)
             };
-            let path = trace(written, solid, *u, told, round, left, dec)?;
+            let uses = face.loops.iter().flatten().filter(|v| v.edge == u.edge);
+            let seam = uses.count() > 1;
+            let path = trace(written, solid, (*u, seam, beside), told, round, left, dec)?;
             let end = if u.forward { e.range[1] } else { e.range[0] };
             last = Some(path.at(end));
             before = Some((u.edge, path.at(e.middle())));
@@ -1468,6 +1586,37 @@ pub(crate) fn paths(
                 };
                 if room(s, end, b) {
                     s.controls[end] = b;
+                    joined = true;
+                }
+            }
+            // A seam that meets a straight path at a loose corner goes there, and its
+            // second copy with it. OpenCASCADE takes a boundary that is open there for
+            // no boundary, or draws the face wrong.
+            let seam = |u: Use| {
+                face.loops
+                    .iter()
+                    .flatten()
+                    .filter(|v| v.edge == u.edge)
+                    .count()
+                    > 1
+            };
+            let (u, low, own, by) = match (seam(first), seam(last)) {
+                (true, false) => (first, first.forward, far, sub2(a, b)),
+                (false, true) => (last, !last.forward, a, sub2(b, a)),
+                _ => continue,
+            };
+            if joined || one_place {
+                continue;
+            }
+            // A seam on a border stays on it.
+            let by = std::array::from_fn(|i| match written {
+                Surface::Patch(p) if p.closed()[i] && p.domain()[i].contains(&own[i]) => 0.0,
+                _ => by[i],
+            });
+            let range = solid.edges[u.edge].range;
+            for (edge, path) in traces.iter_mut().flatten() {
+                if *edge == u.edge {
+                    path.move_end(range, low, by);
                 }
             }
         }

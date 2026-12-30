@@ -404,8 +404,9 @@ mod tests {
     /// Every edge on a curved face has its path in the face's parameters, and at each
     /// parameter the path is where the edge's curve is as it is written: on a ball, a
     /// cone and an ellipsoid of splines at an angle, on a round cone cut along an
-    /// ellipse and on the quarter rings of a rod 0.15 mm across, whole and hollow. A reader that finds the path itself takes the wrong
-    /// side of a seam or a pole.
+    /// ellipse, on the quarter rings of a rod 0.15 mm across and on a pin whose rims
+    /// lie beside their faces, whole and hollow. A reader that finds the path itself
+    /// takes the wrong side of a seam or a pole.
     #[test]
     fn the_paths_of_a_curved_face_are_its_edges() {
         use crate::tolerant::edit::EditSolid;
@@ -433,6 +434,18 @@ mod tests {
             (
                 "a tiny rod with rounded rims",
                 include_bytes!("../../../tests/fixtures/rounded-rod-tiny-occt.step"),
+            ),
+            (
+                // Its rims are up to 0.005 mm beside their faces.
+                "a pin with a rounded end and 4 digit axes",
+                include_bytes!("../../../tests/fixtures/rounded-pin-4-digit-axes.step"),
+            ),
+            (
+                // The round is a spline surface in IGES, and a rim runs past its seam.
+                "a pin with a wide round and 5 digit axes",
+                include_bytes!(
+                    "../../../tests/fixtures/pin-round-wider-than-its-flat-5-digit-axes.step"
+                ),
             ),
         ] {
             let dec = &mut Decider::default();
@@ -504,6 +517,31 @@ mod tests {
                     if face.loops.is_empty() {
                         wrong.push(format!("{name}, {kind}: a face without an edge"));
                     }
+                    // Each path starts where the one before it ends, on the same turn of
+                    // a spline surface.
+                    for row in face.loops.iter().filter(|_| name.starts_with("a pin")) {
+                        let end = |used: &iges::Use, last: bool| {
+                            let controls = &used.path.as_ref().expect("a path").controls;
+                            controls[if last == used.forward {
+                                controls.len() - 1
+                            } else {
+                                0
+                            }]
+                        };
+                        for (k, used) in row.iter().enumerate() {
+                            let (a, b) = (end(used, true), end(&row[(k + 1) % row.len()], false));
+                            let apart = [0, 1].map(|i| {
+                                let by = b[i] - a[i];
+                                match surface {
+                                    Surface::Patch(_) => by.abs(),
+                                    _ => (by - (by / 360.0).round() * 360.0).abs(),
+                                }
+                            });
+                            if apart[0].max(apart[1]) > 1e-5 {
+                                wrong.push(format!("{name}, {kind}: {apart:?} open"));
+                            }
+                        }
+                    }
                     for used in face.loops.iter().flatten() {
                         let edge = &body.edges[used.edge];
                         let path = used.path.as_ref().expect("a path");
@@ -514,6 +552,12 @@ mod tests {
                             weights: None,
                             kept: Default::default(),
                         };
+                        // A path of thousands of pieces is close too, and OpenCASCADE
+                        // loses the face.
+                        let pieces = path.controls.len() / path.degree;
+                        if name.starts_with("a pin") && pieces > 100 {
+                            wrong.push(format!("{name}, {kind}: a path in {pieces} pieces"));
+                        }
                         for k in 0..=16 {
                             let t = edge.range[0]
                                 + (edge.range[1] - edge.range[0]) * f64::from(k) / 16.0;
@@ -548,7 +592,8 @@ mod tests {
                             let [u, v] = at;
                             let off = dist(surface.point([u / unit[0], v / unit[1]]), on);
                             checked += 1;
-                            if off > gap + 1e-5 {
+                            // Two paths meet at a corner, each a gap from it at most.
+                            if off > 2.0 * gap + 1e-5 {
                                 wrong.push(format!("{name}, {kind}: {off:.1e} mm off at {t}"));
                             }
                         }

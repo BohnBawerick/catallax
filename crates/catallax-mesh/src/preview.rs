@@ -13,6 +13,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 use crate::{Mesh, MeshOptions, Triangle};
 
 mod body;
+mod breaks;
 pub(crate) mod chart;
 mod crease;
 mod cut;

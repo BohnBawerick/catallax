@@ -957,11 +957,15 @@ impl<C: SurfaceSamples> Even<'_, C> {
         }
         Ok(false)
     }
+    /// How near a crease a place is that is on it, along each axis: the grid has some 2^44
+    /// lines, and a search finds about 2^30 of them.
+    fn near(&self) -> Uv {
+        self.grid.map(|grid| grid * f64::from(1 << 14))
+    }
     /// A place that is on a crease but for the digits a search loses is on it.
     fn on_crease(&self, mut uv: Uv) -> Uv {
         for (axis, creases) in self.creases.iter().enumerate() {
-            // The grid has some 2^44 lines, and a search finds about 2^30 of them.
-            let near = self.grid[axis] * f64::from(1 << 14);
+            let near = self.near()[axis];
             let next = creases.partition_point(|at| *at < uv[axis] - near);
             if let Some(at) = creases.get(next).filter(|at| **at <= uv[axis] + near) {
                 uv[axis] = *at;
@@ -986,6 +990,9 @@ impl<C: SurfaceSamples> SurfaceSamples for Even<'_, C> {
             let on = (uv[axis] / self.grid[axis]).round() * self.grid[axis];
             if on.is_finite() { on } else { uv[axis] }
         })
+    }
+    fn beside(&self) -> Uv {
+        self.near().map(|near| 2.0 * near)
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         self.carrier.position(self.source(uv), dec)

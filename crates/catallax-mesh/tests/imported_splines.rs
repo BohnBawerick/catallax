@@ -405,10 +405,21 @@ fn a_sheet_set_off_from_a_torn_one_is_drawn_and_says_how_far_it_may_be_off() {
     assert!(most >= step + lift, "{most}");
     let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
     assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
-    for (x, z) in [(0.0, 0.0), (2.0, step)] {
-        let at = |p: &&[f64; 3]| (p[0] - x).abs() < 1e-9 && (p[2] - z).abs() < 1e-9;
-        assert!(drawn.positions.iter().any(|p| at(&p)), "{x}");
+    // Either half lies where its own edges are, and the way across beside them. Where the
+    // sheet set off breaks off, both sides are drawn up to there and joined.
+    let wall = 1.0 - lift;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    for &[x, y, z] in &drawn.positions {
+        let halves = near(z, 0.0) && x < 1.0 + 1e-6 || near(z, step) && x > 1.0 - 1e-6;
+        let across = near(x, wall) && (-lift - 1e-6..step - lift + 1e-6).contains(&z);
+        let edge = near(y, 0.0) || near(y, 3.0);
+        assert!(halves || across || edge, "{x} {y} {z}");
     }
+    for (x, z) in [(1.0, 0.0), (wall, -lift), (wall, step - lift), (1.0, step)] {
+        let at = |p: &&[f64; 3]| near(p[0], x) && near(p[2], z) && 0.1 < p[1] && p[1] < 2.9;
+        assert!(drawn.positions.iter().any(|p| at(&p)), "{x} {z}");
+    }
+    assert!(drawn.triangles.len() < 2000, "{}", drawn.triangles.len());
 }
 
 /// A flat arch swept sideways in its own plane. Where the arch runs the way it is swept,

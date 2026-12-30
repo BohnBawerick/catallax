@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -191,12 +192,17 @@ def one(main, head, row):
         steps = picked["steps"]
         chord = f"{float(picked['chord']):.12f}".rstrip("0").rstrip(".") or "0"
         pick_stopped = None
+    started = time.monotonic()
     main_answers, main_stopped = run_part(main, row, steps, chord, 180)
+    between = time.monotonic()
     head_answers, head_stopped = run_part(head, row, steps, chord, 180)
+    seconds = [between - started, time.monotonic() - between]
     print(row["id"], "main", main_stopped or "ok", "head", head_stopped or "ok", flush=True)
     return {
         "id": row["id"],
         "kind": row["kind"],
+        "path": row["path"],
+        "seconds": seconds,
         "source": {"volume": row.get("volume"), "valid": row.get("valid"), "faces": row.get("faces"),
                    "formula": row.get("formula")},
         "chord": chord,

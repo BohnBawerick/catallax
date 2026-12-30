@@ -1,6 +1,6 @@
 //! A surface with where it closes and ends, and the feet of an edge's points on it.
 use catallax_numbers::{Decider, Refusal};
-use catallax_shapes::binary64::{CurveForm, SurfaceForm};
+use catallax_shapes::binary64::{Climb, CurveForm, SurfaceForm};
 use catallax_topology::face_region;
 
 use super::{
@@ -144,7 +144,9 @@ impl<'a> Chart<'a> {
         };
         let beside = near.and_then(|near| self.form.nearest_by(near, target, &mut pay));
         let found = match beside {
-            Some(by) if by.settled && by.gap <= missed => Some(by),
+            Some(by) if by.settled && by.gap <= missed => {
+                Some(self.over_seams(by, target, &mut pay))
+            }
             _ => self
                 .form
                 .nearest(self.region, target, near, &mut pay)
@@ -158,6 +160,32 @@ impl<'a> Chart<'a> {
             .map(|at| (at.uv, at.gap))
             .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
             .ok_or_else(|| failure("an edge has no place on its face"))
+    }
+
+    /// A foot at an end of a surface whose two ends meet only within the tolerance, or the
+    /// foot at the other end where that is nearer. Steps never go from the one to the other.
+    fn over_seams(&self, foot: Climb, target: P, mut pay: impl FnMut() -> bool) -> Climb {
+        let mut best = foot;
+        for axis in 0..2 {
+            let (Some([low, width]), None) = (self.seams[axis], self.form.periods()[axis]) else {
+                continue;
+            };
+            let high = low + width;
+            let mut other = best.uv;
+            other[axis] = match best.uv[axis] {
+                at if at <= low => high,
+                at if at >= high => low,
+                _ => continue,
+            };
+            if best.gap > SAME_MM
+                && let Some(by) = self.form.nearest_by(other, target, &mut pay)
+                && by.settled
+                && by.gap < best.gap
+            {
+                best = by;
+            }
+        }
+        best
     }
 }
 
@@ -212,14 +240,16 @@ pub(crate) fn follow_feet<S: Copy>(
         let mut follow = |samples: &mut dyn Iterator<Item = (f64, S)>,
                           mut near: Option<Uv>,
                           dec: &mut Decider| {
-            // The two feet before, which are never of one sample.
-            let mut before = [None; 2];
+            // The two feet before, at two places of the edge: samples in a piece that is
+            // as short as rounding are at one.
+            let mut before: [Option<(f64, Uv)>; 2] = [None; 2];
             for sample in samples {
                 if let ([Some(a), Some(b)], true) = (before, folds) {
                     near = Some(chart.ahead([a, b], sample.0));
                 }
                 let uv = read(edge, sample, near, dec)?;
-                before = [before[1], Some((sample.0, uv))];
+                let known = before[1].filter(|(at, _)| *at != sample.0).or(before[0]);
+                before = [known, Some((sample.0, uv))];
                 near = Some(uv);
             }
             Ok::<_, Refusal>(near)

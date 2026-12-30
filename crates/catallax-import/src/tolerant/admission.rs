@@ -679,6 +679,7 @@ impl TolerantImport {
             self.parsed.schemas()?,
             &metadata,
             None,
+            Vec::new(),
             crate::geometry_source::StepGraphKind::Native(self.moved_note(&self.bodies)),
             dec,
         )?;
@@ -764,6 +765,7 @@ impl TolerantImport {
             self.parsed.schemas()?,
             &metadata,
             Some(reached),
+            Vec::new(),
             crate::geometry_source::StepGraphKind::Native(
                 self.moved_note(std::slice::from_ref(body)),
             ),

@@ -208,11 +208,15 @@ fn reach(curve: &Curve, place: &Bounds) -> [f64; 2] {
 ///
 /// A profile that only touches the axis is on it for a way, and an edge of the
 /// face can end anywhere there. The part then ends where the edge does.
+///
+/// An axis of few digits passes the profile by. Where the face has a `corner` as far
+/// beside the axis, the profile was meant to meet it there.
 fn one_side(
     model: &Model,
     face: FaceId,
     form: &SurfaceForm,
     turn: f64,
+    corner: Option<f64>,
     dec: &mut Decider,
 ) -> Result<[f64; 2], Refusal> {
     let beside = |v: f64, to: f64| v + ((to - v) / turn).round() * turn;
@@ -225,7 +229,13 @@ fn one_side(
             [beside(a, b), b, c, d, beside(e, d)]
         })
         .collect();
-    let [_, poles] = form.poles(1e-7);
+    let [_, mut poles] = form.poles(1e-7);
+    if poles.is_empty()
+        && let Some(off) = corner
+    {
+        // The ring there is twice as wide as the corner is off.
+        [_, poles] = form.poles(4.0 * off);
+    }
     let first = edges.first().map_or(0.62 * turn, |edge| edge[2]);
     let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);
     let (Some(low), Some(high)) = (next(false), next(true)) else {
@@ -264,6 +274,29 @@ struct Side {
     range: [f64; 2],
     /// Whether it reaches the axis.
     tip: bool,
+}
+
+/// How far the furthest corner of a face is from an axis, of those that lie beside it and
+/// not on it, up to a limit.
+fn corner_beside(
+    model: &Model,
+    face: FaceId,
+    axis: &binary64::Frame,
+    limit: f64,
+    at: impl Fn(VertexId) -> V,
+) -> Option<f64> {
+    let boundaries = model.face(face).loops.iter();
+    let rows = boundaries.filter_map(|boundary| match model.loop_(*boundary) {
+        Loop::Vertex(_) => None,
+        Loop::Coedges(row) => Some(row),
+    });
+    let edges = rows.flatten().map(|c| model.edge(model.coedge(*c).edge));
+    edges
+        .flat_map(|e| [e.start, e.end])
+        .flatten()
+        .map(|v| norm(cross(sub(at(v), axis.o), axis.z)))
+        .filter(|off| *off <= limit)
+        .reduce(f64::max)
 }
 
 /// Whether a face has a corner on an axis, or all of its surface.
@@ -792,8 +825,11 @@ fn as_marked(
         let range = match (form, form.periods()[1]) {
             // The surface itself says which part of its profile it has.
             (SurfaceForm::Revolved(_, _, Some(part)), _) => Some(*part),
-            (SurfaceForm::Revolved(CurveForm::Conic(..), ..), Some(turn)) => {
-                Some(one_side(model, id, form, turn, dec)?)
+            (SurfaceForm::Revolved(CurveForm::Conic(..), axis, _), Some(turn)) => {
+                let limit = BESIDE_AXIS * place.size();
+                let at = |v| solid.vertices[vertices[&v]].p;
+                let corner = corner_beside(model, id, axis, limit, at);
+                Some(one_side(model, id, form, turn, corner, dec)?)
             }
             _ => None,
         };
@@ -961,11 +997,13 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
         let Surface::Revolution { curve, f, range } = &*face.surface else {
             continue;
         };
-        let Curve::Spline(line) = &**curve else {
-            continue;
+        let mut line = match &**curve {
+            Curve::Spline(line) => Some(line.clone()),
+            _ => None,
         };
-        let (mut line, mut moved) = (line.clone(), 0.0f64);
-        let domain = line.domain();
+        let mut moved = 0.0f64;
+        // Where an arc is meant to end on the axis. It keeps its form, and the axis goes there.
+        let mut meant: [Option<V>; 2] = [None; 2];
         let uses = || {
             face.loops
                 .iter()
@@ -973,14 +1011,20 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
                 .map(|used| &solid_edges[used.edge])
         };
         for end in 0..2 {
-            let at = if end == 0 { 0 } else { line.controls.len() - 1 };
             let tip = curve.point(range[end]);
             let up = dot(sub(tip, f.o), f.z);
             let foot = beside(f.o, f.z, up);
             let off = dist(tip, foot);
-            let ends_there = (range[end] - domain[end]).abs() <= 0.0;
-            let ends_beside = ends_there && !on_axis(curve, f, range[end]) && off <= allowed;
-            if !ends_beside || dist(line.controls[at], tip) > off {
+            if on_axis(curve, f, range[end]) {
+                meant[end] = Some(tip);
+                continue;
+            }
+            let at = |line: &Spline<3>| if end == 0 { 0 } else { line.controls.len() - 1 };
+            let ends_there = line.as_ref().is_none_or(|line| {
+                (range[end] - line.domain()[end]).abs() <= 0.0
+                    && dist(line.controls[at(line)], tip) <= off
+            });
+            if !ends_there || off.is_nan() || off > allowed {
                 continue;
             }
             let round = |edge: &Edge| {
@@ -990,14 +1034,24 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
             if uses().any(round) || !goes_to(face, solid_edges, solid_vertices, (end, foot, off)) {
                 continue;
             }
-            line.controls[at] = foot;
+            if let Some(line) = &mut line {
+                let at = at(line);
+                line.controls[at] = foot;
+            }
+            meant[end] = Some(tip);
             moved = moved.max(off);
         }
         if moved > 0.0 {
-            line.kept = Default::default();
+            let (curve, f) = match line {
+                Some(mut line) => {
+                    line.kept = Default::default();
+                    (Profile::from(Curve::Spline(line)), *f)
+                }
+                None => (curve.clone(), through(f, meant)),
+            };
             let surface = Surface::Revolution {
-                curve: Profile::from(Curve::Spline(line)),
-                f: *f,
+                curve,
+                f,
                 range: *range,
             };
             fitted.extend(face.loops.iter().flatten().map(|used| used.edge));
@@ -1007,16 +1061,36 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
     }
 }
 
+/// A frame with its axis through the places that are meant to be on it.
+fn through(f: &Frame, meant: [Option<V>; 2]) -> Frame {
+    let (place, z) = match meant {
+        [Some(low), Some(high)] => {
+            let way = sub(high, low);
+            let back = dot(way, f.z) < 0.0;
+            (low, if back { mul(way, -1.0) } else { way })
+        }
+        [Some(place), None] | [None, Some(place)] => (place, f.z),
+        [None, None] => return *f,
+    };
+    let Some(z) = unit(z) else {
+        return *f;
+    };
+    let foot = beside(place, z, dot(sub(f.o, place), z));
+    Frame::new(foot, z, Some(f.x)).unwrap_or(*f)
+}
+
 /// Whether a face of a turned line goes to an end of it, `off` beside the place `foot` of
 /// the axis: it has a corner there, or its boundaries go round the axis with the face on
-/// this side of them. What a cut leaves below a tip has a boundary round either side.
+/// this side of them. What a cut leaves below a tip has a boundary round either side. A
+/// boundary that does not go round the axis and runs the other way leaves the rest of the
+/// surface, with both its ends.
 fn goes_to(
     face: &Face,
     edges: &[Edge],
     vertices: &[Vertex],
     (end, foot, off): (usize, V, f64),
 ) -> bool {
-    let Surface::Revolution { f, .. } = &*face.surface else {
+    let Surface::Revolution { curve, f, range } = &*face.surface else {
         return false;
     };
     let uses = || face.loops.iter().flatten();
@@ -1032,7 +1106,19 @@ fn goes_to(
             if used.forward { turned } else { -turned }
         })
         .sum();
+    let rest = || {
+        // The area inside, over the angle and the height along the axis.
+        let inside: f64 = uses()
+            .map(|used| {
+                let inside = under(&edges[used.edge], f);
+                if used.forward { inside } else { -inside }
+            })
+            .sum();
+        let [low, high] = range.map(|v| f.local(curve.point(v))[2]);
+        ((high > low) == face.same) == (inside > 0.0)
+    };
     face.loops.is_empty()
+        || (turned.abs() < 1e-3 && rest())
         || (turned.abs() > 0.5 * TAU && ((turned > 0.0) == face.same) == (end == 1))
 }
 
@@ -1047,6 +1133,26 @@ fn turned(edge: &Edge, f: &Frame) -> f64 {
     };
     (0..STEPS)
         .map(|k| libm::remainder(angle(k + 1) - angle(k), TAU))
+        .sum()
+}
+
+/// The integral of the height along the axis of a frame over the angle round it, along an
+/// edge.
+fn under(edge: &Edge, f: &Frame) -> f64 {
+    const STEPS: u16 = 256;
+    let [from, to] = edge.range;
+    let at = |k: u16| {
+        f.local(
+            edge.curve
+                .point(from + (to - from) * f64::from(k) / f64::from(STEPS)),
+        )
+    };
+    (0..STEPS)
+        .map(|k| {
+            let [a, b] = [at(k), at(k + 1)];
+            let went = libm::atan2(b[1], b[0]) - libm::atan2(a[1], a[0]);
+            0.5 * (a[2] + b[2]) * libm::remainder(went, TAU)
+        })
         .sum()
 }
 

@@ -54,7 +54,7 @@ pub(super) fn series(
     for (monomial, coefficient) in poly.terms() {
         dec.check_deadline()?;
         term.clear();
-        term.push(dec.enclose_at(&coefficient, bits)?);
+        term.push(dec.ball_at(&coefficient, bits)?);
         for (axis, &power) in monomial.exponents().iter().enumerate() {
             for _ in 0..power {
                 product(&term, &at[axis], order, &zero, dec, &mut scratch)?;

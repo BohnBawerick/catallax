@@ -185,20 +185,32 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
 }
 
 #[test]
-fn preview_does_not_replace_a_declared_line_by_its_endpoint_chord() {
-    // #111 is above the roof. The declared line then misses its original
-    // endpoints, while the old endpoint-only chord would still close the box.
+fn a_line_that_misses_its_corners_says_by_how_much() {
+    // #111 is above the roof, so the line runs beside the corners it should
+    // join. The box is drawn closed through the corners, and the edge carries
+    // the whole distance to its own line.
     let source = std::str::from_utf8(SOURCE)
         .unwrap()
         .replace("#21=LINE('',#1,#20);", "#21=LINE('',#111,#20);");
-    read_step(source.as_bytes()).unwrap();
-    let refusal = drawing::of_file(
+    let mut dec = Decider::default();
+    let import = import_step(
         source.as_bytes(),
-        &PreviewOptions::default(),
-        &mut Decider::default(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut dec,
     )
-    .unwrap_err();
-    assert_eq!(refusal.code, "mesh.import-preview-unresolved");
+    .unwrap();
+    let filled = import.filled_to_draw(0, &mut dec).unwrap();
+    let edge = filled.edges.iter().find(|(name, _)| name == "#22").unwrap();
+    let edge = filled.model.edge(edge.1.unwrap());
+    let stated = edge.tolerance.as_ref().unwrap().mm().to_f64_nearest();
+    let missed = 0.5f64.hypot(1.25);
+    assert!(
+        (missed..missed + 1e-6).contains(&stated),
+        "{stated} for {missed}"
+    );
+    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    assert!(drawn.omitted.is_empty());
 }
 
 fn concave_prism(notch_y: f64, reversed: bool) -> Vec<u8> {

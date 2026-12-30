@@ -1101,10 +1101,10 @@ fn passes_a_start(
     Ok(false)
 }
 
-/// How far two edges miss each other round an axis for the axis to be the reason, in turns:
-/// by a tenth of the way to it. Away from a pole a loose corner misses by far less, and its
-/// paths close to what the file is off by.
-const ROUND_A_POLE: f64 = 1.0 / 64.0;
+/// How much further than two edges miss each other an axis can be for the corner to be
+/// beside its pole. Away from a pole a loose corner misses by far less, and its paths close
+/// to what the file is off by.
+const BESIDE: f64 = 10.0;
 
 /// Whether two edges of a face meet beside a pole and come to it by different angles. Their
 /// corner was meant to be on the pole and misses it by what a file's digits leave out, and
@@ -1134,13 +1134,16 @@ fn parts_at_a_pole(
             for (axis, period) in surface.periods().into_iter().enumerate() {
                 let Some(period) = period else { continue };
                 let turns = (start[axis] - end[axis]) / period;
-                if (turns - turns.round()).abs() <= ROUND_A_POLE {
+                if (turns - turns.round()).abs() <= 1e-4 {
                     continue;
                 }
                 // Right on the pole the two have an angle of their own.
                 let mut across = end;
                 across[axis] += 0.5 * period;
-                if distance(&place(end, dec)?, &place(across, dec)?) > 2e-7 {
+                let at = place(end, dec)?;
+                let wide = distance(&at, &place(across, dec)?);
+                let miss = distance(&at, &place(start, dec)?);
+                if wide > 2e-7 && wide < 2.0 * BESIDE * miss {
                     return Ok(true);
                 }
             }

@@ -234,6 +234,8 @@ impl<'a> Chart<'a> {
         missed: f64,
         dec: &mut Decider,
     ) -> Result<(Uv, f64), Refusal> {
+        /// A place this much of `missed` off or less is the one that is meant.
+        const WELL: f64 = 1.0 / 64.0;
         let near = near.map(|near| self.wrap(near));
         let mut refused = None;
         let mut pay = || {
@@ -243,15 +245,16 @@ impl<'a> Chart<'a> {
         let beside = near.and_then(|near| self.form.nearest_by(near, target, &mut pay));
         // Steps over a line where the surface breaks off can settle on the wrong side.
         let mut beside = beside;
-        if let (Some(near), Some(by)) = (near, beside)
-            && by.gap > missed
+        if let Some((near, by)) = near.zip(beside)
+            && by.gap > missed * WELL
         {
             for start in self.sides(near, by.uv) {
                 let other = self.form.nearest_by(start, target, &mut pay);
-                if let Some(other) = other.filter(|at| at.settled && at.gap <= missed) {
-                    beside = Some(other);
-                    break;
-                }
+                beside = [beside, other]
+                    .into_iter()
+                    .flatten()
+                    .filter(|at| at.settled)
+                    .reduce(|a, b| if b.gap < a.gap - SAME_MM { b } else { a });
             }
         }
         let found = match beside {

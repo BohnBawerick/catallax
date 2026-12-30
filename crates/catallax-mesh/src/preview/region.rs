@@ -262,19 +262,25 @@ pub(super) fn straightened<C: SurfaceSamples>(
     let mut stack = vec![(chord.range, chord.uv, chord.corners, 0)];
     while let Some(([a, b], ends, corners, depth)) = stack.pop() {
         let bend = bends(surface, (ends, corners), target, dec)?;
-        let broken = breaks_off(surface, ends);
+        let lines = breaks_off(surface, ends);
         let carrier = surface.carrier;
         let places = [
             carrier.position(ends[0], dec)?,
             carrier.position(ends[1], dec)?,
         ];
-        // A piece over a line where the surface breaks off is off it however short, and
-        // the edge needs a point there however straight it runs.
-        let bend = match (bend, broken) {
-            (_, Some(_)) if distance(places[0], places[1]) <= target => continue,
-            (None, Some((axis, place))) => Bend::Corner(axis, place),
-            (Some(bend), _) => bend,
-            (None, None) => continue,
+        // A piece over a line where the surface breaks off is off it however short.
+        if !lines.is_empty() && distance(places[0], places[1]) <= target {
+            continue;
+        }
+        let mut line = None;
+        for (axis, place) in lines {
+            if line.is_none() && !on_line(carrier, (ends, places), (axis, place), dec)? {
+                line = Some(Bend::Corner(axis, place));
+            }
+        }
+        // The edge needs a point on such a line however straight it runs.
+        let Some(bend) = bend.or(line) else {
+            continue;
         };
         dec.charge_work(1)?;
         let middle = a + (b - a) * 0.5;
@@ -315,24 +321,41 @@ pub(super) fn straightened<C: SurfaceSamples>(
     Ok(found)
 }
 
-/// Where a chord goes over a line at which the surface can break off: an axis, and the
-/// place along it on the turn that the chord is on.
+/// The lines that a chord comes to where the surface can break off: for each its axis, and
+/// its place along it on the turn that the chord is on.
 fn breaks_off<C: SurfaceSamples>(
     surface: &Turning<'_, C>,
     [from, to]: [Uv; 2],
-) -> Option<(usize, f64)> {
+) -> Vec<(usize, f64)> {
     let periods = surface.closure.periods;
-    (0..2).find_map(|axis| {
+    let mut lines = Vec::new();
+    for axis in 0..2 {
         let onto = [from[axis].min(to[axis]), from[axis].max(to[axis])];
-        // An end on the line is on it to about this.
-        let near = (onto[1] - onto[0]) * libm::ldexp(1.0, -28);
-        (surface.carrier.breaks(axis).into_iter()).find_map(|place| {
-            turns_over([place; 2], onto, periods[axis])
-                .map(|turn| place + by_turns([turn; 2], periods)[axis])
-                .find(|place| onto[0] + near < *place && *place < onto[1] - near)
-                .map(|place| (axis, place))
-        })
-    })
+        for place in surface.carrier.breaks(axis) {
+            let turns = turns_over([place; 2], onto, periods[axis]);
+            lines.extend(turns.map(|turn| (axis, place + by_turns([turn; 2], periods)[axis])));
+        }
+    }
+    lines
+}
+
+/// Whether either end of a chord is on a line where the surface can break off, as the side
+/// that the end is on goes up to it.
+fn on_line<C: SurfaceSamples>(
+    carrier: &C,
+    (ends, places): ([Uv; 2], [P; 2]),
+    (axis, line): (usize, f64),
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let beside = (ends[1][axis] - ends[0][axis]).abs() * libm::ldexp(1.0, -30);
+    for (end, place) in ends.into_iter().zip(places) {
+        let mut at = end;
+        at[axis] = line + beside.copysign(end[axis] - line);
+        if distance(carrier.position(at, dec)?, place) <= SAME_MM {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where an edge comes to a place along one axis of a chart between two of its points

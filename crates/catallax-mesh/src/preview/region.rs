@@ -332,8 +332,10 @@ fn breaks_off<C: SurfaceSamples>(
     for axis in 0..2 {
         let onto = [from[axis].min(to[axis]), from[axis].max(to[axis])];
         for place in surface.carrier.breaks(axis) {
-            let turns = turns_over([place; 2], onto, periods[axis]);
-            lines.extend(turns.map(|turn| (axis, place + by_turns([turn; 2], periods)[axis])));
+            let turned = turns_over([place; 2], onto, periods[axis])
+                .map(|turn| place + by_turns([turn; 2], periods)[axis]);
+            let over = turned.filter(|place| (onto[0]..=onto[1]).contains(place));
+            lines.extend(over.map(|place| (axis, place)));
         }
     }
     lines

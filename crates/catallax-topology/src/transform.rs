@@ -1,6 +1,6 @@
 //! Copies topology and remaps all defining geometry through an exact isometry,
 //! or keeps it apart from listed replacements. Every copied vertex, edge and
-//! face keeps its tolerance.
+//! face keeps its tolerance, unless the copy is made to give it another.
 
 use crate::*;
 use catallax_numbers::{Fact, FactKind, FactOrigin};
@@ -29,6 +29,8 @@ struct Copy<'a, F> {
     replaced: Replaced,
     // Names that take the place of the source's own.
     names: Names,
+    // Tolerances that take the place of the source's own.
+    tolerances: Tolerances,
 }
 
 /// Source objects that a copy has others for.
@@ -44,6 +46,21 @@ struct Replaced {
 struct Names {
     faces: BTreeMap<FaceId, Vec<Origin>>,
     edges: BTreeMap<EdgeId, Vec<EdgeName>>,
+}
+
+/// Tolerances by source vertex and edge.
+#[derive(Default)]
+pub(crate) struct Tolerances {
+    pub(crate) vertices: BTreeMap<VertexId, Tolerance>,
+    pub(crate) edges: BTreeMap<EdgeId, Tolerance>,
+}
+
+/// A copy of a body, with the copy of each of its entities.
+pub(crate) struct Copied {
+    pub(crate) body: BodyId,
+    pub(crate) vertices: BTreeMap<VertexId, VertexId>,
+    pub(crate) edges: BTreeMap<EdgeId, EdgeId>,
+    pub(crate) faces: BTreeMap<FaceId, FaceId>,
 }
 
 fn reverse(sense: Sense) -> Sense {
@@ -145,10 +162,8 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         let source = self.model.vertex(id).clone();
         let point = self.point(source.point);
         // An isometry keeps every distance, so a tolerance moves unchanged.
-        let mapped = self.model.add_vertex(Vertex {
-            point,
-            tolerance: source.tolerance,
-        });
+        let tolerance = self.tolerances.vertices.remove(&id).or(source.tolerance);
+        let mapped = self.model.add_vertex(Vertex { point, tolerance });
         self.vertices.insert(id, mapped);
         mapped
     }
@@ -168,12 +183,13 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
                 GeomKey::Curve(curve),
             );
         }
+        let tolerance = self.tolerances.edges.remove(&id).or(edge.tolerance);
         let mapped = self.model.add_edge(Edge {
             curve,
             sense: edge.sense,
             start,
             end,
-            tolerance: edge.tolerance,
+            tolerance,
         });
         if !self.replaced.curves.contains(&edge.curve)
             && let Some(range) = self.model.edge_range(id).cloned()
@@ -458,6 +474,7 @@ fn copied(
         faces: BTreeMap::new(),
         replaced: Replaced::default(),
         names: Names::default(),
+        tolerances: Tolerances::default(),
     };
     copy.body(body)
 }
@@ -493,6 +510,7 @@ pub fn substituted_body(
         faces: BTreeMap::new(),
         replaced,
         names: Names::default(),
+        tolerances: Tolerances::default(),
     };
     copy.body(body)
 }
@@ -538,9 +556,41 @@ pub fn rejoined_body(
         faces: BTreeMap::new(),
         replaced,
         names: Names::default(),
+        tolerances: Tolerances::default(),
     };
     let copied = copy.body(body);
     (copied, copy.faces)
+}
+
+/// Copies a body and gives the listed vertices and edges these tolerances in
+/// place of their own. Every defining object, range, trace, face origin and edge
+/// name is kept, and the source body is unchanged.
+///
+/// The caller has measured what each tolerance speaks of.
+pub(crate) fn toleranced_body(model: &mut Model, body: BodyId, tolerances: Tolerances) -> Copied {
+    model.body(body);
+    let mut copy = Copy {
+        model,
+        mover: None,
+        origin: Origin::clone,
+        surfaces: BTreeMap::new(),
+        curves: BTreeMap::new(),
+        points: BTreeMap::new(),
+        vertices: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        reversed: BTreeSet::new(),
+        faces: BTreeMap::new(),
+        replaced: Replaced::default(),
+        names: Names::default(),
+        tolerances,
+    };
+    let body = copy.body(body);
+    Copied {
+        body,
+        vertices: copy.vertices,
+        edges: copy.edges,
+        faces: copy.faces,
+    }
 }
 
 /// The faces and the edges of one body with those in the same places of another
@@ -603,6 +653,7 @@ pub(crate) fn placed_copy(
         faces: BTreeMap::new(),
         replaced: Replaced::default(),
         names,
+        tolerances: Tolerances::default(),
     };
     copy.body(source)
 }

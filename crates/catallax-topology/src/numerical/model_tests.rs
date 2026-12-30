@@ -491,6 +491,163 @@ fn a_piece_of_a_proved_edge_keeps_its_bounds_on_the_same_face_copies() {
     assert!(fresh < whole, "{fresh} against {whole}");
 }
 
+/// The body of a definition as a maker leaves it: the range of each edge, the
+/// copy of each use on a face that is not flat, and no tolerance.
+fn draft(definition: &NumericalDefinition) -> (Model, BodyId) {
+    let (mut model, body) = geometry_of(definition).topology(
+        definition,
+        BodyKind::Solid,
+        &shells::of_kind(definition, BodyKind::Solid),
+        None,
+    );
+    store_copies(&mut model, definition, &[]);
+    (model, body)
+}
+
+fn measured(model: &mut Model, body: BodyId, cap: &str) -> Result<MeasuredBody, Refusal> {
+    measured_body(model, body, &q(cap), &q(cap), &mut Decider::default())
+}
+
+#[test]
+fn a_body_of_the_model_gets_the_tolerances_that_admission_stores() {
+    for radius in ["1", "1.004"] {
+        let definition = gapped(radius);
+        let admitted = build(
+            definition.clone(),
+            NumericalOptions::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let (mut model, body) = draft(&definition);
+        assert!(!model.check(body).is_empty());
+        let out = measured(&mut model, body, "0.01").unwrap();
+        assert_eq!(
+            out.frame,
+            tolerance::BodyFrame::of(&definition, &mut Decider::default()).unwrap()
+        );
+        let (vertices, edges, _) = stored(&admitted);
+        let of = |tolerance: &Option<Tolerance>| tolerance.as_ref().map(|t| t.mm().clone());
+        let found: Vec<_> = out
+            .vertices
+            .values()
+            .map(|v| of(&model.vertex(*v).tolerance))
+            .collect();
+        assert!(found.iter().all(Option::is_some));
+        // The maps are in the order of what was given, which is the
+        // definition's. The two read a copy from different ends, so a last
+        // digit can differ.
+        let near = |a: &Option<Rational>, b: &Option<Rational>| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() < q("0.000000000001"),
+            (None, None) => true,
+            _ => false,
+        };
+        assert_eq!(out.edges.len(), edges.len());
+        for (edge, expected) in out.edges.values().zip(&edges) {
+            let found = &model.edge(*edge).tolerance;
+            assert!(near(&of(found), expected), "{found:?} for {expected:?}");
+            if let Some(found) = found {
+                assert!(
+                    matches!(found.basis(), crate::ToleranceBasis::Measured { places } if places > 0)
+                );
+            }
+        }
+        // Admission also counts the edges that it then makes exact.
+        for (found, expected) in found.iter().zip(&vertices) {
+            let (found, expected) = (found.as_ref().unwrap(), expected.as_ref().unwrap());
+            assert!(found <= expected || near(&Some(found.clone()), &Some(expected.clone())));
+        }
+        assert!(
+            model
+                .passed_checks(out.body)
+                .contains(&crate::BodyCheck::Tolerances)
+        );
+        // What was given is as it was.
+        assert!(
+            model
+                .edges_of_body(body)
+                .iter()
+                .all(|e| model.edge(*e).tolerance.is_none())
+        );
+
+        // A body that has its tolerances is not measured again.
+        let again = measured(&mut model, out.body, "0.01").unwrap();
+        assert_eq!(again.body, out.body);
+        assert!(again.edges.iter().all(|(from, to)| from == to));
+    }
+}
+
+#[test]
+fn a_body_of_the_model_is_refused_over_a_cap_or_without_a_copy() {
+    let refusal = |model: &mut Model, body, cap: &str| measured(model, body, cap).unwrap_err().code;
+    let (mut model, body) = draft(&gapped("1.004"));
+    assert_eq!(refusal(&mut model, body, "0.004"), TOLERANCE_EXCEEDED);
+    let mut bare = model.clone();
+    bare.traces.clear();
+    assert_eq!(refusal(&mut bare, body, "0.01"), "numerical.invalid-trim");
+    let mut bare = model.clone();
+    bare.edge_ranges.clear();
+    assert_eq!(refusal(&mut bare, body, "0.01"), "numerical.invalid-trim");
+
+    // A vertex a hundredth off the ends that meet there.
+    let mut definition = quarter();
+    definition.vertices[4].position[0] = q("1.01");
+    let (mut model, body) = draft(&definition);
+    assert_eq!(refusal(&mut model, body, "0.01"), TOLERANCE_EXCEEDED);
+    let out = measured(&mut model, body, "0.02").unwrap();
+    let widest = out
+        .vertices
+        .values()
+        .filter_map(|v| model.vertex(*v).tolerance.as_ref())
+        .max();
+    let widest = widest.unwrap().mm().to_f64_nearest();
+    assert!((widest - 0.011).abs() < 1e-12, "{widest}");
+}
+
+/// An edge that lies on its faces is still only as good as the copy that a face has
+/// of it.
+#[test]
+fn a_copy_off_an_edge_that_lies_on_its_faces_gives_it_a_tolerance() {
+    let definition = quarter();
+    let bowed = |bow: &str| {
+        let (copy, key) = test_fixture::bowed_copy(&definition, bow);
+        let (mut model, body) = draft(&definition);
+        model.traces.clear();
+        store_copies(&mut model, &definition, &[copy]);
+        let index = definition.edges.iter().position(|edge| edge.key == key);
+        let edge = model.edge_handles()[index.unwrap()];
+        (model, body, edge)
+    };
+    let (mut model, body, edge) = bowed("0.006");
+    let out = measured(&mut model, body, "0.01").unwrap();
+    let given = model.edge(out.edges[&edge]).tolerance.as_ref().unwrap();
+    let given = given.mm().to_f64_nearest();
+    assert!((given - 0.00495).abs() < 1e-6, "{given}");
+    let (mut model, body, _) = bowed("0.04");
+    let refusal = measured(&mut model, body, "0.01").unwrap_err();
+    assert_eq!(refusal.code, TOLERANCE_EXCEEDED);
+}
+
+#[test]
+fn a_derived_copy_of_a_body_of_the_model_states_its_bound() {
+    let mut definition = gapped("1.004");
+    for trim in definition.faces[4].loops.iter_mut().flatten() {
+        trim.tag = CopyTag::Derived {
+            from: CopySource::Edge3d,
+            rule: CopyRule::ExactComposition,
+            bound: q("0.005"),
+        };
+    }
+    let (mut model, body) = draft(&definition);
+    let out = measured(&mut model, body, "0.01").unwrap();
+    let given: Vec<_> = out
+        .edges
+        .values()
+        .filter_map(|e| model.edge(*e).tolerance.as_ref())
+        .collect();
+    assert_eq!(given.len(), 4);
+    assert!(given.iter().all(|t| *t.mm() == q("0.005")));
+}
+
 /// The quarter cylinder with its wall this far off its edges.
 fn gapped(radius: &str) -> NumericalDefinition {
     let mut definition = quarter();

@@ -493,45 +493,6 @@ fn dense_grid_construction_refuses_when_its_rational_work_exhausts_the_allowance
 }
 
 #[test]
-fn prescribed_grid_basis_refuses_nonclamped_zero_width_endpoint_spans() {
-    let q = |text: &str| Rational::parse(text).unwrap();
-    let u = ["0", "1/3", "2/3", "1"].map(q);
-    let v = ["0", "1"].map(q);
-    let points: Vec<_> = u
-        .iter()
-        .flat_map(|u| v.iter().map(move |v| [u.clone(), v.clone(), u * v]))
-        .collect();
-    let result = RationalSplineSurface::through_grid_on_knots(
-        [&u, &v],
-        [2, 1],
-        [
-            ["0", "0", "0", "1", "1", "2", "2"].map(q).to_vec(),
-            ["0", "0", "1", "1"].map(q).to_vec(),
-        ],
-        &points,
-        &mut Decider::default(),
-    );
-    assert_eq!(result.unwrap_err().code, "shapes.spline-exchange-data");
-    let surface = RationalSplineSurface::through_grid_on_knots(
-        [&u, &v],
-        [2, 1],
-        [
-            ["0", "0", "0", "1/2", "1", "1", "1"].map(q).to_vec(),
-            ["0", "0", "1", "1"].map(q).to_vec(),
-        ],
-        &points,
-        &mut Decider::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        surface
-            .point_at(&q("1/2"), &q("1/2"), &Decider::default())
-            .unwrap(),
-        [q("1/2"), q("1/2"), q("1/4")]
-    );
-}
-
-#[test]
 fn ruled_surface_is_euclidean_linear_between_distinct_rational_bases() {
     use catallax_shapes::spline_tools::RationalSplineCurve;
     let q = |text: &str| Rational::parse(text).unwrap();

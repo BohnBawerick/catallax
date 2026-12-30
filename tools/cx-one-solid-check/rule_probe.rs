@@ -106,12 +106,25 @@ fn measured_of(model: &mut Model, body: BodyId, cap: &str, dec: &mut Decider) ->
 }
 
 fn plain() -> String {
-    budget(40_000_000, || {
-        let definition = match cube([q("10"), q("10"), q("10")]) {
-            Ok(definition) => definition,
-            Err(code) => return row("plain-cube", code, "setup", "setup"),
+    budget(80_000_000, || {
+        let mut model = Model::default();
+        let body = match crate::build::block(
+            &mut model,
+            [q("10"), q("10"), q("10")],
+            &Pose::identity(),
+        ) {
+            Ok(body) => body,
+            Err(error) => return row("plain-cube", error.code, "setup", "setup"),
         };
-        row("plain-cube", &old_build(definition), "not-run", "not-run")
+        let mut dec = Decider::default();
+        let definition = match super::definition_from_model(&model, body, "cube".into(), &mut dec) {
+            Ok(definition) => definition,
+            Err(error) => return row("plain-cube", error.code, "setup", "setup"),
+        };
+        let old = old_build(definition);
+        let check = check_of(&mut model, body, &mut dec);
+        let measured = measured_of(&mut model, body, "0.01", &mut dec);
+        row("plain-cube", &old, &check, &measured)
     })
 }
 
@@ -228,6 +241,7 @@ fn pair_and_shell_against_the_model_check() {
         guard("wide-6mm", wide),
         guard("thin-web", thin),
         guard("shells-apart", || shells("shells-apart", "60")),
+        guard("shells-nested", || shells("shells-nested", "10")),
         guard("shells-cross", || shells("shells-cross", "35")),
     ];
     let text = rows.join("\n") + "\n";

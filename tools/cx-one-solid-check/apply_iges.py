@@ -19,7 +19,7 @@ new_end = """    map.insert("reopen".into(), reopened(files, &found, chord).into
 
 fn iges_code(error: &catallax_iges::IgesError) -> String {
     match error {
-        catallax_iges::IgesError::Decision(refusal) => refusal.code.clone(),
+        catallax_iges::IgesError::Decision(refusal) => refusal.code.to_string(),
         other => format!("{other:?}").chars().take(80).collect(),
     }
 }

@@ -17,6 +17,14 @@ use step_file::{DOWN, File, P, X, Z};
 const RADIUS: f64 = 9.0;
 const HEIGHT: f64 = 14.0;
 
+/// Turned to no particular angle: a part that stands straight opens as an exact solid.
+fn turned(p: P) -> P {
+    let (s, c) = 0.7f64.sin_cos();
+    let p = [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+    let (s, c) = 0.4f64.sin_cos();
+    [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]]
+}
+
 /// A round top on a flat, cut open along a seam in the plane of x and z.
 fn topped(lean: f64, cone: bool) -> Vec<u8> {
     let mut f = File::default();
@@ -25,21 +33,25 @@ fn topped(lean: f64, cone: bool) -> Vec<u8> {
         [RADIUS, 0.0, 0.0],
         [0.0, 0.0, if cone { HEIGHT } else { RADIUS }],
     );
-    let [low, high] = [rim, top].map(|p: P| f.vertex(p));
-    let circle = f.on("CIRCLE", [[0.0; 3], Z, X], "9.0");
+    let [low, high] = [rim, top].map(|p: P| f.vertex(turned(p)));
+    let circle = f.on("CIRCLE", [[0.0; 3], Z, X].map(turned), "9.0");
     let round = f.edge(low, low, circle);
     let (surface, seam) = if cone {
         // It narrows upwards, so it is written from its tip down.
         let down = up.map(|c| -c);
         let angle = (RADIUS / HEIGHT).atan();
-        let surface = f.on("CONICAL_SURFACE", [top, down, X], &format!("0.0,{angle:?}"));
-        (surface, f.segment((low, rim), (high, top)))
+        let surface = f.on(
+            "CONICAL_SURFACE",
+            [top, down, X].map(turned),
+            &format!("0.0,{angle:?}"),
+        );
+        (surface, f.segment((low, turned(rim)), (high, turned(top))))
     } else {
-        let surface = f.on("SPHERICAL_SURFACE", [[0.0; 3], up, X], "9.0");
-        let circle = f.on("CIRCLE", [[0.0; 3], [0.0, -1.0, 0.0], X], "9.0");
+        let surface = f.on("SPHERICAL_SURFACE", [[0.0; 3], up, X].map(turned), "9.0");
+        let circle = f.on("CIRCLE", [[0.0; 3], [0.0, -1.0, 0.0], X].map(turned), "9.0");
         (surface, f.edge(low, high, circle))
     };
-    let flat = f.on("PLANE", [[0.0; 3], DOWN, X], "");
+    let flat = f.on("PLANE", [[0.0; 3], DOWN, X].map(turned), "");
     let faces = [
         f.face(
             surface,
@@ -67,17 +79,17 @@ fn flattened(lean: f64) -> Vec<u8> {
         on(FLAT, -wide),
         [0.0, 0.0, RADIUS],
     ];
-    let [rim, below, above, top] = ends.map(|p: P| f.vertex(p));
-    let circle = f.on("CIRCLE", [[0.0; 3], Z, X], "9.0");
+    let [rim, below, above, top] = ends.map(|p: P| f.vertex(turned(p)));
+    let circle = f.on("CIRCLE", [[0.0; 3], Z, X].map(turned), "9.0");
     let round = f.edge(rim, rim, circle);
-    let circle = f.on("CIRCLE", [[0.0; 3], [0.0, -1.0, 0.0], X], "9.0");
+    let circle = f.on("CIRCLE", [[0.0; 3], [0.0, -1.0, 0.0], X].map(turned), "9.0");
     let seams = [f.edge(rim, below, circle), f.edge(above, top, circle)];
     let frame = [on(FLAT, 0.0), on(1.0, 0.0), on(0.0, 1.0)];
-    let circle = f.on("CIRCLE", frame, &format!("{wide:?}"));
+    let circle = f.on("CIRCLE", frame.map(turned), &format!("{wide:?}"));
     let arcs = [f.edge(below, above, circle), f.edge(above, below, circle)];
-    let ball = f.on("SPHERICAL_SURFACE", [[0.0; 3], up, X], "9.0");
-    let across = f.on("PLANE", frame, "");
-    let flat = f.on("PLANE", [[0.0; 3], DOWN, X], "");
+    let ball = f.on("SPHERICAL_SURFACE", [[0.0; 3], up, X].map(turned), "9.0");
+    let across = f.on("PLANE", frame.map(turned), "");
+    let flat = f.on("PLANE", [[0.0; 3], DOWN, X].map(turned), "");
     let outline = vec![
         (round, true),
         (seams[0], true),
@@ -104,6 +116,7 @@ fn to_the_pole(file: &str, cone: bool, lean: f64) -> f64 {
     } else {
         up.map(|x| x * RADIUS / long)
     };
+    let pole = turned(pole);
     let points = file.split("CARTESIAN_POINT").skip(1).filter_map(|entity| {
         let numbers = entity
             .split(['(', ')'])
@@ -202,6 +215,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
         ),
     ];
     for (kind, truth) in kinds {
+        let mut loose = 0;
         for lean in [0.0, 1e-7, 3e-6, 4e-5, 5e-4] {
             let name = format!("{kind}, lean {lean}");
             let cone = kind == "cone";
@@ -218,6 +232,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
             let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
                 continue;
             };
+            loose += 1;
             let saved = import.export_body(body, &mut Decider::default()).unwrap();
             let bytes = saved.into_bytes();
             let text = std::str::from_utf8(&bytes).unwrap();
@@ -234,5 +249,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
                 "{name}: {again} once saved, was {volume}"
             );
         }
+        // An exact solid is written another way.
+        assert!(loose >= 3, "{kind}: {loose} opened within a tolerance");
     }
 }

@@ -64,29 +64,31 @@ fn topped(lean: f64, cone: bool) -> Vec<u8> {
 }
 
 /// A quarter of a ball between two flats through its axis, which leans from the ball's own.
-/// Both edges of the round face run from pole to pole.
-fn quarter(lean: f64) -> Vec<u8> {
+/// Both edges of the round face run from pole to pole, or beside them where the flats are
+/// `aside` of the axis. Its corners are `loose` by so much.
+fn quarter(lean: f64, aside: f64, loose: f64) -> Vec<u8> {
     let mut f = File::default();
     let up = [lean, 0.7 * lean, 1.0];
-    let [top, bottom] = [RADIUS, -RADIUS].map(|z| [0.0, 0.0, z]);
-    let [high, low] = [top, bottom].map(|p: P| f.vertex(turned(p)));
+    let high = (RADIUS * RADIUS - 2.0 * aside * aside).sqrt();
+    let [top, bottom] = [high, -high].map(|z| [aside, aside, z]);
+    let own = format!("{:?}", (RADIUS * RADIUS - aside * aside).sqrt());
+    let [high, low] = [(top, 0.8), (bottom, -0.6)]
+        .map(|([x, y, z], by): (P, f64)| f.vertex(turned([x + by * loose, y - 0.5 * loose, z])));
     let y = [0.0, 1.0, 0.0];
     // Each counts from the bottom, out by its own side, and passes the corners by a little
     // as the digits of its own directions have it.
     let halves = [(X, 0.6), (y, -0.8)].map(|(out, by): (P, f64)| {
         let across = [-out[1], out[0], by * lean];
-        let circle = f.on(
-            "CIRCLE",
-            [[0.0; 3], across.map(|c| -c), DOWN].map(turned),
-            "9.0",
-        );
+        let centre = [aside * out[1], aside * out[0], 0.0];
+        let ways = [across.map(|c| -c), DOWN].map(turned);
+        let circle = f.on("CIRCLE", [turned(centre), ways[0], ways[1]], &own);
         f.edge(low, high, circle)
     });
     let middle = f.segment((low, turned(bottom)), (high, turned(top)));
     let ball = f.on("SPHERICAL_SURFACE", [[0.0; 3], up, X].map(turned), "9.0");
     let flats = [
-        f.on("PLANE", [[0.0; 3], y.map(|c| -c), X].map(turned), ""),
-        f.on("PLANE", [[0.0; 3], X.map(|c| -c), y].map(turned), ""),
+        f.on("PLANE", [bottom, y.map(|c| -c), X].map(turned), ""),
+        f.on("PLANE", [bottom, X.map(|c| -c), y].map(turned), ""),
     ];
     let faces = [
         f.face(ball, &[vec![(halves[1], true), (halves[0], false)]], true),
@@ -266,7 +268,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
             let cone = kind == "cone";
             let first = opened(&match kind {
                 "flattened" => flattened(lean, 0.0),
-                "quarter" => quarter(lean),
+                "quarter" => quarter(lean, 0.0, 0.0),
                 _ => topped(lean, cone),
             });
             let [volume, error] = weight(&first);
@@ -311,4 +313,84 @@ fn a_seam_that_runs_beside_its_corners_keeps_its_curves() {
     let bytes = saved.into_bytes();
     let wrong = unplaced(std::str::from_utf8(&bytes).unwrap());
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A quarter of the ball, less a slab along each flat. They overlap along the axis.
+fn less_two_slabs(aside: f64) -> f64 {
+    let half = PI * RADIUS * RADIUS / 2.0;
+    PI * RADIUS.powi(3) / 3.0 - 2.0 * half * aside + 2.0 * RADIUS * aside * aside
+}
+
+/// A corner that is cut 0.03 mm beside the pole and written 0.003 mm off is no corner meant
+/// for the pole: it stays, and the part has its weight.
+#[test]
+fn a_loose_corner_that_was_cut_beside_the_pole_stays_there() {
+    let aside = 0.021;
+    let truth = less_two_slabs(aside);
+    let [volume, error] = weight(&opened(&quarter(0.0, aside, 0.003)));
+    assert!(
+        (volume - truth).abs() <= error + 1e-4 * truth,
+        "{volume}, not {truth}"
+    );
+}
+
+/// Two flats that miss the axis of a ball by 0.02 mm meet beside its pole. The edges go most
+/// of the way round there, and a reader has them cross. The ball is written about another
+/// axis, and has no curves in the parameters of its own.
+#[test]
+fn a_ball_with_a_corner_beside_its_pole_is_written_about_another_axis() {
+    let aside = 0.02;
+    let truth = less_two_slabs(aside);
+    let first = opened(&quarter(1e-6, aside, 0.0));
+    let [volume, error] = weight(&first);
+    assert!(
+        (volume - truth).abs() <= error + 1e-4 * truth,
+        "{volume}, not {truth}"
+    );
+    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+        panic!("an exact solid")
+    };
+    let saved = import.export_body(body, &mut Decider::default()).unwrap();
+    let bytes = saved.into_bytes();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let entity = |id: &str| {
+        let start = format!("#{id}=");
+        let line = text
+            .split(";\n")
+            .map(str::trim)
+            .find_map(|line| line.strip_prefix(&start));
+        line.unwrap().to_owned()
+    };
+    let refs = |body: &str| -> Vec<String> {
+        let ends = |c: char| !c.is_ascii_digit();
+        let parts = body.split('#').skip(1);
+        parts
+            .filter_map(|part| part.split(ends).next().map(str::to_owned))
+            .collect()
+    };
+    let faces = text
+        .split(";\n")
+        .filter(|line| line.contains("=ADVANCED_FACE("));
+    let balls: Vec<String> = faces
+        .map(|face| entity(refs(face).last().unwrap()))
+        .filter(|surface| surface.starts_with("SPHERICAL_SURFACE"))
+        .collect();
+    let [ball] = &balls[..] else {
+        panic!("{balls:?}")
+    };
+    let way = entity(&refs(&entity(&refs(ball)[0]))[1]);
+    let way: Vec<f64> = (way
+        .split(['(', ')'])
+        .find(|part| part.matches(',').count() == 2))
+    .unwrap()
+    .split(',')
+    .map(|x| x.trim().parse().unwrap())
+    .collect();
+    let along: f64 = way.iter().zip(turned(Z)).map(|(a, b)| a * b).sum();
+    assert!(along.abs() < 0.9, "the axis is {way:?}");
+    let again = weight(&opened(&bytes))[0];
+    assert!(
+        (again - volume).abs() <= 1e-6 * truth,
+        "{again} once saved, was {volume}"
+    );
 }

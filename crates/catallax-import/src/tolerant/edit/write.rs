@@ -1455,6 +1455,21 @@ pub(crate) fn ready(
     // A part that was opened and not cut may have such an edge too.
     let mut solid = solid.clone();
     solid.part_closed();
+    // A lone corner inside a face marks the tip of a cone or the pole of a turned or a
+    // spline surface. On a smooth surface it says nothing, and a reader that works in
+    // the parameters takes it for a second boundary.
+    for face in &mut solid.faces {
+        let smooth = matches!(
+            &*face.surface,
+            Surface::Plane(_)
+                | Surface::Cylinder { .. }
+                | Surface::Sphere { .. }
+                | Surface::Torus { .. }
+        );
+        if smooth && !face.loops.is_empty() {
+            face.points.clear();
+        }
+    }
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
     let faces = solid.faces.len();
@@ -2280,7 +2295,7 @@ pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
 }
 
 /// Whether a surface is a cylinder, a cone, a ball or a ring.
-fn is_round(surface: &Surface) -> bool {
+pub(super) fn is_round(surface: &Surface) -> bool {
     matches!(
         surface,
         Surface::Cylinder { .. }

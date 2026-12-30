@@ -865,7 +865,7 @@ const SEAM_ON: f64 = 1e-10;
 
 /// How wide a corner is taken to be at the least: the accuracy the file
 /// states, which "write::step" gives as no less.
-const STATED_CORNER: f64 = 1e-7;
+pub(super) const STATED_CORNER: f64 = 1e-7;
 
 /// What share of a corner's width two curves of a boundary may end apart at
 /// it, by the least of the surface's greatest stretches along its two
@@ -2374,11 +2374,17 @@ fn moved_file(
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
         dec.charge_work(4 + (source.vertices.len() + 4 * source.edges.len()) as u64)?;
+        // The seams of a face that is all of its surface are no edges of the body: the
+        // file may have none ("outline::unseam_whole").
+        let seam = |edge: usize| {
+            let faces = &from.users[edge];
+            (faces.iter()).any(|(face, _)| super::outline::only_seams(source, *face))
+        };
         // Only the corners that edges of its faces end at: a solid may hold
         // others that nothing uses.
         let mut used = vec![false; source.vertices.len()];
         for (edge, e) in source.edges.iter().enumerate() {
-            if from.users[edge].is_empty() {
+            if from.users[edge].is_empty() || seam(edge) {
                 continue;
             }
             for end in e.ends {
@@ -2426,6 +2432,15 @@ fn moved_file(
                     {
                         faces.extend(read.users[found].iter().map(|(face, _)| *face));
                     }
+                }
+                if seam(edge) {
+                    let whole = back.faces.iter().enumerate();
+                    faces.extend(whole.filter_map(|(i, face)| {
+                        let on = |face: &super::solid::Face| {
+                            dist(face.surface.point(face.surface.foot(p, None).uv), p) <= near
+                        };
+                        (face.loops.is_empty() && on(face)).then_some(i)
+                    }));
                 }
                 if faces.is_empty() {
                     return Err(lost("an edge", p));

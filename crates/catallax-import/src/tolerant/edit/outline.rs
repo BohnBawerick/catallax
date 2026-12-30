@@ -23,8 +23,10 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
+use super::gate::STATED_CORNER;
 use super::geom::{
-    Curve, Patch, Profile, Surface, Uv, V, along, cross, dist, dot, mul, norm, on_axis, sub, unit,
+    Curve, Patch, Profile, Spline, Surface, Uv, V, along, cross, dist, dot, mul, norm, on_axis,
+    sub, unit,
 };
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 use super::write::POLE;
@@ -562,14 +564,10 @@ struct Plan {
 impl Plan {
     /// Where a boundary of a turned line's face passes the end of the line, if that is
     /// nearer than the file will say it is known to. A reader takes the two ends of the
-    /// seam between them for one place then, and does not draw the face. On a patch it is
-    /// where an edge goes through the end without a corner there: its curve in the
-    /// parameters jumps along the side that is the pole.
-    fn unsure_of_a_tip(&self, solid: &Solid, read: &Read<'_>) -> Option<V> {
-        match &*self.surface {
-            Surface::Revolution { .. } => {}
-            Surface::Patch(_) => return self.crossed_tip(solid, read),
-            _ => return None,
+    /// seam between them for one place then, and does not draw the face.
+    fn unsure_of_a_tip(&self, solid: &Solid) -> Option<V> {
+        if !matches!(&*self.surface, Surface::Revolution { .. }) {
+            return None;
         }
         self.stretches.iter().find_map(|stretch| {
             let (tip, crossing) = match stretch.ends {
@@ -588,26 +586,42 @@ impl Plan {
         })
     }
 
-    fn crossed_tip(&self, solid: &Solid, read: &Read<'_>) -> Option<V> {
-        let tips = self.stretches.iter().flat_map(|stretch| {
-            let ends = stretch.ends.iter().zip(stretch.range);
-            ends.filter_map(|(end, along)| end.is_none().then_some(along))
-        });
-        let mut tips = tips.map(|along| {
-            let mut uv = [along; 2];
-            uv[self.way] = self.value;
-            self.surface.point(uv)
-        });
-        let edges = || solid.faces[self.face].loops.iter().flatten();
-        tips.find(|tip| {
-            edges().any(|side| {
-                let ends = solid.edges[side.edge].ends;
-                read.nearest_on(side.edge, *tip).gap < POLE
-                    && ends
-                        .iter()
-                        .all(|v| dist(solid.vertices[*v].p, *tip) >= POLE)
-            })
-        })
+    /// Where an edge of a patch's face comes to a pole that the line ends at and is not on
+    /// it at a corner: the edge, the parameter on it and the pole. Its curve in the
+    /// parameters jumps there along the side that is the pole.
+    fn crossed_tips(&self, solid: &Solid, read: &Read<'_>) -> Vec<(usize, f64, V)> {
+        /// How far from the pole an edge still ends at it.
+        const THERE: f64 = 0.1 * POLE;
+        if !matches!(&*self.surface, Surface::Patch(_)) {
+            return Vec::new();
+        }
+        let mut out: Vec<(usize, f64, V)> = Vec::new();
+        for stretch in &self.stretches {
+            for (_, along) in (stretch.ends.iter().zip(stretch.range)).filter(|e| e.0.is_none()) {
+                let mut uv = [along; 2];
+                uv[self.way] = self.value;
+                let tip = self.surface.point(uv);
+                for side in solid.faces[self.face].loops.iter().flatten() {
+                    let e = &solid.edges[side.edge];
+                    let mut cornered = false;
+                    for (v, t) in e.ends.iter().zip(e.range) {
+                        let v = &solid.vertices[*v];
+                        if dist(v.p, tip) < POLE {
+                            cornered = true;
+                            let off = dist(e.curve.point(t), tip);
+                            if off > THERE && off <= POLE + 2.0 * (v.tol + e.tol) {
+                                out.push((side.edge, t, tip));
+                            }
+                        }
+                    }
+                    let near = read.nearest_on(side.edge, tip);
+                    if near.gap < POLE && !cornered {
+                        out.push((side.edge, near.t, tip));
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -862,6 +876,66 @@ pub(super) fn clear_of_poles(solid: &Solid, face: usize, surface: &Surface) -> b
     frames(solid, face, surface).is_some()
 }
 
+/// Puts a corner of each edge on the pole it comes to at a place ("Plan::crossed_tips"): the
+/// edge is cut there, unless it ends there, and its ends are drawn to the pole.
+fn corners_at(solid: &mut Solid, passed: &[(usize, f64, V)]) {
+    let mut edges: Vec<usize> = passed.iter().map(|c| c.0).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    for edge in edges {
+        let mut poles: Vec<V> = Vec::new();
+        let mut own: Vec<(f64, V)> = Vec::new();
+        for (_, t, pole) in passed.iter().filter(|c| c.0 == edge) {
+            if !poles.iter().any(|p| dist(*p, *pole) < POLE) {
+                poles.push(*pole);
+                if !solid.edges[edge].range.contains(t) {
+                    own.push((*t, *pole));
+                }
+            }
+        }
+        own.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let first = solid.vertices.len();
+        let parts = solid.edges.len();
+        super::taken::split(solid, edge, own.iter().map(|(t, _)| *t).collect());
+        for (vertex, (_, pole)) in solid.vertices[first..].iter_mut().zip(own) {
+            vertex.tol = vertex.tol.max(dist(vertex.p, pole));
+            vertex.p = pole;
+        }
+        for part in std::iter::once(edge).chain(parts..solid.edges.len()) {
+            for pole in &poles {
+                draw_to(solid, part, *pole);
+            }
+        }
+    }
+}
+
+/// Draws the ends of an edge whose corner is at a point up to that point.
+fn draw_to(solid: &mut Solid, edge: usize, point: V) {
+    for end in 0..2 {
+        let e = &solid.edges[edge];
+        let off = dist(e.curve.point(e.range[end]), point);
+        if dist(solid.vertices[e.ends[end]].p, point) >= POLE || off <= 0.0 {
+            continue;
+        }
+        let e = &mut solid.edges[edge];
+        let mut drawn = match &*e.curve {
+            Curve::Spline(s) => s.stretch(e.range),
+            curve => curve.as_spline(e.range).unwrap_or_else(|| Spline {
+                degree: 1,
+                knots: vec![e.range[0], e.range[0], e.range[1], e.range[1]],
+                controls: e.range.map(|t| curve.point(t)).to_vec(),
+                weights: None,
+                kept: Default::default(),
+            }),
+        };
+        let last = drawn.controls.len() - 1;
+        drawn.controls[last * end] = point;
+        e.range = drawn.domain();
+        e.curve = Arc::new(Curve::Spline(drawn));
+        e.tol = e.tol.max(off);
+    }
+}
+
 /// The surface of a face that is cut no more, turned about its axis where the face lies
 /// across its first line and leaves another free. Read plainly, OpenCASCADE puts some
 /// paths of such a face a turn away from the others, and its boundary is open there.
@@ -929,19 +1003,25 @@ pub(super) fn off_first_line(solid: &Solid, face: usize, surface: Surface) -> Su
     )
 }
 
+/// Whether the whole boundary of a face is its own seams, so that it is all of its surface.
+pub(super) fn only_seams(solid: &Solid, face: usize) -> bool {
+    let [row] = &solid.faces[face].loops[..] else {
+        return false;
+    };
+    let twice = |u: &Use| row.iter().filter(|v| v.edge == u.edge).count() == 2;
+    !row.is_empty() && row.iter().all(twice)
+}
+
 /// A face whose whole boundary is its own seams is all of its surface, and one of its
 /// corners says so as well. OpenCASCADE then makes the seams itself, and its poles with
 /// them, which it does not add to a seam that a file has.
 pub(super) fn unseam_whole(solid: &mut Solid) {
     let mut changed = false;
     for i in 0..solid.faces.len() {
-        let face = &solid.faces[i];
-        let [row] = &face.loops[..] else { continue };
-        let twice = |u: &Use| row.iter().filter(|v| v.edge == u.edge).count() == 2;
-        if !face.points.is_empty() || !row.iter().all(twice) || row.is_empty() {
+        if !only_seams(solid, i) || !solid.faces[i].points.is_empty() {
             continue;
         }
-        let corner = solid.run(row[0])[0];
+        let corner = solid.run(solid.faces[i].loops[0][0])[0];
         let face = &mut solid.faces[i];
         face.loops.clear();
         face.points.push(corner);
@@ -1332,9 +1412,121 @@ fn ball_seam(
     Ok(best.map(|(_, plan)| plan))
 }
 
+/// The line that opens a closed face from a corner it has: the face gets the fewest new
+/// corners so, and a body that is saved, read and saved again is the same body. "None"
+/// where each such line needs more than one new corner, or runs beside a boundary.
+fn corner_line(
+    solid: &Solid,
+    read: &Read<'_>,
+    way: usize,
+    (surface, shape, paths): &Laid,
+    face: usize,
+    dec: &mut Decider,
+) -> Result<Option<(f64, Vec<Crossing>)>, Refusal> {
+    /// The corners that are tried at most.
+    const CORNERS: usize = 12;
+    /// How far the line keeps from the boundaries, against its own length.
+    const APART: f64 = 0.01;
+    /// The least sine of the angle between the line and an edge at the corner. Two paths
+    /// that leave a corner side by side meet again beside it.
+    const ACROSS: f64 = 0.05;
+    if matches!(&**surface, Surface::Patch(_)) {
+        return Ok(None);
+    }
+    let Some(turn) = shape.periods[way] else {
+        return Ok(None);
+    };
+    // How near a corner, in mm, the line and the two edges end. The gate holds the paths of a
+    // boundary to this where they meet.
+    let meet = STATED_CORNER / super::gate::corner_share(super::write::is_round(surface));
+    let mut values: Vec<f64> = Vec::new();
+    let next = |row: &'_ [Use], k: usize| row[(k + 1) % row.len()];
+    let rows = solid.faces[face].loops.iter();
+    let pairs = rows.flat_map(|row| (0..row.len()).map(|k| (row[k], next(row, k))));
+    let pairs: Vec<(Use, Use)> = pairs.collect();
+    for (before, after) in &pairs {
+        // The end of the one and the start of the other, with the ways they run there.
+        let [came, left] = [(before, before.forward), (after, !after.forward)].map(|(u, end)| {
+            let e = &solid.edges[u.edge];
+            let t = e.range[usize::from(end)];
+            (e.curve.point(t), e.curve.tangent(t))
+        });
+        let p = left.0;
+        if shape.pole_at(p).is_some() || dist(came.0, p) > meet {
+            continue;
+        }
+        let uv = surface.foot(p, None).uv;
+        let mut on = uv;
+        on[1 - way] += 1e-6;
+        let along = unit(sub(surface.point(on), surface.point(uv)));
+        let across =
+            |d: Option<V>| (d.zip(along)).is_some_and(|(d, along)| norm(cross(d, along)) >= ACROSS);
+        if !across(came.1) || !across(left.1) {
+            continue;
+        }
+        let value = uv[way].rem_euclid(turn);
+        let known = |v: &f64| {
+            let off = (v - value).abs();
+            off.min(turn - off) <= 1e-9 * turn
+        };
+        if values.len() < CORNERS && !values.iter().any(known) {
+            values.push(value);
+        }
+    }
+    let mut best: Option<([usize; 2], (f64, Vec<Crossing>))> = None;
+    for value in values {
+        dec.charge_work(8 + 4 * pairs.len() as u64)?;
+        let Some(found) = crossings(solid, surface, paths, shape, way, value) else {
+            continue;
+        };
+        let beside = |c: &Crossing| {
+            let mut uv = [c.along; 2];
+            uv[way] = value;
+            let p = surface.point(uv);
+            (c.corner).is_some_and(|v| dist(solid.vertices[v].p, p) > meet)
+        };
+        let new = found.iter().filter(|c| c.corner.is_none()).count();
+        let cost = [new, found.len()];
+        if new > 1
+            || new == found.len()
+            || found.iter().any(beside)
+            || best.as_ref().is_some_and(|(least, _)| *least <= cost)
+        {
+            continue;
+        }
+        let Ok(Some(plan)) = planned(solid, read, face, surface, way, value, found.clone()) else {
+            continue;
+        };
+        let clear = plan.stretches.iter().all(|stretch| {
+            let [a, b] = stretch.range;
+            let at = |share: f64| {
+                let mut uv = [a + share * (b - a); 2];
+                uv[way] = value;
+                surface.point(uv)
+            };
+            let places = [0.0, 0.1, 0.5, 0.9, 1.0].map(at);
+            let long: f64 = places.windows(2).map(|p| dist(p[0], p[1])).sum();
+            (places[1..4].iter()).all(|p| matches!(read.place(face, *p, APART * long), Place::In))
+        });
+        if clear {
+            best = Some((cost, (value, found)));
+        }
+    }
+    Ok(best.map(|(_, line)| line))
+}
+
 /// The lines to cut the faces of a solid open along, one way of the
 /// parameters.
-fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec<Plan>, Refusal> {
+///
+/// An edge that comes to a pole one of the lines ends at, and is not on it at a corner, is
+/// put in "passed" instead, with the place: it needs one before the face is cut.
+fn plans(
+    solid: &Solid,
+    way: usize,
+    tips: bool,
+    passed: &mut Vec<(usize, f64, V)>,
+    dec: &mut Decider,
+) -> Result<Vec<Plan>, Refusal> {
     let read = Read::new(solid, dec)?;
     let mut out = Vec::new();
     let mut before = 0;
@@ -1395,7 +1587,9 @@ fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec
         // taken from another of its lines on. Any other surface is cut along a
         // line that is clear of its corners.
         let laid = (Arc::clone(&surface), shape.clone(), paths.clone());
-        let (surface, shape, paths) = clear_border(solid, face, way, laid);
+        let laid = clear_border(solid, face, way, laid);
+        let own = corner_line(solid, &read, way, &laid, face, dec)?;
+        let (surface, shape, paths) = laid;
         let values: Vec<f64> = match &*surface {
             Surface::Patch(patch) => vec![patch.domain()[way][0]],
             _ => (0..8)
@@ -1408,8 +1602,9 @@ fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec
         // the boundary comes near the pole, and OpenCASCADE read a dome with
         // such a piece as another shape.
         let polar = shape.poles.iter().any(|(_, fixed, _)| *fixed == 1 - way);
-        let mut chosen: Option<(f64, Vec<Crossing>)> = None;
-        for value in values.iter().copied() {
+        let mut chosen = own;
+        let drawn = chosen.is_some();
+        for value in values.iter().copied().filter(|_| !drawn) {
             let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
                 continue;
             };
@@ -1456,7 +1651,12 @@ fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec
             out.push(first);
             continue;
         }
-        if let Some(p) = first.unsure_of_a_tip(solid, &read) {
+        let crossed = first.crossed_tips(solid, &read);
+        if !crossed.is_empty() {
+            passed.extend(crossed);
+            continue;
+        }
+        if let Some(p) = first.unsure_of_a_tip(solid) {
             return Err(untraced(
                 "a boundary passes the tip of a face more closely than the file gives the tip, so whether the face still has it is not sure",
                 p,
@@ -2280,7 +2480,19 @@ pub(super) fn close(
     // off it, or cut again in three.
     rejoin(solid, false)?;
     for way in 0..2 {
-        let plans = plans(solid, way, tips, dec)?;
+        let mut passed = Vec::new();
+        let mut plans = self::plans(solid, way, tips, &mut passed, dec)?;
+        if !passed.is_empty() {
+            corners_at(solid, &passed);
+            passed.clear();
+            plans = self::plans(solid, way, tips, &mut passed, dec)?;
+        }
+        if let Some((.., pole)) = passed.first() {
+            return Err(untraced(
+                "a boundary passes the pole of a face and cannot be cut there",
+                *pole,
+            ));
+        }
         if !plans.is_empty() {
             cut(solid, plans)?;
         }

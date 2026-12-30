@@ -6,7 +6,7 @@
 //! tolerances of rules T1, T3 and T4 (`tolerance.rs`).
 
 use super::gap::{self, EdgeCopies, FaceCopyRef, GapCurve, GapSurface, Hints, Limits};
-use super::tolerance::BodyFrame;
+use super::tolerance::{BodyFrame, floor_minimum_mm};
 use super::*;
 use crate::transform::{Tolerances, toleranced_body};
 use crate::{CoedgeId, EdgeId, FaceId, Loop, TracePath};
@@ -30,13 +30,13 @@ pub struct MeasuredBody {
 
 /// Measures a body and gives its vertices and edges their tolerances.
 ///
-/// An edge whose curve lies on the surface of each of its faces is exact, and
-/// so is a vertex known to lie on the curves of all its edges. Any other edge gets 1.1 times
-/// the widest gap between its curve and its copies, and any other vertex 1.1
-/// times its distance to the farthest end that meets there, or the tolerance of
-/// an edge where that is larger. None is under the floor of the body's frame. A
-/// tolerance that an entity has already stays, except that a vertex is never
-/// tighter than its edges.
+/// An edge is exact whose curve lies on the surface of each of its faces, where no
+/// face has a copy of it that is off by more than the least floor. So is a vertex
+/// known to lie on the curves of all its edges. Any other edge gets 1.1 times the
+/// widest gap between its curve and its copies, and any other vertex 1.1 times its
+/// distance to the farthest end that meets there, or the tolerance of an edge where
+/// that is larger. None is under the floor of the body's frame. A tolerance that an
+/// entity has already stays, except that a vertex is never tighter than its edges.
 ///
 /// Refuses a gap over `edge_cap_mm`, a distance over `vertex_cap_mm`, an edge
 /// that cannot be measured, and a body that its tolerances do not leave whole
@@ -114,15 +114,13 @@ fn tolerances(
                 || surfaces
                     .iter()
                     .all(|s| retighten::lies_on(geom.curve(curve), geom.surface(*s)));
-            // An edge that lies on its faces needs no tolerance, but a copy that a
-            // face has of it is still held to the cap.
-            if !lies
-                || uses
-                    .iter()
-                    .any(|(coedge, _)| model.trace(*coedge).is_some())
-            {
-                let tolerance = edge_tolerance(model, edge, &uses, floor, edge_cap, dec)?;
-                if !lies {
+            let traced = uses
+                .iter()
+                .any(|(coedge, _)| model.trace(*coedge).is_some());
+            if !lies || traced {
+                let (gap, places) = widest_gap(model, edge, &uses, edge_cap, dec)?;
+                if !lies || gap > floor_minimum_mm() {
+                    let tolerance = Tolerance::measured(gap.max(floor.clone()), places)?;
                     found.edges.insert(edge, tolerance);
                 }
             }
@@ -257,19 +255,19 @@ fn end_distance(
     Ok(Some(edge_gap::margin() * apart))
 }
 
-/// The tolerance of an edge by the widest gap between its curve and its copies.
+/// The widest gap between an edge's curve and its copies with rule T4's margin,
+/// and the number of places it was read at.
 ///
 /// All its copies share one work allowance. The stated bound of a derived copy
 /// is taken as it is. An edge has no trace on a plane, and is held against its
 /// own foot there.
-fn edge_tolerance(
+fn widest_gap(
     model: &Model,
     edge: EdgeId,
     uses: &[(CoedgeId, FaceId)],
-    floor: &Rational,
     cap: &Rational,
     dec: &mut Decider,
-) -> Result<Tolerance, Refusal> {
+) -> Result<(Rational, u32), Refusal> {
     let curve = model.geom().curve(model.edge(edge).curve);
     let ends = range(model, edge)?.each_ref();
     let mut left = Limits::default();
@@ -322,8 +320,5 @@ fn edge_tolerance(
     if widest > *cap {
         return Err(over("edge", &edge, &widest, cap));
     }
-    Tolerance::measured(
-        widest.max(floor.clone()),
-        u32::try_from(places).unwrap_or(u32::MAX),
-    )
+    Ok((widest, u32::try_from(places).unwrap_or(u32::MAX)))
 }

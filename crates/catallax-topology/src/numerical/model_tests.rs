@@ -603,10 +603,10 @@ fn a_body_of_the_model_is_refused_over_a_cap_or_without_a_copy() {
     assert!((widest - 0.011).abs() < 1e-12, "{widest}");
 }
 
-/// An edge that lies on its faces needs no tolerance, but a face's own copy of it
-/// may be anywhere.
+/// An edge that lies on its faces is still only as good as the copy that a face has
+/// of it.
 #[test]
-fn a_copy_far_from_an_edge_that_lies_on_its_faces_is_refused() {
+fn a_copy_off_an_edge_that_lies_on_its_faces_gives_it_a_tolerance() {
     let definition = quarter();
     let bowed = |bow: &str| {
         let (copy, key) = test_fixture::bowed_copy(&definition, bow);
@@ -619,7 +619,9 @@ fn a_copy_far_from_an_edge_that_lies_on_its_faces_is_refused() {
     };
     let (mut model, body, edge) = bowed("0.006");
     let out = measured(&mut model, body, "0.01").unwrap();
-    assert!(model.edge(out.edges[&edge]).tolerance.is_none());
+    let given = model.edge(out.edges[&edge]).tolerance.as_ref().unwrap();
+    let given = given.mm().to_f64_nearest();
+    assert!((given - 0.00495).abs() < 1e-6, "{given}");
     let (mut model, body, _) = bowed("0.04");
     let refusal = measured(&mut model, body, "0.01").unwrap_err();
     assert_eq!(refusal.code, TOLERANCE_EXCEEDED);

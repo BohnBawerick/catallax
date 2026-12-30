@@ -129,7 +129,7 @@ impl fmt::Display for BuildError {
         match self {
             Self::Recipe(e) => e.fmt(f),
             Self::Geometry { step, refusal } => {
-                write!(f, "step {step}: {}: {}", refusal.code, refusal.detail)
+                write!(f, "step {step}: {}", refusal.detail)
             }
         }
     }

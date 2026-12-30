@@ -265,7 +265,7 @@ impl std::fmt::Display for BuildError {
         if let Some(step) = &self.step {
             write!(f, "step {step}: ")?;
         }
-        write!(f, "{}: {}", self.refusal.code, self.refusal.detail)
+        write!(f, "{}", self.refusal.detail)
     }
 }
 

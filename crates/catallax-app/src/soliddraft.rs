@@ -51,8 +51,8 @@ pub enum ConversionError {
 impl fmt::Display for ConversionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid { step, detail } => write!(f, "soliddraft.invalid at {step:?}: {detail}"),
-            Self::NotYet { step, code, detail } => write!(f, "{code} at {step}: {detail}"),
+            Self::Invalid { step, detail } => write!(f, "invalid draft at {step:?}: {detail}"),
+            Self::NotYet { step, detail, .. } => write!(f, "not yet at {step}: {detail}"),
         }
     }
 }

@@ -1501,7 +1501,12 @@ fn admit_rounds(
                 {
                     return Err(invalid(
                         "import.tolerant-non-manifold",
-                        format!("{} {}: {}", issue.body, issue.scope, issue.code),
+                        format!(
+                            "{} {}: {}",
+                            issue.body,
+                            issue.scope,
+                            issue.code.replace('.', " ")
+                        ),
                     ));
                 }
                 evidence.warnings.push(NativeWarning {

@@ -526,7 +526,7 @@ fn mapping_error(error: MappingError) -> ImportRefusal {
     match error {
         MappingError::Source(error) => error,
         MappingError::Geometry(error) => ImportRefusal::NotSolid {
-            detail: format!("{}: {}", error.code, error.detail),
+            detail: error.detail,
         },
     }
 }

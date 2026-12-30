@@ -457,13 +457,11 @@ impl fmt::Display for Error {
         match self {
             Self::Conversion(e) => e.fmt(f),
             Self::Build(e) => e.fmt(f),
-            Self::InvalidBody(faults) => write!(f, "application.invalid-body: {faults:?}"),
-            Self::Display(e) => write!(f, "{}: {}", e.code, e.detail),
-            Self::ConstructionPreview(e) => write!(f, "{}: {}", e.code, e.detail),
-            Self::Allocation(e) => write!(f, "{}: {}", e.code, e.detail),
-            Self::ResourceLimit => {
-                write!(f, "application.work-limit: aggregate build work exhausted")
-            }
+            Self::InvalidBody(faults) => write!(f, "invalid body: {faults:?}"),
+            Self::Display(e) => write!(f, "{}", e.detail),
+            Self::ConstructionPreview(e) => write!(f, "{}", e.detail),
+            Self::Allocation(e) => write!(f, "{}", e.detail),
+            Self::ResourceLimit => write!(f, "aggregate build work exhausted"),
         }
     }
 }

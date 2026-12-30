@@ -44,10 +44,7 @@ pub(crate) fn check(model: &Model, body: BodyId, dec: &mut Decider) -> Result<()
         {
             Ok(())
         }
-        Err(refusal) => Err(Refusal::new(
-            NO_VOLUME,
-            format!("{}: {}", refusal.code, refusal.detail),
-        )),
+        Err(refusal) => Err(Refusal::new(NO_VOLUME, refusal.detail)),
     }
 }
 

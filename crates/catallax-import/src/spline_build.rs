@@ -14,7 +14,7 @@ pub(crate) fn refused(entity: &str, kind: &str, step: &str, error: Refusal) -> I
     }
     ImportRefusal::Unsupported {
         entity: entity.into(),
-        type_name: format!("{kind} (spline {step}: {}: {})", error.code, error.detail),
+        type_name: format!("{kind} (spline {step}: {})", error.detail),
     }
 }
 

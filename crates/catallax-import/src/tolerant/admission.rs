@@ -1222,7 +1222,13 @@ fn over_rounds<T>(
         let mut to_give_back = left().map(|left| left.saturating_mul(GIVE_BACK).saturating_add(1));
         // Whether this pass shares the allowance; the last does not.
         let mut shared = true;
+        let mut passes = 0usize;
         while !waiting.is_empty() {
+            // A lone needed body among others is still tried first under half
+            // the allowance: a capped try keeps what it fitted, gives its work
+            // back, and the next pass may use all that is left.
+            let cap_lone =
+                round == Round::Plain && passes == 0 && past_first_body(waiting.len(), bodies);
             let mut stopped = Vec::new();
             let mut given_back = 0u64;
             // Whether a try in this pass got less than the request had left.
@@ -1243,6 +1249,7 @@ fn over_rounds<T>(
                     left().and_then(|left| {
                         let even = left.saturating_sub(given_back) / (waiting.len() - place) as u64;
                         let share = match round {
+                            Round::Plain if cap_lone => left / 2,
                             Round::Plain => even.max(left / 2),
                             Round::Recorded | Round::Measured => even,
                         };
@@ -1286,12 +1293,17 @@ fn over_rounds<T>(
             }
             shared = stopped.len() < waiting.len();
             waiting = stopped;
+            passes += 1;
         }
         if exhausted() {
             break;
         }
     }
     (admitted, refusals)
+}
+
+fn past_first_body(waiting: usize, bodies: usize) -> bool {
+    waiting == 1 && bodies > 1
 }
 
 /// `recorded_mm` is the tolerance the file recorded at export, if any
@@ -1829,6 +1841,30 @@ mod round_tests {
         );
         assert_eq!(admitted, [2, 0, 1]);
         assert!(refusals.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_lone_plain_body_is_capped_before_its_second_try() {
+        let mut tried = Vec::new();
+        let (admitted, _) = over_rounds(
+            &[0, 1],
+            &[Round::Plain],
+            Some(&[true, false]),
+            |_, body, share| {
+                tried.push((body, share));
+                match share {
+                    Some(units) => Tried::Stopped {
+                        failure: refused("a share stop"),
+                        given_back: units,
+                    },
+                    None => Tried::Admitted(body),
+                }
+            },
+            || Some(20),
+            || false,
+        );
+        assert_eq!(tried, [(0, Some(10)), (0, None)]);
+        assert_eq!(admitted, [0]);
     }
 
     #[test]

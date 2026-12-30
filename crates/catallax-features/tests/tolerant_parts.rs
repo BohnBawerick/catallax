@@ -5908,30 +5908,33 @@ fn a_strip_takes_in_the_hole_it_reaches() {
 /// the first those are three corners, and in the second they are one.
 #[test]
 fn a_block_level_with_the_end_of_a_loose_rod_is_cut() {
-    for (radius, digits, rod_at, block, block_at) in [
+    for ((radius, bore), digits, rod_at, block, block_at) in [
         (
-            "16.749579191",
+            (
+                "10.441582680",
+                Some((["5.230103365", "2.829613842", "-5"], "1.591608310")),
+            ),
             4,
             (
                 [
-                    [0.303707317539, -0.925852766634, 0.224852217664],
-                    [-0.097977208538, -0.265097824287, -0.959230738751],
-                    [0.947714267003, 0.269295001947, -0.171224618691],
+                    [0.679159889898, 0.561736487536, -0.472434082729],
+                    [-0.563222066599, 0.811577968077, 0.155312927436],
+                    [0.470662031238, 0.160602989709, 0.867573588837],
                 ],
-                [-52.365288734436, -27.276231050491, 9.641132354736],
+                [56.746927499771, -37.092146873474, 15.342911481857],
             ),
-            ["16.821458990", "13.763592470", "2.532090187"],
+            ["9.178084916", "11.740015636", "5.967776775"],
             (
                 [
-                    [-0.157022819525, 0.961657586857, 0.224852217664],
-                    [0.137756738644, 0.246778181355, -0.959230738751],
-                    [-0.977940138816, -0.119646206991, -0.171224618691],
+                    [0.840136441606, 0.266414708604, -0.472434082729],
+                    [-0.218187351956, 0.963468823584, 0.155312927436],
+                    [0.496553158213, -0.027404908707, 0.867573588837],
                 ],
-                [-59.314127322625, -46.972717520813, 8.84161933458],
+                [37.461641039123, -42.084859520723, 21.909074279089],
             ),
         ),
         (
-            "9.817957342",
+            ("9.817957342", None),
             5,
             (
                 [
@@ -5953,11 +5956,12 @@ fn a_block_level_with_the_end_of_a_loose_rod_is_cut() {
         ),
     ] {
         let dec = &mut Decider::default();
-        let turned_rod = tool_solid(&rod(["0", "0", "0"], radius, "20")).placed(
-            rod_at.0,
-            rod_at.1,
-            &Clone::clone,
-        );
+        let mut made = tool_solid(&rod(["0", "0", "0"], radius, "20"));
+        if let Some((at, radius)) = bore {
+            let bore = tool_solid(&rod(at, radius, "30"));
+            made = made.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
+        }
+        let turned_rod = made.placed(rod_at.0, rod_at.1, &Clone::clone);
         let bytes = turned_rod.publish(dec).unwrap().bytes;
         let part = read(&to_digits(bytes, digits, &["DIRECTION("]));
         let tool = json!({"id": "tool", "op": "block", "size": block, "pose": pose([0; 3])});
@@ -5974,7 +5978,11 @@ fn a_block_level_with_the_end_of_a_loose_rod_is_cut() {
                 [from, way.map(|x| x / long)]
             })
             .collect();
-        for kind in [BooleanKind::Subtract, BooleanKind::Intersect] {
+        for kind in [
+            BooleanKind::Subtract,
+            BooleanKind::Intersect,
+            BooleanKind::Unite,
+        ] {
             let made = part
                 .boolean(&tool, kind, dec)
                 .unwrap_or_else(|why| panic!("{radius}, {kind:?}: {why:?}"));

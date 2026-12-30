@@ -273,19 +273,7 @@ fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    // A spline does not say that it is a ball, so it is not written with its poles
-    // elsewhere. Where its rim goes through the pole that its seam ends at, or within
-    // the edges' tolerance of it, the file would not say on which side the pole is.
-    assert_eq!(
-        unsaved,
-        [
-            "off 0 start 2 arcs 1 Spline: tolerant.trace",
-            "off 0.000000001 start 2 arcs 1 Spline: tolerant.trace",
-            "off -0.000001 start 0.2 arcs 1 Spline: tolerant.trace",
-            "off -0.000001 start 0.2 arcs 2 Spline: tolerant.trace",
-            "off -0.0001 start 0.2 arcs 2 Spline: tolerant.trace",
-        ]
-    );
+    assert!(unsaved.is_empty(), "{}", unsaved.join("\n"));
 }
 
 /// The cap round a pole of the ball, whose rim passes the pole `off` inside it, as

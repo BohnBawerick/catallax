@@ -3466,6 +3466,41 @@ mod tests {
         }
     }
 
+    /// A curve of each kind gone the other way has the same points at the negative
+    /// parameters, and goes against the curve there.
+    #[test]
+    fn a_reversed_curve_has_the_same_points() {
+        let f = Frame::new([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], None).unwrap();
+        let spline = Spline {
+            degree: 2,
+            knots: vec![-1.0, -1.0, -1.0, 0.5, 2.0, 2.0, 2.0],
+            controls: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 2.0, 0.0],
+                [3.0, 1.0, 1.0],
+                [4.0, 4.0, 2.0],
+            ],
+            weights: Some(vec![1.0, 0.7, 2.0, 1.0]),
+            kept: Default::default(),
+        };
+        for curve in [
+            Curve::Line { o: f.o, d: f.x },
+            Curve::circle(f, 5.0),
+            Curve::Ellipse { f, a: 5.0, b: 2.0 },
+            Curve::Hyperbola { f, a: 5.0, b: 2.0 },
+            Curve::Parabola { f, focal: 1.5 },
+            Curve::Spline(spline),
+        ] {
+            let back = curve.reversed();
+            for t in [-1.0, -0.4, 0.0, 0.5, 1.1, 2.0] {
+                let off = dist(curve.point(t), back.point(-t));
+                assert!(off < 1e-13, "{curve:?} {t}: {off:e}");
+                let [on, against] = [curve.tangent(t), back.tangent(-t)].map(Option::unwrap);
+                assert!(dist(on, mul(against, -1.0)) < 1e-12, "{curve:?} {t}");
+            }
+        }
+    }
+
     /// A dome that is carried on at its rim ends at its pole as before: past it the surface
     /// would come back over itself.
     #[test]

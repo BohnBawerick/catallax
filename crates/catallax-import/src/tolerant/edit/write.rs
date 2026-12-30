@@ -540,8 +540,8 @@ fn as_written(s: &Surface) -> Surface {
 /// and so how close two places of the face are that the path takes for one.
 pub(super) const CLOSE: f64 = 1e-6;
 
-/// How near a path is brought to its edge where halving does it: a reader that
-/// mends nothing, as OpenCASCADE's plain one, drops a path 1e-7 mm from its edge.
+/// How near a path of a STEP file is brought to its edge where halving does it: a reader
+/// that mends nothing, as OpenCASCADE's plain one, drops a path 1e-7 mm from its edge.
 const FINER: f64 = 5e-8;
 
 /// How far in space a seam's path may stay from the one beside it at a loose corner.
@@ -554,7 +554,8 @@ const FINE: usize = 16;
 
 /// The parameters of an edge's points on a face, as one unbroken path that
 /// goes on from `last`. `seam` says that the face uses the edge twice, and
-/// `beside` how far the face's seams are from the borders of its patch.
+/// `beside` how far the face's seams are from the borders of its patch. The path is
+/// brought `fine` near the edge where halving does it.
 #[allow(clippy::too_many_arguments)]
 fn trace(
     surface: &Surface,
@@ -563,6 +564,7 @@ fn trace(
     last: Option<Uv>,
     round: Option<Round>,
     left: V,
+    fine: f64,
     dec: &mut Decider,
 ) -> Result<Trace, Refusal> {
     let e = &solid.edges[u.edge];
@@ -1015,7 +1017,7 @@ fn trace(
                     (0..2).any(|i| wrap[i].is_some_and(|w| (uv[i] - foot[i]).abs() > 0.5 * w));
                 let at = surface.point(uv);
                 turned
-                    || dist(at, surface.point(foot)) > if round < FINE { FINER } else { CLOSE }
+                    || dist(at, surface.point(foot)) > if round < FINE { fine } else { CLOSE }
                         && dist(at, e.curve.point(t)) > reach
             });
             if off {
@@ -1484,6 +1486,8 @@ pub(crate) fn ready(
         super::outline::unseam_whole(&mut solid);
         from_poles(&mut solid);
     }
+    // A seam that was taken away or cut anew leaves its edge and its corners behind.
+    solid.compact();
     Ok((in_first_turn(&solid), sources))
 }
 
@@ -1570,12 +1574,13 @@ fn beside_border(solid: &Solid, i: usize, written: &Surface) -> f64 {
 }
 
 /// The path of every use of a face in the parameters of its surface as it is
-/// written, for each of its boundaries.
+/// written, for each of its boundaries, brought `fine` near the edges.
 pub(crate) fn paths(
     solid: &Solid,
     read: &Read<'_>,
     i: usize,
     written: &Surface,
+    fine: f64,
     dec: &mut Decider,
 ) -> Result<Vec<Vec<(usize, Trace)>>, Refusal> {
     let face = &solid.faces[i];
@@ -1653,7 +1658,16 @@ pub(crate) fn paths(
             };
             let uses = face.loops.iter().flatten().filter(|v| v.edge == u.edge);
             let seam = uses.count() > 1;
-            let path = trace(written, solid, (*u, seam, beside), told, round, left, dec)?;
+            let path = trace(
+                written,
+                solid,
+                (*u, seam, beside),
+                told,
+                round,
+                left,
+                fine,
+                dec,
+            )?;
             let end = if u.forward { e.range[1] } else { e.range[0] };
             last = Some(path.at(end));
             before = Some((u.edge, path.at(e.middle())));
@@ -2002,7 +2016,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         if matches!(written, Surface::Plane(_)) {
             continue;
         }
-        let traces = paths(solid, &read, i, &written, dec)?;
+        let traces = paths(solid, &read, i, &written, FINER, dec)?;
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {
@@ -2461,6 +2475,76 @@ mod tests {
         assert!(differs.is_none(), "{differs:?}");
     }
 
+    /// The seam of a pointed cone is listed last where it leaves the tip, for a face that
+    /// looks out and for one that looks in, whichever way the seam was drawn.
+    #[test]
+    fn the_use_of_a_seam_that_leaves_a_pole_is_listed_last() {
+        let f = Frame::new([0.0; 3], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
+        let (rim, tip) = ([5.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+        let long = dist(rim, tip);
+        for (same, up) in [(true, true), (true, false), (false, true), (false, false)] {
+            let line = Curve::Line {
+                o: rim,
+                d: unit(sub(tip, rim)).unwrap(),
+            };
+            let (line, range, ends) = if up {
+                (line, [0.0, long], [0, 1])
+            } else {
+                (line.reversed(), [-long, 0.0], [1, 0])
+            };
+            let edge = |curve, range, ends| Edge {
+                curve: std::sync::Arc::new(curve),
+                range,
+                ends,
+                tol: 1e-7,
+            };
+            // Once round the rim, up the seam and down it, and the other way round for
+            // the face that looks in.
+            let turn = [0.0, std::f64::consts::TAU];
+            let used = |edge, forward| Use { edge, forward };
+            let mut row = vec![used(0, true), used(1, up), used(1, !up)];
+            if !same {
+                row.reverse();
+                row.iter_mut().for_each(|u| u.forward = !u.forward);
+            }
+            let mut solid = Solid {
+                vertices: [rim, tip].map(|p| Vertex { p, tol: 1e-7 }).to_vec(),
+                edges: vec![
+                    edge(Curve::circle(f, 5.0), turn, [0, 0]),
+                    edge(line, range, ends),
+                ],
+                faces: vec![Face {
+                    surface: std::sync::Arc::new(Surface::Cone {
+                        f,
+                        r: 5.0,
+                        slope: -0.5,
+                    }),
+                    same,
+                    loops: vec![row],
+                    points: Vec::new(),
+                    origins: Vec::new(),
+                    tol: 0.0,
+                    moved: 0.0,
+                    body: 0,
+                }],
+                ..Solid::default()
+            };
+            from_poles(&mut solid);
+            let e = &solid.edges[1];
+            for (t, end) in e.range.into_iter().zip(e.ends) {
+                assert!(dist(e.curve.point(t), solid.vertices[end].p) < 1e-13);
+            }
+            let rows = listed(&solid, 0);
+            let row = &rows[0].1;
+            let last = row[2];
+            assert_eq!((last.edge, last.forward), (1, same), "{same} {up}");
+            assert_eq!(solid.run(last), [1, 0], "{same} {up}");
+            for k in 0..3 {
+                assert_eq!(solid.run(row[k])[1], solid.run(row[(k + 1) % 3])[0]);
+            }
+        }
+    }
+
     /// A ball of 10 mm is cut by a plane that goes by its pole. The path of the circle
     /// goes round the pole where the circle does, or there is none: one side bounds the
     /// cap, the other all the rest.
@@ -2503,6 +2587,7 @@ mod tests {
                 None,
                 None,
                 left,
+                FINER,
                 &mut Decider::default(),
             )
         };

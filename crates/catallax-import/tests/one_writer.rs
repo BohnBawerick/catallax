@@ -424,3 +424,52 @@ fn writing_stops_at_the_work_limit() {
     assert!(work.exhausted);
     assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
 }
+
+/// The faces, edges and corners of a written file.
+fn counted(file: &[u8]) -> [usize; 3] {
+    let text = std::str::from_utf8(file).unwrap();
+    ["=ADVANCED_FACE(", "=EDGE_CURVE(", "=VERTEX_POINT("].map(|kind| text.matches(kind).count())
+}
+
+/// Parts with a pole on them, whose faces the writer cuts open or joins: what it writes is
+/// the same part when it is opened and saved again, and holds no edge without a face.
+#[test]
+fn a_part_with_a_pole_saved_twice_is_the_same_part() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut files: Vec<_> = (std::fs::read_dir(fixtures.join("poles")).unwrap())
+        .map(|file| file.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|kind| kind == "step"))
+        .collect();
+    files.push(fixtures.join("half-sphere-missing-poles.step"));
+    files.sort();
+    let step = StepId::new("part").unwrap();
+    let save = |bytes: &[u8]| {
+        let hash = catallax_import::sha256_hex(bytes);
+        let dec = &mut Decider::default();
+        with_operation_budget(2_000_000_000, || {
+            use catallax_import::tolerant::opened::open_step;
+            let opened = open_step(bytes, &hash, &step, Default::default(), dec).unwrap();
+            write_opened(&opened, 0, dec).map(|file| file.bytes)
+        })
+        .0
+    };
+    let mut differ = Vec::new();
+    for path in files {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let first = save(&std::fs::read(&path).unwrap()).unwrap();
+        let again = save(&first).unwrap();
+        let text = std::str::from_utf8(&first).unwrap();
+        let unused = (text.lines())
+            .filter_map(|line| line.split_once("=EDGE_CURVE("))
+            .filter(|(id, _)| !text.contains(&format!("=ORIENTED_EDGE('',*,*,{id},")))
+            .count();
+        if counted(&first) != counted(&again) || unused > 0 {
+            differ.push(format!(
+                "{name}: {:?}, then {:?}, {unused} edges without a face",
+                counted(&first),
+                counted(&again)
+            ));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}

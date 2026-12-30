@@ -11,7 +11,7 @@ use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
 use super::outline::reaches_tip;
 use super::solid::{Read, Solid, Use};
 use super::taken::seams;
-use super::write::{Trace, longer_or_own, lumps, outer_loop, paths, ready, surface_written};
+use super::write::{CLOSE, Trace, longer_or_own, lumps, outer_loop, paths, ready, surface_written};
 
 /// The solid as one IGES body, and the widest gap in it as written, in
 /// millimetres. `style` gives a face's style by its name.
@@ -87,7 +87,7 @@ fn shaped(
                 .map(|row| row.iter().map(|u| used(u, None)).collect())
                 .collect()
         } else {
-            let found = paths(&solid, &read, i, &face.surface, dec)?;
+            let found = paths(&solid, &read, i, &face.surface, CLOSE, dec)?;
             (face.loops.iter().zip(found))
                 .map(|(row, found)| {
                     (row.iter().zip(found))

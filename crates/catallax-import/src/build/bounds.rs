@@ -257,6 +257,30 @@ fn without_cuts(face: &Face, bound: &FaceLoop) -> Option<Vec<FaceLoop>> {
     Some(parts)
 }
 
+/// Puts the point that bounds a cone's face on the cone's tip, where its rounded numbers
+/// are beside it. No edge ends there, so nothing else of the solid goes by them.
+pub(super) fn end_at_tip(face: &mut Face) -> bool {
+    if face.loops.iter().all(|bound| bound.vertex.is_none()) {
+        return false;
+    }
+    let Ok(Some(tip)) = super::cone_apex(face) else {
+        return false;
+    };
+    let mut moved = false;
+    for point in face
+        .loops
+        .iter_mut()
+        .filter_map(|bound| bound.vertex.as_mut())
+    {
+        let off = crate::exact::sub(&point.point, &tip).map(|x| x.to_f64_nearest());
+        if point.point != tip && off.iter().all(|x| x.abs() <= CUT) {
+            point.point.clone_from(&tip);
+            moved = true;
+        }
+    }
+    moved
+}
+
 /// Takes out the cuts that end at a corner which lies off the edges it parts, and
 /// makes one edge again of the two that meet there. The corner is on one curve that
 /// goes on through it and on one closed wall, so nothing but the cut put it there,

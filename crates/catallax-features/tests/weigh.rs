@@ -641,3 +641,356 @@ fn a_hollow_counts_as_one_however_its_file_marks_it() {
         holds(way, found.volume, 1000.0 - 125.0, 1e-3);
     }
 }
+
+/// A solid with flat faces, from its corners and the corners round each face with the
+/// outward side up. The corners are written to twelve places, and the directions of its
+/// flats and edges to "digits".
+fn flat_part(corners: &[[f64; 3]], faces: &[Vec<usize>], digits: usize) -> String {
+    let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let unit = |a: [f64; 3]| {
+        let long = a.iter().map(|x| x * x).sum::<f64>().sqrt();
+        a.map(|x| x / long)
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut add = |line: String| {
+        lines.push(line);
+        format!("#{}", lines.len())
+    };
+    let written = |p: [f64; 3], places: usize| {
+        let p = p.map(|x| format!("{x:.places$}"));
+        format!("({})", p.join(","))
+    };
+    let mut points = Vec::new();
+    for p in corners {
+        let at = add(format!("CARTESIAN_POINT('',{})", written(*p, 12)));
+        points.push((add(format!("VERTEX_POINT('',{at})")), at));
+    }
+    let mut edges = std::collections::BTreeMap::new();
+    let mut shell = Vec::new();
+    for face in faces {
+        let mut row = Vec::new();
+        for (k, &from) in face.iter().enumerate() {
+            let to = face[(k + 1) % face.len()];
+            let (low, high) = (from.min(to), from.max(to));
+            let edge = edges.entry((low, high)).or_insert_with(|| {
+                let way = unit(sub(corners[high], corners[low]));
+                let way = add(format!("DIRECTION('',{})", written(way, digits)));
+                let way = add(format!("VECTOR('',{way},1.)"));
+                let line = add(format!("LINE('',{},{way})", points[low].1));
+                let (a, b) = (&points[low].0, &points[high].0);
+                add(format!("EDGE_CURVE('',{a},{b},{line},.T.)"))
+            });
+            let with = if from == low { ".T." } else { ".F." };
+            row.push(add(format!("ORIENTED_EDGE('',*,*,{edge},{with})")));
+        }
+        let [a, b, c] = [0, 1, 2].map(|k| corners[face[k]]);
+        let (along, on) = (unit(sub(b, a)), sub(c, a));
+        let normal = unit([
+            along[1] * on[2] - along[2] * on[1],
+            along[2] * on[0] - along[0] * on[2],
+            along[0] * on[1] - along[1] * on[0],
+        ]);
+        let axis = add(format!("DIRECTION('',{})", written(normal, digits)));
+        let along = add(format!("DIRECTION('',{})", written(along, digits)));
+        let at = &points[face[0]].1;
+        let at = add(format!("AXIS2_PLACEMENT_3D('',{at},{axis},{along})"));
+        let plane = add(format!("PLANE('',{at})"));
+        let row = add(format!("EDGE_LOOP('',({}))", row.join(",")));
+        let bound = add(format!("FACE_OUTER_BOUND('',{row},.T.)"));
+        shell.push(add(format!("ADVANCED_FACE('',({bound}),{plane},.T.)")));
+    }
+    let shell = add(format!("CLOSED_SHELL('',({}))", shell.join(",")));
+    let solid = add(format!("MANIFOLD_SOLID_BREP('',{shell})"));
+    let length = add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
+    let angle = add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".into());
+    let round = add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".into());
+    let context = add(format!(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT(({length},{angle},{round}))REPRESENTATION_CONTEXT('',''))"
+    ));
+    add(format!(
+        "ADVANCED_BREP_SHAPE_REPRESENTATION('',({solid}),{context})"
+    ));
+    let data: String = (lines.iter().enumerate())
+        .map(|(k, line)| format!("#{}={line};\n", k + 1))
+        .collect();
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{data}ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+}
+
+/// The corners and faces of what a flat outline sweeps along z, or narrows to over it.
+fn swept(outline: &[[f64; 2]], high: f64, top: f64) -> (Vec<[f64; 3]>, Vec<Vec<usize>>) {
+    let n = outline.len();
+    let mut corners: Vec<[f64; 3]> = outline.iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let mut faces = vec![(0..n).rev().collect::<Vec<_>>()];
+    if top > 0.0 {
+        corners.extend(outline.iter().map(|p| [top * p[0], top * p[1], high]));
+        faces.push((n..2 * n).collect());
+        faces.extend((0..n).map(|k| vec![k, (k + 1) % n, n + (k + 1) % n, n + k]));
+    } else {
+        corners.push([0.0, 0.0, high]);
+        faces.extend((0..n).map(|k| vec![k, (k + 1) % n, n]));
+    }
+    (corners, faces)
+}
+
+/// The rows of the turn that a quaternion of any length stands for.
+fn rotation(turn: [f64; 4]) -> [[f64; 3]; 3] {
+    let long = turn.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let [w, x, y, z] = turn.map(|q| q / long);
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ]
+}
+
+/// A file that writes its directions to few digits has flats that lean from where the
+/// part has them. Opening puts the corners where the flats meet, and the weight says how
+/// much that may have changed: what the part was drawn as is within its error.
+#[test]
+fn a_part_with_directions_of_few_digits_weighs_what_was_drawn() {
+    let six: Vec<[f64; 2]> = (0..6)
+        .map(|k| (PI / 3.0 * f64::from(k)).sin_cos())
+        .map(|(s, c)| [11.0 * c, 11.0 * s])
+        .collect();
+    let hexagon = 1.5 * 3f64.sqrt() * 121.0;
+    let three = [[-9.0, -7.0], [14.0, -7.0], [-9.0, 12.0]];
+    let tail = [
+        [-20.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 12.0],
+        [9.0, 12.0],
+        [13.0, 22.0],
+        [-13.0, 22.0],
+        [-9.0, 12.0],
+        [-20.0, 12.0],
+    ];
+    let square = [[-12.0, -10.0], [12.0, -10.0], [12.0, 10.0], [-12.0, 10.0]];
+    let parts = [
+        (
+            "three-sided pyramid",
+            swept(&three, 17.0, 0.0),
+            23.0 * 19.0 / 2.0 * 17.0 / 3.0,
+        ),
+        ("pyramid", swept(&square, 17.0, 0.0), 480.0 * 17.0 / 3.0),
+        (
+            "cut pyramid",
+            swept(&square, 17.0, 0.5),
+            480.0 * 17.0 * 1.75 / 3.0,
+        ),
+        ("wedge", swept(&three, 31.0, 1.0), 23.0 * 19.0 / 2.0 * 31.0),
+        ("prism", swept(&six, 25.0, 1.0), hexagon * 25.0),
+        ("dovetail", swept(&tail, 35.0, 1.0), (480.0 + 220.0) * 35.0),
+    ];
+    let mut wrong = Vec::new();
+    for (name, (corners, faces), known) in &parts {
+        for (turn, at, size) in [
+            ([0.8f64, 0.31, -0.44, 0.27], [31.7, -12.3, 8.9], 1.0f64),
+            ([0.35, -0.7, 0.2, 0.61], [-140.0, 85.0, 210.0], 9.0),
+        ] {
+            let known = known * size.powi(3);
+            let rows = rotation(turn);
+            let placed: Vec<[f64; 3]> = (corners.iter())
+                .map(|p| {
+                    std::array::from_fn(|i| {
+                        at[i] + size * (0..3).map(|j| rows[i][j] * p[j]).sum::<f64>()
+                    })
+                })
+                .collect();
+            for digits in 3..=9 {
+                let name = format!("{name} at {at:?} to {digits} digits");
+                let text = flat_part(&placed, faces, digits);
+                let dec = &mut Decider::default();
+                let opened = opened::open_step(
+                    text.as_bytes(),
+                    &catallax_import::sha256_hex(text.as_bytes()),
+                    &catallax_recipe::StepId::new("part").unwrap(),
+                    Default::default(),
+                    dec,
+                )
+                .unwrap();
+                let body = &opened.bodies()[0];
+                let told = format!(
+                    "{name}: {:?}, {} changes, {} moved",
+                    body.tier(),
+                    body.changes().len(),
+                    body.moved().len()
+                );
+                match edit::weigh_opened(&opened, 0, WITHIN, dec) {
+                    Ok((found, _)) => {
+                        // A direction leans by half its last digit, over 40 mm at most.
+                        let lean = 40.0 * size * 10f64.powi(-(digits as i32));
+                        let most = 1.2 * found.area.value * lean + 1e-3;
+                        let (value, error) = (found.volume.value, found.volume.error);
+                        println!("{told}: off {:.2e}, states {error:.2e}", value - known);
+                        if (value - known).abs() > error || error > most {
+                            wrong.push(format!("{told}: {value} give or take {error} for {known}"));
+                        }
+                    }
+                    Err(why) => wrong.push(format!("{told}: {why:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A plate of 100 by 75 by 14 mm with up to twelve things on it, as chance has them: a
+/// hole, or a pocket, a slot through or a boss in the shape of an L or a plus. Its steps
+/// and its volume.
+fn plate(chance: &mut dyn FnMut(u64) -> u64) -> (Vec<Value>, f64) {
+    let pose = |at: [f64; 3]| {
+        let at = at.map(|x| x.to_string());
+        json!({"rotation": ["1", "0", "0", "0"], "translation": at})
+    };
+    let mut steps = vec![
+        json!({"id": "s0", "op": "block", "size": ["100", "75", "14"],
+        "pose": pose([0.0; 3])}),
+    ];
+    let mut volume = 100.0 * 75.0 * 14.0;
+    for cell in 0..12 {
+        let corner = [25.0 * f64::from(cell % 4), 25.0 * f64::from(cell / 4)];
+        let (kind, shape) = (chance(4), chance(3));
+        let (from, high) = [(-1.0, 16.0), (8.5, 6.0), (-1.0, 16.0), (13.0, 5.0)][kind as usize];
+        let (what, sign, deep) = match kind {
+            0 | 2 => ("subtract", -1.0, 14.0),
+            1 => ("subtract", -1.0, 5.5),
+            _ => ("union", 1.0, 4.0),
+        };
+        let mut tools = Vec::new();
+        if shape == 0 {
+            let radius = 2.0 + 0.5 * chance(12) as f64;
+            let at = [corner[0] + 12.5, corner[1] + 12.5, from];
+            tools.push(json!({"op": "cylinder", "radius": radius.to_string(),
+                "height": high.to_string(), "pose": pose(at)}));
+            volume += sign * deep * PI * radius * radius;
+        } else {
+            let wide = 4.0 + 0.25 * chance(16) as f64;
+            let aside = if shape == 1 { 0.0 } else { 9.0 - 0.5 * wide };
+            for (size, at) in [
+                ([18.0, wide], [3.5, 3.5 + aside]),
+                ([wide, 18.0], [3.5 + aside, 3.5]),
+            ] {
+                let at = [corner[0] + at[0], corner[1] + at[1], from];
+                let size = [size[0], size[1], high].map(|x| x.to_string());
+                tools.push(json!({"op": "block", "size": size, "pose": pose(at)}));
+            }
+            volume += sign * deep * (36.0 - wide) * wide;
+        }
+        for mut tool in tools {
+            let count = steps.len();
+            let before = steps[count - 1]["id"].clone();
+            let (tool_id, id) = (format!("s{count}"), format!("s{}", count + 1));
+            tool["id"] = json!(tool_id);
+            steps.push(tool);
+            steps.push(json!({"id": id, "op": "boolean", "kind": what,
+                "target": before, "tool": tool_id}));
+        }
+    }
+    (steps, volume)
+}
+
+/// A STEP file with every point turned and moved, and written to twelve places, and every
+/// direction turned and written to "digits".
+fn turned_text(text: &str, rows: [[f64; 3]; 3], at: [f64; 3], digits: usize) -> String {
+    let turned = |line: &str| -> Option<String> {
+        let point = line.contains("=CARTESIAN_POINT(");
+        if !point && !line.contains("=DIRECTION(") {
+            return None;
+        }
+        let (head, numbers) = line.strip_suffix("));")?.rsplit_once('(')?;
+        let p: Vec<f64> = numbers.split(',').map(|x| x.parse().unwrap()).collect();
+        let [x, y, z] = p[..] else { return None };
+        let long = if point {
+            1.0
+        } else {
+            (x * x + y * y + z * z).sqrt()
+        };
+        let places = if point { 12 } else { digits };
+        let q: [String; 3] = std::array::from_fn(|i| {
+            let own = (rows[i][0] * x + rows[i][1] * y + rows[i][2] * z) / long;
+            format!("{:.places$}", own + if point { at[i] } else { 0.0 })
+        });
+        Some(format!("{head}({}));", q.join(",")))
+    };
+    let lines = text
+        .lines()
+        .map(|line| turned(line).unwrap_or_else(|| line.to_owned()));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Every such plate opens as a closed solid and holds its volume, however many corners
+/// had to be moved. To say how far fifty went took all that an opening may spend.
+#[test]
+fn a_plate_with_many_corners_and_directions_of_few_digits_opens() {
+    let count: u64 = std::env::var("CX_PLATES").map_or(3, |n| n.parse().unwrap());
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut chance = move |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) % below
+    };
+    let mut wrong = Vec::new();
+    let mut most = 0;
+    for number in 0..count {
+        let (steps, volume) = plate(&mut chance);
+        let EvaluationOutcome::Exact(built) = evaluated(&part(&steps)) else {
+            panic!("blocks and rods are exact")
+        };
+        let dec = &mut Decider::default();
+        let mut bytes = Vec::new();
+        let (model, body) = (&built.built().model, built.built().result);
+        catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        let q: [f64; 4] = std::array::from_fn(|_| chance(2001) as f64 - 1000.5);
+        let at: [f64; 3] = std::array::from_fn(|_| 0.1 * chance(2001) as f64 - 100.0);
+        for digits in 3..=7 {
+            let name = format!("plate {number} to {digits} digits");
+            let text = turned_text(&text, rotation(q), at, digits);
+            let (opened, _) = with_operation_budget(20_000_000, || {
+                opened::open_step(
+                    text.as_bytes(),
+                    &catallax_import::sha256_hex(text.as_bytes()),
+                    &catallax_recipe::StepId::new("part").unwrap(),
+                    Default::default(),
+                    &mut Decider::default(),
+                )
+            });
+            let opened = opened.unwrap();
+            most = most.max(opened.bodies()[0].changes().len());
+            let dec = &mut Decider::default();
+            match edit::weigh_opened(&opened, 0, WITHIN, dec) {
+                Ok((found, _)) => {
+                    let found = found.volume;
+                    let lean = 200.0 * 10f64.powi(-(digits as i32)) * 40_000.0;
+                    if (found.value - volume).abs() > found.error || found.error > lean {
+                        wrong.push(format!("{name}: {found:?} for {volume}"));
+                    }
+                }
+                Err(why) => {
+                    let body = &opened.bodies()[0];
+                    wrong.push(format!("{name}: {why:?}, {:?}", body.refusal()));
+                }
+            }
+        }
+    }
+    println!(
+        "{count} plates, up to {most} changes, {} wrong",
+        wrong.len()
+    );
+    assert!(wrong.is_empty() && most > 48, "{most}, {wrong:#?}");
+}

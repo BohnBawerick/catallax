@@ -2,6 +2,7 @@
 //! round, then a spring swept the same way and united through the plate.
 
 use catallax_app::{NumericalOptions, numerical_sweeps};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::{Accuracy, Enclosure, VolumeAreaCentroid};
 use catallax_mesh::MeshOptions;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
@@ -82,7 +83,7 @@ fn the_thread_unites_with_its_boss() {
     assert_eq!(counts.faces, 170, "{counts:?}");
     assert_eq!(counts.ring_edges, 0, "{counts:?}");
     let (file, step_work) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(body.body(), &Default::default(), &mut Decider::default())
+        write_fitted(body.body(), None, &mut Decider::default())
     });
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");
@@ -207,7 +208,7 @@ fn the_spring_unites_through_the_plate() {
     assert_eq!(counts.ring_edges, 0, "{counts:?}");
     assert_spring_junction(&body, 2.5 + 15.0);
     let (file, step_work) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(body.body(), &Default::default(), &mut Decider::default())
+        write_fitted(body.body(), None, &mut Decider::default())
     });
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");

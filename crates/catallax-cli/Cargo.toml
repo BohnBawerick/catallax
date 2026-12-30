@@ -21,6 +21,7 @@ catallax-step.workspace = true
 catallax-iges.workspace = true
 catallax-recipe.workspace = true
 catallax-features.workspace = true
+catallax-import.workspace = true
 catallax-compare.workspace = true
 catallax-field.workspace = true
 catallax-mesh.workspace = true

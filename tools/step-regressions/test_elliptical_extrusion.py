@@ -101,7 +101,7 @@ class EllipticalExtrusion(unittest.TestCase):
             output = Path(output)
             subprocess.run(
                 ['cargo', 'test', '--release', '--locked', '-p', 'catallax-import',
-                 '--test', 'native_tolerant', 'shifted_elliptic_wall_writes_an_elementary_seam'],
+                 '--test', 'native_tolerant', 'an_elliptic_wall_is_written_wherever_its_turn_starts'],
                 cwd=ROOT, env={**os.environ, 'CATALLAX_HEALING_EVIDENCE': str(output)}, check=True)
             path = output / 'shifted-ellipse.step'
             joins = self.seam_joins(path)

@@ -7,10 +7,8 @@ use catallax_topology::numerical::{NumericalOptions, build_with_native_trims};
 
 #[test]
 fn a_trim_on_another_component_of_the_atlas_source_refuses() {
-    let recipe = catallax_recipe::Recipe::parse(include_str!(
-        "../../catallax-features/tests/fixtures/m10-smooth-loft.json"
-    ))
-    .unwrap();
+    let recipe =
+        catallax_recipe::Recipe::parse(include_str!("fixtures/m10-smooth-loft.json")).unwrap();
     let ((), work) = with_operation_budget(20_000_000, || {
         let mut dec = Decider::default();
         let built = catallax_features::evaluate(&recipe, &mut dec).unwrap();

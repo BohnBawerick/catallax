@@ -1,4 +1,4 @@
-//! Rule T5's pair rule, and the small features rules T2 and T8 read.
+//! Rule T5's pair rule, and the small features rule T2 reads.
 //!
 //! Two entities that share no topology are a pair: two different vertices, a
 //! vertex and an edge that does not end at it, two edges with no vertex in
@@ -1606,8 +1606,8 @@ pub(in crate::numerical) fn pair_rule_check(
 }
 
 /// Every disjoint pair of vertices, edges and face interiors of `body` within
-/// `reach_mm`, excluding face-to-face pairs: the small features of rules T2
-/// (`L`) and T8.
+/// `reach_mm`, excluding face-to-face pairs: the small features of rule T2
+/// (`L`).
 /// A short edge shows as its two end vertices; a sliver face as two of its
 /// edges.
 pub fn features_within(

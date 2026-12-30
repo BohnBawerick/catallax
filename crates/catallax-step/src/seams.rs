@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_numbers::Refusal;
+use catallax_numbers::{Decider, Refusal};
 
 /// One written entity: its type name (empty for a complex instance) and every
 /// entity it references, in written order. Quoted text is skipped.
@@ -217,6 +217,49 @@ pub(crate) fn check(file: &str) -> Result<(), Refusal> {
              at a seam ({kinds}); the first is entity #{first}"
         ),
     ))
+}
+
+/// Choose a cyclic start for a STEP edge loop without changing its winding.
+/// For each possible seam supply the shared edge index and the direction of
+/// traversal against the 3D curve after applying bound and face orientation.
+/// The reader installs both pcurves on the last occurrence of each seam.
+pub fn seam_start<T>(
+    boundary: &[T],
+    candidate: impl Fn(&T) -> Option<(usize, bool)>,
+    dec: &mut Decider,
+) -> Result<usize, Refusal> {
+    let mut last = BTreeMap::new();
+    for usage in boundary {
+        dec.charge_work(1)?;
+        if let Some((edge, forward)) = candidate(usage) {
+            let entry = last.entry(edge).or_insert((0_usize, false));
+            entry.0 += 1;
+            entry.1 = forward;
+        }
+    }
+    last.retain(|_, (count, _)| *count == 2);
+    let mut wrong = last.values().filter(|(_, forward)| !forward).count();
+    if wrong == 0 {
+        return Ok(0);
+    }
+    // Moving the first use to the end changes only that edge's last use. This
+    // linear walk tests every cyclic start without rebuilding the other uses.
+    for (index, usage) in boundary.iter().enumerate() {
+        dec.charge_work(1)?;
+        if let Some((edge, forward)) = candidate(usage)
+            && let Some((_, previous)) = last.get_mut(&edge)
+        {
+            wrong -= usize::from(!*previous);
+            *previous = forward;
+            wrong += usize::from(!*previous);
+            if wrong == 0 {
+                return Ok((index + 1) % boundary.len());
+            }
+        }
+    }
+    // A more complicated arrangement may have no such cyclic start. Keep its
+    // admitted walk instead of inventing a different ordering or topology.
+    Ok(0)
 }
 
 #[cfg(test)]

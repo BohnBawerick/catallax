@@ -2,6 +2,7 @@
 
 use super::*;
 use catallax_features::{NumericalHoleBuilt, evaluate_numerical_hole};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_recipe::Recipe;
 use catallax_topology::numerical::NumericalBody;
 
@@ -76,12 +77,7 @@ fn skew_collar_builds_edits_saves_reopens_and_exports_with_native_names() {
             Ok(next)
         });
         let (live, export_work) = request("live STEP", || {
-            catallax_step::numerical::build(
-                next.hole().body(),
-                &catallax_step::numerical::NumericalStepOptions::default(),
-                &mut dec,
-            )
-            .map_err(|error| format!("{error:?}"))
+            write_fitted(next.hole().body(), None, &mut dec).map_err(|error| format!("{error:?}"))
         });
         // The native part file stores authored features. Reopen rebuilds from
         // those definitions rather than serializing a numerical B-rep cache.
@@ -108,21 +104,17 @@ fn skew_collar_builds_edits_saves_reopens_and_exports_with_native_names() {
             next.hole().body().options()
         );
         let (reopened, cold_export_work) = request("reopened STEP", || {
-            catallax_step::numerical::build(
-                restored.hole().body(),
-                &catallax_step::numerical::NumericalStepOptions::default(),
-                &mut dec,
-            )
-            .map_err(|error| format!("{error:?}"))
+            write_fitted(restored.hole().body(), None, &mut dec)
+                .map_err(|error| format!("{error:?}"))
         });
-        assert_eq!(live.bytes(), reopened.bytes());
+        assert_eq!(&live.bytes, &reopened.bytes);
         if let Some(path) = std::env::var_os("CATALLAX_SKEW_WALL_PROOF") {
             let path = std::path::PathBuf::from(path);
             std::fs::create_dir_all(&path).unwrap();
-            std::fs::write(path.join(format!("collar-{label}.step")), live.bytes()).unwrap();
+            std::fs::write(path.join(format!("collar-{label}.step")), &live.bytes).unwrap();
             std::fs::write(
                 path.join(format!("collar-{label}-reopened.step")),
-                reopened.bytes(),
+                &reopened.bytes,
             )
             .unwrap();
             std::fs::write(path.join(format!("collar-{label}.recipe.json")), &saved).unwrap();

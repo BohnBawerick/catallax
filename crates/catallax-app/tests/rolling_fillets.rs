@@ -1,6 +1,7 @@
 //! Fillets through the ordinary no-display application build: the exact
 //! builders where they finish, the rolling ball where they refuse.
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_mesh::{MeshOptions, PreviewOptions, preview_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
@@ -102,12 +103,12 @@ fn the_owner_pocket_rim_builds_exports_and_displays() {
         assert_eq!(blends, 6, "R{radius}");
         // The app shows and exports the body through its numerical STEP file.
         let (step, export) = with_operation_budget(100_000_000, || {
-            catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
+            write_fitted(body, None, &mut Decider::default())
         });
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
         let (shown, preview) = with_operation_budget(100_000_000, || {
-            preview_step(step.bytes(), &display(), &mut Decider::default())
+            preview_step(&step.bytes, &display(), &mut Decider::default())
         });
         let shown = shown.unwrap();
         println!(
@@ -197,16 +198,12 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
         };
         assert_eq!(result.body().definition().faces.len(), 18, "R{radius}");
         let (step, export) = with_operation_budget(100_000_000, || {
-            catallax_step::numerical::build(
-                result.body(),
-                &Default::default(),
-                &mut Decider::default(),
-            )
+            write_fitted(result.body(), None, &mut Decider::default())
         });
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
         let (shown, preview) = with_operation_budget(100_000_000, || {
-            preview_step(step.bytes(), &display(), &mut Decider::default())
+            preview_step(&step.bytes, &display(), &mut Decider::default())
         });
         println!("five-edge rim R{radius}: export {export:?}, display {preview:?}");
         assert_eq!(shown.unwrap().mesh.faces.len(), 18, "R{radius}");

@@ -5,11 +5,10 @@ use std::{io, path::Path};
 use catallax_boolean::numerical::loft::{loft_box_selection, stock_overlaps_loft_top};
 use catallax_numbers::{BoundKind, Decider, Mark, OperationSpan, Rational, Refusal};
 use catallax_recipe::{BooleanKind, Operation, Recipe};
-use catallax_step::numerical as step;
 use catallax_topology::numerical::{self, NumericalOptions, tolerance};
 use serde_json::{Value, json};
 
-use crate::numerical_step::{embedding_step_options, exact_floor};
+use crate::numerical_step::{exact_floor, fitted_file, publish_embedded};
 
 fn failure(error: Refusal, stage: &str) -> Value {
     json!({"format":"catallax-manifest/5","status":"refused","exact":false,
@@ -107,7 +106,7 @@ pub(crate) fn evaluate(
         Err(error) => return Ok(Some(failure(error, "numerical-boolean"))),
     };
     let mut fit_target = tolerance.clone();
-    let mut artifact = None;
+    let mut file = None;
     let mut failed_stage = "numerical-step-definition";
     let span = OperationSpan::begin("brep", &recipe.result, "numerical-step", dec);
     let cap = NumericalOptions {
@@ -140,10 +139,9 @@ pub(crate) fn evaluate(
             numerical::build_with_native_trims(definition, native_trims, cap, dec)
         })?;
         failed_stage = "numerical-step-payload";
-        let file = measured("numerical-step-payload", recipe, dec, |dec| {
-            step::build(&body, &embedding_step_options(fit_target.clone()), dec)
-        })?;
-        artifact = Some(file);
+        file = Some(measured(failed_stage, recipe, dec, |dec| {
+            fitted_file(&body, None, dec)
+        })?);
         Ok(body)
     });
     span.finish(dec, body.as_ref().err(), None);
@@ -151,15 +149,8 @@ pub(crate) fn evaluate(
         Ok(body) => body,
         Err(error) => return Ok(Some(failure(error, failed_stage))),
     };
-    let step = match crate::numerical_step::publish_embedded(
-        &artifact.expect("successful numerical embedding supplies its artifact"),
-        recipe,
-        out,
-        dec,
-    )? {
-        Ok(step) => step,
-        Err(error) => return Ok(Some(failure(error, "numerical-step-reread"))),
-    };
+    let file = file.expect("an admitted embedding has its file");
+    let step = publish_embedded(&body, &file, out)?;
     let counts = body.counts();
     let classes: Vec<_> = selected.classifications.iter().map(|class| json!({
         "face":class.face.index(),"from_loft":class.from_loft,"inside":class.inside,

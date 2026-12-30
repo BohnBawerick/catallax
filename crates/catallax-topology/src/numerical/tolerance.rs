@@ -1,4 +1,4 @@
-//! Tolerance rules T0 to T8 of roadmap item 3.0A (decision Q7, section 4.3
+//! Tolerance rules T0 to T7 of roadmap item 3.0A (decision Q7, section 4.3
 //! of the Checkpoint 2 decisions).
 //!
 //! The rules, as the decisions state them:
@@ -13,7 +13,6 @@
 //! | T5 | Pair rule: for two entities that share no topology, error if t_a + t_b > d/2, warn if t_a + t_b > d/5. Found with a bounding-box tree inflated by 5t |
 //! | T6 | Short edges and slivers are invalid only through T5 |
 //! | T7 | After each operation: refit the 2D copy, measure again, lower where possible. Warn if a tolerance rises more than 10x above its inputs |
-//! | T8 | Export with a receiver profile: refit edges above the receiver tolerance, warn on features under 10x and 4x the receiver tolerance, write the largest entity tolerance as the file uncertainty, offer scaled export for micro parts |
 //!
 //! "The cap that applies is always the smaller of the class cap and the
 //! local term." The class cap is the body's limit,
@@ -456,91 +455,6 @@ pub fn grew(input_mm: &Rational, output_mm: &Rational) -> bool {
     *output_mm > input_mm * &Rational::from_i64(GROWTH_FACTOR)
 }
 
-// ---------------------------------------------------------------------- T8
-
-/// A receiving system's modelling tolerance (rule T8).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReceiverProfile {
-    /// The receiver's name, for reports.
-    pub name: String,
-    /// Its modelling tolerance, in millimetres.
-    pub tolerance_mm: Rational,
-}
-
-impl ReceiverProfile {
-    /// Siemens NX at 0.01 mm.
-    /// Source: rule T8 of the Checkpoint 2 decisions, section 4.3 (NX
-    /// modelling distance tolerance, `tolerance-numbers-research.md`,
-    /// section 3).
-    pub fn nx() -> Self {
-        Self {
-            name: "NX".into(),
-            tolerance_mm: mm(1, 100),
-        }
-    }
-
-    /// CATIA V5 at 0.001 mm.
-    /// Source: rule T8 of the Checkpoint 2 decisions, section 4.3 (CATIA
-    /// join and healing merging distance, `tolerance-numbers-research.md`,
-    /// section 3).
-    pub fn catia() -> Self {
-        Self {
-            name: "CATIA".into(),
-            tolerance_mm: mm(1, 1000),
-        }
-    }
-
-    /// Another receiver, by name and positive tolerance.
-    pub fn custom(name: impl Into<String>, tolerance_mm: Rational) -> Result<Self, Refusal> {
-        let name = name.into();
-        if name.trim().is_empty() || tolerance_mm <= Rational::zero() {
-            return Err(Refusal::new(
-                "numerical.receiver-profile",
-                "a receiver profile needs a name and a positive tolerance",
-            ));
-        }
-        Ok(Self { name, tolerance_mm })
-    }
-
-    /// A named profile: `nx` or `catia`, in any case.
-    pub fn named(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "nx" => Some(Self::nx()),
-            "catia" => Some(Self::catia()),
-            _ => None,
-        }
-    }
-}
-
-/// Rule T8's two feature bands: a feature under 10 times, and one under 4
-/// times, the receiver's tolerance. Source: rule T8 of the Checkpoint 2
-/// decisions, section 4.3.
-pub const RECEIVER_WIDE_BAND: i64 = 10;
-/// See [`RECEIVER_WIDE_BAND`].
-pub const RECEIVER_NARROW_BAND: i64 = 4;
-
-/// Which of rule T8's bands a feature falls in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum FeatureBand {
-    /// Under 4 times the receiver's tolerance.
-    UnderFour,
-    /// Under 10 times, and at least 4 times.
-    UnderTen,
-}
-
-/// Rule T8's feature warning for a feature of size `size_mm`, or none.
-pub fn feature_band(size_mm: &Rational, receiver: &ReceiverProfile) -> Option<FeatureBand> {
-    let narrow = &receiver.tolerance_mm * &Rational::from_i64(RECEIVER_NARROW_BAND);
-    let wide = &receiver.tolerance_mm * &Rational::from_i64(RECEIVER_WIDE_BAND);
-    if *size_mm < narrow {
-        Some(FeatureBand::UnderFour)
-    } else if *size_mm < wide {
-        Some(FeatureBand::UnderTen)
-    } else {
-        None
-    }
-}
-
 // ----------------------------------------------------------- entity report
 
 /// One entity's tolerance, as admission stored it.
@@ -969,19 +883,5 @@ mod tests {
     fn t7_trigger_is_more_than_ten_times() {
         assert!(!grew(&q("0.000001"), &q("0.00001")));
         assert!(grew(&q("0.000001"), &q("0.0000100001")));
-    }
-
-    #[test]
-    fn t8_profiles_and_bands() {
-        let nx = ReceiverProfile::nx();
-        let catia = ReceiverProfile::catia();
-        assert_eq!(nx.tolerance_mm, q("0.01"));
-        assert_eq!(catia.tolerance_mm, q("0.001"));
-        assert_eq!(ReceiverProfile::named("CATIA"), Some(catia.clone()));
-        assert_eq!(feature_band(&q("0.039"), &nx), Some(FeatureBand::UnderFour));
-        assert_eq!(feature_band(&q("0.04"), &nx), Some(FeatureBand::UnderTen));
-        assert_eq!(feature_band(&q("0.1"), &nx), None);
-        assert_eq!(feature_band(&q("0.1"), &catia), None);
-        assert!(ReceiverProfile::custom("x", q("0")).is_err());
     }
 }

@@ -395,8 +395,10 @@ fn surface_of(
                         },
                     }
                 }
-                // No part of a file or a recipe has one yet.
-                Round::EllipticCylinder(_) => return None,
+                Round::EllipticCylinder([a, b]) => {
+                    let profile = Curve::Ellipse { f, a, b };
+                    swept::along(&profile, f.z, [0.0, TAU], place)?
+                }
             }
         }
         SurfaceForm::Spline(net, _) => {
@@ -629,12 +631,26 @@ pub(super) fn taken_named(
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
+    as_marked(model, body, origin, dec)?.closed(dec)
+}
+
+/// Takes a body that was admitted within a limit of its own, `most` millimetres. The
+/// room that a measured tolerance gets ends there: the body states no more than it
+/// was admitted within, unless an edge is found farther off than that.
+pub(super) fn taken_within(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    most: f64,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
     let mut read = as_marked(model, body, origin, dec)?;
-    read.solid
-        .check_closed()
-        .map_err(|why| unread(format!("the opened body is not closed: {why}")))?;
-    read.measure(dec)?;
-    Ok((read.solid, read.sources))
+    let solid = &mut read.solid;
+    let corners = solid.vertices.iter_mut().map(|v| &mut v.tol);
+    for tol in corners.chain(solid.edges.iter_mut().map(|e| &mut e.tol)) {
+        *tol = tol.min(most);
+    }
+    Ok(read.closed(dec)?.0)
 }
 
 /// Takes the faces of a body that need not close, such as a sheet that a path sweeps.
@@ -665,6 +681,16 @@ struct AsMarked {
 }
 
 impl AsMarked {
+    /// The body measured, where it is closed, and which edge of the model each of its
+    /// edges is.
+    fn closed(mut self, dec: &mut Decider) -> Result<(Solid, Vec<EdgeId>), Refusal> {
+        self.solid
+            .check_closed()
+            .map_err(|why| unread(format!("the opened body is not closed: {why}")))?;
+        self.measure(dec)?;
+        Ok((self.solid, self.sources))
+    }
+
     /// Measures the edges, and puts the borders of the patches where few edges cross
     /// them.
     fn measure(&mut self, dec: &mut Decider) -> Result<(), Refusal> {

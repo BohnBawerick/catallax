@@ -2,7 +2,10 @@
 
 use catallax_numbers::{Decider, NumericalCheck, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
-use catallax_topology::numerical::{self, NumericalOptions};
+use catallax_topology::{
+    Sense,
+    numerical::{self, NumericalOptions},
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -46,6 +49,31 @@ fn the_loft_crossing_keeps_its_curved_edges_and_two_loop_face_numerically() {
         .unwrap();
         assert_eq!(result.counts(), count);
         assert!(result.evidence().checks().iter().any(|check| matches!(check, NumericalCheck::Passed {name,..} if name=="trim.sampled-simple-oriented-parameter-loop")));
+
+        // The same face with its hole walked the wrong way, and without its hole.
+        let holed = |definition: &numerical::NumericalDefinition| {
+            definition
+                .faces
+                .iter()
+                .position(|f| f.loops.len() == 2)
+                .unwrap()
+        };
+        let mut reversed = result.definition().clone();
+        let face = holed(&reversed);
+        let inner = &mut reversed.faces[face].loops[1];
+        inner.reverse();
+        for trim in inner {
+            trim.uv.reverse();
+            trim.sense = match trim.sense {
+                Sense::Same => Sense::Reversed,
+                Sense::Reversed => Sense::Same,
+            };
+        }
+        let mut missing = result.definition().clone();
+        missing.faces[face].loops.pop();
+        for broken in [reversed, missing] {
+            assert!(numerical::build(broken, result.options().clone(), &mut dec).is_err());
+        }
     });
     assert!(!work.exhausted, "{} work units", work.used);
     eprintln!(

@@ -1,10 +1,10 @@
 //! Application measurement and numerical STEP of a multi-turn round-wire sweep.
 
 use catallax_app::{NumericalOptions, numerical_sweeps};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::{Accuracy, Enclosure};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::Recipe;
-use catallax_step::numerical as step;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::ffi::OsStr;
@@ -148,36 +148,20 @@ fn measure_and_export(turns: u32, pitch_mm: u32, work_target: u64) {
 
     let (file, export_work) = with_operation_budget(APP_WORK, || {
         let dec = &mut Decider::default();
-        let file = step::build(body.body(), &Default::default(), dec)?;
+        let file = write_fitted(body.body(), None, dec)?;
         if let Some(path) = std::env::var_os("CATALLAX_SPRING_STEP") {
-            let path = write_step_dump(&path, turns, pitch_mm, file.bytes());
-            file.check_written(&fs::read(path).unwrap(), dec)?;
-        } else {
-            file.check_written(file.bytes(), dec)?;
+            write_step_dump(&path, turns, pitch_mm, &file.bytes);
         }
         Ok::<_, catallax_numbers::Refusal>(file)
     });
     let file = file.unwrap();
     assert!(!export_work.exhausted && export_work.used <= work_target);
-    let text = std::str::from_utf8(file.bytes()).unwrap();
-    let provenance = &file.report().source_evidence;
-    let provenance_stamp = format!(
-        "catallax numerical approximate;source={};source_tolerance_mm={};source_checks={};source_repairs={};",
-        file.report().source_name,
-        provenance.tolerance_mm(),
-        provenance.checks().len(),
-        provenance.repairs().len(),
-    );
-    assert_eq!(file.report().source_name, "spring");
-    assert!(
-        text.contains(&provenance_stamp),
-        "missing provenance: {provenance_stamp}"
-    );
+    let text = std::str::from_utf8(&file.bytes).unwrap();
     assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
     let (min_z, max_z) = step_vertex_z_bounds(text);
-    let mut source_z = file
-        .report()
-        .source_definition
+    let mut source_z = body
+        .body()
+        .definition()
         .vertices
         .iter()
         .map(|vertex| vertex.position[2].to_f64_nearest());

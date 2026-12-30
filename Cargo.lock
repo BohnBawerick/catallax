@@ -167,6 +167,7 @@ dependencies = [
  "catallax-features",
  "catallax-field",
  "catallax-iges",
+ "catallax-import",
  "catallax-intersect",
  "catallax-measure",
  "catallax-mesh",

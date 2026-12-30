@@ -7,14 +7,15 @@
 //! are cylinders and tori, and the edges where they meet are fitted and
 //! tolerant.
 //!
-//! Every body built here is written as STEP to a file, and the bytes read
-//! back are checked against the body. `tools/step-regressions/
+//! Every body built here is written as STEP to a file, which holds the bytes
+//! the writer opened and compared with the body. `tools/step-regressions/
 //! test_tolerant_boolean.py` runs this test with an export directory and
 //! reads each file with OpenCASCADE.
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
 use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role, StepId};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
@@ -65,12 +66,12 @@ fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
     })
 }
 
-/// The body as STEP, written to a file and read back. The bytes read are
-/// checked against the body.
+/// The body as STEP, opened from its own bytes by the writer, then written to a
+/// file and read back.
 fn step(name: &str, body: &NumericalBody) -> usize {
     let (written, export) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
-        let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
+        let written = write_fitted(body, None, &mut dec)?;
         let export = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR");
         let directory = export.as_ref().map_or_else(
             || {
@@ -94,13 +95,13 @@ fn step(name: &str, body: &NumericalBody) -> usize {
             std::path::PathBuf::from,
         );
         let file = directory.join(format!("{name}.step"));
-        std::fs::write(&file, written.bytes()).unwrap();
+        std::fs::write(&file, &written.bytes).unwrap();
         let read = std::fs::read(&file).unwrap();
         if export.is_none() {
             std::fs::remove_file(&file).unwrap();
             std::fs::remove_dir(&directory).unwrap();
         }
-        written.check_written(&read, &mut dec)?;
+        assert_eq!(read, written.bytes, "{name}");
         Ok::<_, catallax_numbers::Refusal>(read.len())
     });
     assert!(!export.exhausted, "{name}: {export:?}");

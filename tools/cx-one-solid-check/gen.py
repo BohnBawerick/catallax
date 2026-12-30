@@ -260,6 +260,64 @@ keep("pole-cross", cut(cone(10, 0, 28), cylinder(2, 40, (0, -15, 10), (0, 1, 0))
 for i, size in enumerate((1e-3, 2.5e-3, 0.01, 0.08)):
     keep(f"tiny-box-{i}", box(size, size * 1.3, size * 0.7), "tiny", size * size * 1.3 * size * 0.7)
     keep(f"tiny-cyl-{i}", cylinder(size * 0.4, size), "tiny")
+
+# Own solids from 0.0001 mm to 0.01 mm. The proportions are not the product test.
+for i, size in enumerate((0.0001, 0.0004, 0.001, 0.004, 0.01)):
+    length, depth = size * 1.15, size * 0.62
+    keep(f"own-box-{i}", box(size, length, depth), "own-small", size * length * depth)
+    radius, height = size * 0.35, size * 1.6
+    keep(f"own-cyl-{i}", cylinder(radius, height), "own-small", math.pi * radius * radius * height)
+    bottom, top, cone_h = size * 0.55, size * 0.2, size * 1.25
+    keep(
+        f"own-cone-{i}",
+        cone(bottom, top, cone_h),
+        "own-small",
+        math.pi * cone_h / 3 * (bottom * bottom + bottom * top + top * top),
+    )
+    major, minor = size * 1.8, size * 0.4
+    keep(
+        f"own-ring-{i}",
+        torus(major, minor),
+        "own-small",
+        2 * math.pi * major * math.pi * minor * minor,
+    )
+
+
+def beside(name, extras, extra_volume):
+    """A large block, two real plates, and one small solid clear of both."""
+    block = 70.0 * 45.0 * 28.0
+    wall = 16.0 * 11.0 * 0.02
+    sliver = 16.0 * 11.0 * 0.001
+    shapes = [
+        box(70, 45, 28),
+        box(16, 11, 0.02, origin=(80, 0, 0)),
+        box(16, 11, 0.001, origin=(80, 16, 0)),
+    ]
+    shapes.extend(extras)
+    keep(name, compound(shapes), "own-beside", block + wall + sliver + extra_volume)
+
+
+beside(
+    "own-beside-box",
+    [box(0.0002, 0.00023, 0.00014, origin=(230, 0, 0))],
+    0.0002 * 0.00023 * 0.00014,
+)
+beside(
+    "own-beside-cyl",
+    [cylinder(0.00014, 0.00064, origin=(230, 10, 0))],
+    math.pi * 0.00014 * 0.00014 * 0.00064,
+)
+beside(
+    "own-beside-cone",
+    [cone(0.0055, 0.002, 0.0125, origin=(230, 20, 0))],
+    math.pi * 0.0125 / 3 * (0.0055 ** 2 + 0.0055 * 0.002 + 0.002 ** 2),
+)
+beside(
+    "own-beside-ring",
+    [torus(0.018, 0.004, origin=(230, 30, 0))],
+    2 * math.pi * 0.018 * math.pi * 0.004 * 0.004,
+)
+
 for i, size in enumerate((2e4, 8e4)):
     keep(f"huge-box-{i}", box(size, size * 0.5, size * 0.25), "huge")
     keep(f"huge-cone-{i}", cone(size * 0.2, 0, size * 0.3), "huge")

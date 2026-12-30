@@ -665,3 +665,23 @@ fn a_bend_and_a_twist_of_a_form_build() {
         assert_eq!(built.counts().faces, 6, "{name}");
     }
 }
+
+/// Two walls nearer to each other than the tolerances of what joins them are
+/// refused, as in every fitted body, near the origin and far from it.
+#[test]
+fn a_plate_thinner_than_its_tolerances_is_refused() {
+    let plate = stretched(&boxed([3, 3, 1]), ["10/3", "10/3", "0.00000001"], false);
+    let mut far = plate.clone();
+    for point in &mut far.points {
+        let x = point.0[0].value() + &Rational::from_i64(100_000);
+        point.0[0] = x.into();
+    }
+    for cage in [plate, far] {
+        let (built, work) =
+            with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
+        let BuildError::Geometry { refusal, .. } = built.unwrap_err() else {
+            panic!("a geometric refusal: {work:?}");
+        };
+        assert_eq!(refusal.code, "numerical.tolerance-pair", "{refusal:?}");
+    }
+}

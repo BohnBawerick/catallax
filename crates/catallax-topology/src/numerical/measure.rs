@@ -49,21 +49,13 @@ pub fn measured_body(
     dec: &mut Decider,
 ) -> Result<MeasuredBody, Refusal> {
     let out = with_tolerances(model, body, [edge_cap_mm, vertex_cap_mm], dec)?;
-    let check = model.check_tolerances(out.body, dec)?;
-    if let Some(fault) = check.faults.into_iter().next() {
-        return Err(Refusal::new(fault.code, fault.detail));
-    }
-    if let Some((face, reason)) = check.unread.first() {
-        return Err(bad("unsupported", format!("face {face:?}: {reason}")));
-    }
+    passed(model.check_tolerances(out.body, dec)?)?;
     Ok(out)
 }
 
 /// [`measured_body`] for a maker that has proved that no face of the body runs
-/// into another, and that the body is not inside out. The last check is of the
-/// topology alone ([`Model::check`]): the search for crossing faces works in
-/// floating point, and on long flat faces takes minutes to find what such a
-/// proof has settled.
+/// into another. The model's check then searches no pair of faces for a place
+/// where they cross, and applies every other rule.
 pub fn measured_proved_body(
     model: &mut Model,
     body: BodyId,
@@ -72,9 +64,23 @@ pub fn measured_proved_body(
     dec: &mut Decider,
 ) -> Result<MeasuredBody, Refusal> {
     let out = with_tolerances(model, body, [edge_cap_mm, vertex_cap_mm], dec)?;
-    match model.check(out.body).into_iter().next() {
-        Some(fault) => Err(Refusal::new(fault.code, fault.detail)),
-        None => Ok(out),
+    passed(model.check_tolerances_faces_apart(out.body, dec)?)?;
+    Ok(out)
+}
+
+/// Refuses what the model's check found. Zones that take up too much of the way
+/// between two entities refuse by the name the pair rule has for it.
+fn passed(check: crate::ToleranceCheck) -> Result<(), Refusal> {
+    if let Some(fault) = check.faults.into_iter().next() {
+        let code = match fault.code {
+            "topology.zones-touch" => "numerical.tolerance-pair",
+            code => code,
+        };
+        return Err(Refusal::new(code, fault.detail));
+    }
+    match check.unread.first() {
+        Some((face, reason)) => Err(bad("unsupported", format!("face {face:?}: {reason}"))),
+        None => Ok(()),
     }
 }
 

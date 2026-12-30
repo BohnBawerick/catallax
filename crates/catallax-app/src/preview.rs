@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_features::form::ModelBody;
+use catallax_features::model_body::ModelBody;
 use catallax_features::{Built, evaluate};
 use catallax_mesh::float::{
     DisplayDescription, DisplayOptions, describe_body, describe_numerical_body,

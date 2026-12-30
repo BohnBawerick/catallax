@@ -4,7 +4,7 @@ use catallax_app::handover::{
     read_body, read_model, read_numerical, write_body, write_model, write_numerical,
 };
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
-use catallax_features::form::ModelBody;
+use catallax_features::model_body::ModelBody;
 use catallax_features::{Built, evaluate};
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::Accuracy;

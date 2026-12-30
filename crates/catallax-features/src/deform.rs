@@ -41,7 +41,7 @@ use catallax_topology::numerical::{
     NumericalFace, NumericalNativeTrim, NumericalTrim, NumericalVertex, tolerance,
 };
 use source::{CurveSource, SplineCurve, SurfaceSource};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 mod fit;
 mod jet;
@@ -567,7 +567,7 @@ fn parameter_box(
 /// parameters, over the whole fitted range: a face's parameter box or an
 /// edge's parameter range. The source geometry is what the warp was given:
 /// the exact body's surfaces and curves, or a numerical body's.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, catallax_numbers::Transfer)]
 pub struct DeformBounds {
     /// By stable face key.
     pub faces: BTreeMap<String, Rational>,
@@ -643,7 +643,6 @@ pub(crate) fn stated_gaps(body: &NumericalBody) -> Vec<Vec<Vec<Option<Rational>>
 pub(crate) struct Warped {
     pub definition: NumericalDefinition,
     pub native_trims: Vec<NumericalNativeTrim>,
-    pub sampled: BTreeSet<String>,
     pub bounds: DeformBounds,
 }
 
@@ -956,7 +955,6 @@ pub(crate) fn warp(
     };
     let mut faces = Vec::with_capacity(source.faces.len());
     let mut native = Vec::new();
-    let mut sampled = BTreeSet::new();
     let pieces = source.faces.iter().zip(surfaces).zip(fits).zip(stated);
     for (((face, (_, copies, _)), fitted), stated) in pieces {
         dec.charge_work(1)?;
@@ -1004,7 +1002,6 @@ pub(crate) fn warp(
             }
             loops.push(trims);
         }
-        sampled.insert(face.key.clone());
         faces.push(NumericalFace {
             key: face.key.clone(),
             surface: surface(&fitted, dec)?,
@@ -1020,7 +1017,6 @@ pub(crate) fn warp(
             faces,
         },
         native_trims: native,
-        sampled,
         bounds: proved,
     })
 }

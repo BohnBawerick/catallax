@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
-    NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict, form::ModelBody,
+    NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::{Published, write_fitted};
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
@@ -546,7 +546,17 @@ fn deliver(out: &Path, bytes: &[u8]) -> io::Result<()> {
     Err(error)
 }
 
-/// The file of a form, checked before it is given out.
+/// Each key with its bound, as a manifest states them.
+fn upper_mm(
+    bounds: &std::collections::BTreeMap<String, Rational>,
+) -> serde_json::Map<String, Value> {
+    bounds
+        .iter()
+        .map(|(key, value)| (key.clone(), json!(value.to_string())))
+        .collect()
+}
+
+/// The file of a form, or of a bend or twist, checked before it is given out.
 fn publish_model(
     built: &ModelBody,
     recipe: &Recipe,
@@ -555,14 +565,17 @@ fn publish_model(
     dec: &mut Decider,
 ) -> io::Result<Value> {
     let largest = widest_tolerance(built.model(), built.body());
-    if let Some(tolerance) = export_tolerance
-        && let Err(error) = within_tolerance(&largest, tolerance)
-    {
+    let preflight = if StandIn::read_by_result(built.recipe()) {
+        Err(stand_in_refusal())
+    } else {
+        export_tolerance.map_or(Ok(()), |tolerance| within_tolerance(&largest, tolerance))
+    };
+    if let Err(error) = preflight {
         let span = OperationSpan::begin("brep", &recipe.result, "numerical-step-preflight", dec);
         span.finish(dec, Some(&error), None);
         return Ok(refused(error.code, error.detail));
     }
-    // What the form was checked within, which the request caps and never loosens.
+    // What the body was checked within, which the request caps and never loosens.
     let tolerance = export_tolerance
         .filter(|wrapper| *wrapper < built.tolerance_mm())
         .unwrap_or(built.tolerance_mm())
@@ -581,26 +594,30 @@ fn publish_model(
     deliver(out, &file.bytes)?;
     let counts = built.model().counts(built.body());
     let declared = built.tolerance_mm().to_string();
-    Ok(
-        json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
-            "category":"approximate","marks":[],"refusal":null,
-            "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,
-                "edges":counts.edges,"vertices":counts.vertices},
-            "numerical":{"source":{"tolerance_mm":declared,"checks":[{
-                "kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
-                "largest_mm":largest.to_string()}],"repairs":[]},
-                "written":written_summary(&file),
-                "sweep_fitting":null,
-                "admission":{"verdict":"admitted","largest_entity_tolerance_mm":largest.to_string()},
-                "complete_body_bound":"unestablished"},
-            "step":{"file":"answer.step","category":"approximate","seams":"required",
-                "sha256":format!("{:x}",Sha256::digest(&file.bytes)),"bytes":file.bytes.len(),
-                "checks":FILE_CHECKS,"tolerance_mm":tolerance,
-                "complete_body_bound":"unestablished"},
-            "work_stages":{"recipe":recipe_work,"numerical_admission":0,
-                "step_and_reread":current_operation_work().used-recipe_work}
-        }),
-    )
+    let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
+        "category":"approximate","marks":[],"refusal":null,
+        "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,
+            "edges":counts.edges,"vertices":counts.vertices},
+        "numerical":{"source":{"tolerance_mm":declared,"checks":[{
+            "kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
+            "largest_mm":largest.to_string()}],"repairs":[]},
+            "written":written_summary(&file),
+            "sweep_fitting":null,
+            "admission":{"verdict":"admitted","largest_entity_tolerance_mm":largest.to_string()},
+            "complete_body_bound":"unestablished"},
+        "step":{"file":"answer.step","category":"approximate","seams":"required",
+            "sha256":format!("{:x}",Sha256::digest(&file.bytes)),"bytes":file.bytes.len(),
+            "checks":FILE_CHECKS,"tolerance_mm":tolerance,
+            "complete_body_bound":"unestablished"},
+        "work_stages":{"recipe":recipe_work,"numerical_admission":0,
+            "step_and_reread":current_operation_work().used-recipe_work}
+    });
+    if let Some(bounds) = built.deform_bounds() {
+        manifest["numerical"]["deformation"] = json!({"scope":"refit-to-warped-source",
+            "reference":"warped-input-geometry", "face_upper_mm":upper_mm(&bounds.faces),
+            "edge_upper_mm":upper_mm(&bounds.edges)});
+    }
+    Ok(manifest)
 }
 
 /// The widest tolerance stored on a body, or zero where every entity is exact.
@@ -848,19 +865,6 @@ impl Admitted {
         if let Some(tolerance) = export_tolerance {
             check_entity_tolerance(built.body(), tolerance)?;
         }
-        let upper_mm = |bounds: &std::collections::BTreeMap<String, Rational>| {
-            bounds
-                .iter()
-                .map(|(key, value)| (key.clone(), json!(value.to_string())))
-                .collect::<serde_json::Map<_, _>>()
-        };
-        let deformation = built.deform_bounds().map(|bounds| {
-            (
-                "deformation",
-                json!({"scope":"refit-to-warped-source", "reference":"warped-input-geometry",
-                "face_upper_mm":upper_mm(&bounds.faces), "edge_upper_mm":upper_mm(&bounds.edges)}),
-            )
-        });
         let offset = built.offset_bounds().map(|bounds| {
             ("offset", json!({"scope":"fitted-wall-to-exact-offset", "reference":"inward-offset-of-input-side",
                 "face_upper_mm":upper_mm(&bounds.faces)}))
@@ -870,7 +874,7 @@ impl Admitted {
             body,
             recipe_work: current_operation_work().used,
             sweep_checks: Value::Null,
-            bounds: deformation.or(offset),
+            bounds: offset,
         })
     }
 

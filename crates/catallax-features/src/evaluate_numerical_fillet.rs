@@ -3,10 +3,11 @@
 use super::tolerant::{OpenedFiles, TolerantEvaluation};
 use super::*;
 use crate::boolean_tolerant::finite::{self, Provenance};
+use crate::model_body::{self, Apart, HeldModel, ModelBody};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
 use catallax_topology::{
     EdgeId, FaceId,
-    numerical::{NumericalBody, NumericalOptions, tolerance},
+    numerical::{CopyTag, NumericalBody, NumericalOptions, tolerance},
 };
 
 /// Rule T1's floor for own fitted geometry built from an exact body: the
@@ -57,8 +58,8 @@ pub enum EvaluationOutcome {
     /// A recipe on an imported part that is not exact, built within the
     /// part's stored tolerances. It always states a tolerance.
     Tolerant(Arc<TolerantEvaluation>),
-    /// A form stored as one body of the model.
-    Model(Arc<crate::form::ModelBody>),
+    /// A form, or a bend or a twist, stored as one body of the model.
+    Model(Arc<crate::model_body::ModelBody>),
 }
 
 /// Immutable authored controls, numerical geometry and canonical face origins.
@@ -67,7 +68,6 @@ pub struct NumericalFilletEvaluation {
     recipe: Arc<Recipe>,
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
-    deformation: Option<Arc<crate::deform::DeformBounds>>,
     provenance: Option<Arc<Provenance>>,
     offset: Option<Arc<crate::OffsetBounds>>,
 }
@@ -89,12 +89,6 @@ impl NumericalFilletEvaluation {
     pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
         self.provenance.as_ref()?.strip(face)
     }
-    /// What the refit proved, where this body is the result of a bend or a
-    /// twist: for every face and edge, an upper bound on its distance from
-    /// the exact warp of the source geometry.
-    pub fn deform_bounds(&self) -> Option<&crate::deform::DeformBounds> {
-        self.deformation.as_deref()
-    }
     /// What the fit proved, where this body is a shell or an inward offset
     /// of a convex spline prism: for every fitted wall, an upper bound on its
     /// distance from the exact offset of its side at the same parameters.
@@ -110,8 +104,8 @@ impl NumericalFilletEvaluation {
 #[derive(Default)]
 pub(super) struct Context {
     pub(super) bodies: BTreeMap<StepId, Arc<NumericalFilletEvaluation>>,
-    /// Forms, held as one body of the model.
-    pub(super) held: BTreeMap<StepId, Arc<crate::form::HeldForm>>,
+    /// Forms, bends and twists, held as one body of the model.
+    pub(super) held: BTreeMap<StepId, Arc<HeldModel>>,
     /// Bodies held as solids with stored tolerances (`tolerant`).
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
     /// Files the caller has already opened.
@@ -278,7 +272,6 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body: built.body,
                 origins: built.origins,
-                deformation: None,
                 provenance: None,
                 offset: None,
             }),
@@ -319,7 +312,6 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body: built.body,
                 origins: built.origins,
-                deformation: None,
                 provenance: None,
                 offset: None,
             }),
@@ -460,7 +452,6 @@ impl Context {
                     recipe: Arc::new(recipe.clone()),
                     body,
                     origins,
-                    deformation: None,
                     provenance: Some(Arc::new(provenance)),
                     offset: None,
                 });
@@ -515,7 +506,6 @@ impl Context {
                     recipe: Arc::new(recipe.clone()),
                     body,
                     origins,
-                    deformation: None,
                     provenance: None,
                     offset: None,
                 });
@@ -758,7 +748,6 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
-                deformation: None,
                 provenance: Some(Arc::new(provenance)),
                 offset: None,
             })
@@ -812,16 +801,27 @@ impl Context {
             .into_iter()
             .map(|face| (format!("{face:?}"), model.face_origins(face).to_vec()))
             .collect();
+        let places: BTreeMap<_, _> = source
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(place, face)| (face.key.as_str(), place))
+            .collect();
+        let lumps = model_body::lumps_of(model, target.body, &|face| {
+            places.get(format!("{face:?}").as_str()).copied()
+        })?;
         self.admit_warp(
-            &source,
-            &trims,
+            &model_body::Source {
+                definition: source,
+                native: trims,
+                lumps,
+                origins,
+            },
             (warp, bounds),
             (&eps, None),
             // An embedded exact body states no gaps; they are proved.
             &|_, _, _| None,
-            &origins,
             step,
-            recipe,
             dec,
         )
     }
@@ -839,22 +839,20 @@ impl Context {
         Ok(())
     }
 
-    /// Bends or twists a form. The refit still reads a definition, and that
-    /// definition is taken from the model for this step only. The bent body
-    /// is admitted as the other fitted bodies are, until bends themselves
-    /// write the model.
+    /// Bends or twists a form, or a body that a bend or a twist made, read
+    /// from the model.
     pub(super) fn deform_held(
         &mut self,
         target: &StepId,
         warp: &crate::deform::Warp,
         bounds: &crate::deform::WarpBounds,
         step: &StepId,
-        recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let source = Arc::clone(&self.held[target]);
-        let (definition, trims) = crate::form::definition_of(&source.model, source.body)?;
-        let stated: Vec<Vec<Vec<Option<Rational>>>> = definition
+        let held = Arc::clone(&self.held[target]);
+        let source = held.source()?;
+        let stated: Vec<Vec<Vec<Option<Rational>>>> = source
+            .definition
             .faces
             .iter()
             .map(|face| {
@@ -863,9 +861,7 @@ impl Context {
                     .map(|row| {
                         row.iter()
                             .map(|trim| match &trim.tag {
-                                catallax_topology::numerical::CopyTag::Derived {
-                                    bound, ..
-                                } => Some(bound.clone()),
+                                CopyTag::Derived { bound, .. } => Some(bound.clone()),
                                 _ => None,
                             })
                             .collect()
@@ -874,14 +870,11 @@ impl Context {
             })
             .collect();
         self.admit_warp(
-            &definition,
-            &trims,
+            &source,
             (warp, bounds),
-            (&source.floor_mm, Some(&source.options)),
+            (&held.floor_mm, Some(&held.options)),
             &|face, boundary, use_index| stated[face][boundary][use_index].clone(),
-            &source.origins,
             step,
-            recipe,
             dec,
         )
     }
@@ -895,23 +888,27 @@ impl Context {
         warp: &crate::deform::Warp,
         bounds: &crate::deform::WarpBounds,
         step: &StepId,
-        recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let source = Arc::clone(&self.bodies[target]);
-        let stated = crate::deform::stated_gaps(&source.body);
+        let body = Arc::clone(&self.bodies[target]);
+        let stated = crate::deform::stated_gaps(&body.body);
+        // The model's faces are in the order of the definition's.
+        let (model, id) = body.body.solid();
+        let mut faces = model.faces_of_body(id);
+        faces.sort_unstable();
+        let places: BTreeMap<_, _> = faces.into_iter().zip(0..).collect();
+        let source = model_body::Source {
+            definition: body.body.definition().clone(),
+            native: body.body.native_trims().to_vec(),
+            lumps: model_body::lumps_of(model, id, &|face| places.get(&face).copied())?,
+            origins: body.origins.clone(),
+        };
         self.admit_warp(
-            source.body.definition(),
-            source.body.native_trims(),
+            &source,
             (warp, bounds),
-            (
-                &source.body.tolerances().floor_mm,
-                Some(source.body.options()),
-            ),
+            (&body.body.tolerances().floor_mm, Some(body.body.options())),
             &|face, boundary, use_index| stated[face][boundary][use_index].clone(),
-            &source.origins,
             step,
-            recipe,
             dec,
         )
     }
@@ -1024,7 +1021,6 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
-                deformation: None,
                 provenance: None,
                 offset: Some(Arc::new(bounds)),
             }),
@@ -1097,7 +1093,6 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins: built.origins,
-                deformation: None,
                 provenance: None,
                 offset: Some(Arc::new(bounds)),
             }),
@@ -1115,14 +1110,11 @@ impl Context {
     #[allow(clippy::too_many_arguments)]
     fn admit_warp(
         &mut self,
-        source: &catallax_topology::numerical::NumericalDefinition,
-        trims: &[catallax_topology::numerical::NumericalNativeTrim],
+        source: &model_body::Source,
         (warp, bounds): (&crate::deform::Warp, &crate::deform::WarpBounds),
         (eps, limits): (&Rational, Option<&NumericalOptions>),
         stated: &dyn Fn(usize, usize, usize) -> Option<Rational>,
-        origins: &BTreeMap<String, Vec<Origin>>,
         step: &StepId,
-        recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let fitted = tolerance::own_fitted(eps, None);
@@ -1133,8 +1125,8 @@ impl Context {
             None => fitted.cap_mm.clone(),
         };
         let warped = crate::deform::warp(
-            source,
-            trims,
+            &source.definition,
+            &source.native,
             warp,
             bounds,
             fitted.target_mm.to_f64_nearest(),
@@ -1164,40 +1156,31 @@ impl Context {
             },
             vertex_tolerance_mm: limits.and_then(|limits| limits.vertex_tolerance_mm.clone()),
         };
-        let body = catallax_topology::numerical::build_with_sampled_carriers(
-            warped.definition,
-            warped.native_trims,
-            warped.sampled,
+        // Every face keeps its key, and with it its origins.
+        for face in &warped.definition.faces {
+            if !source.origins.contains_key(&face.key) {
+                return Err(Refusal::new(
+                    "deform.name",
+                    format!("output face {} lost its canonical origins", face.key),
+                ));
+            }
+        }
+        let built = model_body::build(
+            &warped.definition,
+            &warped.native_trims,
+            &source.lumps,
+            &source.origins,
+        )?;
+        // A warp proves its fits and not that the faces stay apart.
+        let held = built.admit(
+            &warped.definition,
+            eps,
             cap,
+            Apart::Searched,
+            Some(Arc::new(warped.bounds)),
             dec,
         )?;
-        let origins = body
-            .definition()
-            .faces
-            .iter()
-            .map(|face| {
-                origins
-                    .get(&face.key)
-                    .map(|origins| (face.key.clone(), origins.clone()))
-                    .ok_or_else(|| {
-                        Refusal::new(
-                            "deform.name",
-                            format!("output face {} lost its canonical origins", face.key),
-                        )
-                    })
-            })
-            .collect::<Result<_, _>>()?;
-        self.bodies.insert(
-            step.clone(),
-            Arc::new(NumericalFilletEvaluation {
-                recipe: Arc::new(recipe.clone()),
-                body,
-                origins,
-                deformation: Some(Arc::new(warped.bounds)),
-                provenance: None,
-                offset: None,
-            }),
-        );
+        self.held.insert(step.clone(), Arc::new(held));
         Ok(())
     }
 }
@@ -1920,9 +1903,8 @@ pub fn evaluate_outcome_with_opened(
         return Ok(EvaluationOutcome::Numerical(result));
     }
     if let Some(result) = context.held.remove(&recipe.result) {
-        let form =
-            crate::form::ModelBody::new(Arc::new(recipe.clone()), Arc::unwrap_or_clone(result));
-        return Ok(EvaluationOutcome::Model(Arc::new(form)));
+        let body = ModelBody::new(Arc::new(recipe.clone()), Arc::unwrap_or_clone(result));
+        return Ok(EvaluationOutcome::Model(Arc::new(body)));
     }
     if !context.bodies.is_empty() || !context.edits.is_empty() || !context.held.is_empty() {
         return Err(BuildError::Geometry {

@@ -89,8 +89,8 @@ fn bend_recipe_builds_through_catallax_verify() {
                     )
                 });
                 assert!(!work.exhausted);
-                let EvaluationOutcome::Numerical(body) = result.unwrap() else {
-                    panic!("deformation must produce an admitted body");
+                let EvaluationOutcome::Model(body) = result.unwrap() else {
+                    panic!("deformation must produce a body of the model");
                 };
                 body.deform_bounds().unwrap().clone()
             })

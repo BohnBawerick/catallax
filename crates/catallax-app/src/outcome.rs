@@ -17,7 +17,7 @@ pub enum EvaluatedApplicationOutcome {
     /// tolerance. Its body is an opened file, read as any import is.
     Tolerant(Arc<catallax_features::TolerantEvaluation>),
     /// A form stored as one body of the model.
-    Model(Arc<catallax_features::form::ModelBody>),
+    Model(Arc<catallax_features::model_body::ModelBody>),
 }
 
 /// Retained numerical geometry, authored controls and canonical face origins.

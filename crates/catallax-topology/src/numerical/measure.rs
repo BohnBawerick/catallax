@@ -189,6 +189,79 @@ fn tolerances(
     Ok(found)
 }
 
+/// One derived copy of a body as the gap checker reads it.
+#[derive(Clone, Debug)]
+pub struct TraceAudit {
+    /// The face of the use.
+    pub face: FaceId,
+    /// Its edge.
+    pub edge: EdgeId,
+    /// The rule the trace's tag names.
+    pub rule: CopyRule,
+    /// The bound the tag states, in millimetres.
+    pub bound_mm: Rational,
+    /// The largest gap the checker found, in millimetres.
+    pub measured_mm: Rational,
+    /// The measurement error of that reading, in millimetres.
+    pub error_mm: Rational,
+}
+
+impl TraceAudit {
+    /// Whether the measured gap is inside the stated bound plus the
+    /// measurement error. A copy that fails this carries a wrong tag.
+    pub fn holds(&self) -> bool {
+        self.measured_mm <= &self.bound_mm + &self.error_mm
+    }
+}
+
+/// Runs the gap checker on every derived copy of a body, the copies that
+/// [`measured_body`] takes at their word: one row each. The derived uses of an
+/// edge share one work allowance.
+pub fn audit_traces(
+    model: &Model,
+    body: BodyId,
+    dec: &mut Decider,
+) -> Result<Vec<TraceAudit>, Refusal> {
+    let mut rows = Vec::new();
+    for (edge, uses) in uses(model, body) {
+        let curve = model.geom().curve(model.edge(edge).curve);
+        let ends = range(model, edge)?.each_ref();
+        let mut left = Limits::default();
+        for (coedge, face) in uses {
+            let surface = model.geom().surface(model.face(face).surface);
+            let Some(CopyTag::Derived { rule, bound, .. }) =
+                model.trace(coedge).map(|trace| &trace.tag)
+            else {
+                continue;
+            };
+            let copy = model_copy(model, coedge, surface).ok_or_else(|| {
+                bad(
+                    "trim",
+                    format!("edge {edge:?} has no copy on face {face:?}"),
+                )
+            })?;
+            let copies = EdgeCopies {
+                curve: GapCurve::Kernel(curve),
+                parameters: ends,
+                surface: GapSurface::Kernel(surface),
+                face_copy: copy,
+            };
+            let mut spent = 0;
+            let found = gap::measure_counted(&copies, &Hints::default(), left, &mut spent, dec)?;
+            left.work = left.work.saturating_sub(spent);
+            rows.push(TraceAudit {
+                face,
+                edge,
+                rule: *rule,
+                bound_mm: bound.clone(),
+                measured_mm: edge_gap::exact(found.raw_mm)?,
+                error_mm: edge_gap::exact(found.error_mm)?,
+            });
+        }
+    }
+    Ok(rows)
+}
+
 /// Each edge of a body with its coedges there and their faces, in the body's
 /// order.
 pub(super) fn uses(model: &Model, body: BodyId) -> Vec<(EdgeId, Vec<(CoedgeId, FaceId)>)> {

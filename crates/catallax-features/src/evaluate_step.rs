@@ -588,9 +588,9 @@ fn build(
             let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
             let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
             if context.held.contains_key(body) {
-                context.deform_held(body, &warp, &bounds, &step.id, recipe, dec)?;
+                context.deform_held(body, &warp, &bounds, &step.id, dec)?;
             } else {
-                context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
+                context.deform_numerical(body, &warp, &bounds, &step.id, dec)?;
             }
             return Ok(Value::Numerical);
         }

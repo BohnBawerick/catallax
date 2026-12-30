@@ -5,7 +5,7 @@
 //! or damaged transfers. Display meshes and incremental evaluation caches are separate.
 
 use catallax_features::Built;
-use catallax_features::form::ModelBody;
+use catallax_features::model_body::ModelBody;
 use catallax_numbers::{
     Decider, Refusal, operation_budget_active, transfer, with_operation_budget,
 };

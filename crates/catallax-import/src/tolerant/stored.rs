@@ -163,6 +163,21 @@ pub(super) fn line(origin: &Vec3, along: &Vec3, dec: &mut Decider) -> Result<Sto
     let line = Line::new(position(origin.clone()), vector(along.clone()), dec)?;
     Ok(Stored::new(Curve::Line(line), false))
 }
+/// A circle that the file does not have, in millimetres.
+pub(super) fn circle(
+    at: &crate::Placement,
+    radius: &Rational,
+    dec: &mut Decider,
+) -> Result<Stored<Curve>, Error> {
+    let circle = Circle::new(
+        position(at.origin.clone()),
+        vector(at.axis.clone()),
+        Real::from(radius * radius),
+        vector(at.ref_dir.clone()),
+        dec,
+    )?;
+    Ok(Stored::new(Curve::Circle(circle), false))
+}
 fn sized(at: At<'_>, x: Rational) -> Rational {
     at.map_or_else(|| x.clone(), |at| &x * &at.size)
 }
@@ -553,6 +568,23 @@ impl<'a> Shapes<'a> {
                     Some(axis) => self.direction(axis, dec)?,
                     None => Self::up(),
                 };
+                let flat = self.reader.surface(id, dec)?;
+                if let (Curve::Line(line), Some(up)) =
+                    (&profile.shape, flat.and_then(|flat| flat.flat_looks_up()))
+                {
+                    // Both halves of the line give the plane, and the reader says which
+                    // of them it is.
+                    let reference = crate::recognize::placement_reference(&axis, None)
+                        .ok_or_else(|| broken(id, "a surface has no axis"))?;
+                    let sign = Rational::from_i64(if up { 1 } else { -1 });
+                    let plane = Plane::new(
+                        line.origin.clone(),
+                        placed_axial(at, axis.map(|x| &x * &sign)),
+                        placed_vector(at, reference),
+                        dec,
+                    )?;
+                    return Ok(Stored::new(Surface::Plane(plane), profile.back));
+                }
                 let origin = placed_point(at, self.point(origin, dec)?);
                 let part = self.profile_part(id, at, &profile.shape, dec)?;
                 let turned =

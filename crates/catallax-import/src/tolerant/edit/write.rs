@@ -1193,9 +1193,15 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
     let tolerance = solid.tolerance() + 1e-12;
+    let moved = solid.moved();
+    let note = if moved > 0.0 {
+        format!(",'{}'", crate::recorded::moved_note(moved))
+    } else {
+        String::new()
+    };
     let mut out = Text {
         text: format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm=1e-12;recorded_tolerance_mm={0}'),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm=1e-12;recorded_tolerance_mm={0}'{note}),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
             format!("{tolerance:?}")
         ),
         next: 1,
@@ -1205,7 +1211,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let steradian = out.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
     let uncertainty = out.add(&format!(
         "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{length},'distance_accuracy_value','')",
-        number(tolerance.max(1e-7))
+        number(tolerance.max(moved).max(1e-7))
     ));
     let context = out.add(&format!(
         "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{steradian}))REPRESENTATION_CONTEXT('',''))"
@@ -1573,7 +1579,8 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 vertices[e.ends[0]], vertices[e.ends[1]]
             ));
             let points = Known::stations(e.range).map(|t| e.curve.point(t));
-            known.edges.insert(edge, (e.range, points.collect()));
+            let range = e.range.map(|t| t * e.curve.read_unit());
+            known.edges.insert(edge, (range, points.collect()));
             edge
         })
         .collect();
@@ -1717,6 +1724,17 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     // right either way.
     let plain = matches!(surface_written(solid, at), Surface::Patch(_));
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
+    // A seam that ends in a tip leaves that reader no angle there, and its repair does
+    // not put the other listing right. There the use that goes the seam's way is
+    // listed last whichever way the face looks: of the pointed cones hollowed at every
+    // number of digits, all read valid so and those that look inward never the other
+    // way.
+    let written = surface_written(solid, at);
+    let tipped = |edge: usize| {
+        let e = &solid.edges[edge];
+        matches!(written, Surface::Cone { .. })
+            && (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+    };
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
     let places = |rows: &[(usize, Vec<Use>)]| -> Vec<[(usize, usize); 2]> {
@@ -1727,11 +1745,11 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
                 seen.entry(u.edge).or_default().push((r, k, u.forward));
             }
         }
-        seen.into_values()
-            .filter_map(|uses| match uses[..] {
+        seen.into_iter()
+            .filter_map(|(edge, uses)| match uses[..] {
                 [a, b] if a.2 != b.2 => {
                     // Whether the first of the two is the one listed first.
-                    let own = (a.2 == (face.same || plain)) != onward;
+                    let own = (a.2 == (face.same || plain || tipped(edge))) != onward;
                     let (late, early) = if own { (b, a) } else { (a, b) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }

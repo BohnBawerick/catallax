@@ -123,6 +123,58 @@ fn curve_of(form: &CurveForm) -> Option<Taken<Curve>> {
     }))
 }
 
+/// How well the numbers of an edge have to say where it runs.
+const FOLLOWED: f64 = 1e-9;
+
+/// The part of a circle or an ellipse that an exact edge runs over, where its
+/// centre and axes are too large to follow it from there: a line where it is
+/// one, and else the rational curve of the second degree it is. The ends of an
+/// edge with a tolerance need not lie on its curve, so it has none.
+fn far_part(model: &Model, edge: EdgeId, dec: &mut Decider) -> Result<Option<Curve>, Refusal> {
+    let geometry = model.geom();
+    let edge = model.edge(edge);
+    let (Some(start), Some(end)) = (edge.start, edge.end) else {
+        return Ok(None);
+    };
+    let stored = [start, end].map(|v| model.vertex(v).tolerance.is_some());
+    if start == end || edge.tolerance.is_some() || stored != [false; 2] {
+        return Ok(None);
+    }
+    let [mut a, mut b] = [start, end].map(|v| geometry.position(model.vertex(v).point));
+    if edge.sense != Sense::Same {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let curve = geometry.curve(edge.curve);
+    let Some(arc) = shapes::ConicArc::beyond_binary64(curve, [&a, &b], FOLLOWED, dec)? else {
+        return Ok(None);
+    };
+    let number = |x: &Real, dec: &mut Decider| -> Result<f64, Refusal> {
+        Ok(dec.enclose_at(x, 128)?.mid().to_f64_nearest())
+    };
+    if number(&arc.bend_sq(), dec)?.sqrt() <= FOLLOWED {
+        let (o, along) = (position(&a, dec)?, b.minus(&a));
+        let d = [
+            number(&along.x, dec)?,
+            number(&along.y, dec)?,
+            number(&along.z, dec)?,
+        ];
+        let d = unit(d).ok_or_else(|| unread("an edge has no length"))?;
+        return Ok(Some(Curve::Line { o, d }));
+    }
+    let spline = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        controls: vec![
+            position(&a, dec)?,
+            position(&arc.corner(), dec)?,
+            position(&b, dec)?,
+        ],
+        weights: Some(vec![1.0, number(&arc.weight(), dec)?, 1.0]),
+        kept: Default::default(),
+    };
+    Ok(Some(Curve::Spline(spline.ended())))
+}
+
 fn place(c: &[f64; 4]) -> V {
     [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
 }
@@ -614,6 +666,10 @@ fn as_marked(
     let mut made: Vec<Option<(Edge, bool)>> = vec![None; ids.len()];
     for (k, id) in ids.iter().enumerate() {
         let e = model.edge(*id);
+        if let Some(part) = far_part(model, *id, dec)? {
+            made[k] = Some(finish(&mut solid, k, part, e.sense == Sense::Same)?);
+            continue;
+        }
         let Some(form) = geometry.curve_form(e.curve, dec)? else {
             continue;
         };
@@ -783,6 +839,8 @@ fn as_marked(
                     origins: origin(*id),
                     tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
                         + if *fit { fitted::FIT } else { 0.0 },
+                    // Healing says this of the file's faces, not of the model's.
+                    moved: 0.0,
                     // Its pieces are all of one body: none may run into another.
                     body: 0,
                 });
@@ -790,6 +848,7 @@ fn as_marked(
         }
     }
     own_halves(&mut solid);
+    own_tips(&mut solid);
     Ok(AsMarked {
         solid,
         fitted,
@@ -978,6 +1037,11 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             if read(from).0 == 0 {
                 continue;
             }
+            // An edge that the face has on both sides of its border holds the border there:
+            // from any other, one of the two sides would be past it.
+            let aside = |x: &f64| (x - from) / turn - ((x - from) / turn).round();
+            let along = |k: usize| paths[k].iter().all(|x| aside(x).abs() * turn <= slack);
+            let held = (0..uses.len()).any(|k| uses[..k].contains(&uses[k]) && along(k));
             let into = |x: f64| from + (x - from).rem_euclid(turn);
             let mut all: Vec<f64> = paths.iter().flatten().map(|x| into(*x)).collect();
             all.sort_by(f64::total_cmp);
@@ -985,12 +1049,15 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             let corners = paths.iter().map(|path| into(path[0]));
             let Some(((crossed, _), cut)) = gaps
                 .chain(corners)
+                .filter(|_| !held)
+                .chain(held.then_some(from))
                 .map(|cut| (read(cut), cut))
                 .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
             else {
                 continue;
             };
             let mut cuts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+            let mut ended: Vec<(usize, usize, f64)> = Vec::new();
             if crossed > 0 {
                 for (edge, path) in uses.iter().zip(&paths) {
                     let e = &edges[*edge];
@@ -1011,17 +1078,31 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                         };
                         // An edge that ends on the border needs no cut.
                         let p = e.curve.point(t);
-                        if e.ends
-                            .iter()
-                            .all(|v| dist(solid.vertices[*v].p, p) > 1e-6 + e.tol)
-                        {
-                            cuts.entry(*edge).or_default().push(t);
+                        let ends = e.ends.map(|v| &solid.vertices[v]);
+                        if ends.iter().any(|v| dist(v.p, p) <= ONE_PLACE) {
+                            continue;
+                        }
+                        // What is past the border and all within the corner is no piece
+                        // of its own, and may not stay past it either: no path in the
+                        // parameters of the face goes over the border. The edge ends there.
+                        let within = |k: usize| {
+                            let loose = ONE_PLACE + ends[k].tol.max(e.tol);
+                            let rest = [t.min(e.range[k]), t.max(e.range[k])];
+                            let mut rest = e.curve.samples(rest).into_iter();
+                            rest.all(|t| dist(e.curve.point(t), ends[k].p) <= loose)
+                        };
+                        match [0, 1].into_iter().find(|k| within(*k)) {
+                            Some(end) => ended.push((*edge, end, t)),
+                            None => cuts.entry(*edge).or_default().push(t),
                         }
                     }
                 }
             }
             if cut > from && cut < to {
                 solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
+            }
+            for (edge, end, t) in ended {
+                end_at(&mut solid.edges[edge], end, t);
             }
             for (edge, places) in cuts {
                 let before = solid.edges.len();
@@ -1031,6 +1112,42 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
         }
     }
     Ok(parents)
+}
+
+/// How near two places are one, in millimetres.
+const ONE_PLACE: f64 = 1e-6;
+
+/// Moves one end of an edge to another parameter. One that is a whole turn of a closed
+/// curve starts where it ends, so both of its ends move, and a spline is stated from there.
+fn end_at(edge: &mut Edge, end: usize, t: f64) {
+    let by = t - edge.range[end];
+    let long = edge.range[1] - edge.range[0];
+    edge.range[end] = t;
+    if edge.ends[0] != edge.ends[1] {
+        return;
+    }
+    let same = |a: f64, b: f64| dist(edge.curve.point(a), edge.curve.point(b)) <= ONE_PLACE;
+    let Curve::Spline(curve) = &*edge.curve else {
+        if same(t, edge.range[1 - end] + by) {
+            edge.range[1 - end] += by;
+        }
+        return;
+    };
+    let [low, high] = curve.domain();
+    let turn = high - low;
+    if !same(low, high) || (long - turn).abs() > rules::ONE_POINT * turn {
+        return;
+    }
+    let start = low + (t - low).rem_euclid(turn);
+    // Beside a knot it is that knot, so that no piece is too short to be one.
+    let knots = curve.knots.iter().copied();
+    let start = knots
+        .filter(|knot| (knot - start).abs() <= 1e-3 * turn)
+        .find(|knot| same(*knot, start))
+        .unwrap_or(start);
+    let curve = curve.rolled(start);
+    edge.range = curve.domain();
+    edge.curve = Arc::new(Curve::Spline(curve));
 }
 
 /// Cuts an edge at some of its parameters, in every face that uses it.
@@ -1119,5 +1236,44 @@ fn own_halves(solid: &mut Solid) {
             r: sign * wide(height),
             slope: sign * slope,
         });
+    }
+}
+
+/// Gives every cone's face that holds the tip a corner there. A body may leave it out:
+/// the boundary goes round the axis once and nothing else says that the face goes on to
+/// the tip. What moves the face has to know that it has one.
+fn own_tips(solid: &mut Solid) {
+    let Solid {
+        vertices,
+        edges,
+        faces,
+        ..
+    } = solid;
+    for face in faces {
+        let Surface::Cone { f, r, slope } = &*face.surface else {
+            continue;
+        };
+        let tip = beside(f.o, f.z, -r / slope);
+        let mut round = 0.0;
+        let mut at_tip = !face.points.is_empty();
+        for u in face.loops.iter().flatten() {
+            let e = &edges[u.edge];
+            at_tip |=
+                (e.ends.iter()).any(|v| norm(sub(vertices[*v].p, tip)) <= 1e-6 + vertices[*v].tol);
+            const STEPS: u8 = 64;
+            let angle = |k: u8| {
+                let part = f64::from(k) / f64::from(STEPS);
+                let l = f.local(e.curve.point(e.range[0] + (e.range[1] - e.range[0]) * part));
+                libm::atan2(l[1], l[0])
+            };
+            let turned: f64 = (0..STEPS)
+                .map(|k| libm::remainder(angle(k + 1) - angle(k), TAU))
+                .sum();
+            round += if u.forward { turned } else { -turned };
+        }
+        if !at_tip && round.abs() > 0.5 * TAU {
+            vertices.push(Vertex { p: tip, tol: 0.0 });
+            face.points.push(vertices.len() - 1);
+        }
     }
 }

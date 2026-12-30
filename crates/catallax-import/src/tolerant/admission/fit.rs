@@ -26,15 +26,21 @@ mod trace;
 
 pub(super) const STATIONS: usize = 16;
 
+/// What was read of the curves on the faces of a body.
+#[derive(Default)]
+pub(super) struct Held {
+    pcurves: BTreeMap<u64, Arc<NativeUvCurve>>,
+    /// Where each surface asked about closes ([`Context::closed`]).
+    closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
+}
+
 pub(super) struct Context<'a> {
     parsed: &'a ParsedStep,
     scale: &'a Rational,
     angles: AngleUnit,
     pub(super) curves: BTreeMap<u64, Arc<NativeCurve>>,
     surfaces: BTreeMap<u64, Arc<NativeSurface>>,
-    pcurves: BTreeMap<u64, Arc<NativeUvCurve>>,
-    /// Where each surface asked about closes ([`Self::closed`]).
-    closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
+    held: Held,
     repair_cap: f64,
     pub(super) stage: super::NativeStage,
     /// What the file's own writer knows of it, in the request that wrote it.
@@ -60,17 +66,15 @@ impl<'a> Context<'a> {
             angles,
             curves,
             surfaces: BTreeMap::new(),
-            pcurves: BTreeMap::new(),
-            closed: BTreeMap::new(),
+            held: Held::default(),
             repair_cap,
             stage: super::NativeStage::BodyBuild,
             written: None,
         }
     }
-    /// Lets go of the curves on the faces of a body, once it is taken or refused.
-    pub fn let_go(&mut self) {
-        self.pcurves.clear();
-        self.closed.clear();
+    /// Goes on with what was read before, and gives away what it holds.
+    pub fn swap(&mut self, held: Held) -> Held {
+        std::mem::replace(&mut self.held, held)
     }
     pub fn into_carriers(self) -> Carriers {
         Carriers {
@@ -114,7 +118,7 @@ impl<'a> Context<'a> {
         surface: &NativeSurface,
         dec: &mut Decider,
     ) -> Result<[Option<[f64; 2]>; 2], Error> {
-        if let Some(closed) = self.closed.get(&entity) {
+        if let Some(closed) = self.held.closed.get(&entity) {
             return Ok(*closed);
         }
         let mut closed = surface.unturned_limits();
@@ -123,7 +127,7 @@ impl<'a> Context<'a> {
                 *limits = None;
             }
         }
-        self.closed.insert(entity, closed);
+        self.held.closed.insert(entity, closed);
         Ok(closed)
     }
     fn pcurve(
@@ -131,7 +135,7 @@ impl<'a> Context<'a> {
         entity: u64,
         dec: &mut Decider,
     ) -> Result<Option<Arc<NativeUvCurve>>, Error> {
-        if let Some(curve) = self.pcurves.get(&entity) {
+        if let Some(curve) = self.held.pcurves.get(&entity) {
             return Ok(Some(Arc::clone(curve)));
         }
         let curve = match NativeUvCurve::from_source(self.parsed, entity, self.angles.clone(), dec)
@@ -142,7 +146,7 @@ impl<'a> Context<'a> {
             // surface compilation above still propagates its own refusals.
             Err(_) => return Ok(None),
         };
-        self.pcurves.insert(entity, Arc::clone(&curve));
+        self.held.pcurves.insert(entity, Arc::clone(&curve));
         Ok(Some(curve))
     }
 }

@@ -1003,21 +1003,15 @@ fn outlines(
             let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
             (along == boundary.orientation) == face.same_sense
         };
-        // What the last listed use of each edge is, and how often the face
-        // uses the edge. On a spline surface the face's sense is not counted
-        // for the listing ("write::listed").
+        // Whether the last listed use of each edge goes the edge's way, and how
+        // often the face uses the edge.
         let patch = limits.iter().all(Option::is_some);
         let mut closing: BTreeMap<usize, bool> = BTreeMap::new();
         let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
                 let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
-                let last = if patch {
-                    along == boundary.orientation
-                } else {
-                    ahead(boundary, listed)
-                };
-                closing.insert(listed.edge, last);
+                closing.insert(listed.edge, along == boundary.orientation);
                 *used.entry(listed.edge).or_default() += 1;
             }
         }
@@ -1145,8 +1139,14 @@ fn outlines(
                             }
                             // The use listed last goes the seam's way on a
                             // cylinder, a cone, a ball or a ring, and against
-                            // it on any other surface ("write::listed").
-                            if closing.get(&usage.edge) != Some(&surface.is_round()) {
+                            // it on any other surface ("write::listed"). The
+                            // face's sense is not counted on a spline surface, nor
+                            // for a seam that ends in the tip of a cone.
+                            let tipped = ends_at_pole && surface.tip().is_some();
+                            let last = closing
+                                .get(&usage.edge)
+                                .map(|own| *own == (patch || tipped || face.same_sense));
+                            if last != Some(surface.is_round()) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)
@@ -1744,12 +1744,6 @@ fn outlines(
         // A point beside a seam is on the far side of the window, a turn
         // away, so every turn of the point is asked.
         let periods = rounds;
-        let turns = |axis: usize| -> Vec<f64> {
-            match periods[axis] {
-                Some(turn) => vec![0.0, turn, -turn],
-                None => vec![0.0],
-            }
-        };
         // The outline by its finer readings: a curve that bends between two
         // readings, as the end of a slot does, is farther from the straight
         // way between them than a point beside it is put.
@@ -1771,9 +1765,11 @@ fn outlines(
             .map(|[x, y]| (x[1] - y[1]).abs())
             .fold(0.0, f64::max);
         let asked = std::cell::Cell::new(0u64);
+        let span = super::outline::spans(&outline.concat());
         let inside = |p: [f64; 2]| {
-            turns(0).into_iter().any(|a| {
-                turns(1).into_iter().any(|b| {
+            let turns = |axis: usize| super::outline::onto(p[axis], span[axis], periods[axis]);
+            turns(0).any(|a| {
+                turns(1).any(|b| {
                     let p = [p[0] + a, p[1] + b];
                     let mut odd = false;
                     let from = outline.partition_point(|s| low(s) < p[1] - tallest);
@@ -1989,6 +1985,12 @@ fn read_bodies(
             }
         };
         solid.measure_told(&|_| true, &mut tell, dec)?;
+        // A body whose faces are all copied from the one before is as it was.
+        let names = body.shells().iter().flat_map(|shell| &shell.faces);
+        let mut ids = names.map(|face| entity(&face.name));
+        if !ids.all(|id| id.is_some_and(|id| carried.contains(&id))) {
+            solid.check_volume(dec)?;
+        }
         measured.push(gaps);
         all.append(&solid);
     }

@@ -183,6 +183,76 @@ struct Interface {
     to: usize,
     delta: i32,
     origins: Vec<Origin>,
+    /// The patches that it is a part of, and whether the draft has turned it over.
+    patches: Vec<(usize, bool)>,
+}
+
+/// Takes out rings of drafted walls that have met before they begin, with the mouth or
+/// the cap at each end. Every edge that such a ring has with another patch runs the
+/// other way now: the hole or the boss has shrunk to nothing already there, and its
+/// patches go round it once more, turned over.
+fn without_closed(
+    patches: &mut [Patch],
+    [before, after]: [&[Point3]; 2],
+    selected: &BTreeSet<usize>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let corners =
+        |patch: &Patch| -> BTreeSet<usize> { patch.loops.iter().flatten().copied().collect() };
+    let mut rings: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = Vec::new();
+    for i in selected {
+        let mut own = (BTreeSet::from([*i]), corners(&patches[*i]));
+        let (joined, apart): (Vec<_>, Vec<_>) = rings
+            .into_iter()
+            .partition(|(_, corners)| !corners.is_disjoint(&own.1));
+        rings = apart;
+        for (walls, corners) in joined {
+            own.0.extend(walls);
+            own.1.extend(corners);
+        }
+        rings.push(own);
+    }
+    'rings: for (walls, corners) in rings {
+        let mut ends = Vec::new();
+        for (i, patch) in patches
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !walls.contains(i))
+        {
+            for (r, cycle) in patch.loops.iter().enumerate() {
+                if cycle.iter().all(|v| corners.contains(v)) {
+                    ends.push((i, r));
+                } else if cycle.iter().any(|v| corners.contains(v)) {
+                    continue 'rings;
+                }
+            }
+        }
+        // A cap goes only whole, and a wall of another ring is no end of this one.
+        let whole = ends.iter().all(|(i, r)| {
+            let count = ends.iter().filter(|(j, _)| i == j).count();
+            !selected.contains(i) && (*r > 0 || count == patches[*i].loops.len())
+        });
+        if ends.is_empty() || !whole {
+            continue;
+        }
+        for (i, r) in &ends {
+            let cycle = &patches[*i].loops[*r];
+            for (k, a) in cycle.iter().enumerate() {
+                let b = cycle[(k + 1) % cycle.len()];
+                let [was, is] = [before, after].map(|points| points[b].minus(&points[*a]));
+                if sign(&was.dot(&is), dec)? != Sign::Negative {
+                    continue 'rings;
+                }
+            }
+        }
+        for (i, r) in ends.iter().rev() {
+            patches[*i].loops.remove(*r);
+        }
+        for i in walls {
+            patches[i].loops.clear();
+        }
+    }
+    Ok(())
 }
 
 fn loops_from_tiles(tiles: &[Vec<usize>]) -> Result<Vec<Vec<usize>>, Refusal> {
@@ -391,7 +461,85 @@ fn cell_witness(vertices: &[Point3], cell: &Cell, dec: &mut Decider) -> Result<P
     )
 }
 
+/// Which parts of a drafted solid stay where the recipe names none (RECIPE.md section
+/// 4.10.1): those that the neutral plane comes to. A solid that it does not come to at
+/// all has no such part, and stays while it is in one.
+///
+/// `origins` are the source faces of each part, and `sources` those of each closed
+/// boundary before the draft ([`Skin::boundaries`]). Parts of one boundary are parts of
+/// one solid. Without `sources` each part is a solid of its own.
+pub fn retained(
+    anchored: &[bool],
+    origins: &[BTreeSet<Origin>],
+    sources: &[BTreeSet<Origin>],
+) -> Result<Vec<bool>, Refusal> {
+    // A cut leaves faces with one origin on several solids. Such a face does not say
+    // which solid a part comes from, unless the part has no other.
+    let shared = |o: &Origin| sources.iter().filter(|s| s.contains(o)).count() > 1;
+    let of = |part: &BTreeSet<Origin>| -> BTreeSet<usize> {
+        let with = |only: bool| -> BTreeSet<usize> {
+            let own = part.iter().filter(|o| !only || !shared(o));
+            own.flat_map(|o| (0..sources.len()).filter(|k| sources[*k].contains(o)))
+                .collect()
+        };
+        let own = with(true);
+        if own.is_empty() { with(false) } else { own }
+    };
+    let mut groups: Vec<(BTreeSet<usize>, Vec<usize>)> = Vec::new();
+    for (i, part) in origins.iter().enumerate() {
+        let mut own = (of(part), vec![i]);
+        let (joined, apart) = groups
+            .into_iter()
+            .partition(|(sources, _)| !sources.is_disjoint(&own.0));
+        groups = apart;
+        let joined: Vec<(BTreeSet<usize>, Vec<usize>)> = joined;
+        for (sources, parts) in joined {
+            own.0.extend(sources);
+            own.1.extend(parts);
+        }
+        groups.push(own);
+    }
+    let mut keep = anchored.to_vec();
+    for (_, parts) in groups {
+        if parts.iter().any(|i| anchored[*i]) {
+            continue;
+        }
+        let [only] = parts[..] else {
+            return Err(failure(
+                "draft.missing-keep-region",
+                "the draft parts a solid that the neutral plane does not come to; name the parts to keep in keep_regions",
+            ));
+        };
+        keep[only] = true;
+    }
+    Ok(keep)
+}
+
 impl Skin {
+    /// The origins of each connected closed boundary. Patches that share a source
+    /// position are on one.
+    pub fn boundaries(&self) -> Vec<BTreeSet<Origin>> {
+        let mut found: Vec<(BTreeSet<usize>, BTreeSet<Origin>)> = Vec::new();
+        for patch in &self.patches {
+            let mut own: (BTreeSet<usize>, BTreeSet<Origin>) = (
+                patch.loops.iter().flatten().copied().collect(),
+                patch.origins.iter().cloned().collect(),
+            );
+            let mut apart = Vec::new();
+            for (positions, origins) in found {
+                if positions.is_disjoint(&own.0) {
+                    apart.push((positions, origins));
+                } else {
+                    own.0.extend(positions);
+                    own.1.extend(origins);
+                }
+            }
+            apart.push(own);
+            found = apart;
+        }
+        found.into_iter().map(|(_, origins)| origins).collect()
+    }
+
     /// Exact membership of a carrier-interior point in a source patch.
     /// Arrangement facet interiors cannot lie on the patch's trim edges.
     pub fn contains_patch(
@@ -716,6 +864,9 @@ impl Skin {
             }
             moved[i] = point;
         }
+        if replacement.is_some() {
+            without_closed(&mut patches, [&self.vertices, &moved], selected, dec)?;
+        }
         // A strict construction enclosure of the finite patch chain. No chain
         // crosses its boundary; every box interface therefore has winding zero.
         let mut bound = Rational::zero();
@@ -785,6 +936,7 @@ impl Skin {
         let cuts = patches
             .iter()
             .enumerate()
+            .filter(|(_, patch)| !patch.loops.is_empty())
             .map(|(id, patch)| (Some(id), &patch.plane))
             .chain(trim_planes.iter().map(|plane| (None, plane)));
         for (patch_id, cut) in cuts {
@@ -866,6 +1018,7 @@ impl Skin {
             let mut negative = BTreeSet::new();
             let mut positive_patch = false;
             let mut negative_patch = false;
+            let mut own = Vec::new();
             if let Some(raw) = carriers.get(&support).filter(|_| classified.is_none()) {
                 for i in raw {
                     let patch = &patches[*i];
@@ -873,6 +1026,7 @@ impl Skin {
                     if winding == 0 {
                         continue;
                     }
+                    own.push((*i, winding < 0));
                     let aligned = sign(&patch.plane.normal.dot(&planes[support].normal), dec)?
                         == Sign::Positive;
                     let outward = (winding > 0) == (aligned == facet.same_sense);
@@ -899,6 +1053,7 @@ impl Skin {
                 to,
                 delta,
                 origins,
+                patches: own,
             });
             adjacent[from].push(id);
             adjacent[to].push(id);
@@ -987,6 +1142,7 @@ impl Skin {
                 }
             }
             let mut boundary = Vec::<(Facet, Vec<Origin>)>::new();
+            let mut parts: BTreeSet<(usize, bool)> = BTreeSet::new();
             for interface in &interfaces {
                 let (a, b) = (
                     component.contains(&interface.from),
@@ -995,6 +1151,7 @@ impl Skin {
                 if a == b {
                     continue;
                 }
+                parts.extend(&interface.patches);
                 let mut facet = interface.facet.clone();
                 if b {
                     facet.same_sense = !facet.same_sense;
@@ -1009,6 +1166,26 @@ impl Skin {
                     ));
                 }
                 boundary.push((facet, interface.origins.clone()));
+            }
+            // Past the tip that walls meet at they go round a part once more, with every
+            // one of them turned over: the drafted ones, and those that they have met.
+            // Nothing else bounds it but their cap, which has no corner of its own.
+            let turned: BTreeSet<usize> = parts.iter().filter(|p| p.1).map(|p| p.0).collect();
+            let corners = |patch: &usize| patches[*patch].loops.iter().flatten().copied();
+            let shared: BTreeSet<usize> = turned.iter().flat_map(corners).collect();
+            let met = !turned.is_disjoint(selected);
+            if met
+                && parts
+                    .iter()
+                    .all(|(patch, over)| *over || corners(patch).all(|v| shared.contains(&v)))
+            {
+                continue;
+            }
+            if met {
+                return Err(failure(
+                    "draft.walls-meet",
+                    "drafted walls meet before they come to the faces that they ended at",
+                ));
             }
             let mut parent: Vec<_> = (0..boundary.len()).collect();
             let mut edges = BTreeMap::new();

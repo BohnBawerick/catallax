@@ -23,8 +23,8 @@ pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
 pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
-pub(crate) use sided::face_name;
 pub use sided::{TurnedFace, UnsureSide};
+pub(crate) use sided::{WORK, face_name};
 pub(crate) use tolerant_step::{
     StepGraphKind, Written, product_representations, step_extend_reachable, step_reachable,
     write_instance,
@@ -161,6 +161,17 @@ impl ParsedStep {
             .written_tolerance
             .as_ref()?
             .in_millimetres(scale)
+    }
+
+    /// How far healing had moved a corner of the part before the file was written.
+    pub(crate) fn recorded_moved(
+        &self,
+        scale: &catallax_numbers::Rational,
+    ) -> Option<catallax_numbers::Rational> {
+        self.source
+            .written_tolerance
+            .as_ref()?
+            .moved_in_millimetres(scale)
     }
 
     pub(crate) fn schemas(&self) -> Result<&[String], ImportRefusal> {

@@ -18,17 +18,19 @@ use catallax_import::{
     },
 };
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
+use catallax_topology::BodyKind;
 
 use super::{
     PreviewOmission,
     imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
+    looking_out,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
         draw_other, failure, fewest_chords, follows, optional, straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
-    turning::{Chord, Closure, Corners, Turning, closes},
+    turning::{Chord, Closure, Corners, Turning, closes, travelled},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -216,25 +218,28 @@ impl EdgeCarrier {
         if edge.degenerate || matches!(edge.curve, Curve::Line(..)) {
             Ok(Self::Line(ends))
         } else {
-            Self::of(import, &edge.name, trim, dec)
+            Self::of(import, edge, trim, dec)
         }
     }
 
-    /// The retained curve of an edge that is not straight.
+    /// The curve of an edge that is not straight: what was drawn for it, or the retained one.
     fn of(
         import: &TolerantImport,
-        edge: &str,
+        edge: &TolerantEdge,
         trim: &NativeTrim,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let curve = match topology(import, edge, dec)? {
-            Some(Topology::Edge {
-                curve: Some(curve), ..
-            }) => import.native_curve(curve),
-            _ => None,
-        }
-        .ok_or_else(|| failure("active edge has no retained native carrier"))?
-        .clone();
+        let curve = match NativeCurve::drawn(edge) {
+            Some(curve) => curve,
+            None => match topology(import, &edge.name, dec)? {
+                Some(Topology::Edge {
+                    curve: Some(curve), ..
+                }) => import.native_curve(curve),
+                _ => None,
+            }
+            .cloned()
+            .ok_or_else(|| failure("active edge has no retained native carrier"))?,
+        };
         let first = trim.samples.first().unwrap().curve.parameters[0];
         let last = trim.samples.last().unwrap().curve.parameters[0];
         Ok(Self::Native(
@@ -600,6 +605,12 @@ fn preview_body(
                 reason.detail,
             );
         }
+        // Of a body that could be either of two solids, the faces are drawn as they are
+        // marked.
+        let solid = import.bodies()[index].kind() == BodyKind::Solid;
+        if solid && import.unsure_side(index).is_none() {
+            return looking_out(mesh, &coarser);
+        }
         return Ok(mesh);
     }
     dec.check_deadline()?;
@@ -845,7 +856,15 @@ fn build_once(
                         Some(seed?.surface.parameters)
                     });
                     let near = near.unwrap_or_default();
-                    let closure = Closure::of(carrier.charts(), recorded, near);
+                    let loops = face.loops.iter().map(|own| {
+                        let uses = own.edges.iter().filter_map(|usage| {
+                            let row = edges.get(body.edges()[usage.edge].name.as_str())?;
+                            let points = row.iter().map(|(_, at)| mesh.positions[*at]);
+                            Some((usage.edge, travelled(points, usage.forward)))
+                        });
+                        uses.collect()
+                    });
+                    let closure = Closure::of(carrier.charts(), recorded, near).with_loops(loops);
                     let turning = Turning {
                         carrier: &carrier,
                         closure: &closure,

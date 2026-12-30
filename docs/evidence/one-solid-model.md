@@ -1,6 +1,6 @@
 # One model for every solid
 
-29 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and every body of a file is put into it while the file opens. Every edit of an opened part, its weight, and the search for the material side of its faces take the solid from the model, by one reader. Drawing an opened part and the other readers move to it in the next slice, and the fitted parts after that.
+29 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and a body of a file is put into it when an edit or the weight first asks for it. Every edit of an opened part, its weight, and the search for the material side of its faces take the solid from the model, by one reader. Drawing an opened part and the other readers move to it in the next slice, and the fitted parts after that.
 
 - **Root cause.** The model could not hold an opened or a fitted part, so each source of parts kept a solid type of its own. Three things were missing. An edge had no place for its copy on a face. A tolerance did not say whether it was a bound or a sample. Curves and surfaces needed a proof to be stored at all, and five surface kinds of STEP had none.
 - **Class.** Every solid whose edges lie near their faces and not on them, on every curve and surface kind of ISO 10303-42 that has parameters.
@@ -75,6 +75,22 @@ Processor seconds to open a file and weigh every body in it, before the one mode
 | An assembly of 26 bodies | 1.5 | 2.2 | 2.1 |
 
 One body of the assembly is weighed now and was refused before. Of the 34 bodies in these files and in three more, every volume and area has the same digits as before the change. The stated error of five of them moved, to between 0.89 and 1.00004 times what it was.
+
+## A loose corner at a seam
+
+A vase has one closed spline face as its wall, and one corner where a rim meets the seam. With that corner 0.000003 mm or 0.003 mm off, the first version of the one model refused hollows that were made before. An edge's tolerance had covered how loose its corners are, and now says only how far the edge is off its faces. So the rim began a hair past the seam and was cut there, which left a piece as long as the corner is loose. Now a piece past the seam that lies all within the corner's tolerance is no piece of its own: the rim ends at the seam.
+
+The first cure moved such a rim to the start of its curve instead. In two public files that start is 0.00005 mm and 0.0001 mm beside the seam, so the rim ran over the seam, and every mirror, hole, cut and rounding of those parts was refused. The seam of the face is what counts, wherever the curve starts. And a face that has one line on both sides of its seam keeps the seam there. Before, a seam that two rims miss by different hairs could be moved off that line, and one side of it was then outside the face.
+
+| Corner off by | Left open | Wall | Before the one model | Now | Volume by OpenCASCADE |
+| --- | --- | --- | --- | --- | --- |
+| 0.000003 mm | the wall | 0.8 mm | made | made | 832.0 mm3 |
+| 0.003 mm | the wall | 0.8 mm | invalid | made | 832.0 mm3 |
+| 0.003 mm | nothing | 2 mm | made | made | 5128.6 mm3 |
+| 0.003 mm | the end with the loose corner | 1 mm | made | made | 2506.9 mm3 |
+| 0.003 mm | the other end | 3 mm | made | made | 5931.6 mm3 |
+
+OpenCASCADE finds each result of this version valid, and its own mesh of each closed. The drawing is closed too, also in the single precision of an STL.
 
 ## Broken on purpose
 

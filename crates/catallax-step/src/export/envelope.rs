@@ -532,6 +532,7 @@ impl Exporter<'_> {
             &(&written.error + &(&(&table.bound + &rounding) * &radius)) + &table.height_bound,
         );
         let edge = Rc::new(Edge {
+            rest: None,
             id: self.edge_entity(start.id, end.id, bounded, same),
             bounds,
         });

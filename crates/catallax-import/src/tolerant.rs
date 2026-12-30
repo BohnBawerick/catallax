@@ -61,6 +61,8 @@ pub struct TolerantVertex {
     /// Original source entity and position, in millimetres.
     pub source: Vertex,
     tolerance_mm: Rational,
+    /// How far healing moved it from where the file has it.
+    moved_mm: Rational,
 }
 impl TolerantVertex {
     /// Current local topology tolerance, not a movement or global bound.
@@ -74,7 +76,7 @@ impl TolerantVertex {
 pub struct TolerantEdge {
     /// Original EDGE_CURVE name.
     pub name: String,
-    /// The file's carrier, or the line drawn in its place where `redrawn`.
+    /// The file's carrier, or what was drawn in its place where `redrawn`.
     pub curve: Curve,
     /// Direction against the carrier's natural direction.
     pub curve_same_sense: bool,
@@ -85,8 +87,9 @@ pub struct TolerantEdge {
     pub source_range: Option<[Rational; 2]>,
     /// Measured collapsed surface boundary, with a constant 3D carrier.
     pub degenerate: bool,
-    /// Whether `curve` is the line between the edge's corners, drawn when one of them
-    /// was put where its flats meet. The file's own line misses that place.
+    /// Whether `curve` was drawn between the edge's corners when one of them was put where
+    /// its faces say it is: where flats meet, at the tip of a cone or the pole of a ball.
+    /// The file's own curve misses that place.
     pub redrawn: bool,
 }
 impl TolerantEdge {
@@ -251,6 +254,12 @@ impl TolerantBody {
     pub fn maximum_tolerance_mm(&self) -> &Rational {
         &self.maximum_attained_mm
     }
+
+    /// How far healing moved a corner of the body at most.
+    pub(crate) fn moved_mm(&self) -> Rational {
+        let moved = self.vertices.iter().map(|vertex| vertex.moved_mm.clone());
+        moved.max().unwrap_or_else(Rational::zero)
+    }
     /// Ordered changes, including propagated endpoint increases.
     pub fn tolerance_changes(&self) -> &[ToleranceChange] {
         &self.changes
@@ -385,6 +394,7 @@ impl TolerantBody {
         self.vertices.push(TolerantVertex {
             source: source.clone(),
             tolerance_mm: self.options.initial_mm.clone(),
+            moved_mm: Rational::zero(),
         });
         self.maximum_attained_mm = self
             .options

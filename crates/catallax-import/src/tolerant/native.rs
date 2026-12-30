@@ -395,6 +395,16 @@ impl NativeCurve {
             period: turn(&angles),
         })
     }
+    /// The curve of an edge that was drawn anew, which no entity of the file is. Its angles
+    /// are radians.
+    pub fn drawn(edge: &super::TolerantEdge) -> Option<Self> {
+        let plain = PlainCurve::recognized(&edge.curve).filter(|_| edge.redrawn)?;
+        Some(Self {
+            source: 0,
+            plain: Arc::new(plain),
+            period: std::f64::consts::TAU,
+        })
+    }
     /// Original curve identity.
     pub fn source(&self) -> EntityId {
         self.source

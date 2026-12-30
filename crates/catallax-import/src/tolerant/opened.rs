@@ -17,7 +17,7 @@
 
 use catallax_numbers::{
     Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work_leaving,
+    operation_budget_active, optional_work_leaving, uncharged_memo,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -51,8 +51,9 @@ pub enum Tier {
     /// Closed native topology with sampled fits and measured local tolerances.
     /// This is not a certified construction or an exact-model conversion.
     TolerantSolid,
-    /// Surfaces that enclose no material: an open sheet, or the source's own
-    /// surfaces where not even a sheet could be made of them.
+    /// Surfaces that enclose no material: an open sheet, the source's own surfaces
+    /// where not even a sheet could be made of them, or faces that could bound more
+    /// than one solid ([`OpenedStep::unsure_side`]).
     SurfaceBody,
 }
 
@@ -109,7 +110,8 @@ impl BodyOutcome {
     pub fn approximate(&self) -> bool {
         self.approximate
     }
-    /// Why the reader could make neither a solid nor a sheet of the body.
+    /// Why the reader could make neither a solid nor a sheet of the body, or not say for
+    /// sure which of two solids it is ([`OpenedStep::unsure_side`]).
     pub fn refusal(&self) -> Option<&Error> {
         self.refusal.as_ref()
     }
@@ -287,6 +289,7 @@ impl OpenedStep {
             step,
             asked: Default::default(),
         }
+        .without_guesses()
     }
     /// Immutable original body definitions, before any repair.
     pub fn source(&self) -> &TolerantFile {
@@ -299,16 +302,43 @@ impl OpenedStep {
     /// The face of a body whose material side nothing tells for sure, if it has one:
     /// the marks of the file contradict each other and its faces could bound more than
     /// one solid. Such a body has no weight and no exact form.
-    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+    ///
+    /// It opens as surfaces ([`Tier::SurfaceBody`]), and no edit takes it: either solid
+    /// would be a guess, and a result that is written again no longer shows it.
+    pub fn unsure_side(&self, index: usize) -> Option<&UnsureSide> {
+        if let Some(Err(side)) = self.sewn(index) {
+            return Some(side);
+        }
         let id = entity_of(self.source.bodies.get(index)?)?;
         self.parsed_source()?.unsure_side(id)
+    }
+    /// What the faces of a body say of their marks that closes only once it is sewn.
+    fn sewn(&self, index: usize) -> Option<&healing::Sided> {
+        let native = self.native_admission.as_deref()?;
+        let mut bodies = native.bodies().iter();
+        bodies.find(|body| body.source_index() == index)?.sided()
+    }
+    /// Takes a body for surfaces where nothing says for sure what is material.
+    fn without_guesses(mut self) -> Self {
+        for index in 0..self.bodies.len() {
+            if !matches!(self.bodies[index].storage, Storage::Tolerant(_)) {
+                continue;
+            }
+            if let Some(refusal) = self.unsure_side(index).map(UnsureSide::refusal) {
+                self.bodies[index].tier = Tier::SurfaceBody;
+                self.bodies[index].refusal = Some(refusal.into());
+            }
+        }
+        self
     }
     /// Whether nothing has looked yet if the marks of a body say where its faces lie.
     pub(super) fn sides_unread(&self, index: usize) -> bool {
         let body = self.source.bodies.get(index);
-        self.parsed_source()
-            .zip(body.and_then(entity_of))
-            .is_some_and(|(parsed, id)| parsed.sides_unread(id))
+        self.sewn(index).is_none()
+            && self
+                .parsed_source()
+                .zip(body.and_then(entity_of))
+                .is_some_and(|(parsed, id)| parsed.sides_unread(id))
     }
     /// The faces of a body that the file marks the wrong way round. They were turned as
     /// they lie before anything was read from them.
@@ -400,6 +430,8 @@ impl OpenedStep {
     /// One body as the one solid model holds it, by the file's own geometry. It is
     /// made when it is first asked for, and kept. A file can hold thousands of bodies
     /// that nobody looks at, and one takes more room than all else kept of it.
+    /// No request is charged for it: the first could run out where the next, which finds
+    /// it made, does not.
     pub(crate) fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
         let kept = &self.bodies[index].solid;
         if let Some(solid) = kept.get() {
@@ -412,10 +444,10 @@ impl OpenedStep {
         let stated = self
             .parsed_source()
             .and_then(|parsed| parsed.recorded_tolerance(self.source.mm_per_unit()));
-        let made = match read {
-            Some((import, body)) => import.filled_with(body, stated.as_ref(), dec)?,
-            None => self.filled_from_source(index, stated.as_ref(), dec)?,
-        };
+        let made = uncharged_memo(|| match read {
+            Some((import, body)) => import.filled_with(body, stated.as_ref(), dec),
+            None => self.filled_from_source(index, stated.as_ref(), dec),
+        })?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
@@ -595,7 +627,8 @@ fn admit_prepared(
         proved: Vec::new(),
         step: step.clone(),
         asked: Default::default(),
-    })
+    }
+    .without_guesses())
 }
 
 fn changes_of(
@@ -760,6 +793,11 @@ fn sure(
     if let Some(side) = parsed.unsure_side(id) {
         return Err(side.refusal().into());
     }
+    match changed.and_then(|(native, slot)| native.bodies()[slot].sided()) {
+        Some(Err(side)) => return Err(side.refusal().into()),
+        Some(Ok(())) => return Ok(()),
+        None => {}
+    }
     let solid = changed.map_or(body.declared_solid, |(native, slot)| {
         native.bodies()[slot].kind() == BodyKind::Solid
     });
@@ -832,6 +870,28 @@ fn build_defined(
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
     let Read { source, native, .. } = read;
+    let moved = outcome.changes.iter().filter_map(|change| match change {
+        healing::HealingChange::CornerPlaced {
+            distance_upper_mm, ..
+        } => Rational::parse(distance_upper_mm).ok(),
+        _ => None,
+    });
+    let scale = &source.mm_per_unit;
+    let recorded = read.parsed.and_then(|parsed| parsed.recorded_moved(scale));
+    if let Some(moved) = moved.chain(recorded).max() {
+        // Its flats meet exactly now, which proves nothing of where the part has them.
+        let far = moved.to_f64_nearest();
+        return Err(Unproved {
+            error: Refusal::new(
+                "import.corner-off-its-flats",
+                format!(
+                    "the file writes a corner {far:.1e} mm from where its flats meet, so it does not say exactly what the body is"
+                ),
+            )
+            .into(),
+            left: false,
+        });
+    }
     let changed = read_otherwise(source, native, index, outcome);
     sure(read, index, changed, dec)?;
     let definition: StepFile = match changed {
@@ -968,6 +1028,18 @@ mod tests {
         }
     }
 
+    /// The first request for a body answers what any later one does.
+    #[test]
+    fn nobody_pays_for_the_solid_of_a_body() {
+        let opened = open(&box_step(BoxFixture::new(["2", "3", "4"])), n::DEFAULT_WORK);
+        assert!(opened.bodies[0].solid.get().is_none());
+        let (faces, work) = with_operation_budget(1, || {
+            let solid = opened.solid(0, &mut Decider::default()).unwrap();
+            solid.model.faces_of_body(solid.body).len()
+        });
+        assert_eq!((faces, work.used), (6, 0));
+    }
+
     /// The same solid, opened with too little left to prove it, can be proved
     /// later, and is after a reopening.
     #[test]
@@ -1041,7 +1113,8 @@ mod tests {
     }
 
     /// A corner written off its flats goes where they meet, and the flats stay. The
-    /// body is a plain box then, and says which corner its file has elsewhere.
+    /// body is a plain box then, and says which corner its file has elsewhere. That it
+    /// closes exactly does not make it the exact body.
     #[test]
     fn a_corner_off_its_flats_goes_where_they_meet() {
         let source = box_step(BoxFixture::new(["2", "3", "4"]));
@@ -1062,8 +1135,8 @@ mod tests {
             ),
         );
         let opened = open(&off, n::DEFAULT_WORK);
-        assert_eq!(opened.bodies()[0].tier(), Tier::RepairedSolid);
-        assert!(matches!(opened.body(0), Some(BodyView::Certified { .. })));
+        assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
+        assert!(!opened.bodies()[0].proof_left());
         let changes = opened.bodies()[0].changes();
         let moved = changes.iter().find_map(|change| match change {
             healing::HealingChange::CornerPlaced {
@@ -1071,10 +1144,22 @@ mod tests {
             } => Some(Rational::parse(distance_upper_mm).unwrap()),
             _ => None,
         });
-        assert!(
-            (moved.unwrap().to_f64_nearest() - 0.0017 * 3f64.sqrt()).abs() < 1e-9,
-            "{changes:?}"
-        );
+        let far = 0.0017 * 3f64.sqrt();
+        let near = |x: f64| (x - far).abs() < 1e-9;
+        assert!(near(moved.unwrap().to_f64_nearest()), "{changes:?}");
+        // The three edges at the corner say so, and so the weight.
+        let gaps = opened.gaps(0).unwrap().iter();
+        let told = gaps.filter(|gap| gap.corner.is_some_and(|gap| near(gap.gap_mm)));
+        assert_eq!(told.count(), 3);
+        let dec = &mut Decider::default();
+        let (weight, _) = crate::tolerant::edit::weigh_opened(&opened, 0, 1e-9, dec).unwrap();
+        // The three faces at the corner may be off by that much, all over.
+        let three = 2.0 * 3.0 + 3.0 * 4.0 + 2.0 * 4.0;
+        assert!((weight.volume.value - 24.0).abs() < 1e-9);
+        assert!((three * far..2.0 * three * far).contains(&weight.volume.error));
+        let mut asked = opened.clone();
+        let refused = asked.prove(0, dec).unwrap_err();
+        assert!(format!("{refused:?}").contains("import.corner-off-its-flats"));
     }
 
     /// An edge written beside its faces says how far it is from each of them and

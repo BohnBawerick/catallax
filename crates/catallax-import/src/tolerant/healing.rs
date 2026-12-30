@@ -17,7 +17,9 @@ mod checks;
 pub(crate) mod constructed;
 mod corners;
 mod native_sewing;
+pub(crate) mod poles;
 mod sewing;
+pub(crate) mod slits;
 mod wire;
 pub(crate) use native_sewing::Source as NativeSource;
 
@@ -395,6 +397,77 @@ pub(crate) struct NativeTopologyRepair {
     pub checks: Vec<HealingCheck>,
     pub measurements: Vec<HealingMeasurement>,
     pub issues: Vec<HealingIssue>,
+    /// Of a body that closes only once it is sewn, what its faces say of their marks.
+    /// `None` where the marks were read as the file has them.
+    pub sided: Option<Sided>,
+}
+
+/// What the faces of a sewn body say of their marks. All that was wrong is turned.
+pub(crate) type Sided = Result<(), crate::geometry_source::UnsureSide>;
+
+/// Turns the faces of a body that closes only now that it is sewn, as they lie. Before,
+/// no line through it could tell ([`crate::geometry_source`]). `None` where the body is
+/// another, or it is too much work: it is then looked at when it is weighed.
+fn put_right(
+    body: &mut TolerantBody,
+    file: NativeSource<'_>,
+    plan: &mut Plan,
+    dec: &mut Decider,
+) -> Result<Option<Sided>, Error> {
+    use crate::geometry_source::{UnsureSide, WORK};
+    let id = body.name.strip_prefix('#').and_then(|id| id.parse().ok());
+    if !id.is_some_and(|id| file.parsed.closes_once_sewn(id)) || !body.closes() {
+        return Ok(None);
+    }
+    let looked = catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(WORK);
+        Ok(super::edit::sides_of(
+            body,
+            file.parsed,
+            file.scale,
+            file.angles,
+            dec,
+        ))
+    });
+    let Ok(found) = looked else {
+        return Ok(None);
+    };
+    let Some(sides) = found? else {
+        return Ok(None);
+    };
+    if let Some(own) = sides.unsure {
+        return Ok(Some(Err(UnsureSide::of(body, own))));
+    }
+    let name = body.name.clone();
+    let faces = body.shells.iter_mut().flat_map(|shell| &mut shell.faces);
+    for (face, turn) in faces.zip(sides.turns) {
+        dec.charge_work(1)?;
+        if turn.normal {
+            face.same_sense = !face.same_sense;
+            plan.changes.push(HealingChange::FaceReversed {
+                body: name.clone(),
+                face: face.name.clone(),
+                cause: "lines-through-the-sewn-body".into(),
+            });
+        }
+        // Only the loops that have an edge were read. One without lies on a point and
+        // goes round nothing.
+        let mut turns = turn.loops.into_iter();
+        for (boundary, own) in face.loops.iter_mut().enumerate() {
+            let read = own.vertex.is_none() && !own.edges.is_empty();
+            let turned = read && turns.next().unwrap_or(false);
+            own.orientation ^= turned;
+            // Turning a face turns its loops with it.
+            if turned != turn.normal {
+                plan.changes.push(HealingChange::BoundaryReversed {
+                    body: name.clone(),
+                    face: face.name.clone(),
+                    boundary,
+                });
+            }
+        }
+    }
+    Ok(Some(Ok(())))
 }
 
 /// Takes out the faces whose surface the reader has no form for, and adds them to
@@ -528,6 +601,7 @@ pub(crate) fn repair_native_topology(
         )
         .into());
     }
+    let sided = put_right(&mut candidate, file, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ToleranceGrowth;
     for need in &plan.growth {
         candidate.options.maximum_mm = candidate
@@ -550,6 +624,7 @@ pub(crate) fn repair_native_topology(
         checks: plan.checks,
         measurements: plan.measurements,
         issues: plan.issues,
+        sided,
     })
 }
 

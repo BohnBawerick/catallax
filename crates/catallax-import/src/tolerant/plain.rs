@@ -177,6 +177,24 @@ impl Motion {
     }
 }
 
+/// Where a profile that does not close goes over the axis it is turned about, and is its
+/// own mirror image there. Its surface has every point near the axis twice, with the
+/// normal up on one half of the profile and down on the other.
+#[derive(Clone, Copy, Debug)]
+struct Fold {
+    at: f64,
+    /// Whether the surface is that of the parameters above.
+    above: bool,
+}
+
+impl Fold {
+    /// Whether a parameter is on the half that the surface is of.
+    fn has(self, t: f64) -> bool {
+        let past = if self.above { t - self.at } else { self.at - t };
+        past >= 0.0
+    }
+}
+
 /// A curve in space.
 #[derive(Debug)]
 pub(crate) struct PlainCurve {
@@ -187,6 +205,8 @@ pub(crate) struct PlainCurve {
     /// The part of a curve that repeats which a trim leaves of it, low end
     /// first. It may go past a whole turn from zero.
     run: Option<[f64; 2]>,
+    /// Of a profile that a surface is turned from, where its two halves meet.
+    fold: Option<Fold>,
     /// Whether it runs against its parameter.
     back: bool,
     /// The steps a point costs, with those of the curves inside.
@@ -204,6 +224,7 @@ impl PlainCurve {
             rate,
             size,
             run: None,
+            fold: None,
             price: 0,
             stretches: OnceLock::new(),
         };
@@ -374,6 +395,66 @@ impl PlainCurve {
             // On the turn whose middle is nearest the curve's own start.
             let foot = foot - turn * ((foot + turn / 4.0) / turn).round();
             [foot, foot + turn / 2.0]
+        })
+    }
+    /// Where a profile without a turn of its own is folded over the axis: a line square
+    /// to it, a parabola or a hyperbola about its own axis, or a piece of a curve that is
+    /// the same on both sides.
+    ///
+    /// The half is the longer one. Of two as long, and of a profile without ends, it is
+    /// the one that the curve's own start is on, or that its parameter grows on where it
+    /// starts at the axis. A reader that takes a point of the surface at small parameters
+    /// has the same one.
+    fn fold_about(&self, origin: V3, axis: V3, meter: &mut Meter) -> Option<Fold> {
+        const LOOKS: u32 = 16;
+        if self.period().is_some() {
+            return None;
+        }
+        let limits = self.limits();
+        let slack = SURE_MM.max(1e-12 * self.size);
+        // The height along the axis, and the distance from it.
+        let mut at = |t: f64| {
+            let offset = sub(self.evaluate(t, meter)[0], origin);
+            let height = dot(offset, axis);
+            [height, norm(sub(offset, scale(axis, height)))]
+        };
+        let (fold, reach) = match (&self.form, limits) {
+            (CurveForm::Line(o, d), _) if dot(*d, axis).abs() <= 1e-12 * norm(*d) => {
+                (dot(sub(origin, *o), *d) / dot(*d, *d), None)
+            }
+            (_, Some([low, high])) => (0.5 * (low + high), Some(0.5 * (high - low))),
+            // A branch of its own has its parameter zero at its middle.
+            _ => (0.0, Some(1.0)),
+        };
+        if limits.is_some_and(|[low, high]| fold <= low || fold >= high) {
+            return None;
+        }
+        // The two halves meet on the axis, but for a line, which may go past it.
+        if let Some(reach) = reach {
+            let share = |k: u32| reach * f64::from(k) / f64::from(LOOKS);
+            let mirrored = at(fold)[1] <= slack
+                && (1..=LOOKS).all(|k| {
+                    let ([low, near], [high, far]) = (at(fold - share(k)), at(fold + share(k)));
+                    (low - high).abs() <= slack && (near - far).abs() <= slack
+                });
+            if !mirrored {
+                return None;
+            }
+        }
+        let [below, above] = limits.map_or([0.0; 2], |[low, high]| [fold - low, high - fold]);
+        let as_long = (below - above).abs() <= 1e-9 * (below + above);
+        // How far along the profile its own start is from the fold.
+        let start = match &self.form {
+            CurveForm::Line(_, d) if limits.is_none() => fold * norm(*d),
+            _ => 0.0,
+        };
+        Some(Fold {
+            at: fold,
+            above: if as_long {
+                start <= slack
+            } else {
+                above > below
+            },
         })
     }
     /// The part a trim leaves of a circle or an ellipse, however held.
@@ -630,8 +711,23 @@ impl PlainSurface {
         let SurfaceForm::Revolution(profile, _) = &self.form else {
             return None;
         };
-        let [low, high] = profile.arc()?;
+        let [low, high] = match profile.fold {
+            Some(fold) if fold.above => [fold.at, profile.limits()?[1]],
+            Some(fold) => [profile.limits()?[0], fold.at],
+            None => profile.arc()?,
+        };
         Some([low, 0.5 * (low + high), high].map(|t| profile.point(t, meter).0))
+    }
+    /// Of a line turned about an axis that it is square to and goes over, whether the
+    /// flat it gives looks along the axis: its half does by its own parameters
+    /// ([`Fold`]). `None` for any other surface.
+    pub(super) fn flat_looks_up(&self) -> Option<bool> {
+        let SurfaceForm::Revolution(profile, _) = &self.form else {
+            return None;
+        };
+        let fold = profile.fold?;
+        // Out from the axis along the parameter, the normal is against the axis.
+        matches!(profile.form, CurveForm::Line(..)).then_some(!fold.above)
     }
     /// A plane whose parameters are millimetres, for a face the file gives as
     /// a polygon.
@@ -711,7 +807,7 @@ impl PlainSurface {
         self.back
     }
     /// How far a point of the surface is from the axis it turns about.
-    fn arm(&self, point: V3) -> Option<f64> {
+    pub(super) fn arm(&self, point: V3) -> Option<f64> {
         let frame = match &self.form {
             SurfaceForm::Round(_, Round::Plane | Round::EllipticCylinder(_)) => return None,
             SurfaceForm::Round(frame, _) | SurfaceForm::Revolution(_, frame) => frame,
@@ -722,6 +818,43 @@ impl PlainSurface {
             _ => return None,
         };
         Some(norm(cross(sub(point, frame.o), frame.z)))
+    }
+    /// The way of the axis that a cone or a ball turns about.
+    pub(super) fn axis(&self) -> Option<V3> {
+        match &self.form {
+            SurfaceForm::Round(frame, Round::Cone { .. } | Round::Sphere(_)) => Some(frame.z),
+            SurfaceForm::Moved(surface, motion) => {
+                let [from, to] = [[0.0; 3], surface.axis()?].map(|p| motion.point(p));
+                unit(sub(to, from))
+            }
+            _ => None,
+        }
+    }
+    /// The tip of a cone.
+    pub(super) fn tip(&self) -> Option<V3> {
+        match &self.form {
+            SurfaceForm::Round(frame, Round::Cone { r, slope }) => {
+                let tip = frame.point([0.0, 0.0, -r / slope]);
+                tip.iter().all(|x| x.is_finite()).then_some(tip)
+            }
+            SurfaceForm::Moved(surface, motion) => Some(motion.point(surface.tip()?)),
+            _ => None,
+        }
+    }
+    /// The centre and radius of a ball, and its pole on the side of a place.
+    pub(super) fn pole(&self, beside: V3) -> Option<(V3, f64, V3)> {
+        match &self.form {
+            SurfaceForm::Round(frame, Round::Sphere(r)) => {
+                let up = r.abs().copysign(frame.local(beside)[2]);
+                Some((frame.o, r.abs(), frame.point([0.0, 0.0, up])))
+            }
+            SurfaceForm::Moved(surface, motion) => {
+                let (centre, radius, pole) = surface.pole(motion.back(beside))?;
+                let radius = radius * motion.size.abs();
+                Some((motion.point(centre), radius, motion.point(pole)))
+            }
+            _ => None,
+        }
     }
     /// Whether a point of the surface is on the axis it turns about, where u
     /// is any angle.
@@ -1107,7 +1240,8 @@ impl PlainSurface {
             }
             _ => match self.nearest(target, seed, meter) {
                 Some(found) => {
-                    let uv = self.align(found.uv, seed);
+                    let own = self.unfolded(found.uv, seed, meter);
+                    let uv = self.align(own, seed);
                     Nearest {
                         uv,
                         point: found.p,
@@ -1121,6 +1255,27 @@ impl PlainSurface {
                 },
             },
         }
+    }
+    /// The parameters of a point on the half of a folded profile that the surface is of.
+    /// A search that starts on the other half stays there: the file has its trims so.
+    fn unfolded(&self, uv: [f64; 2], seed: Option<[f64; 2]>, meter: &mut Meter) -> [f64; 2] {
+        let SurfaceForm::Revolution(curve, f) = &self.form else {
+            return uv;
+        };
+        let [u, v] = uv;
+        let Some(fold) = curve
+            .fold
+            .filter(|fold| !fold.has(v) && seed.is_none_or(|seed| fold.has(seed[1])))
+        else {
+            return uv;
+        };
+        let other = 2.0 * fold.at - v;
+        // Half a turn on, but for a line that goes past the axis.
+        let mut angle = |t: f64| {
+            let [x, y, _] = f.local(curve.evaluate(t, meter)[0]);
+            libm::atan2(y, x)
+        };
+        [u + (angle(v) - angle(other)) / self.angle, other]
     }
     /// Where steps from a place lead. `None` once they are not paid for.
     fn climb(&self, target: V3, start: [f64; 2], meter: &mut Meter) -> Option<Climb> {
@@ -1177,14 +1332,20 @@ fn frame(origin: V3, axis: V3, reference: Option<V3>) -> Option<Frame> {
     })
 }
 
+/// The curves and the surfaces read for a body.
+#[derive(Default)]
+pub(super) struct Held {
+    curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
+    surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
+}
+
 /// Reads one file's carriers, each once.
 pub(crate) struct PlainReader<'a> {
     source: &'a ParsedStep,
     length: f64,
     angle: f64,
-    curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
-    surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
-    /// The curves and surfaces it has read and let go of.
+    held: Held,
+    /// The curves and surfaces it has read and given away.
     past: [BTreeSet<EntityId>; 2],
 }
 impl<'a> PlainReader<'a> {
@@ -1197,23 +1358,22 @@ impl<'a> PlainReader<'a> {
                 AngleUnit::Degrees => std::f64::consts::PI / 180.0,
                 AngleUnit::ScaledRadians(factor) => factor.to_f64_nearest(),
             },
-            curves: BTreeMap::new(),
-            surfaces: BTreeMap::new(),
+            held: Held::default(),
             past: Default::default(),
         }
     }
     pub(super) fn source(&self) -> &'a ParsedStep {
         self.source
     }
-    /// Lets go of what it has read. A spline with what is worked out for it takes ten
-    /// times its text, and the bodies of a file hardly ever share one.
-    pub(super) fn let_go(&mut self) {
-        self.past[0].extend(std::mem::take(&mut self.curves).into_keys());
-        self.past[1].extend(std::mem::take(&mut self.surfaces).into_keys());
+    /// Goes on with what was read before, and gives away what it holds.
+    pub(super) fn swap(&mut self, held: Held) -> Held {
+        self.past[0].extend(self.held.curves.keys());
+        self.past[1].extend(self.held.surfaces.keys());
+        std::mem::replace(&mut self.held, held)
     }
     /// The physical curves and surfaces it has read.
     pub(super) fn into_read(mut self) -> [BTreeSet<EntityId>; 2] {
-        self.let_go();
+        self.swap(Held::default());
         self.past
     }
 
@@ -1222,13 +1382,13 @@ impl<'a> PlainReader<'a> {
         entity: EntityId,
         dec: &mut Decider,
     ) -> Result<Option<Arc<PlainCurve>>, Error> {
-        if let Some(curve) = self.curves.get(&entity) {
+        if let Some(curve) = self.held.curves.get(&entity) {
             return Ok(curve.clone());
         }
         let curve = self
             .read_curve(entity, 0, dec)?
             .map(|curve| Arc::new(curve.whole()));
-        self.curves.insert(entity, curve.clone());
+        self.held.curves.insert(entity, curve.clone());
         Ok(curve)
     }
     /// The curve an edge of a body lies on.
@@ -1247,11 +1407,11 @@ impl<'a> PlainReader<'a> {
         entity: EntityId,
         dec: &mut Decider,
     ) -> Result<Option<Arc<PlainSurface>>, Error> {
-        if let Some(surface) = self.surfaces.get(&entity) {
+        if let Some(surface) = self.held.surfaces.get(&entity) {
             return Ok(surface.clone());
         }
         let surface = self.read_surface(entity, 0, dec)?.map(Arc::new);
-        self.surfaces.insert(entity, surface.clone());
+        self.held.surfaces.insert(entity, surface.clone());
         Ok(surface)
     }
 
@@ -1629,8 +1789,9 @@ impl<'a> PlainReader<'a> {
                 let origin = self.triple(origin, length, dec)?;
                 let mut meter = Meter::default();
                 let half = curve.half_about(origin, axis, &mut meter);
-                meter.charge(dec)?;
                 curve.run = curve.run.or(half);
+                curve.fold = curve.fold_about(origin, axis, &mut meter);
+                meter.charge(dec)?;
                 curve.stretches = OnceLock::new();
                 let Some(about) = frame(origin, axis, None) else {
                     return Ok(None);

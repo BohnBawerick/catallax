@@ -156,6 +156,12 @@ fn sample(piece: &TracePiece, t: f64, dec: &Decider) -> Result<[f64; 3], Refusal
     chart::position(&piece.display_evaluate(&Ball::from_rational(&chart::q(t), chart::BITS), dec)?)
 }
 
+/// A piece of an edge halved this often is one of many, and not a whole small
+/// ring.
+const SHORT: u32 = 8;
+/// The share of the chord below which a piece goes nowhere.
+const NO_WAY: f64 = 1.0 / 1024.0;
+
 struct Sampler<'a> {
     piece: &'a TracePiece,
     charts: &'a [&'a Chart],
@@ -194,6 +200,11 @@ impl Sampler<'_> {
                 .sqrt()
                 <= self.chord * 0.25
         });
+        // Beside the tip of a cone an edge turns about the axis without going
+        // anywhere. How far says nothing about a piece this much shorter than a
+        // chord may be off.
+        let far = |p: [f64; 3]| (0..3).map(|k| (p[k] - a[k]).powi(2)).sum::<f64>().sqrt();
+        let still = depth >= SHORT && far(b).max(far(points[1])) <= self.chord * NO_WAY;
         for chart in self.charts {
             if !small {
                 break;
@@ -217,7 +228,7 @@ impl Sampler<'_> {
                     + (chart::q(uv_b[1]) - chart::q(uv_a[1])).abs();
                 small &= span * Rational::from_i64(16) <= *angle;
             }
-            let limit = self.turn;
+            let limit = if still { f64::INFINITY } else { self.turn };
             for i in 0..2 {
                 let angular = chart.periodic[i]
                     || (i == 1 && matches!(chart.surface, catallax_shapes::Surface::Sphere(_)));

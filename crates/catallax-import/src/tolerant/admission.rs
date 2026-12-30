@@ -343,8 +343,15 @@ pub struct TolerantSolid {
     source_index: usize,
     recorded_mm: Option<Rational>,
     gaps: Vec<super::gaps::EdgeGap>,
+    /// Of a body that closes only once it is sewn, what its faces say of their marks.
+    sided: Option<healing::Sided>,
 }
 impl TolerantSolid {
+    /// What the faces say of their marks, of a body that closes only once it is sewn. All
+    /// that was wrong is turned. `None` where that is known of the file's own body.
+    pub(super) fn sided(&self) -> Option<&healing::Sided> {
+        self.sided.as_ref()
+    }
     /// What the reader measured of each edge, or nothing where it took the file's
     /// word.
     pub(super) fn gaps(&self) -> &[super::gaps::EdgeGap] {
@@ -631,6 +638,16 @@ impl TolerantImport {
         self.source
             .definition_of(std::slice::from_ref(&body.body), dec)
     }
+    /// The face of a body whose material side nothing tells for sure, if it has one. See
+    /// [`super::opened::OpenedStep::unsure_side`].
+    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+        let body = self.bodies.get(index)?;
+        if let Some(Err(side)) = body.sided() {
+            return Some(side);
+        }
+        let id = body.name().strip_prefix('#')?.parse().ok()?;
+        self.parsed.unsure_side(id)
+    }
     /// All measured tolerances, samples, repairs and limitations.
     pub fn evidence(&self) -> &TolerantEvidence {
         &self.evidence
@@ -663,7 +680,7 @@ impl TolerantImport {
             &metadata,
             None,
             Vec::new(),
-            crate::geometry_source::StepGraphKind::Native,
+            crate::geometry_source::StepGraphKind::Native(self.moved_note(&self.bodies)),
             dec,
         )?;
         Ok(NativeStepFile {
@@ -672,6 +689,14 @@ impl TolerantImport {
             checks: built.checks,
         })
     }
+    /// How far healing moved a corner of these bodies, in the file's length unit, for a
+    /// copy of them to say. None where it moved none.
+    pub(super) fn moved_note(&self, bodies: &[TolerantSolid]) -> Option<f64> {
+        let moved = bodies.iter().map(|body| body.body.moved_mm()).max()?;
+        let written = (moved / self.source.mm_per_unit.clone()).to_f64_nearest();
+        (written > 0.0).then_some(written)
+    }
+
     /// The entities of one body in a product of its own: the new ones, with what they
     /// reach in the source graph, and its shape definition and representation.
     pub(super) fn standalone_body(
@@ -683,6 +708,7 @@ impl TolerantImport {
             .bodies
             .get(index)
             .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
+        super::edit::check_volume(self, index, dec)?;
         let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
         let (root, representation) = step::standalone_frame(
             self,
@@ -693,9 +719,10 @@ impl TolerantImport {
         )?;
         // A body that closes only once it is sewn has the marks of its file still. On
         // which side its faces lie can be told now, and must be before it is given out.
-        let unread = (body.name().strip_prefix('#'))
-            .and_then(|id| id.parse().ok())
-            .is_some_and(|id| self.parsed.sides_unread(id));
+        let unread = body.sided().is_none()
+            && (body.name().strip_prefix('#'))
+                .and_then(|id| id.parse().ok())
+                .is_some_and(|id| self.parsed.sides_unread(id));
         if unread && body.kind() == catallax_topology::BodyKind::Solid {
             let source = self.parsed.source_graph();
             let reached = step_reachable(source, &built.changes, &[root], dec)?;
@@ -739,7 +766,9 @@ impl TolerantImport {
             &metadata,
             Some(reached),
             Vec::new(),
-            crate::geometry_source::StepGraphKind::Native,
+            crate::geometry_source::StepGraphKind::Native(
+                self.moved_note(std::slice::from_ref(body)),
+            ),
             dec,
         )?;
         Ok(NativeStepFile {
@@ -1402,7 +1431,10 @@ fn admit_rounds(
         native_domains: Vec::new(),
         import_gaps: Vec::new(),
     };
-    let mut at = None;
+    // The body tried last and whether it may be tried again, and what was read of each
+    // other body that may be.
+    let mut last = None;
+    let mut waiting = BTreeMap::new();
     // One source body in one round: its topology repair, then its check.
     // Under a share, a try the share stops leaves the evidence as it found it.
     let attempt = |round: Round, source_index: usize, share: Option<u64>| -> Tried<TolerantSolid> {
@@ -1411,13 +1443,17 @@ fn admit_rounds(
             Round::Recorded => recorded_mm,
             Round::Measured | Round::Plain => None,
         };
-        // What was read for one body serves its later rounds, and no other body.
-        if at
-            .replace(source_index)
-            .is_some_and(|last| last != source_index)
+        // What was read of a body is kept for as long as it may be tried again. A body
+        // that ran out of its share would pay for all of it a second time. No other body
+        // has a use for it.
+        if let Some((before, again)) = last.replace((source_index, true))
+            && before != source_index
         {
-            reader.let_go();
-            fits.let_go();
+            let (plain, native) = waiting.remove(&source_index).unwrap_or_default();
+            let held = (reader.swap(plain), fits.swap(native));
+            if again {
+                waiting.insert(before, held);
+            }
         }
         let checkpoint = evidence.checkpoint();
         let before = catallax_numbers::current_operation_work().used;
@@ -1471,6 +1507,27 @@ fn admit_rounds(
                 });
             }
             let mut body = repaired.candidate;
+            // The record of a file is of its edges as they are.
+            if recorded.is_none() {
+                for name in healing::slits::settle_loose_seams(&mut body, &mut reader, dec)? {
+                    evidence.warnings.push(NativeWarning {
+                        body: Some(body.name.clone()),
+                        scope: name,
+                        code: "loose-seam-redrawn",
+                        detail: "It ended beside the point where its surface closes, and is drawn to that point.".into(),
+                    });
+                }
+            }
+            if recorded.is_none() {
+                for name in healing::poles::settle_corners(&mut body, &mut reader, dec)? {
+                    evidence.warnings.push(NativeWarning {
+                        body: Some(body.name.clone()),
+                        scope: name,
+                        code: "corner-put-on-pole",
+                        detail: "Its corner was beside the point where the surface closes. It is put there, and the edge is drawn to it.".into(),
+                    });
+                }
+            }
             let mut gaps = Vec::new();
             let counts = match (round, recorded) {
                 (Round::Plain, _) => {
@@ -1478,6 +1535,18 @@ fn admit_rounds(
                     let (counts, measured) =
                         fit::plain::check_body(fits, &mut reader, &mut body, evidence, dec)?;
                     gaps = measured;
+                    // A corner that was moved to its flats has no gap from them any
+                    // more. The file has it that far off.
+                    for (gap, edge) in gaps.iter_mut().zip(&body.edges) {
+                        for vertex in edge.vertices.map(|end| &body.vertices[end]) {
+                            let gap_mm = vertex.moved_mm.to_f64_nearest();
+                            if gap_mm > 0.0 {
+                                let at = &vertex.source.point;
+                                let at_mm = at.each_ref().map(Rational::to_f64_nearest);
+                                gap.ends(super::gaps::Gap { gap_mm, at_mm });
+                            }
+                        }
+                    }
                     counts
                 }
                 (_, Some(recorded)) => {
@@ -1485,6 +1554,14 @@ fn admit_rounds(
                 }
                 _ => fit::check_body(&mut fits, &mut reader, &mut body, &mut evidence, dec)?,
             };
+            // The file does not say which corners were moved before it was written, so
+            // each may have been.
+            if let Some(moved) = parsed.recorded_moved(&source.mm_per_unit) {
+                for vertex in &mut body.vertices {
+                    vertex.moved_mm = vertex.moved_mm.clone().max(moved.clone());
+                }
+            }
+            body.maximum_attained_mm = body.maximum_attained_mm.clone().max(body.moved_mm());
             dec.check_deadline()?;
             if catallax_numbers::current_operation_work().exhausted {
                 return Err(ImportRefusal::ResourceLimit.into());
@@ -1495,6 +1572,7 @@ fn admit_rounds(
                 source_index,
                 recorded_mm: recorded.cloned(),
                 gaps,
+                sided: repaired.sided,
             })
         };
         let (candidate, given_back) = match share {
@@ -1535,6 +1613,8 @@ fn admit_rounds(
                     .saturating_sub(before),
             }
         });
+        let later = rounds.last() != Some(&round);
+        last = Some((source_index, candidate.is_err() && later));
         match candidate {
             Ok(body) => Tried::Admitted(body),
             Err(failure) => Tried::Refused(failure),
@@ -1771,6 +1851,7 @@ mod round_tests {
                 line.strip_prefix('#')?
                     .split('=')
                     .next()?
+                    .trim()
                     .parse::<u64>()
                     .ok()
             })
@@ -1800,6 +1881,66 @@ mod round_tests {
         .into_bytes()
     }
 
+    /// What reading a file takes before any body is looked at.
+    fn reading(bytes: &[u8]) -> u64 {
+        let dec = &mut Decider::default();
+        let (_, work) = catallax_numbers::with_operation_budget(u64::MAX, || {
+            prepare(
+                bytes,
+                &crate::sha256_hex(bytes),
+                ToleranceOptions::default(),
+                dec,
+            )
+            .unwrap();
+        });
+        work.used
+    }
+
+    fn admit_under(
+        bytes: &[u8],
+        round: Round,
+        allowance: u64,
+        needed: [bool; 2],
+    ) -> (TolerantImport, catallax_numbers::OperationWork) {
+        catallax_numbers::with_operation_budget(allowance, || {
+            let dec = &mut Decider::default();
+            let sha = crate::sha256_hex(bytes);
+            let (parsed, source, angles) =
+                prepare(bytes, &sha, ToleranceOptions::default(), dec).unwrap();
+            let needed = Some(&needed[..]);
+            admit_rounds(parsed, source, angles, &[round], needed, None, None, dec).unwrap()
+        })
+    }
+
+    /// What one body takes as the only one a round needs.
+    fn alone(bytes: &[u8], round: Round, needed: [bool; 2]) -> u64 {
+        let (import, work) = admit_under(bytes, round, u64::MAX, needed);
+        assert_eq!(import.bodies.len(), 1, "{:?}", import.body_errors);
+        work.used - reading(bytes)
+    }
+
+    fn tube_file() -> String {
+        let (bytes, _) = topped_tube::written(&topped_tube::spline_topped_tube());
+        String::from_utf8(topped_tube::unstamped(&bytes)).unwrap()
+    }
+
+    /// A body that runs out of its first share is tried again after the others, and what
+    /// was read of it is not paid for a second time. So the ball, whose two faces have
+    /// 893 points, fits with the box in less than reading both of them once and trying the
+    /// ball twice takes.
+    #[test]
+    fn a_body_that_is_tried_again_is_not_read_again() {
+        let ball = include_str!("../../tests/fixtures/poles/bored-ball-small.step");
+        let cube = common::box_step(common::BoxFixture::new(["3", "3", "3"]));
+        let bytes = one_file(ball, &cube);
+        let admit = |allowance| admit_under(&bytes, Round::Plain, allowance, [true, true]);
+        let (import, all) = admit(u64::MAX);
+        assert_eq!((import.bodies.len(), all.refunded), (2, 0));
+        let (import, work) = admit(all.used - all.used / 50);
+        assert!(work.refunded > 0, "the ball runs out once: {work:?}");
+        assert_eq!(import.bodies.len(), 2, "{:?}", import.body_errors);
+    }
+
     /// ROADMAP 6.1, fair sharing of the native admission allowance: a body
     /// that works on until the request's allowance runs out must not starve
     /// the bodies after it. One file of two bodies, read through the measured
@@ -1814,51 +1955,17 @@ mod round_tests {
     /// for want of work.
     #[test]
     fn a_body_that_spends_the_allowance_does_not_starve_the_next() {
-        let tube = String::from_utf8(topped_tube::unstamped(
-            &topped_tube::written(&topped_tube::spline_topped_tube()).0,
-        ))
-        .unwrap();
+        let tube = tube_file();
         let cube = common::box_step(common::BoxFixture::new(["3", "3", "3"]));
         let bytes = one_file(&tube, &cube);
-        let sha = crate::sha256_hex(&bytes);
-        let (read, _) = catallax_numbers::with_operation_budget(u64::MAX, || {
-            prepare(
-                &bytes,
-                &sha,
-                ToleranceOptions::default(),
-                &mut Decider::default(),
-            )
-            .unwrap();
-            catallax_numbers::current_operation_work().used
-        });
-        let admit_under = |allowance: u64, needed: [bool; 2]| {
-            catallax_numbers::with_operation_budget(allowance, || {
-                let mut dec = Decider::default();
-                let (parsed, source, angles) =
-                    prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
-                admit_rounds(
-                    parsed,
-                    source,
-                    angles,
-                    &[Round::Measured],
-                    Some(&needed),
-                    None,
-                    None,
-                    &mut dec,
-                )
-                .unwrap()
-            })
-        };
-        let alone = |needed: [bool; 2]| {
-            let (import, work) = admit_under(u64::MAX, needed);
-            assert_eq!(import.bodies.len(), 1, "{:?}", import.body_errors);
-            work.used - read
-        };
+        let read = reading(&bytes);
+        let round = Round::Measured;
+        let alone = |needed| alone(&bytes, round, needed);
         let (tube_work, cube_work) = (alone([true, false]), alone([false, true]));
         let allowance = read + 2 * cube_work;
         assert!(tube_work > 2 * cube_work, "{tube_work} {cube_work}");
 
-        let (import, work) = admit_under(allowance, [true, true]);
+        let (import, work) = admit_under(&bytes, round, allowance, [true, true]);
         let admitted: Vec<usize> = import.bodies.iter().map(|body| body.source_index).collect();
         assert_eq!(admitted, [1], "{:?}", import.body_errors);
         let tube = import.body_errors[0].as_ref().expect("the tube is refused");

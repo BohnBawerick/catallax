@@ -352,6 +352,7 @@ impl numerical_fillet::Context {
                     | Operation::Mirror { .. }
                     | Operation::Shell { .. }
                     | Operation::Offset { .. }
+                    | Operation::Draft { .. }
                     | Operation::Split { .. }
                     | Operation::ExtrudeTo { .. }
             )
@@ -539,6 +540,28 @@ impl numerical_fillet::Context {
             Operation::Offset { body, distance } => {
                 let source = self.solid_of(body, bodies, model, dec)?;
                 source.offset(distance.value().to_f64_nearest(), &step.id, dec)?
+            }
+            Operation::Draft {
+                body,
+                faces,
+                pull,
+                neutral,
+                angle,
+                keep_regions,
+            } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                let place = |v: &[catallax_recipe::Number; 3]| {
+                    v.each_ref().map(|x| x.value().to_f64_nearest())
+                };
+                let draft = edit::Draft {
+                    pull: place(&pull.0),
+                    neutral: [place(&neutral.point.0), place(&neutral.normal.0)],
+                    degrees: angle.value().to_f64_nearest(),
+                };
+                let keep = keep_regions
+                    .as_ref()
+                    .map(|points| points.iter().map(|p| place(&p.0)).collect::<Vec<_>>());
+                source.draft(faces, &draft, keep.as_deref(), dec)?
             }
             Operation::Mirror {
                 body,

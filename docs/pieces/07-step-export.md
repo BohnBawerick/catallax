@@ -510,6 +510,31 @@ Thus analytic supports keep their analytic form (ND7), their seams stay where th
 
 **Branches.** An edge on a curve with no closed form is written as one non-rational `B_SPLINE_CURVE_WITH_KNOTS('',degree,(#cp1,...),.UNSPECIFIED.,<closed>,.F.,(multiplicities),(knots),.UNSPECIFIED.)`, fitted to piece 4's `trace` of the edge's arc in the edge's direction. It is clamped (its end knots have multiplicity `degree + 1`), its first and last control points are the written points of the edge's start and end vertices (the same decimals), `<closed>` is `.T.` exactly when they are the same vertex, and the `EDGE_CURVE`'s `same_sense` is `.T.`. Degree, knots and control points are the creator's choice, within the deviation rule. Each B-spline counts in `approximated_curves`.
 
+### Parts of a conic far larger than the edge
+
+A reader finds an edge on a conic from the conic's centre and axes, and both
+the file and the reader keep about sixteen digits of them. A plane that leans
+1e-15 off the axis of a cylinder cuts an ellipse with a half axis of 1e16 mm:
+exact, and as written no guide to where a 40 mm edge of it runs. A plane beside
+the axis of a cone, or along one of its lines, gives such parabolas, hyperbolas
+and ellipses too.
+
+So an edge between two vertices on a conic is written by the first of these that holds:
+
+1. A `LINE` through the two written vertices, where the edge leaves its chord by
+   no more than the written conic is off, reading in binary64 included, and by no
+   more than `curve_tolerance`. The file could not tell the two apart.
+2. The conic, where a reader follows it to `curve_tolerance`.
+3. The rational B-spline curve of degree 2 with three controls: the written
+   vertices and the corner of their tangents (piece 2's `ConicArc`). It is the
+   same curve with numbers of the size of the edge.
+4. The conic with the mark `step.tolerance-not-reached`, or a refusal with
+   `step.unreadable-curve` where it is off by the length of the edge or more.
+
+A hyperbola that turns round its vertex closer than `curve_tolerance` to its two
+asymptotes, as the cut of a cone right beside its apex, is written as two lines
+through an added vertex. It counts in `added_vertices` and `added_edges`.
+
 ### Order and numbering
 
 Entities from `#21` on are numbered in the order a depth-first walk first reaches them: start at `#16`'s items after `#17`; at each entity, visit its references in the order they appear in its own text, and number an entity when it is first reached. An entity reached again keeps its number. So the text of every entity is fixed by the model, and the same body and options give the same bytes on every machine (DESIGN.md, R10).
@@ -566,6 +591,7 @@ The returned `StepReport` counts what the file holds: `solids` (items of `#16` o
 | `step.unsupported-geometry` | a surface or curve form this piece cannot write; the detail names the face and the step that made it. An edge of an extruded spline wall that is neither along the sweep nor the wall's own span moved along it is one |
 | `step.io-error` | writing to `out` failed |
 | `step.sub-tolerance-edge` | a straight edge at or below the 1e-7 mm reader floor remains after certified export repairs, or a subdivision collapse fails the topology check |
+| `step.unreadable-curve` | the rounded numbers of a conic leave the place of an edge on it uncertain by the edge's own length or more, and no line or rational curve through its ends keeps the tolerance |
 | `step.budget-exhausted` | the budget allowed no proven bound on a value or spline fit the file needs, or no enclosure narrow enough to write a number within one unit in its last written place |
 | `step.seam-unsupported` | `StepOptions::seams` is `Seams::Required` and the finished file breaks the seam contract; the detail counts the failing faces by surface type and names the first |
 | `step.style-invalid` | `write_step_styled` was given a colour channel outside zero to one |

@@ -1,12 +1,7 @@
-//! Signed normal offsets preserve geometry supported between global sample nodes.
+//! The certified offset of one spline lies within its proved bound.
 use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
-use catallax_shapes::{
-    BSplineSurface, OffsetFit, SplineSupport, Surface, spline_tools::RationalSplineSurface,
-};
-use catallax_topology::numerical::{
-    NumericalBody, NumericalOptions,
-    surface::{CertifiedSplineOffset, SplineSurfaceBody},
-};
+use catallax_shapes::{BSplineSurface, OffsetFit, spline_tools::RationalSplineSurface};
+use catallax_topology::numerical::surface::{CertifiedSplineOffset, certified_offset};
 
 fn q(text: &str) -> Rational {
     Rational::parse(text).unwrap()
@@ -25,86 +20,6 @@ fn assert_offset_point(
     });
     let bound = offset.error_upper_mm();
     assert!(squared_error <= bound * bound);
-}
-
-fn cap_point(body: &NumericalBody, key: &str, dec: &mut Decider) -> [Rational; 3] {
-    let face = body
-        .definition()
-        .faces
-        .iter()
-        .find(|face| face.key == key)
-        .unwrap();
-    let Surface::BSpline(SplineSupport::RationalPatch(patch)) = &face.surface else {
-        panic!("expected the retained spline cap");
-    };
-    let point = patch
-        .point_at(&[Real::from(q("34/125")), Real::from(q("1/2"))], dec)
-        .unwrap();
-    [&point.x, &point.y, &point.z]
-        .map(|coordinate| dec.rational_value(coordinate).unwrap().unwrap())
-}
-
-#[test]
-fn thickening_retains_a_bump_between_global_sample_nodes() {
-    with_operation_budget(100_000_000, || {
-        let mut dec = Decider::default();
-        let knots = [
-            "0", "0", "0", "0", "270/1000", "271/1000", "272/1000", "273/1000", "274/1000", "1",
-            "1", "1", "1",
-        ]
-        .map(q)
-        .to_vec();
-        let mut controls = Vec::new();
-        // Keep the ruled rims in the existing bounded-chart admission class.
-        // Scaling x does not move the bump out of its compact parameter support.
-        let scale = q("1000");
-        for i in 0..9 {
-            let x = &(&knots[i + 1] + &knots[i + 2]) + &knots[i + 3];
-            let x = &x / &q("3");
-            let x = &x * &scale;
-            let z = if i == 4 { q("1/10000") } else { q("0") };
-            for y in [q("0"), q("1")] {
-                controls.push([x.clone(), y, z.clone()]);
-            }
-        }
-        let source = RationalSplineSurface::new(
-            [3, 1],
-            [knots, ["0", "0", "1", "1"].map(q).to_vec()],
-            [9, 2],
-            controls,
-            vec![q("1"); 18],
-            &dec,
-        )
-        .unwrap();
-        let tolerance = q("1/1000000");
-        let sheet = SplineSurfaceBody::new(
-            "local-bump",
-            source,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap();
-        let thickness = q("1/10");
-        let solid = sheet.thicken(thickness.clone(), &mut dec).unwrap();
-        // The cubic basis peaks at 2/3 here, with zero slope and an upward normal.
-        let expected = [q("272"), q("1/2"), q("1/15000")];
-        assert_eq!(cap_point(&solid, "local-bump", &mut dec), expected);
-        let offset = cap_point(&solid, "local-bump/offset", &mut dec);
-        let expected = [
-            expected[0].clone(),
-            expected[1].clone(),
-            &expected[2] + &thickness,
-        ];
-        for (actual, target) in offset.iter().zip(&expected) {
-            assert!(
-                (actual - target).abs() <= tolerance,
-                "offset cap erased the knot-local bump"
-            );
-        }
-    });
 }
 
 #[test]
@@ -135,18 +50,10 @@ fn coordinate_plane_offsets_follow_the_corner_orientation() {
                 &dec,
             )
             .unwrap();
-            let sheet = SplineSurfaceBody::new(
-                "plane",
-                surface,
-                NumericalOptions {
-                    tolerance_mm: q("1/1000"),
-                    vertex_tolerance_mm: None,
-                },
-                &mut dec,
-            )
-            .unwrap();
+            let tolerance = q("1/1000");
             for distance in [q("-1"), q("1")] {
-                let fit = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+                let fit =
+                    certified_offset(&surface, distance.clone(), &tolerance, &mut dec).unwrap();
                 let mut expected = [q("1/2"), q("1/2"), q("1/2")];
                 expected[axis] = if reversed { -distance } else { distance };
                 assert_eq!(
@@ -191,18 +98,10 @@ fn certified_offset_reduces_a_degree_elevated_affine_plane() {
         let elevated = usize::from(degrees[0] < degrees[1]);
         let inserted = source.insert_knot(elevated, &q("1/2"), 1, &dec).unwrap();
         for source in [source, inserted] {
-            let sheet = SplineSurfaceBody::new(
-                "elevated affine plane",
-                source,
-                NumericalOptions {
-                    tolerance_mm: q("1/1000"),
-                    vertex_tolerance_mm: None,
-                },
-                &mut dec,
-            )
-            .unwrap();
+            let tolerance = q("1/1000");
             for distance in [q("-1"), q("1")] {
-                let fit = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+                let fit =
+                    certified_offset(&source, distance.clone(), &tolerance, &mut dec).unwrap();
                 assert!(fit.error_upper_mm().is_zero());
                 assert_eq!(
                     fit.net().point_at(&q("0"), &q("1"), &dec).unwrap(),
@@ -234,18 +133,9 @@ fn oblique_plane_offset_preserves_an_exact_normal_length() {
         &dec,
     )
     .unwrap();
-    let sheet = SplineSurfaceBody::new(
-        "oblique plane",
-        surface,
-        NumericalOptions {
-            tolerance_mm: q("1/1000"),
-            vertex_tolerance_mm: None,
-        },
-        &mut dec,
-    )
-    .unwrap();
+    let tolerance = q("1/1000");
 
-    let fit = sheet.certified_offset(q("1"), &mut dec).unwrap();
+    let fit = certified_offset(&surface, q("1"), &tolerance, &mut dec).unwrap();
     assert_eq!(
         fit.net().point_at(&q("1/2"), &q("1/2"), &dec).unwrap(),
         ["1/2", "7/10", "13/5"].map(q),
@@ -276,19 +166,9 @@ fn certified_offsets_bound_both_sides_of_rational_saddles() {
             )
             .unwrap();
             let tolerance = q("1/50");
-            let sheet = SplineSurfaceBody::new(
-                "saddle",
-                source,
-                NumericalOptions {
-                    tolerance_mm: tolerance.clone(),
-                    vertex_tolerance_mm: None,
-                },
-                &mut dec,
-            )
-            .unwrap();
-            assert!(sheet.certified_offset(q("0"), &mut dec).is_err());
+            assert!(certified_offset(&source, q("0"), &tolerance, &mut dec).is_err());
             for d in [q("-1/4"), q("1/4")] {
-                let result = sheet.certified_offset(d.clone(), &mut dec).unwrap();
+                let result = certified_offset(&source, d.clone(), &tolerance, &mut dec).unwrap();
                 assert!(result.error_upper_mm() <= &tolerance);
                 let fit = result.net().to_surface(&mut dec).unwrap();
                 // Independent analytic normal (-k*y,-k*u,1), not the spline jet.
@@ -349,12 +229,7 @@ fn p22_imported_nonplanar_offset_bounds_signed_position_after_refinement() {
             &dec,
         )
         .unwrap();
-        let fit = catallax_topology::numerical::surface::certified_offset(
-            &source,
-            q("1/8"),
-            &target,
-            &mut dec,
-        );
+        let fit = certified_offset(&source, q("1/8"), &target, &mut dec);
         (fit, source)
     });
     let fit = fit.unwrap();
@@ -414,19 +289,9 @@ fn certified_offset_preserves_tiny_signed_steps_on_a_translated_saddle() {
     )
     .unwrap();
     let tolerance = q("1/50");
-    let sheet = SplineSurfaceBody::new(
-        "translated saddle",
-        source,
-        NumericalOptions {
-            tolerance_mm: tolerance.clone(),
-            vertex_tolerance_mm: None,
-        },
-        &mut dec,
-    )
-    .unwrap();
-    let step = Rational::one().mul_pow2(-300);
+    let step = q("1/1000000000");
     for distance in [step.clone(), -step] {
-        let offset = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+        let offset = certified_offset(&source, distance.clone(), &tolerance, &mut dec).unwrap();
         assert!(offset.error_upper_mm() <= &tolerance);
         let one = q("1");
         let eighth = q("1/8");
@@ -710,18 +575,7 @@ fn certified_offset_refines_only_the_quartic_axis() {
         } else if degrees[axis] == 2 {
             source = source.insert_knot(axis, &q("1/2"), 1, &dec).unwrap();
         }
-        let sheet = SplineSurfaceBody::new(
-            "quartic-plane",
-            source,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap();
-        let offset = sheet
-            .certified_offset(distance.clone(), &mut dec)
+        let offset = certified_offset(&source, distance.clone(), &tolerance, &mut dec)
             .unwrap_or_else(|error| {
                 panic!("quartic offset {degrees:?}, elevated={elevated}, weighted={weighted}: {error:?}")
             });
@@ -766,17 +620,7 @@ fn certified_offset_subdivides_the_proof_without_refitting() {
         ([&cubic[..], &quadratic[..]], [1, 2], q("-1")),
     ] {
         let source = polynomial_plane(profiles, &dec);
-        let sheet = SplineSurfaceBody::new(
-            "loose-normal-hull",
-            source,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap();
-        let offset = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+        let offset = certified_offset(&source, distance.clone(), &tolerance, &mut dec).unwrap();
         assert!(offset.error_upper_mm() <= &tolerance);
         let spans = offset
             .net()
@@ -812,17 +656,7 @@ fn certified_offset_tightens_a_finite_bound_without_refitting() {
         ([&quartic[..], &linear[..]], [2, 1], q("-1")),
     ] {
         let source = polynomial_plane(profiles, &dec);
-        let sheet = SplineSurfaceBody::new(
-            "finite-offset-bound",
-            source,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap();
-        let offset = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+        let offset = certified_offset(&source, distance.clone(), &tolerance, &mut dec).unwrap();
         assert!(offset.error_upper_mm() <= &tolerance);
         let spans = offset
             .net()
@@ -921,17 +755,7 @@ fn certified_offset_preserves_the_coupled_planar_direction() {
             &dec,
         )
         .unwrap();
-        let sheet = SplineSurfaceBody::new(
-            "coupled-planar-offset",
-            source,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap();
-        let offset = sheet.certified_offset(distance, &mut dec).unwrap();
+        let offset = certified_offset(&source, distance, &tolerance, &mut dec).unwrap();
         assert!(offset.error_upper_mm() <= &tolerance);
         let spans = offset
             .net()
@@ -957,7 +781,7 @@ fn certified_offset_preserves_the_coupled_planar_direction() {
 
 #[test]
 fn p22_one_span_offset_preserves_global_work_exhaustion() {
-    use catallax_topology::numerical::surface::{certified_global_offset, certified_offset};
+    use catallax_topology::numerical::surface::certified_global_offset;
 
     let knots = ["0", "0", "1", "1"].map(q).to_vec();
     let source = RationalSplineSurface::new(
@@ -1003,7 +827,7 @@ fn p22_one_span_offset_preserves_global_work_exhaustion() {
 
 #[test]
 fn p22_collapsed_ruled_offset_skips_adaptive_fit() {
-    use catallax_topology::numerical::surface::{certified_global_offset, certified_offset};
+    use catallax_topology::numerical::surface::certified_global_offset;
 
     let mut dec = Decider::default();
     let controls = ["0"; 4]

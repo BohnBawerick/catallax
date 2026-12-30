@@ -44,7 +44,7 @@ pub use native::{
 pub use shells::joined_by_edges;
 mod source;
 pub use source::definition_from_model;
-/// Editable finite spline sheets with trim, extension and normal thickening.
+/// Spline faces moved along their normals, one at a time or as a whole skin.
 pub mod surface;
 /// Tolerance rules T0 to T8 (decision Q7, section 4.3).
 pub mod tolerance;

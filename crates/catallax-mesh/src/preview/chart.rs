@@ -230,7 +230,7 @@ impl<'a> Chart<'a> {
     /// The nearest place to a point and how far off it is: the one that steps from a
     /// place near it lead to, or where that is further off than `missed` the nearest
     /// there is. With no place near it known, steps from the nearest of a few places on
-    /// the face find it, unless they end clearly off the point.
+    /// the face find it, unless they end too far off the point.
     pub fn foot(
         &self,
         target: P,
@@ -244,7 +244,7 @@ impl<'a> Chart<'a> {
         // A search of the whole surface keeps what it reads of a spline, which is many
         // times the spline itself.
         let first = match near {
-            None if !matches!(*self.form, SurfaceForm::Round(..)) => {
+            None if !matches!(*self.form, SurfaceForm::Round(..)) && !self.breaks_off() => {
                 dec.charge_traversal(FIRST * FIRST)?;
                 self.nearest_of_a_few(target)
             }
@@ -272,7 +272,7 @@ impl<'a> Chart<'a> {
         }
         let from_first = first
             .and_then(|first| self.form.nearest_by(first, target, &mut pay))
-            .filter(|by| by.gap <= missed * WELL);
+            .filter(|by| by.gap <= missed / 2.0);
         let found = match beside.or(from_first) {
             Some(by) if by.settled && by.gap <= missed => Some(by),
             _ => self
@@ -288,6 +288,10 @@ impl<'a> Chart<'a> {
             .map(|at| (at.uv, at.gap))
             .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
             .ok_or_else(|| failure("an edge has no place on its face"))
+    }
+    /// Whether the surface can break off along a line.
+    fn breaks_off(&self) -> bool {
+        [0, 1].iter().any(|axis| !self.breaks(*axis).is_empty())
     }
     /// The place nearest to a point of a few that lie evenly over the face's own part.
     fn nearest_of_a_few(&self, target: P) -> Option<Uv> {

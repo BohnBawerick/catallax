@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, MarkLog, Rational, Refusal};
-use catallax_shapes::binary64::vector::{V, length, sub};
+use catallax_shapes::binary64::vector::{V, dot, length, sub};
 use catallax_shapes::binary64::{CurveForm, Round, SurfaceForm};
 use catallax_shapes::{CurveId, Point3, PointDef, SurfaceId};
 use catallax_topology::{
@@ -385,16 +385,43 @@ fn span(
 }
 
 /// Where a curve comes nearest to an end of an edge on it. Most splines end where their
-/// edge does, which is seen without the search and what a curve keeps for it.
+/// edge does, but for the digits of a file. Steps from there find the place without the
+/// search and what a curve keeps for it.
 fn foot_of(form: &CurveForm, end: V) -> Option<f64> {
-    let own = form.limits().into_iter().flatten();
-    let at_end = |t: &f64| {
-        let p = form.point(*t);
-        (0..3).all(|i| (p[i] - end[i]).abs() <= form.rounding(p))
-    };
-    own.into_iter()
-        .find(at_end)
-        .or_else(|| Some(form.nearest(whole(form, end), end, || true)?.t))
+    from_an_end(form, end).or_else(|| Some(form.nearest(whole(form, end), end, || true)?.t))
+}
+
+/// Where Newton's steps from the nearer end of a curve lead, for a point beside that end.
+fn from_an_end(form: &CurveForm, target: V) -> Option<f64> {
+    /// How far from its curve's end an edge may end to be beside it, in millimetres.
+    const BESIDE: f64 = 1e-3;
+    const STEPS: usize = 8;
+    let limits = form.limits()?;
+    let off = |t: f64| length(sub(form.point(t), target));
+    let mut t = limits
+        .into_iter()
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
+    let gap = off(t);
+    if gap > BESIDE {
+        return None;
+    }
+    let end = form.point(t);
+    for _ in 0..STEPS {
+        let [p, d, dd] = form.jet(t);
+        let way = sub(target, p);
+        let bend = dot(d, d) - dot(way, dd);
+        if bend.is_nan() || bend <= 0.0 {
+            return None;
+        }
+        let next = (t + dot(way, d) / bend).clamp(limits[0], limits[1]);
+        let step = (next - t).abs() * length(d);
+        t = next;
+        if step <= form.rounding(p) {
+            let there = form.point(t);
+            return (off(t) <= gap && length(sub(there, end)) <= 2.0 * gap + step).then_some(t);
+        }
+    }
+    None
 }
 
 fn form_of<'a>(

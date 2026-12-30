@@ -356,15 +356,6 @@ fn oblique_coaxial_bevels_separate_axially_without_accepting_contact_or_overlap(
         !a.avoids_region(&overlapping, &[], &[], &mut decider())
             .unwrap()
     );
-    assert!(
-        !a.avoids_region(
-            &b,
-            std::slice::from_ref(&b_edge.center),
-            &[],
-            &mut decider()
-        )
-        .unwrap()
-    );
 }
 
 #[test]

@@ -262,32 +262,99 @@ fn torn_roof(apart: f64) -> Vec<u8> {
 
 #[test]
 fn a_surface_with_a_hairline_tear_is_drawn_whole_and_says_how_far_it_is_off() {
-    // The halves meet at 1.1 mm in the middle of the roof; torn, each is 0.12 of the
-    // distance between the two rows away from that.
+    // The halves meet at 1.1 mm in the middle of the roof.
     let apart = 4e-3;
-    let mut dec = Decider::default();
-    let open = |source: &[u8], dec: &mut Decider| {
-        import_step(source, &sha256_hex(source), Default::default(), dec).unwrap()
-    };
-    let import = open(&torn_roof(apart), &mut dec);
-    let filled = import.filled_to_draw(0, &mut dec).unwrap();
-    let roof = filled
-        .faces
-        .iter()
-        .find(|(name, _)| name == "#117")
-        .unwrap();
-    let face = filled.model.face(roof.1);
-    let off = face.tolerance.as_ref().unwrap().mm().to_f64_nearest();
+    let (off, positions) = torn_roof_drawn(apart);
     assert!((0.3 * apart..apart).contains(&off), "{off}");
-    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
-    assert!(drawn.omitted.is_empty());
-    let top = (drawn.positions.iter()).fold(0.0f64, |top, p| top.max(p[2]));
+    let top = highest(&positions, |_| true);
     assert!((top - 1.1).abs() < 1e-9, "{top}");
+}
 
-    // A tear that shows is no surface that is whole.
-    let wide = open(&torn_roof(0.1), &mut dec);
-    let refused = wide.filled_to_draw(0, &mut dec).unwrap_err();
-    assert_eq!(refused.code, "shapes.bspline-data");
+/// How far the roof says it is off, and the points it is drawn with.
+fn torn_roof_drawn(apart: f64) -> (f64, Vec<[f64; 3]>) {
+    let mut dec = Decider::default();
+    let source = torn_roof(apart);
+    let import = import_step(&source, &sha256_hex(&source), Default::default(), &mut dec).unwrap();
+    let filled = import.filled_to_draw(0, &mut dec).unwrap();
+    let roof = (filled.faces.iter()).find(|(name, _)| name == "#117");
+    let face = filled.model.face(roof.unwrap().1);
+    let off = face.tolerance.as_ref().unwrap().mm().to_f64_nearest();
+    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
+    (off, drawn.positions)
+}
+
+fn highest(positions: &[[f64; 3]], of: impl Fn(&[f64; 3]) -> bool) -> f64 {
+    (positions.iter().filter(|p| of(p))).fold(f64::NEG_INFINITY, |top, p| top.max(p[2]))
+}
+
+#[test]
+fn both_sides_of_a_tear_are_drawn_however_wide_it_is() {
+    for apart in [0.02, 0.1, 2.0] {
+        let (off, positions) = torn_roof_drawn(apart);
+        assert!((off - apart).abs() < 1e-9 * apart, "{off} for {apart}");
+        // The middle of the row a side ends on carries 0.6 of the weight there, so each
+        // side ends 0.3 of the distance from where the whole roof is highest.
+        let top = highest(&positions, |_| true);
+        assert!(
+            (top - (1.1 + 0.3 * apart)).abs() < 0.02,
+            "{top} for {apart}"
+        );
+        let low = highest(&positions, |p| p[0] < 0.499);
+        assert!(low < 1.1 - 0.3 * apart + 0.02, "{low} for {apart}");
+    }
+}
+
+/// A flat sheet with a step in it, that jumps from one height to the other along a knot.
+/// So do the two edges that go across.
+fn torn_sheet(step: f64) -> Vec<u8> {
+    let edge = |a, b, c, d| {
+        format!(
+            "=B_SPLINE_CURVE_WITH_KNOTS('',1,(#{a},#{b},#{c},#{d}),.UNSPECIFIED.,.F.,.F.,(2,2,2),(0.,0.5,1.),.UNSPECIFIED.);"
+        )
+    };
+    let mut source =
+        include_str!("../../catallax-import/tests/fixtures/surface-square.step").to_owned();
+    for (old, new) in [
+        ("(2.,0.,0.)", format!("(2.,0.,{step:?})")),
+        ("(2.,3.,0.)", format!("(2.,3.,{step:?})")),
+        ("=LINE('',#1,#14);", edge(1, 40, 42, 2)),
+        ("=LINE('',#4,#14);", edge(4, 41, 43, 3)),
+        (
+            "=PLANE('',#8);",
+            format!(
+                "=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#4),(#40,#41),(#42,#43),(#2,#3)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2,2),(2,2),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.);\n#40=CARTESIAN_POINT('',(1.,0.,0.));\n#41=CARTESIAN_POINT('',(1.,3.,0.));\n#42=CARTESIAN_POINT('',(1.,0.,{step:?}));\n#43=CARTESIAN_POINT('',(1.,3.,{step:?}));"
+            ),
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "{old}");
+        source = source.replace(old, &new);
+    }
+    source.into_bytes()
+}
+
+#[test]
+fn a_sheet_torn_with_its_edges_is_drawn_with_the_way_across() {
+    for step in [0.05, 1.0, 40.0] {
+        let mut dec = Decider::default();
+        let source = torn_sheet(step);
+        let drawn = drawing::of_file(&source, &PreviewOptions::default(), &mut dec).unwrap();
+        assert!(drawn.omitted.is_empty(), "{step}: {:?}", drawn.omitted);
+        let area: f64 = (drawn.triangles.iter())
+            .map(|triangle| {
+                let [a, b, c] = triangle.vertices.map(|i| drawn.positions[i]);
+                let [p, q]: [[f64; 3]; 2] =
+                    [b, c].map(|end| std::array::from_fn(|i| end[i] - a[i]));
+                let across: [f64; 3] = std::array::from_fn(|i| {
+                    p[(i + 1) % 3] * q[(i + 2) % 3] - p[(i + 2) % 3] * q[(i + 1) % 3]
+                });
+                0.5 * across.iter().map(|x| x * x).sum::<f64>().sqrt()
+            })
+            .sum();
+        // Two halves of 1 by 3, and the way from one height to the other.
+        let whole = 6.0 + 3.0 * step;
+        assert!((area - whole).abs() < 1e-6 * whole, "{area} for {whole}");
+    }
 }
 
 /// A flat arch swept sideways in its own plane. Where the arch runs the way it is swept,

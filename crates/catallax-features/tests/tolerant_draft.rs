@@ -491,7 +491,7 @@ fn an_opened_part_takes_a_draft() {
     let step = StepId::new("part").unwrap();
     let opened = Arc::new(open_step(LOOSE, &sha256, &step, Default::default(), dec).unwrap());
     let solid = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
-    let whole = volume(&solid);
+    let whole = drawn(&solid.publish(dec).unwrap().opened);
     let build = |face: &FaceRef, angle: &str| {
         let recipe = json!({
             "format": catallax_recipe::FORMAT, "name": "part", "result": "draft",
@@ -511,6 +511,10 @@ fn an_opened_part_takes_a_draft() {
     for face in named(&solid, |_| true) {
         match build(&face, "10") {
             Ok(EvaluationOutcome::Tolerant(result)) => {
+                // Opening took the loose corner 0.003 mm to its faces, and a draft
+                // knows the part no better.
+                let known = result.tolerance_mm().to_f64_nearest();
+                assert!((0.003..0.0031).contains(&known), "{known}");
                 let lost = whole - drawn(result.opened());
                 // A wall 20 or 16 mm long, or the bore's.
                 let t = slope(10.0);

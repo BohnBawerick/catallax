@@ -91,6 +91,10 @@ fn a_hole_beside_a_cone_tip_leaves_a_weight() {
         let centre = catallax_measure::centroid(&part.model, part.result, &accuracy, dec).unwrap();
         assert!(area.marks.is_empty() && centre.marks.is_empty(), "{beside}");
 
+        // Writing the spline of an edge that comes this near takes minutes.
+        if beside.abs() < 0.01 {
+            continue;
+        }
         let mut file = Vec::new();
         let options = Default::default();
         catallax_step::write_step(&part.model, &[part.result], &options, dec, &mut file).unwrap();

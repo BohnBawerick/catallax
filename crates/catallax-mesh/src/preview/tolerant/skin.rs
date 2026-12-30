@@ -397,7 +397,7 @@ impl Reader<'_> {
     ) -> Result<Vec<(f64, P)>, Refusal> {
         self.compile(dec)?;
         let trim = trim.ok_or_else(|| failure("native trim evidence is missing"))?;
-        let carrier = EdgeCarrier::of(self.import, &edge.name, trim, dec)?;
+        let carrier = EdgeCarrier::of(self.import, edge, trim, dec)?;
         // The points are the curve's own at any spacing; this keeps the turns.
         let options = PreviewOptions {
             chord_tolerance: Rational::parse("2/5").expect("constant"),

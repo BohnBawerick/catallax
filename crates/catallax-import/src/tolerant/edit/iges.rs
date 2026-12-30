@@ -332,7 +332,14 @@ impl Curve {
                 _ => (self.point(m), 1.0),
             }
         };
-        let at = |k: usize| a + (b - a) * k as f64 / count as f64;
+        // The quotient of the last one can miss the end, and knots may not go back.
+        let at = |k: usize| {
+            if k == count {
+                b
+            } else {
+                a + (b - a) * k as f64 / count as f64
+            }
+        };
         let mut knots = vec![a; 3];
         let mut controls = vec![self.point(a)];
         let mut weights = vec![1.0];
@@ -375,6 +382,23 @@ mod tests {
         let (_, gap) = body(&rod, None, &|_| None, &mut Decider::default()).unwrap();
         assert_eq!(rod.tolerance(), 0.0);
         assert!((gap - 0.003).abs() < 1e-9, "{gap}");
+    }
+
+    /// The last join of a hyperbola's spline is its very end. The quotient that gives
+    /// the others is a rounding past it here, and OpenCASCADE crashes on such knots.
+    #[test]
+    fn a_split_conic_ends_at_its_range() {
+        let f = Frame {
+            o: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        };
+        let range = [-1.522079367463522, -2.4492935982940004e-16];
+        assert!(range[0] + (range[1] - range[0]) * 2.0 / 2.0 > range[1]);
+        let knots = Curve::Hyperbola { f, a: 4.0, b: 8.0 }.spline(range).knots;
+        assert!(knots.is_sorted(), "{knots:?}");
+        assert_eq!([knots[0], knots[knots.len() - 1]], range);
     }
 
     /// Every edge on a curved face has its path in the face's parameters, and at each

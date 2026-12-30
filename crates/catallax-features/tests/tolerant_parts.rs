@@ -5644,8 +5644,8 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
     for (opened, shells, expected, stated) in [
         (loose.opened.as_ref(), 1, 512.0 * pi, 0.002..0.00221),
         (hollow.opened(), 2, 912.0 + 10.0 * pi, STATED),
-        (ball.opened.as_ref(), 1, 4.0 / 3.0 * 343.0 * pi, STATED),
-        (shell.opened(), 2, 4.0 / 3.0 * 127.0 * pi, STATED),
+        (ball.opened.as_ref(), 1, 4.0 / 3.0 * 343.0 * pi, 0.0..1e-6),
+        (shell.opened(), 2, 4.0 / 3.0 * 127.0 * pi, 0.0..1e-6),
     ] {
         let mut file = Vec::new();
         let report = write_iges(

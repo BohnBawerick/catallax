@@ -1,0 +1,13 @@
+{"part":"walls-tower","step":"open","file":"tools/guard/parts/walls-tower.step","chord":"0.0078","seconds":2,"cpu":1.5,"answer":{"closed":"closed","is":"exact","read":true,"reopen":"exact","solids":1,"volume":36000,"within":3.6e-05,"file":36000},"truth":36000,"truth_by":"occt"}
+
+{"part":"walls-tower","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["37.2","24.8","18.6"]},"size":["30","20","15"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":35834.016,"within":3.583401600000001e-05,"file":35834.016},"truth":35834.016,"truth_by":"occt"}
+
+{"part":"walls-tower","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["20","13.333333","-1.56205"]}],"depth":"through","diameter":"6.5","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":35303.155479525616,"within":3.530315547952562e-05,"file":35303.15548},"truth":35303.15548,"truth_by":"occt"}
+
+{"part":"walls-tower","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#425"}},"step":"part"}}],"thickness":"1.6"}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":9142.694877197131,"within":9.142694877197132e-06,"file":9142.694877},"truth":9142.694877,"truth_by":"occt"}
+
+{"part":"walls-tower","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":36000,"within":3.6e-05,"file":36000},"truth":36000,"truth_by":"occt"}
+
+{"part":"walls-tower","step":"move","do":{"body":0,"by":"1.6","face":"#425"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":39840.00000000001,"within":3.984008348403451e-05,"file":39840.0},"truth":39840,"truth_by":"occt"}
+
+{"part":"walls-tower","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#376"}},"step":"part"},{"role":{"imported":{"key":"#425"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.3"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":35978.2393737685,"within":3.59782393737685e-05,"file":35978.23937},"truth":35978.23937,"truth_by":"occt"}

@@ -52,6 +52,21 @@ class Worse(unittest.TestCase):
         self.assertTrue(guard.worse(refused, {'is': 'refused', 'code': 'crash'}))
 
 
+class Census(unittest.TestCase):
+    """A census file is judged on its solids and its first reading's work."""
+
+    def test_a_lost_solid_or_a_third_more_work_fails(self):
+        old = {'is': 'approx', 'solids': 3, 'surfaces': 0, 'read_work': 900_000}
+        self.assertEqual(guard.worse(old, {**old, 'read_work': 1_200_000}), [])
+        self.assertTrue(guard.worse(old, {**old, 'read_work': 1_200_001}))
+        self.assertTrue(guard.worse(old, {**old, 'solids': 2, 'surfaces': 1}))
+        # More solids may cost more work: a body that is read again takes its share.
+        self.assertEqual(guard.worse(old, {**old, 'solids': 4, 'read_work': 3_000_000}), [])
+        # Work is watched also where no body was a solid before.
+        none = {**old, 'is': 'refused', 'solids': 0, 'surfaces': 3}
+        self.assertTrue(guard.worse(none, {**none, 'read_work': 2_000_000}))
+
+
 class Better(unittest.TestCase):
     def test_a_gain_is_to_be_recorded(self):
         refused = {'is': 'refused', 'code': 'tolerant.hole'}
@@ -129,10 +144,11 @@ class SavedFiles(unittest.TestCase):
                              'for path in json.loads(sys.argv[2]):\n'
                              '    if path in ("ABRT", "XCPU"):\n'
                              '        os.kill(os.getpid(), getattr(signal, "SIG" + path))\n'
-                             '    print("@" + json.dumps([path, 5.0]), flush=True)\n')
+                             '    print("@" + json.dumps([path, [5.0, None]]), flush=True)\n')
             with mock.patch.object(truth, '__file__', str(judge)):
                 read = truth.file_volumes(['a', 'ABRT', 'b', 'XCPU', 'c'])
-        self.assertEqual(read, {'a': 5.0, 'ABRT': 0.0, 'b': 5.0, 'XCPU': None, 'c': 5.0})
+        self.assertEqual(read, {'a': [5.0, None], 'ABRT': [0.0, None], 'b': [5.0, None],
+                                'XCPU': [None, None], 'c': [5.0, None]})
         self.assertIn('does not finish', guard.worse(SOLID, changed(file=None))[0])
         self.assertIn('reads 0', guard.worse(SOLID, changed(file=0.0))[0])
 
@@ -182,6 +198,18 @@ class Truth(unittest.TestCase):
         self.assertEqual(guard.worse(bad, good, fault=True), [])
 
 
+class Meshes(unittest.TestCase):
+    """OpenCASCADE reads a file right and meshes it to another volume."""
+
+    def test_a_wrong_mesh_is_a_fault_of_its_own(self):
+        good = changed(file=1000.0)
+        meshed = changed(file=1000.0, mesh=480.0)
+        self.assertTrue(guard.worse(good, meshed))
+        self.assertTrue(guard.worse({'is': 'refused', 'code': 'x'}, meshed, truth=1000.0))
+        self.assertEqual(guard.worse(meshed, meshed, fault=True), [])
+        self.assertEqual(guard.worse(meshed, good, fault=True), [])
+
+
 class Records(unittest.TestCase):
     def lines(self, hole, **more):
         rows = [{'part': 'a', 'step': 'open', 'answer': SOLID},
@@ -202,12 +230,48 @@ class Records(unittest.TestCase):
         self.assertEqual(guard.weakened(base, base), [])
         self.assertTrue(guard.weakened(base, self.lines(changed(file=1800.0))))
 
+    def test_the_list_keeps_each_part_apart_and_each_step_on_its_own_lines(self):
+        rows = self.lines(SOLID)
+        rows['b', 'open'] = {'part': 'b', 'step': 'open', 'answer': SOLID}
+        with tempfile.TemporaryDirectory() as folder:
+            guard.write_list(folder, list(rows.values()))
+            self.assertEqual(guard.read_list(guard.list_text(folder)), rows)
+            # Writing one part leaves the others, and git can merge two steps.
+            guard.write_list(folder, [rows['b', 'open']])
+            self.assertEqual(guard.read_list(guard.list_text(folder)), rows)
+            self.assertIn('}\n\n{', (Path(folder) / 'a.jsonl').read_text())
+
     def test_a_retired_part_may_go_and_a_fault_may_be_recorded_anew(self):
         base = self.lines({'is': 'refused', 'code': 'x'}, fault='out of work')
         self.assertEqual(guard.weakened(base, self.lines(SOLID)), [])
         gone = {('a', 'open'): {**base['a', 'open'], 'retired': 'covered by part b'}}
         self.assertEqual(guard.weakened(base, gone), [])
         self.assertEqual(guard.by_part(gone), {})
+
+
+class Convert(unittest.TestCase):
+    """A branch's edits of the old one-file list, put into main's newer lines."""
+
+    def test_both_sides_of_a_line_survive(self):
+        key, gone, new = ('a', 'hole'), ('a', 'cut'), ('b', 'open')
+        refused = {'is': 'refused', 'code': 'x'}
+        line = lambda answer, **more: {'part': key[0], 'step': key[1], 'answer': answer, **more}
+        base = {key: line(changed(file=1.0)), gone: {'part': 'a', 'step': 'cut', 'answer': refused}}
+        # The branch changed the volume and added a part; main read the file again.
+        theirs = {key: line(changed(file=1.0, volume=900.0)), gone: base[gone],
+                  new: {'part': 'b', 'step': 'open', 'answer': SOLID}}
+        ours = {key: line(changed(file=2.0), fault='meshed wrong'), gone: base[gone]}
+        rows, touched, look = guard.converted(base, theirs, ours)
+        self.assertEqual((rows[key]['answer']['volume'], rows[key]['answer']['file'], rows[key]['fault']),
+                         (900.0, 2.0, 'meshed wrong'))
+        self.assertEqual((rows[new], touched, look), (theirs[new], {'a', 'b'}, []))
+
+        # Built turned to refused is taken whole; a clash keeps the branch's and says so.
+        rows, _, look = guard.converted(base, {key: line(refused), gone: base[gone]}, ours)
+        self.assertEqual(rows[key]['answer'], refused)
+        rows, _, look = guard.converted(base, {key: line(changed(file=3.0)), gone: base[gone]}, ours)
+        self.assertEqual(rows[key]['answer']['file'], 3.0)
+        self.assertEqual(len(look), 1)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,13 @@
+{"part":"umb-004","step":"open","url":"https://raw.githubusercontent.com/catfem/umbrella-rent/7995ea11e7e1ca4eda2874d25d2b2de6bb2818c1/hardware/step/collar_half_shaft12.step","sha256":"5be2695dd7b224f08dcbfa8e1d5ce253a4fced54533b7d94ff9c3b2367aeea0c","chord":"0.0057","seconds":10,"cpu":8.4,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":13489.427417424988,"within":0.0008687939199585644,"file":13489.42742},"truth":13489.42742,"truth_by":"occt"}
+
+{"part":"umb-004","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["4.32","-6.933","6.8"]},"size":["18","8.9","20"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":12854.747872004613,"within":0.0008674177408297171,"file":12854.74788},"truth":12854.74787,"truth_by":"occt"}
+
+{"part":"umb-004","step":"hole","do":[{"at":[{"direction":["-0","1","-0"],"id":"a","point":["-0.066207","-19.133953","-6.206231"]}],"depth":"through","diameter":"4.7","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":13310.668625674605,"within":0.0010126374620131667,"file":13310.66863},"truth":13310.66863,"truth_by":"occt"}
+
+{"part":"umb-004","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1506"}},"step":"part"}}],"thickness":"1.1"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6530.711387584286,"within":0.1546262762078259,"file":6530.711354}}
+
+{"part":"umb-004","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":13489.427417424986,"within":0.0008726200872464918,"file":13489.42742},"truth":13489.42742,"truth_by":"occt"}
+
+{"part":"umb-004","step":"move","do":{"body":0,"by":"1.1","face":"#1506"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":14390.156101731092,"within":0.0008979840329413969,"file":14390.1561},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
+
+{"part":"umb-004","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1311"}},"step":"part"},{"role":{"imported":{"key":"#1506"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.86"}],"answer":{"code":"fillet.radius-too-large","is":"refused"},"truth":13488.36211,"truth_by":"occt"}

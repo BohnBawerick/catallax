@@ -107,7 +107,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/catallax-guard
-          key: guard-files-${{ matrix.shard }}-${{ hashFiles('tools/guard/list.jsonl') }}
+          key: guard-files-${{ matrix.shard }}-${{ hashFiles('tools/guard/list/*.jsonl') }}
           restore-keys: guard-files-${{ matrix.shard }}-
       - name: OpenCASCADE, the outside judge
         run: |
@@ -134,6 +134,8 @@ jobs:
           name: check-guard-answers-${{ matrix.shard }}
           path: ${{ runner.temp }}/guard-answers.jsonl
           if-no-files-found: ignore
+          # A rerun of failed jobs writes it again.
+          overwrite: true
 
   # The one check that main requires. Keep its name.
   check:

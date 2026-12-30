@@ -124,7 +124,7 @@ pub struct Refusal {
     pub detail: String,
     /// Refusals this one combined with, kept so their codes stay available as
     /// data after the human detail joins the explanations.
-    causes: Vec<Refusal>,
+    causes: Option<Box<Vec<Refusal>>>,
     undecided: Option<Box<NotExact>>,
     blocks_fitted_continuation: bool,
     representation_limit: bool,
@@ -136,7 +136,7 @@ impl Refusal {
         Self {
             code,
             detail: detail.into(),
-            causes: Vec::new(),
+            causes: None,
             undecided: None,
             blocks_fitted_continuation: false,
             representation_limit: false,
@@ -146,13 +146,16 @@ impl Refusal {
     /// This refusal with another refusal's code and explanation recorded as a
     /// cause. The human detail is the caller's; the cause stays data.
     pub fn with_cause(mut self, cause: Refusal) -> Self {
-        self.causes.push(cause);
+        match &mut self.causes {
+            Some(causes) => causes.push(cause),
+            None => self.causes = Some(Box::new(vec![cause])),
+        }
         self
     }
 
     /// Refusals joined into this one, in the order they were joined.
     pub fn causes(&self) -> &[Refusal] {
-        &self.causes
+        self.causes.as_deref().map_or(&[], Vec::as_slice)
     }
 
     /// This refusal, stopped on `decision`. Code and detail stay as they are.

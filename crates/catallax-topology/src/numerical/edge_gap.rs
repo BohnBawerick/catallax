@@ -9,30 +9,30 @@ use catallax_shapes::BSplineCurve;
 /// Source: rule T4 of the tolerance rules: the stored tolerance is 1.1 times
 /// the measured gap plus the measurement error. As a rational, for the one
 /// case decided on an exact value.
-fn margin() -> Rational {
+pub(super) fn margin() -> Rational {
     Rational::from_ratio(11, 10).expect("nonzero")
 }
 
-fn exact(value: f64) -> Result<Rational, Refusal> {
+pub(super) fn exact(value: f64) -> Result<Rational, Refusal> {
     Rational::from_f64_exact(value).ok_or_else(|| bad("trim", "an edge gap is not a finite number"))
 }
 
 /// A 128-bit upper bound of the gap at one parameter, from the exact
 /// definitions. This is the evaluation admission made at every sample before
 /// it measured; it now runs only where a measurement straddles the limit.
-fn upper_at(
-    face: &NumericalFace,
-    edge: &NumericalEdge,
+pub(super) fn upper_at(
+    curve: &Curve,
+    surface: &Surface,
     copy: &FaceCopyRef<'_>,
     ends: [&Rational; 2],
     t: &Rational,
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
-    let p = curve_at(&edge.curve, t, dec)?
+    let p = curve_at(curve, t, dec)?
         .ok_or_else(|| bad("unsupported", "edge has no parameter evaluator"))?;
     let at: [Real; 2] = match copy {
-        FaceCopyRef::Native(curve) => {
-            let point = curve.point_at(&Real::from(t.clone()), dec)?;
+        FaceCopyRef::Native(copy) => {
+            let point = copy.point_at(&Real::from(t.clone()), dec)?;
             [point.x, point.y]
         }
         FaceCopyRef::Linear(uv) => {
@@ -41,9 +41,9 @@ fn upper_at(
                 Real::from(&uv[0][axis] + &(&share * &(&uv[1][axis] - &uv[0][axis])))
             })
         }
-        FaceCopyRef::Projected => curved::parameters(&face.surface, &p, dec)?.map(Real::from),
+        FaceCopyRef::Projected => curved::parameters(surface, &p, dec)?.map(Real::from),
     };
-    let q = native::point(&face.surface, &at, dec)?;
+    let q = native::point(surface, &at, dec)?;
     Ok(distance(&p, &q))
 }
 
@@ -56,7 +56,7 @@ fn upper_at(
 /// reported parameter at 128 bits, and the upper end of that enclosure
 /// replaces the binary64 value. What the samples left unresolved stays in the
 /// tolerance; a higher precision does not remove it.
-fn settled(
+pub(super) fn settled(
     found: &gap::GapMeasure,
     limit: &Rational,
     enclose: impl FnOnce() -> Result<Rational, Refusal>,
@@ -592,7 +592,9 @@ pub(super) fn stored_sample(
             let parameter = exact(found.parameter)?
                 .max(ends[0].min(ends[1]).clone())
                 .min(ends[0].max(ends[1]).clone());
-            let upper = |dec: &mut Decider| upper_at(face, edge, copy, ends, &parameter, dec);
+            let upper = |dec: &mut Decider| {
+                upper_at(&edge.curve, &face.surface, copy, ends, &parameter, dec)
+            };
             let stored = settled(found, limit, || upper(dec))?;
             Ok((parameter, stored))
         })?;

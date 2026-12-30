@@ -7,13 +7,7 @@ These are recorded measurements, most under a 100 million work-unit allowance. U
 | M10-004 | builds at 100M, over the 20M target | 26,777,693 | [Stage work and raw STEP checks](archive/phase1/spline-boolean-top-cuts/REPORT.md) |
 | M10-005 | builds at 100M, over the 20M target | 27,289,073 | [Stage work and raw STEP checks](archive/phase1/spline-boolean-top-cuts/REPORT.md) |
 | M10-006 | builds at 100M, over the 20M target | 25,945,726 | [Stage work and raw STEP checks](archive/phase1/spline-boolean-top-cuts/REPORT.md) |
-| 2.3 spline sheet, trim, extension, +2/5 mm thickening and STEP | builds at 100M, over the 20M target | 29,145,161 | [Signed STEP and healing-off OCCT receipts](SURFACE-BODIES.md#reproduction-and-observed-proof) |
-| 2.3 same chain, -2/5 mm thickening | builds at 100M, over the 20M target | 29,142,981 | [Signed STEP and healing-off OCCT receipts](SURFACE-BODIES.md#reproduction-and-observed-proof) |
 | 3.3 relation: small torus turned 30 degrees in a large torus's hole | clear, 5.75 mm, at 100M, over the 20M target | 32,412,021 | Overlap Boolean 0.4M, closed-form gap search 26.0M, proven stationary pairs 6.0M; [3.3 step 3 results](archive/milestones/3.3-clash-clearance.md#results-2) |
-
-The 2.3 counts cover each complete construction/export request; individual stage
-counts were not profiled. Both signed solids pass raw OpenCASCADE validity with
-healing off. Profiling belongs to phase 5.
 
 The slow loft-source admission test timed out at 1,200 seconds in CI. It stays
 available with `--ignored`. Set `CATALLAX_SLOW_LOFT_TOP=1` to enable the

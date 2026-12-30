@@ -1,10 +1,10 @@
 use std::sync::atomic::AtomicBool;
 
 use catallax_topology::Tolerance;
+use catallax_topology::numerical::edge_proof::prove_edges;
 pub use catallax_topology::numerical::edge_proof::{
     EdgeProof, EdgeProofFailure, EdgeProofKey, EdgeProofOutcome, EdgeProofReport,
 };
-use catallax_topology::numerical::edge_proof::{prove_exact_edges, prove_numerical_edges};
 
 use crate::EvaluatedApplicationOutcome;
 use catallax_import::tolerant::opened::BodyView;
@@ -12,8 +12,8 @@ use catallax_import::tolerant::opened::BodyView;
 /// Requests one whole-edge gap certificate per edge of a retained part.
 ///
 /// A certificate bounds the maximum distance to all of the edge's face copies
-/// and is no greater than `limit`. `work_cap` counts face uses on an exact part
-/// and interval visits or projected endpoints on a numerical part. Completed
+/// and is no greater than `limit`. `work_cap` counts the face uses of an exact
+/// edge and the interval visits of any other. Completed
 /// edges keep their certificates on cancellation; the rest report why they
 /// could not be proved. Run this synchronous, read-only operation on a worker
 /// thread when interactive. No request or report is retained by the kernel.
@@ -26,10 +26,11 @@ pub fn prove_edge_gaps(
     match part {
         EvaluatedApplicationOutcome::Exact(body) => {
             let built = body.checkpoint.built();
-            prove_exact_edges(&built.model, built.result, work_cap, cancel)
+            prove_edges(&built.model, built.result, limit, work_cap, cancel)
         }
         EvaluatedApplicationOutcome::Numerical(body) => {
-            prove_numerical_edges(body.body(), limit, work_cap, cancel)
+            let (model, body) = body.body().solid();
+            prove_edges(model, body, limit, work_cap, cancel)
         }
         // Each body as it is held. A body with stored tolerances has its
         // edges measured at samples, so none of them has a whole-edge bound.
@@ -50,9 +51,12 @@ pub fn prove_edge_gaps(
                 let left = work_cap.saturating_sub(report.work);
                 let own = match view {
                     BodyView::Certified { model, body } => {
-                        prove_exact_edges(model, body, left, cancel)
+                        prove_edges(model, body, limit, left, cancel)
                     }
-                    BodyView::Numerical(body) => prove_numerical_edges(body, limit, left, cancel),
+                    BodyView::Numerical(body) => {
+                        let (model, body) = body.solid();
+                        prove_edges(model, body, limit, left, cancel)
+                    }
                     BodyView::Tolerant { import, body } => EdgeProofReport {
                         edges: import.bodies()[body]
                             .definition()
@@ -60,7 +64,7 @@ pub fn prove_edge_gaps(
                             .iter()
                             .map(|edge| EdgeProof {
                                 body: index,
-                                edge: EdgeProofKey::Numerical(edge.name.clone()),
+                                edge: EdgeProofKey::Named(edge.name.clone()),
                                 outcome: EdgeProofOutcome::CouldNotProve(
                                     EdgeProofFailure::Unsupported,
                                 ),

@@ -23,9 +23,11 @@
 //! read them. The milestone note `docs/archive/milestones/3.0A-tolerance-rules.md`
 //! says where each rule acts.
 
-use catallax_numbers::{Decider, NumericalCheck, NumericalEvidence, Rational, Refusal};
+use catallax_numbers::{Ball, Decider, NumericalCheck, NumericalEvidence, Rational, Refusal};
+use catallax_shapes::Curve;
 
 use super::{NumericalDefinition, gap};
+use crate::{BodyId, Model};
 
 mod pairs;
 pub use pairs::fitted_target_for_definition;
@@ -78,6 +80,45 @@ pub struct BodyFrame {
     pub extent_mm: Rational,
 }
 
+/// The box of what a body is made of.
+#[derive(Default)]
+struct Extent(Option<[[Rational; 3]; 2]>);
+
+impl Extent {
+    /// Takes in every point within `reach` of `point` along each axis.
+    fn take(&mut self, point: &[Rational; 3], reach: &Rational) {
+        let low = point.each_ref().map(|c| c - reach);
+        let high = point.each_ref().map(|c| c + reach);
+        self.0 = Some(match self.0.take() {
+            None => [low, high],
+            Some([a, b]) => [
+                std::array::from_fn(|i| a[i].clone().min(low[i].clone())),
+                std::array::from_fn(|i| b[i].clone().max(high[i].clone())),
+            ],
+        });
+    }
+
+    fn frame(self) -> BodyFrame {
+        let zero = Rational::zero;
+        let Some([low, high]) = self.0 else {
+            return BodyFrame {
+                centre: [zero(), zero(), zero()],
+                coordinate_size_mm: zero(),
+                extent_mm: zero(),
+            };
+        };
+        let half = mm(1, 2);
+        let extent_mm = (0..3)
+            .map(|i| &high[i] - &low[i])
+            .fold(zero(), Rational::max);
+        BodyFrame {
+            centre: std::array::from_fn(|i| (&low[i] + &high[i]) * half.clone()),
+            coordinate_size_mm: extent_mm.clone() * half,
+            extent_mm,
+        }
+    }
+}
+
 impl BodyFrame {
     /// The frame of a definition: the box of every vertex and of the points
     /// that define each edge's curve (a line's ends, a circle's centre with
@@ -85,80 +126,58 @@ impl BodyFrame {
     /// inside its surface's controls, so this box holds the body's
     /// coordinates.
     pub fn of(definition: &NumericalDefinition, dec: &mut Decider) -> Result<Self, Refusal> {
-        let mut low: Option<[Rational; 3]> = None;
-        let mut high: Option<[Rational; 3]> = None;
-        let mut take = |point: [Rational; 3], reach: &Rational| {
-            let lo = point.clone().map(|c| c - reach.clone());
-            let hi = point.map(|c| c + reach.clone());
-            low = Some(match low.take() {
-                None => lo,
-                Some(old) => std::array::from_fn(|i| old[i].clone().min(lo[i].clone())),
-            });
-            high = Some(match high.take() {
-                None => hi,
-                Some(old) => std::array::from_fn(|i| old[i].clone().max(hi[i].clone())),
-            });
-        };
+        let mut extent = Extent::default();
         let zero = Rational::zero();
         for vertex in &definition.vertices {
             dec.charge_work(1)?;
-            take(vertex.position.clone(), &zero);
+            extent.take(&vertex.position, &zero);
         }
         for edge in &definition.edges {
             for (point, reach) in
                 gap::defining_points(&edge.curve, edge.parameters.each_ref(), dec)?
             {
                 dec.charge_work(1)?;
-                take(point, &reach);
+                extent.take(&point, &reach);
             }
         }
-        let (Some(low), Some(high)) = (low, high) else {
-            return Ok(Self {
-                centre: [zero.clone(), zero.clone(), zero.clone()],
-                coordinate_size_mm: zero.clone(),
-                extent_mm: zero,
-            });
-        };
-        let half = mm(1, 2);
-        let centre: [Rational; 3] = std::array::from_fn(|i| (&low[i] + &high[i]) * half.clone());
-        let extent_mm = (0..3)
-            .map(|i| &high[i] - &low[i])
-            .fold(Rational::zero(), Rational::max);
-        Ok(Self {
-            centre,
-            coordinate_size_mm: extent_mm.clone() * half,
-            extent_mm,
-        })
+        Ok(extent.frame())
+    }
+
+    /// The frame of a body of the model, by the same points. A line without a
+    /// range lies between its vertices.
+    pub fn of_body(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
+        let mut extent = Extent::default();
+        let zero = Rational::zero();
+        for vertex in model.vertices_of_body(body) {
+            dec.charge_work(1)?;
+            let at = super::vertex_box(model, vertex, dec)?;
+            extent.take(&at.each_ref().map(Ball::lo), &zero);
+            extent.take(&at.each_ref().map(Ball::hi), &zero);
+        }
+        for edge in model.edges_of_body(body) {
+            let curve = model.geom().curve(model.edge(edge).curve);
+            let range = match (model.edge_range(edge), curve) {
+                (Some(range), _) => range.each_ref(),
+                (None, Curve::Line(_)) => continue,
+                // The others are held whole.
+                (None, _) => [&zero, &zero],
+            };
+            for (point, reach) in gap::defining_points(curve, range, dec)? {
+                dec.charge_work(1)?;
+                extent.take(&point, &reach);
+            }
+        }
+        Ok(extent.frame())
     }
 
     /// The frame of a set of exact points, for a producer that has no
     /// numerical definition yet: an exact model's vertices.
     pub fn of_points(points: &[[Rational; 3]]) -> Self {
-        let zero = Rational::zero();
-        let Some(first) = points.first() else {
-            return Self {
-                centre: [zero.clone(), zero.clone(), zero.clone()],
-                coordinate_size_mm: zero.clone(),
-                extent_mm: zero,
-            };
-        };
-        let mut low = first.clone();
-        let mut high = first.clone();
-        for point in &points[1..] {
-            for axis in 0..3 {
-                low[axis] = low[axis].clone().min(point[axis].clone());
-                high[axis] = high[axis].clone().max(point[axis].clone());
-            }
+        let mut extent = Extent::default();
+        for point in points {
+            extent.take(point, &Rational::zero());
         }
-        let half = mm(1, 2);
-        let extent_mm = (0..3)
-            .map(|i| &high[i] - &low[i])
-            .fold(Rational::zero(), Rational::max);
-        Self {
-            centre: std::array::from_fn(|i| (&low[i] + &high[i]) * half.clone()),
-            coordinate_size_mm: extent_mm.clone() * half,
-            extent_mm,
-        }
+        extent.frame()
     }
 
     /// Rule T1's floor in this frame.

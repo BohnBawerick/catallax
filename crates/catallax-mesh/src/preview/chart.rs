@@ -1,4 +1,6 @@
 //! A surface with where it closes and ends, and the feet of an edge's points on it.
+use std::borrow::Cow;
+
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::{CurveForm, SurfaceForm};
 use catallax_topology::face_region;
@@ -36,9 +38,30 @@ fn surface_corners(surface: &SurfaceForm, axis: usize) -> Vec<f64> {
     }
 }
 
+/// The same curve with an end where it starts, not going on from there.
+fn cut_curve(curve: &mut CurveForm) {
+    match curve {
+        CurveForm::Spline(_, turn) => *turn = None,
+        CurveForm::Offset(basis, ..) => cut_curve(basis),
+        CurveForm::Line(..) | CurveForm::Conic(..) => {}
+    }
+}
+
+/// The same surface with two ends along an axis, where splines close it.
+fn cut_surface(surface: &mut SurfaceForm, axis: usize) {
+    match (surface, axis) {
+        (SurfaceForm::Spline(_, turns), _) => turns[axis] = None,
+        (SurfaceForm::Extruded(curve, _), 0) | (SurfaceForm::Revolved(curve, ..), 1) => {
+            cut_curve(curve);
+        }
+        (SurfaceForm::Offset(basis, _), _) => cut_surface(basis, axis),
+        _ => {}
+    }
+}
+
 /// A surface, and where each parameter closes and ends.
 pub(crate) struct Chart<'a> {
-    pub form: &'a SurfaceForm,
+    pub form: Cow<'a, SurfaceForm>,
     /// For each parameter along which the surface closes on itself, where a turn
     /// starts and its width.
     seams: Limits,
@@ -61,29 +84,31 @@ impl<'a> Chart<'a> {
             .limits()
             .map(|range| range.filter(|[low, high]| low < high && (high - low).is_finite()));
         let mut chart = Self {
-            form,
+            form: Cow::Borrowed(form),
             seams: [None; 2],
             limits,
             region: face_region(form, [None; 2], edges.iter().flatten().copied()),
         };
         let mut seams = [None; 2];
         for (axis, seam) in seams.iter_mut().enumerate() {
-            *seam = match (form.periods()[axis], limits[axis]) {
-                (Some(period), range) => Some([range.map_or(0.0, |[low, _]| low), period]),
-                (None, Some([low, high])) => {
-                    match gap_of_ends(&chart, (axis, limits), tolerance, dec)? {
-                        Some(gap) if gap <= SAME_MM || !chart.slit(axis, edges, dec)? => {
-                            Some([low, high - low])
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
+            let turn = form.periods()[axis];
+            let Some([low, high]) = limits[axis] else {
+                *seam = turn.map(|period| [0.0, period]);
+                continue;
             };
+            // Sides that the form itself takes for one may be apart by a file's digits.
+            let allowed = turn.map_or(tolerance, |_| f64::INFINITY);
+            let gap = gap_of_ends(&chart, (axis, limits), allowed, dec)?;
+            if gap.is_some_and(|gap| gap > SAME_MM) && chart.slit(axis, edges, dec)? {
+                cut_surface(chart.form.to_mut(), axis);
+            } else if turn.is_some() || gap.is_some() {
+                *seam = Some([low, turn.unwrap_or(high - low)]);
+            }
         }
         chart.seams = seams;
         Ok(chart)
     }
+
     /// Whether the two ends of a parameter, which nearly meet, are the two sides of a slit:
     /// the face has an edge along each of them, and not one that both share.
     fn slit(&self, axis: usize, edges: &[Vec<P>], dec: &mut Decider) -> Result<bool, Refusal> {
@@ -200,7 +225,7 @@ impl<'a> Chart<'a> {
 
 impl SurfaceSamples for Chart<'_> {
     fn corners(&self, axis: usize) -> Vec<f64> {
-        surface_corners(self.form, axis)
+        surface_corners(&self.form, axis)
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         dec.check_deadline()?;
@@ -243,7 +268,7 @@ pub(crate) fn follow_feet<S: Copy>(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     // A formula has one place for a point whatever the start.
-    let folds = !matches!(chart.form, SurfaceForm::Round(..));
+    let folds = !matches!(*chart.form, SurfaceForm::Round(..));
     let mut last: Option<Uv> = None;
     for (edge, own) in edges.into_iter().enumerate() {
         let mut follow = |samples: &mut dyn Iterator<Item = (f64, S)>,

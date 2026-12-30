@@ -422,8 +422,8 @@ impl Chart {
     /// Brings the ends of pieces that share a corner together, or a path would slip through
     /// between them. They may miss each other by as much as the corner is loose, and then
     /// each ends at the corner, as sure as that is. In a careless file they miss it by
-    /// more: a file says that they meet, and no more. There a chord leads from each to the
-    /// corner, and the pieces stay where they are, as sure as they were.
+    /// more: a file says that they meet, and no more. There, and beside a pole, a chord leads
+    /// from each to the corner, and the pieces stay where they are, as sure as they were.
     fn close(&mut self, corners: &dyn Fn(usize) -> [(usize, f64); 2]) {
         let mut held: BTreeMap<usize, (f64, Vec<(usize, usize)>)> = BTreeMap::new();
         for id in self.rows.keys() {
@@ -454,8 +454,16 @@ impl Chart {
                 .collect();
             for ((id, end), uv) in ends {
                 let row = self.rows.get_mut(&id).expect("a piece of the chart");
-                if off <= 2.0 * tol + 1e-6 {
-                    let k = if end == 0 { 0 } else { row.at.len() - 1 };
+                let k = if end == 0 { 0 } else { row.at.len() - 1 };
+                // Beside a pole a hair is a long way round, and the last chord would swing
+                // with its end.
+                let next = row.at[if end == 0 { 1 } else { k - 1 }];
+                let half = |end: Uv| {
+                    let uv = std::array::from_fn(|i| 0.5 * (next[i] + end[i]));
+                    self.surface.point(uv)
+                };
+                let swings = dist(half(row.at[k]), half(uv)) > off;
+                if off <= 2.0 * tol + 1e-6 && !swings {
                     row.at[k] = uv;
                     row.off = row.off.max(off);
                     continue;

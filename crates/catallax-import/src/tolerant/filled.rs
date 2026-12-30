@@ -39,9 +39,9 @@ pub struct Filled {
     /// How far healing moved a corner of each face at most, in millimetres, in the same
     /// order. It is no gap between the face and its edges.
     pub(super) moved: Vec<f64>,
-    /// The edge that each of the file's is, in the file's order. One that is a point
-    /// has none.
-    pub edges: Vec<Option<EdgeId>>,
+    /// Each edge by its name in the file, in the file's order. One that is a point has
+    /// no edge here.
+    pub edges: Vec<(String, Option<EdgeId>)>,
 }
 
 /// Places in each smooth piece of an edge that it is compared with a flat face
@@ -129,6 +129,11 @@ pub(super) struct Asked<'a> {
     pub stated: Option<&'a Rational>,
     /// Whether every shell stays in the file's order, each hollow where it is listed.
     pub as_listed: bool,
+    /// Whether the tolerances found when the file was opened are taken with those found
+    /// here. They hold what an edge without copies does not show.
+    pub as_opened: bool,
+    /// Whether the body is a solid, where that is not for the file to say.
+    pub solid: Option<bool>,
 }
 
 impl Asked<'_> {
@@ -137,11 +142,19 @@ impl Asked<'_> {
         copies: true,
         stated: None,
         as_listed: false,
+        as_opened: false,
+        solid: None,
     };
     /// What a body needs that is read once and dropped.
     pub const READ: Self = Self {
         copies: false,
         ..Self::KEPT
+    };
+    /// What a drawing needs, which reads the body and drops it.
+    pub const DRAWN: Self = Self {
+        as_listed: true,
+        as_opened: true,
+        ..Self::READ
     };
 }
 
@@ -170,10 +183,12 @@ pub(super) fn fill(
     }
     let healed = healed(body);
     for (edge, used) in body.edges.iter().zip(used) {
+        let opened = (asked.as_opened).then(|| edge.tolerance_mm().to_f64_nearest());
         spans.push(if used && !edge.degenerate {
             let mut span = span(&mut model, source, &mut shapes, edge, &corners, dec)?;
             let own = healed.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));
+            span.gap = span.gap.max(opened.unwrap_or(0.0));
             Some(span)
         } else {
             None
@@ -226,7 +241,14 @@ pub(super) fn fill(
                 rings.push(Ring::Corner(body.edges[first.edge].vertices[0]));
                 continue;
             }
-            let copies = if asked.copies || matches!(form, SurfaceForm::Round(_, Round::Plane)) {
+            // Where a part of the surface is meant, the file's surface goes over the same
+            // places twice, and only a copy tells which of the two the face is on.
+            let wanted = if asked.as_opened {
+                part.iter().any(Option::is_some)
+            } else {
+                matches!(form, SurfaceForm::Round(_, Round::Plane))
+            };
+            let copies = if asked.copies || wanted {
                 copies(&model, form, part, &steps, same, &mut spans, dec)?
             } else {
                 vec![None; steps.len()]
@@ -470,7 +492,10 @@ fn build(
         let Some((mm, places)) = reach else { continue };
         let source = &body.vertices[index].source;
         let own = healed.get(&(false, source.name.as_str()));
-        let mm = mm.max(own.copied().unwrap_or(0.0));
+        let mut mm = mm.max(own.copied().unwrap_or(0.0));
+        if asked.as_opened {
+            mm = mm.max(body.vertices[index].tolerance_mm().to_f64_nearest());
+        }
         let [x, y, z] = source.point.clone();
         let point = PointDef::Explicit(Point3::new(x.into(), y.into(), z.into()));
         let point = model.geom_mut().add_point(point);
@@ -503,7 +528,7 @@ fn build(
         ];
         edges.push(Some(model.add_ranged_edge(stored, range)));
     }
-    let (source, solid) = (body, body.declared_solid);
+    let (source, solid) = (body, asked.solid.unwrap_or(body.declared_solid));
     let (shells, faces) = faces_of(&mut model, body, &vertices, &edges, &sides);
     let order = if solid && !asked.as_listed && shells.len() > 1 {
         // Looked at in a copy, so that nothing of it stays in the model.
@@ -531,7 +556,9 @@ fn build(
         body,
         faces,
         moved,
-        edges,
+        edges: (source.edges.iter().zip(edges))
+            .map(|(edge, made)| (edge.name.clone(), made))
+            .collect(),
     })
 }
 

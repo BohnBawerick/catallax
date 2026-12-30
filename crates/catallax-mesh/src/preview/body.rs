@@ -1239,3 +1239,128 @@ fn once<'a>(
     dec.check_deadline()?;
     Ok(mesh)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opened(source: &[u8]) -> catallax_import::tolerant::Filled {
+        let dec = &mut Decider::default();
+        catallax_import::tolerant::admission::import_step(
+            source,
+            &catallax_import::sha256_hex(source),
+            Default::default(),
+            dec,
+        )
+        .unwrap()
+        .filled_to_draw(0, dec)
+        .unwrap()
+    }
+
+    /// Two straight degree-one splines between the same two vertices, 1.5 um
+    /// apart, which admission welds into one edge.
+    const WELDED_DIGON: &str = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('welded digon'),'2;1');
+FILE_NAME('digon.step','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(1.,2.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=PLANE('',#4);
+#6=CARTESIAN_POINT('',(1.,2.,0.));
+#7=CARTESIAN_POINT('',(1.2,2.01,0.));
+#8=VERTEX_POINT('',#6);
+#9=VERTEX_POINT('',#7);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#6,#7),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#11=CARTESIAN_POINT('',(1.2,2.0115,0.));
+#12=CARTESIAN_POINT('',(1.,2.0015,0.));
+#13=B_SPLINE_CURVE_WITH_KNOTS('',1,(#11,#12),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#14=EDGE_CURVE('',#8,#9,#10,.T.);
+#15=EDGE_CURVE('',#9,#8,#13,.T.);
+#16=ORIENTED_EDGE('',*,*,#14,.T.);
+#17=ORIENTED_EDGE('',*,*,#15,.T.);
+#18=EDGE_LOOP('',(#16,#17));
+#19=FACE_BOUND('',#18,.T.);
+#20=FACE_SURFACE('',(#19),#5,.T.);
+#21=CLOSED_SHELL('',(#20));
+#22=SHELL_BASED_SURFACE_MODEL('',(#21));
+#23=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+#24=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#23)) REPRESENTATION_CONTEXT('','') );
+#25=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#22),#24);
+ENDSEC;
+END-ISO-10303-21;";
+
+    #[test]
+    fn a_welded_digon_is_left_out_rather_than_refused() {
+        let source = WELDED_DIGON.as_bytes();
+        let filled = opened(source);
+        let faces = filled.model.faces_of_body(filled.body);
+        assert_eq!(faces.len(), 1);
+        let mut dec = Decider::default();
+        assert!(encloses_nothing(&filled.model, faces[0], &mut dec).unwrap());
+        // The first pass draws the body: its edge and no face.
+        let options = PreviewOptions::default();
+        let mesh = build(&filled.model, filled.body, &options, &mut dec).unwrap();
+        assert!(mesh.omitted.is_empty());
+        assert!(mesh.faces.is_empty() && mesh.triangles.is_empty());
+        assert_eq!(mesh.edges.len(), 1);
+        // The answer says which face it did without.
+        let mesh = preview_body(&filled.model, filled.body, &options, &mut dec).unwrap();
+        let [PreviewOmission::Face { face, reason }] = mesh.omitted.as_slice() else {
+            panic!("{:?}", mesh.omitted);
+        };
+        assert_eq!((*face, reason.code), (faces[0], WITHOUT_AREA));
+    }
+
+    /// Two lines on a cylinder between the same two vertices, 0.06 um apart, as a
+    /// public file has them. Each is one chord, so the face encloses nothing as it is
+    /// drawn, and the faces beside it meet there.
+    #[test]
+    fn a_face_between_two_equal_chords_is_passed_over() {
+        let data = "#1=CARTESIAN_POINT('',(29.0630249607978,10.795,-13.5523111083699));
+#2=DIRECTION('',(0.,-1.,0.));
+#3=DIRECTION('',(0.979628198366334,0.,0.200819802224608));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CYLINDRICAL_SURFACE('',#4,25.4);
+#6=CARTESIAN_POINT('',(49.2682708548393,15.5575,1.83950614500094));
+#7=CARTESIAN_POINT('',(49.2682708548393,6.0325,1.83950614500092));
+#8=VERTEX_POINT('',#6);
+#9=VERTEX_POINT('',#7);
+#10=CARTESIAN_POINT('',(49.2683077166824,10.795,1.83945775536862));
+#11=CARTESIAN_POINT('',(49.268269339899,10.795,1.83950813370798));
+#12=VECTOR('',#2,1.);
+#13=LINE('',#10,#12);
+#26=LINE('',#11,#12);
+#14=EDGE_CURVE('',#8,#9,#13,.T.);
+#15=EDGE_CURVE('',#8,#9,#26,.T.);
+#16=ORIENTED_EDGE('',*,*,#14,.F.);
+#17=ORIENTED_EDGE('',*,*,#15,.T.);
+#27=ORIENTED_EDGE('',*,*,#15,.F.);
+#28=ORIENTED_EDGE('',*,*,#14,.T.);
+#29=EDGE_LOOP('',(#27,#28));
+#30=FACE_BOUND('',#29,.T.);
+#31=FACE_SURFACE('',(#30),#5,.F.);
+";
+        let [from, to] = ["#1=CART", "#18=EDGE"].map(|at| WELDED_DIGON.find(at).unwrap());
+        // The second face runs the two edges the other way: a free edge would be joined
+        // to the one beside it.
+        let rest = WELDED_DIGON[to..].replace("(#20)", "(#20,#31)");
+        let source = [&WELDED_DIGON[..from], data, &rest].concat();
+        let filled = opened(source.as_bytes());
+        let faces = filled.model.faces_of_body(filled.body);
+        assert_eq!(faces.len(), 2);
+        let mut dec = Decider::default();
+        for face in faces {
+            assert!(!encloses_nothing(&filled.model, face, &mut dec).unwrap());
+        }
+        let options = PreviewOptions::default();
+        let mesh = build(&filled.model, filled.body, &options, &mut dec).unwrap();
+        assert!(mesh.omitted.is_empty(), "{:?}", mesh.omitted);
+        assert!(mesh.faces.is_empty() && mesh.triangles.is_empty());
+        assert_eq!(mesh.edges.len(), 2);
+    }
+}

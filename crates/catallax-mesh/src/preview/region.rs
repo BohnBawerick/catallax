@@ -1698,6 +1698,8 @@ mod tests {
     use crate::Triangle;
     use std::f64::consts::TAU;
 
+    type Drawing = PreviewMesh<u8, ()>;
+
     /// A ring's tube, or a straight one where the ring has no radius.
     struct Tube {
         ring: f64,
@@ -1725,7 +1727,7 @@ mod tests {
         let carrier = Tube { ring, radius: 4.0 };
         let options = PreviewOptions::default();
         let dec = &mut Decider::default();
-        let mut mesh = PreviewMesh::default();
+        let mut mesh = Drawing::default();
         let mut boundaries = Vec::new();
         let mut rim = |at: &dyn Fn(f64) -> Uv, closed: bool, dec: &mut Decider| {
             let mut nodes: Vec<Node> = (0..64)
@@ -1781,7 +1783,7 @@ mod tests {
         };
         let charts = ([Some(TAU), (ring > 0.0).then_some(TAU)], [None; 2]);
         let region = Region {
-            name: "tube",
+            name: &0,
             same_sense: true,
             boundaries,
             vertex: None,
@@ -1899,7 +1901,7 @@ mod tests {
         let options = PreviewOptions::default();
         let dec = &mut Decider::default();
         for crossed in [false, true] {
-            let mut mesh = PreviewMesh::default();
+            let mut mesh = Drawing::default();
             let mut rim = |places: Vec<Uv>, dec: &mut Decider| {
                 let mut nodes: Vec<Node> = Vec::new();
                 for &uv in &places[..places.len() - 1] {
@@ -1921,7 +1923,7 @@ mod tests {
             high.reverse();
             let high = rim(high, dec);
             let region = Region {
-                name: "tube",
+                name: &0,
                 same_sense: true,
                 boundaries: vec![low, high],
                 vertex: None,
@@ -1960,7 +1962,7 @@ mod tests {
         };
         let options = PreviewOptions::default();
         let dec = &mut Decider::default();
-        let mut mesh = PreviewMesh::default();
+        let mut mesh = Drawing::default();
         let along = |i: u32| f64::from(i) / 32.0;
         let low = (0..=32).map(|i| [along(i), 0.0]);
         // It comes down to the lower edge, crosses it twice and ends on it.
@@ -1983,7 +1985,7 @@ mod tests {
         }
         nodes.push(nodes[0]);
         let region = Region {
-            name: "strip",
+            name: &0,
             same_sense: true,
             boundaries: vec![nodes],
             vertex: None,
@@ -2068,7 +2070,7 @@ mod tests {
                 [low, high],
                 &loops,
                 (&mut cdt, &mut []),
-                &mut PreviewMesh::default(),
+                &mut Drawing::default(),
                 &PreviewOptions::default(),
                 &mut Decider::default(),
             )
@@ -2088,16 +2090,13 @@ mod tests {
     /// and no other.
     #[test]
     fn sides_run_twice_each_way_cancel_where_the_boundary_was_cut() {
-        let triangle = |vertices| Triangle {
-            vertices,
-            face: String::new(),
-        };
-        let mesh = PreviewMesh {
+        let triangle = |vertices| Triangle { vertices, face: 0 };
+        let mesh = Drawing {
             positions: vec![[0.0; 3]; 6],
             triangles: [[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]]
                 .map(triangle)
                 .into(),
-            ..PreviewMesh::default()
+            ..Drawing::default()
         };
         let borders = [vec![1, 2, 0, 3, 1], vec![1, 4, 0, 5, 1]];
         let dec = &mut Decider::default();

@@ -110,7 +110,7 @@ pub struct Published {
     pub touches: Vec<[f64; 3]>,
 }
 
-fn from_import(error: super::Error) -> Refusal {
+pub(super) fn from_import(error: super::Error) -> Refusal {
     match error {
         super::Error::Numerical(refusal) => refusal,
         super::Error::Source(source) => refuse("tolerant.admission", format!("{source:?}")),

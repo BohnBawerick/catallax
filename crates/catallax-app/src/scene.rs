@@ -38,9 +38,7 @@ use catallax_import::mesh::fit::{FittedSolid, fit_solid};
 use catallax_import::mesh::skin::Skin;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};
 use catallax_measure::{Accuracy, volume};
-use catallax_mesh::{
-    PreviewMesh, preview_mesh_body, preview_numerical_body, preview_tolerant_body,
-};
+use catallax_mesh::{PreviewMesh, preview_body, preview_mesh_body, preview_numerical_body};
 use catallax_numbers::{
     Decider, Rational, Refusal, current_operation_work, operation_budget_active, refund_on_refusal,
     shared_attempt, with_operation_budget,
@@ -501,7 +499,8 @@ fn skin(opened: &OpenedStep, index: usize, dec: &mut Decider) -> Result<Option<S
         }
         Some(BodyView::Numerical(body)) => read(&preview_numerical_body(body, &options, dec)?),
         Some(BodyView::Tolerant { import, body }) => {
-            read(&preview_tolerant_body(import, body, &options, dec)?)
+            let filled = import.filled_to_draw(body, dec)?;
+            read(&preview_body(&filled.model, filled.body, &options, dec)?)
         }
         Some(BodyView::Surfaces { .. }) | None => None,
     })

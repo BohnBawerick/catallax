@@ -17,7 +17,7 @@ use catallax_import::{
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 
-use super::{numerical, preview_step, preview_tolerant_body};
+use super::{numerical, preview_body};
 use crate::{
     PreviewMesh, PreviewOptions,
     float::{
@@ -49,8 +49,7 @@ enum Form {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Route {
-    Native,
-    File,
+    Opened,
     Fitted,
 }
 
@@ -849,7 +848,7 @@ impl Cell {
         };
         let dec = &mut Decider::default();
         match self.route {
-            Route::Native => {
+            Route::Opened => {
                 let source = step_text(self, flag);
                 let opened = open(source.as_bytes())?;
                 let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
@@ -858,12 +857,12 @@ impl Cell {
                         opened.first_refusal()
                     ));
                 };
-                preview_tolerant_body(import, body, &options, dec)
+                let filled =
+                    (import.filled_to_draw(body, dec)).map_err(|error| format!("{error:?}"))?;
+                preview_body(&filled.model, filled.body, &options, dec)
+                    .map(|mesh| mesh.named(&filled))
                     .map_err(|error| format!("{error:?}"))
             }
-            Route::File => preview_step(step_text(self, flag).as_bytes(), &options, dec)
-                .map(|preview| preview.mesh)
-                .map_err(|error| format!("{error:?}")),
             Route::Fitted => {
                 let chord = options.chord_tolerance.to_f64_nearest();
                 numerical::pass(&description(self, flag, chord), (None, 0.0), &options, dec)
@@ -1059,27 +1058,19 @@ fn drawn_right(cells: &[Cell]) {
 }
 
 #[test]
-fn every_turning_face_is_drawn_as_its_part_by_the_native_route() {
-    drawn_right(&usual(Route::Native));
-}
-#[test]
 fn every_turning_face_is_drawn_as_its_part_from_its_file() {
-    drawn_right(&usual(Route::File));
+    drawn_right(&usual(Route::Opened));
 }
 #[test]
 fn every_turning_face_is_drawn_as_its_part_by_the_fitted_route() {
     drawn_right(&usual(Route::Fitted));
 }
 
-/// The whole table, 2,240 cells: some minutes on eight cores.
+/// The whole table, 1,400 cells: some minutes on eight cores.
 #[test]
 #[ignore = "takes minutes; every_turning_face_* draw all but the slow cells"]
 fn every_cell_of_the_table_is_drawn_right() {
-    for (route, count) in [
-        (Route::Native, 840),
-        (Route::File, 840),
-        (Route::Fitted, 560),
-    ] {
+    for (route, count) in [(Route::Opened, 840), (Route::Fitted, 560)] {
         let cells = cells(route);
         assert_eq!(cells.len(), count);
         drawn_right(&cells);
@@ -1099,7 +1090,7 @@ fn the_table_knows_its_solids() {
         rims,
         along: true,
         right,
-        route: Route::File,
+        route: Route::Opened,
         coarse: false,
     };
     // The lower fillet and the full rounded edge of the review.

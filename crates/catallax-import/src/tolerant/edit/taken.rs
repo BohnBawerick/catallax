@@ -843,6 +843,7 @@ fn as_marked(
         }
     }
     own_halves(&mut solid);
+    own_tips(&mut solid);
     Ok(AsMarked {
         solid,
         fitted,
@@ -1151,5 +1152,44 @@ fn own_halves(solid: &mut Solid) {
             r: sign * wide(height),
             slope: sign * slope,
         });
+    }
+}
+
+/// Gives every cone's face that holds the tip a corner there. A body may leave it out:
+/// the boundary goes round the axis once and nothing else says that the face goes on to
+/// the tip. What moves the face has to know that it has one.
+fn own_tips(solid: &mut Solid) {
+    let Solid {
+        vertices,
+        edges,
+        faces,
+        ..
+    } = solid;
+    for face in faces {
+        let Surface::Cone { f, r, slope } = &*face.surface else {
+            continue;
+        };
+        let tip = beside(f.o, f.z, -r / slope);
+        let mut round = 0.0;
+        let mut at_tip = !face.points.is_empty();
+        for u in face.loops.iter().flatten() {
+            let e = &edges[u.edge];
+            at_tip |=
+                (e.ends.iter()).any(|v| norm(sub(vertices[*v].p, tip)) <= 1e-6 + vertices[*v].tol);
+            const STEPS: u8 = 64;
+            let angle = |k: u8| {
+                let part = f64::from(k) / f64::from(STEPS);
+                let l = f.local(e.curve.point(e.range[0] + (e.range[1] - e.range[0]) * part));
+                libm::atan2(l[1], l[0])
+            };
+            let turned: f64 = (0..STEPS)
+                .map(|k| libm::remainder(angle(k + 1) - angle(k), TAU))
+                .sum();
+            round += if u.forward { turned } else { -turned };
+        }
+        if !at_tip && round.abs() > 0.5 * TAU {
+            vertices.push(Vertex { p: tip, tol: 0.0 });
+            face.points.push(vertices.len() - 1);
+        }
     }
 }

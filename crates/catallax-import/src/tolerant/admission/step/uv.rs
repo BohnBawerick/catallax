@@ -722,6 +722,102 @@ impl<'a> Writer<'a> {
         Ok(basis)
     }
 
+    /// The path on a face of an edge that was drawn anew between its corners: a line, or
+    /// an arc of a ball's meridian. Either is straight in the parameters.
+    fn drawn(
+        &mut self,
+        builder: &mut Builder<'_>,
+        edge: &super::super::super::TolerantEdge,
+        surface_id: u64,
+        trim: &NativeTrim,
+        dec: &mut Decider,
+    ) -> Result<Option<u64>, Error> {
+        use catallax_shapes::binary64::vector::{add, cross, dot, scaled as scale, sub, unit};
+        let Some(surface) = self.import.native_surface(surface_id) else {
+            return Ok(None);
+        };
+        let place = |uv: [f64; 2], dec: &mut Decider| {
+            let location = surface.location(uv)?;
+            Ok::<_, Error>(surface.sample(location, dec)?.point_mm)
+        };
+        let mut ends = [trim.samples.first(), trim.samples.last()]
+            .map(|sample| sample.expect("admitted native trim").surface.parameters);
+        let first = place(ends[0], dec)?;
+        let last = place(ends[1], dec)?;
+        let triple = |v: &crate::Vec3| v.each_ref().map(Rational::to_f64_nearest);
+        // Places along the curve, and the parameter that a reader gives each: the length
+        // of a line, in millimetres, and the angle of an arc.
+        let (at, long): (Box<dyn Fn(f64) -> [f64; 3]>, f64) = match &edge.curve {
+            crate::Curve::Line(origin, way) => {
+                let (origin, way) = (triple(origin), triple(way));
+                let long = dot(way, way).sqrt();
+                let long = if edge.curve_same_sense { long } else { -long };
+                let Some(way) = unit(way) else {
+                    return Ok(None);
+                };
+                (Box::new(move |t| add(origin, scale(way, t))), long)
+            }
+            crate::Curve::Circle(frame, radius) => {
+                let (Some(x), Some(z)) = (unit(triple(&frame.ref_dir)), unit(triple(&frame.axis)))
+                else {
+                    return Ok(None);
+                };
+                let (origin, y) = (triple(&frame.origin), cross(z, x));
+                let radius = radius.to_f64_nearest();
+                let angle = |p: [f64; 3]| {
+                    let out = sub(p, origin);
+                    libm::atan2(dot(out, y), dot(out, x))
+                };
+                let long = angle(first).max(angle(last));
+                let on = move |t: f64| {
+                    let (s, c) = libm::sincos(t);
+                    add(origin, scale(add(scale(x, c), scale(y, s)), radius))
+                };
+                (Box::new(on), long)
+            }
+            _ => return Ok(None),
+        };
+        if distance(&first, &at(0.0)) > distance(&first, &at(long)) {
+            ends.reverse();
+        }
+        // The end at a tip or a pole has any angle. The path has the one it comes by.
+        for (own, other) in [(0, 1), (1, 0)] {
+            let turned = [ends[other][0], ends[own][1]];
+            let gap = distance(&place(ends[own], dec)?, &place(turned, dec)?);
+            if gap <= 1e-9 {
+                ends[own] = turned;
+            }
+        }
+        const PLACES: u8 = 16;
+        let mut maximum: f64 = 0.0;
+        for k in 0..=PLACES {
+            dec.charge_work(1)?;
+            let part = f64::from(k) / f64::from(PLACES);
+            let on = place(interpolate(ends[0], ends[1], part), dec)?;
+            maximum = maximum.max(distance(&on, &at(part * long)));
+        }
+        if maximum > edge.tolerance_mm().to_f64_nearest().max(1e-7) {
+            return Ok(None);
+        }
+        let mut points = vec![(ends[0], 0.0), (ends[1], long)];
+        if long < 0.0 {
+            points.reverse();
+        }
+        self.checks.push(SampledCheck {
+            body: trim.body.clone(),
+            scope: format!("{}:{}", trim.face, edge.name),
+            check: "export.drawn-uv-sampled-correspondence",
+            samples: usize::from(PLACES) + 1,
+            maximum_residual_mm: maximum,
+            converged: usize::from(PLACES) + 1,
+        });
+        Ok(Some(self.spline(
+            builder,
+            surface_id,
+            points.into_iter(),
+        )?))
+    }
+
     fn affine(
         &mut self,
         builder: &mut Builder<'_>,
@@ -835,14 +931,21 @@ impl<'a> Writer<'a> {
         Ok(Some(pcurve))
     }
 
-    /// Whether a trace of a face passes the start of a surface that closes and
+    /// Whether the boundary of a face cannot be drawn in its parameters: two edges part
+    /// beside a pole ([`parts_at_a_pole`]), or one passes the start of a surface that closes and
     /// does not repeat. Its two sides are at either limit there, and no curve
     /// inside the limits joins them. A reader may put the whole face on one
     /// side or go on past the limit, so it finds every trace of the face
     /// itself.
-    fn over_a_start(&mut self, face: &str, surface: u64) -> bool {
+    fn over_a_start(
+        &mut self,
+        builder: &Builder<'_>,
+        face: &str,
+        surface: u64,
+        dec: &mut Decider,
+    ) -> Result<bool, Error> {
         if let Some(over) = self.over_a_start.get(face) {
-            return *over;
+            return Ok(*over);
         }
         let import = self.import;
         if self.faces.is_empty() {
@@ -850,13 +953,24 @@ impl<'a> Writer<'a> {
                 self.faces.entry(&trim.face).or_default().push(trim);
             }
         }
-        let over = import.native_surface(surface).is_some_and(|surface| {
-            self.faces
-                .get(face)
-                .is_some_and(|trims| trims.iter().any(|trim| passes_a_start(surface, trim)))
-        });
+        let mut over = false;
+        if let Some(surface) = import.native_surface(surface) {
+            for trim in self.faces.get(face).into_iter().flatten() {
+                let edge = (trim.edge.strip_prefix('#')).and_then(|id| id.parse().ok());
+                let curve = match edge {
+                    Some(edge) => match builder.parsed.topology(edge, dec)? {
+                        crate::geometry_source::Topology::Edge { curve, .. } => curve,
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let curve = curve.and_then(|curve| import.native_curve(curve));
+                over |= passes_a_start(surface, curve, trim, dec)?;
+            }
+            over = over || parts_at_a_pole(surface, &self.faces[face], dec)?;
+        }
         self.over_a_start.insert(face.to_owned(), over);
-        over
+        Ok(over)
     }
 
     pub(super) fn edge_geometry(
@@ -882,8 +996,10 @@ impl<'a> Writer<'a> {
                 continue;
             };
             surfaces.push(surface);
-            let curve = if self.over_a_start(&trim.face, surface) {
+            let curve = if self.over_a_start(builder, &trim.face, surface, dec)? {
                 None
+            } else if edge.redrawn {
+                self.drawn(builder, edge, surface, trim, dec)?
             } else if let Some(projected) = &trim.projected {
                 Some(self.projected(builder, surface, projected)?)
             } else if let Some(copy) = &trim.reparametrised {
@@ -935,21 +1051,97 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// Whether two stations of a trace are on either side of the start of a surface
-/// that closes and does not repeat.
-fn passes_a_start(surface: &crate::tolerant::native::NativeSurface, trim: &NativeTrim) -> bool {
-    (0..2).any(|axis| {
+/// Whether a trace passes the start of a surface that closes and does not repeat: whether
+/// two places of its edge, however near, are at either limit. Beside a pole a parameter
+/// goes most of the way round between two stations and passes no start, which places
+/// between the two tell.
+fn passes_a_start(
+    surface: &crate::tolerant::native::NativeSurface,
+    curve: Option<&crate::tolerant::native::NativeCurve>,
+    trim: &NativeTrim,
+    dec: &mut Decider,
+) -> Result<bool, Error> {
+    for axis in 0..2 {
         if surface.periods()[axis].is_some() {
-            return false;
+            continue;
         }
         let Some([low, high]) = surface.limits()[axis] else {
-            return false;
+            continue;
         };
-        trim.samples.windows(2).any(|pair| {
-            let [a, b] = [0, 1].map(|at| pair[at].surface.parameters[axis]);
-            (b - a).abs() > 0.5 * (high - low)
-        })
-    })
+        let apart = |a: [f64; 2], b: [f64; 2]| (b[axis] - a[axis]).abs() > 0.5 * (high - low);
+        for pair in trim.samples.windows(2) {
+            let [mut a, mut b] =
+                [0, 1].map(|at| (pair[at].curve.parameters[0], pair[at].surface.parameters));
+            if !apart(a.1, b.1) {
+                continue;
+            }
+            let Some(curve) = curve.map(|curve| curve.binary64()) else {
+                return Ok(true);
+            };
+            let mut over = true;
+            for _ in 0..48 {
+                let t = 0.5 * (a.0 + b.0);
+                dec.charge_work(curve.work())?;
+                let point = curve.evaluate([t, 0.0]).0;
+                let uv = surface.project(point, None, dec)?.location.parameters;
+                if apart(a.1, uv) {
+                    b = (t, uv);
+                } else if apart(uv, b.1) {
+                    a = (t, uv);
+                } else {
+                    over = false;
+                    break;
+                }
+            }
+            if over {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether two edges of a face meet beside a pole and come to it by different angles. Their
+/// corner was meant to be on the pole and misses it by what a file's digits leave out, and
+/// each edge by a little else. Then the pole is as much in the face as out of it, and no
+/// two paths close there. A reader that is given none finds the corner itself.
+fn parts_at_a_pole(
+    surface: &crate::tolerant::native::NativeSurface,
+    trims: &[&NativeTrim],
+    dec: &mut Decider,
+) -> Result<bool, Error> {
+    let mut loops: BTreeMap<usize, Vec<&NativeTrim>> = BTreeMap::new();
+    for trim in trims {
+        loops.entry(trim.boundary).or_default().push(trim);
+    }
+    let place = |uv: [f64; 2], dec: &mut Decider| {
+        let location = surface.location(uv)?;
+        Ok::<_, Error>(surface.sample(location, dec)?.point_mm)
+    };
+    for uses in loops.values_mut() {
+        uses.sort_by_key(|trim| trim.use_index);
+        for (at, trim) in uses.iter().enumerate() {
+            let next = uses[(at + 1) % uses.len()];
+            let (Some(end), Some(start)) = (trim.samples.last(), next.samples.first()) else {
+                continue;
+            };
+            let (end, start) = (end.surface.parameters, start.surface.parameters);
+            for (axis, period) in surface.periods().into_iter().enumerate() {
+                let Some(period) = period else { continue };
+                let turns = (start[axis] - end[axis]) / period;
+                if (turns - turns.round()).abs() <= 1e-4 {
+                    continue;
+                }
+                // Right on the pole the two have an angle of their own.
+                let mut across = end;
+                across[axis] += 0.5 * period;
+                if distance(&place(end, dec)?, &place(across, dec)?) > 2e-7 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The latitude both ends of a closed whole-turn trace take: of the two

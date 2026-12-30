@@ -17,7 +17,7 @@
 
 use catallax_numbers::{
     Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work_leaving, uncharged_memo,
+    operation_budget_active, optional_work_leaving,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -436,9 +436,8 @@ impl OpenedStep {
     }
     /// One body as the one solid model holds it, by the file's own geometry. It is
     /// made when it is first asked for, and kept. A file can hold thousands of bodies
-    /// that nobody looks at, and one takes more room than all else kept of it.
-    /// No request is charged for it: the first could run out where the next, which finds
-    /// it made, does not.
+    /// that nobody looks at, and one takes more room than all else kept of it. The
+    /// request that has it made pays for it.
     ///
     /// Its tolerances are those found when the file was opened. An edge has no copy on
     /// its faces, but where only a copy tells which part of a surface is meant.
@@ -482,10 +481,10 @@ impl OpenedStep {
             stated: stated.as_ref(),
             ..asked
         };
-        let made = uncharged_memo(|| match read {
+        let made = match read {
             Some((import, body)) => import.filled_with(body, asked, dec),
             None => self.filled_from_source(index, asked, dec),
-        })?;
+        }?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
@@ -1071,16 +1070,25 @@ mod tests {
         }
     }
 
-    /// The first request for a body answers what any later one does.
+    /// Making a body is part of the work of the request that asks for it first. One that
+    /// cannot pay leaves nothing behind, and one that can does not pay twice.
     #[test]
-    fn nobody_pays_for_the_solid_of_a_body() {
-        let opened = open(&box_step(BoxFixture::new(["2", "3", "4"])), n::DEFAULT_WORK);
+    fn the_first_request_for_a_body_pays_for_it() {
+        let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
+        let opened = open(text, n::DEFAULT_WORK);
+        let ask = |work| {
+            let ask = || opened.solid(0, &mut Decider::default()).map(|_| ());
+            with_operation_budget(work, ask)
+        };
+        let (poor, _) = ask(1);
+        assert_eq!(poor.unwrap_err().code, "numbers.operation-budget");
         assert!(opened.bodies[0].solid.get().is_none());
-        let (faces, work) = with_operation_budget(1, || {
-            let solid = opened.solid(0, &mut Decider::default()).unwrap();
-            solid.model.faces_of_body(solid.body).len()
-        });
-        assert_eq!((faces, work.used), (6, 0));
+        let (first, work) = ask(n::DEFAULT_WORK);
+        first.unwrap();
+        assert!(work.used > 1, "{work:?}");
+        let (next, work) = ask(1);
+        next.unwrap();
+        assert_eq!(work.used, 0);
     }
 
     /// The copies of the edges are most of a body's cost, and only edits read them.

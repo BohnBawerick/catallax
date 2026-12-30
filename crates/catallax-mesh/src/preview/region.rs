@@ -1820,8 +1820,13 @@ mod tests {
                 [radius * u.cos(), radius * u.sin(), v]
             })
         }
-        fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
-            unreachable!("no angle is asked for")
+        fn normal(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+            let [out, up] = if self.ring > 0.0 {
+                [v.cos(), v.sin()]
+            } else {
+                [1.0, 0.0]
+            };
+            Ok([out * u.cos(), out * u.sin(), up])
         }
     }
 

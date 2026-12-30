@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_mesh::{MeshOptions, PreviewOptions, Triangle, mesh_body, preview_body};
-use catallax_numbers::{Decider, with_operation_budget};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::Surface;
 use catallax_topology::Sense;
@@ -83,6 +83,152 @@ fn a_hole_across_a_long_bar_with_a_flat_is_drawn_in_columns() {
         work < 2_000_000 && triangles < 2 * whole,
         "{triangles} {whole} {work}"
     );
+}
+
+/// No drawing of a ball bends inwards, not at its poles either, whether the whole ball is
+/// there or a part of it, and whichever way its poles look. The drawing of a hollow bends
+/// inwards everywhere.
+#[test]
+fn a_ball_has_no_dents() {
+    let ball = |id: &str, radius: &str, turn: &str, [x, y, z]: [&str; 3]| {
+        format!(
+            r#"{{"id":"{id}","op":"sphere","radius":"{radius}",
+            "pose":{{"rotation":[{turn}],"translation":["{x}","{y}","{z}"]}}}}"#
+        )
+    };
+    let block = |id: &str, size: &str, at: &str| {
+        format!(
+            r#"{{"id":"{id}","op":"block","size":[{size}],
+            "pose":{{"rotation":[{UPRIGHT}],"translation":[{at}]}}}}"#
+        )
+    };
+    let with = |id: &str, kind: &str, target: &str, tool: &str| {
+        format!(
+            r#"{{"id":"{id}","op":"boolean","kind":"{kind}","target":"{target}","tool":"{tool}"}}"#
+        )
+    };
+    let middle = ["0", "0", "0"];
+    let across = r#""1","1","0","0""#;
+    let half = |at: &str| {
+        [
+            ball("ball", "12", UPRIGHT, middle),
+            block("half", r#""40","40","40""#, at),
+            with("part", "intersect", "ball", "half"),
+        ]
+    };
+    let ended = [
+        rod("shank", ["4", "20"], UPRIGHT, middle),
+        ball("low", "4", UPRIGHT, middle),
+        ball("high", "4", UPRIGHT, ["0", "0", "20"]),
+        with("one", "unite", "shank", "low"),
+        with("part", "unite", "one", "high"),
+    ];
+    let mut slot = ended.to_vec();
+    slot[4] = with("tool", "unite", "one", "high");
+    slot.push(block("whole", r#""10","20","40""#, r#""1","-10","-10""#));
+    slot.push(with("part", "subtract", "whole", "tool"));
+    let parts = [
+        (
+            "small ball",
+            vec![ball("part", "0.8", UPRIGHT, middle)],
+            false,
+        ),
+        ("ball", vec![ball("part", "5", UPRIGHT, middle)], false),
+        (
+            "turned ball",
+            vec![ball("part", "5", r#""3","1","2","1""#, middle)],
+            false,
+        ),
+        (
+            "large ball",
+            vec![ball("part", "40", UPRIGHT, ["3", "4", "5"])],
+            false,
+        ),
+        ("dome", half(r#""-20","-20","0""#).to_vec(), false),
+        (
+            "dome cut through its poles",
+            half(r#""0","-20","-20""#).to_vec(),
+            false,
+        ),
+        ("rod", ended.to_vec(), false),
+        (
+            "rod with its poles aside",
+            ended.map(|step| step.replace(UPRIGHT, across)).to_vec(),
+            false,
+        ),
+        ("slot", slot, true),
+    ];
+    let mut wrong = Vec::new();
+    for (name, steps, hollow) in parts {
+        let recipe = format!(
+            r#"{{"format":"{}","name":"ball","result":"part","steps":[{}]}}"#,
+            catallax_recipe::FORMAT,
+            steps.join(","),
+        );
+        let recipe = Recipe::parse(&recipe).unwrap();
+        let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
+        for chord in ["0.1", "0.01"] {
+            let options = PreviewOptions {
+                chord_tolerance: Rational::parse(chord).unwrap(),
+                ..PreviewOptions::default()
+            };
+            let view = preview_body(
+                &built.model,
+                built.result,
+                &options,
+                &mut Decider::default(),
+            );
+            let view = view.unwrap_or_else(|refusal| panic!("{name} {chord}: {refusal:?}"));
+            let mut balls = 0;
+            for face in &view.faces {
+                let surface = built.model.face(face.face).surface;
+                if !matches!(built.model.geom().surface(surface), Surface::Sphere(_)) {
+                    continue;
+                }
+                balls += 1;
+                let folds = inwards(&view.positions, &view.triangles[face.triangles.clone()]);
+                let dents = folds.iter().filter(|inwards| **inwards != hollow).count();
+                if dents > 0 {
+                    wrong.push(format!("{name} {chord}: {dents} of {}", folds.len()));
+                }
+            }
+            assert!(balls > 0, "{name}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// For each side where two of the triangles meet at an angle, whether they bend inwards.
+fn inwards(positions: &[[f64; 3]], triangles: &[Triangle]) -> Vec<bool> {
+    let mut sides = BTreeMap::new();
+    let mut found = Vec::new();
+    for triangle in triangles {
+        let [ab, ac] = [1, 2].map(|k| {
+            let [from, to] = [0, k].map(|k| positions[triangle.vertices[k]]);
+            [0, 1, 2].map(|i| to[i] - from[i])
+        });
+        let out: [f64; 3] = std::array::from_fn(|i| {
+            let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+            ab[j] * ac[k] - ab[k] * ac[j]
+        });
+        let long = out.iter().map(|x| x * x).sum::<f64>().sqrt();
+        for k in 0..3 {
+            let [from, to, over] = [0, 1, 2].map(|i| triangle.vertices[(k + i) % 3]);
+            // The other triangle goes along the side the other way.
+            assert!(sides.insert((from, to), (out, long)).is_none());
+            let Some((out, long)) = sides.get(&(to, from)) else {
+                continue;
+            };
+            let rise = (0..3)
+                .map(|i| out[i] * (positions[over][i] - positions[from][i]))
+                .sum::<f64>()
+                / long;
+            if rise.abs() > 1e-9 {
+                found.push(rise > 0.0);
+            }
+        }
+    }
+    found
 }
 
 #[test]

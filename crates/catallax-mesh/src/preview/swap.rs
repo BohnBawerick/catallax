@@ -113,10 +113,13 @@ pub(super) fn swap_sides(
                         *normals.entry(end.mesh).insert_entry(normal).get()
                     }
                 };
+                // The triangles go round to the left in the chart, so the way that the
+                // crossing is seen is against its normal. Which of the two a normal is
+                // nearer to does not tell: across half a tube they are square to it.
                 // Without a normal the sides are left as they are.
                 *turned = normal.map_or([f64::NAN; 3], |normal| {
-                    let long = norm(normal) * dot(normal, crossing.out).signum();
-                    normal.map(|x| x / long)
+                    let long = norm(normal);
+                    normal.map(|x| -x / long)
                 });
             }
             let bow = dot(sub(turned[1], turned[0]), sub(ends[1].at, ends[0].at));

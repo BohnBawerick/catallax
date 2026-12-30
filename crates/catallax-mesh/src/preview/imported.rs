@@ -143,22 +143,26 @@ pub(super) fn chords(loops: &[Vec<Node>]) -> impl Iterator<Item = [Node; 2]> + '
     })
 }
 
-/// The points of a face that are a whole line of its chart, each with the axis that the
-/// line runs along: every place on the line is that one point.
-struct Poles(BTreeMap<usize, usize>);
+/// The points of a face that are a line of its chart, each with the axis that the line
+/// runs along and its ends: every place on the line is that one point.
+struct Poles(BTreeMap<usize, (usize, [f64; 2])>);
 
 impl Poles {
     fn of(loops: &[Vec<Node>]) -> Self {
-        let poles = chords(loops).filter(|pair| pair[0].mesh == pair[1].mesh);
-        Self(
-            poles
-                .filter_map(|pair| {
-                    let apart = [0, 1].map(|axis| (pair[0].uv[axis] - pair[1].uv[axis]).abs());
-                    let axis = usize::from(apart[1] > apart[0]);
-                    (apart[axis] > 0.0).then_some((pair[0].mesh, axis))
-                })
-                .collect(),
-        )
+        let mut poles = BTreeMap::new();
+        for [from, to] in chords(loops).filter(|pair| pair[0].mesh == pair[1].mesh) {
+            let apart = [0, 1].map(|axis| (from.uv[axis] - to.uv[axis]).abs());
+            let axis = usize::from(apart[1] > apart[0]);
+            if apart[axis] > 0.0 {
+                let ends = [from.uv[axis], to.uv[axis]];
+                let (_, line) = poles.entry(from.mesh).or_insert((axis, ends));
+                *line = [
+                    line[0].min(ends[0]).min(ends[1]),
+                    line[1].max(ends[0]).max(ends[1]),
+                ];
+            }
+        }
+        Self(poles)
     }
 
     fn contains(&self, point: usize) -> bool {
@@ -166,15 +170,18 @@ impl Poles {
     }
 
     /// The middle of the way between two points of the face, each with its place. The
-    /// way to a pole goes straight there, on the line that the other end is on.
+    /// way to a pole goes straight there, on the line that the other end is on, or as
+    /// near to it as the pole comes.
     fn halfway(&self, ends: [(usize, Uv); 2]) -> Uv {
         let [a, b] = ends.map(|(_, uv)| uv);
         let mut uv: Uv = std::array::from_fn(|axis| a[axis] * 0.5 + b[axis] * 0.5);
-        match ends.map(|(point, _)| self.0.get(&point)) {
-            [Some(&axis), None] => uv[axis] = b[axis],
-            [None, Some(&axis)] => uv[axis] = a[axis],
-            _ => {}
-        }
+        let (pole, other) = match ends.map(|(point, _)| self.0.get(&point)) {
+            [Some(pole), None] => (pole, b),
+            [None, Some(pole)] => (pole, a),
+            _ => return uv,
+        };
+        let (axis, [low, high]) = *pole;
+        uv[axis] = other[axis] * 0.5 + other[axis].clamp(low, high) * 0.5;
         uv
     }
 
@@ -185,8 +192,9 @@ impl Poles {
         let poles = nodes.map(|node| self.0.get(&node.mesh));
         for i in 0..3 {
             let [j, k] = [(i + 1) % 3, (i + 2) % 3];
-            if let (Some(&axis), None, None) = (poles[i], poles[j], poles[k]) {
-                places[i][axis] = nodes[j].uv[axis] * 0.5 + nodes[k].uv[axis] * 0.5;
+            if let (Some(&(axis, [low, high])), None, None) = (poles[i], poles[j], poles[k]) {
+                let middle = nodes[j].uv[axis] * 0.5 + nodes[k].uv[axis] * 0.5;
+                places[i][axis] = middle.clamp(low, high);
             }
         }
         places

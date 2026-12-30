@@ -1270,6 +1270,78 @@ fn a_slit_narrower_than_a_files_digits_stays_open() {
     assert!((found - 1608.195).abs() < 0.01, "{found}");
 }
 
+/// The volume of a file's one body as the scene draws it, with every face of it drawn and
+/// read.
+fn shown(opened: &OpenedStep) -> f64 {
+    let dec = &mut Decider::default();
+    let solid = opened.solid(0, dec).unwrap();
+    let (model, body) = (&solid.model, solid.body);
+    let skin = catallax_mesh::skin::skin_body(model, body, dec).unwrap();
+    assert!(skin.unread.is_empty(), "{:?}", skin.unread);
+    let options = catallax_mesh::PreviewOptions {
+        chord_tolerance: Rational::parse("0.001").unwrap(),
+        ..Default::default()
+    };
+    let mesh = catallax_mesh::preview_body(model, body, &options, dec).unwrap();
+    assert!(mesh.omitted.is_empty(), "{:?}", mesh.omitted);
+    assert_eq!(mesh.faces.len(), model.faces_of_body(body).len());
+    let corners = mesh.triangles.iter().map(|triangle| triangle.vertices);
+    corners
+        .map(|corners| {
+            let [a, b, c] = corners.map(|i| mesh.positions[i]);
+            (0..3)
+                .map(|i| {
+                    let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+                    a[i] * (b[j] * c[k] - b[k] * c[j]) / 6.0
+                })
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+fn drilled(at: [&str; 3], diameter: &str, depth: Value) -> Value {
+    json!({
+        "id": "drilled", "op": "hole", "target": "part", "diameter": diameter,
+        "depth": depth, "tip": {"cone": "118"},
+        "at": [{"id": "h", "point": at, "direction": ["0", "0", "-1"]}],
+    })
+}
+
+/// The slit ring keeps its spline walls as opened and with a hole through it. It is 8 mm
+/// high between walls of 6 and 10 mm, which its splines keep to within 0.01 mm.
+#[test]
+fn a_slit_ring_shows_all_its_walls() {
+    use std::f64::consts::PI;
+    let ring = part(include_bytes!("fixtures/slit-ring.step"));
+    let whole = 8.0 * PI * (100.0 - 36.0);
+    let found = shown(&ring.opened);
+    assert!((found - whole).abs() < 1.0, "{found} for {whole}");
+    let hole = drilled(["-8", "0", "8"], "2", json!("through"));
+    let result = ring.tolerant("a hole in a slit ring", &[hole]);
+    let left = shown(result.opened());
+    assert!((found - left - 8.0 * PI).abs() < 0.05, "{found}, {left}");
+}
+
+/// A tilted part of splines, drilled beside its spline walls: a result has the paths of its
+/// edges on its faces, and every face still reads without them.
+#[test]
+fn every_wall_of_splines_is_read_after_a_hole() {
+    let tilted = part(include_bytes!("../../../tools/guard/parts/e-tilted.step"));
+    let before = shown(&tilted.opened);
+    let hole = drilled(
+        ["22.3002", "18.266", "28.4141"],
+        "0.9801",
+        json!({"blind": "10.0969"}),
+    );
+    let result = tilted.tolerant("a hole beside spline walls", &[hole]);
+    let lost = before - shown(result.opened());
+    // The drill is no longer than its shank and its tip.
+    let radius = 0.49005f64;
+    let tip = radius / 59f64.to_radians().tan();
+    let most = std::f64::consts::PI * radius * radius * (10.0969 + tip / 3.0);
+    assert!((0.1..most + 0.05).contains(&lost), "{lost} of {most}");
+}
+
 /// A spline cone whose base lies 0.01 mm below the end of its wall. The wall is written
 /// longer to hold the rim, and only there: past the tip it would come back over itself, and
 /// the file would be no solid.

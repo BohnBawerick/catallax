@@ -1011,21 +1011,24 @@ const ROUND_END: f64 = 4.0;
 /// line across the face would meet one. The face takes on what the end was moved by as
 /// tolerance, and its edges are measured again.
 fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
-    let mut place = Bounds::EMPTY;
-    for v in &solid.vertices {
-        place.take(v.p);
-    }
-    for edge in &solid.edges {
-        for t in edge.curve.samples(edge.range) {
-            place.take(edge.curve.point(t));
-        }
-    }
-    let allowed = BESIDE_AXIS * place.size();
     let (solid_edges, solid_vertices) = (&solid.edges, &solid.vertices);
     for face in &mut solid.faces {
         let Surface::Revolution { curve, f, range } = &*face.surface else {
             continue;
         };
+        let (mut low, mut high, mut radius) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+        let mut take = |t: f64| {
+            let p = f.local(curve.point(t));
+            low = low.min(p[2]);
+            high = high.max(p[2]);
+            radius = radius.max(p[0].hypot(p[1]));
+        };
+        take(range[0]);
+        take(range[1]);
+        for t in curve.samples(*range) {
+            take(t);
+        }
+        let allowed = BESIDE_AXIS * (high - low).hypot(radius);
         let mut line = match &**curve {
             Curve::Spline(line) => Some(line.clone()),
             _ => None,
@@ -1060,10 +1063,13 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
                 let mut points = edge.curve.samples(edge.range).into_iter();
                 points.all(|t| dist(edge.curve.point(t), foot) <= ROUND_END * off)
             };
-            // A face on a spline's surface may cover only part of the profile, while
-            // the surface still runs to its end; with no edge of it round the place,
-            // the end is still meant to be on the axis.
-            if uses().any(round)
+            // A flat or a ring anywhere on the solid round the foot says the face
+            // ends on it, even where this face only covers part of the profile.
+            // On a spline surface with no such edge the end is still meant to be
+            // on the axis.
+            let round_somewhere = uses().any(round)
+                || (line.is_some() && solid_edges.iter().any(round));
+            if round_somewhere
                 || (line.is_none() && !goes_to(face, solid_edges, solid_vertices, (end, foot, off)))
             {
                 continue;

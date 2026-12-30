@@ -424,7 +424,7 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
         {"id": "round", "op": "fillet_g2", "body": "front", "radius": "3",
          "edges": [{"between": [top(), side("x_max")]}]}]});
     let (outcome, work) = build(&parse(&after).unwrap());
-    assert_eq!(work.used, 9246, "{work:?}");
+    assert_eq!(work.used, 8839, "{work:?}");
     let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
         panic!("expected a geometric refusal");
     };

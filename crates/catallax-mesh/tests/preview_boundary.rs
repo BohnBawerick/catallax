@@ -233,6 +233,42 @@ fn a_half_ball_of_a_file_has_no_dents_at_its_poles() {
     }
 }
 
+/// A half ball of 10 mm whose round is a spline, cut through its poles, is drawn whole at a
+/// fine chord. There a pole's triangles are many and thin, and the straight way to the pole
+/// from one corner goes through another.
+#[test]
+fn a_half_ball_of_a_spline_is_drawn_finely_at_its_poles() {
+    let source = include_bytes!("../../../tools/guard/parts/pole-nball_t90_b-1e-07_cap.step");
+    let dec = &mut Decider::default();
+    let part = StepId::new("part").unwrap();
+    let opened = open_step(source, &sha256_hex(source), &part, Default::default(), dec).unwrap();
+    let solid = opened.solid(0, dec).unwrap();
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.003").unwrap(),
+        ..PreviewOptions::default()
+    };
+    let view = preview_body(&solid.model, solid.body, &options, dec).unwrap();
+    assert!(view.omitted.is_empty(), "{:?}", view.omitted);
+    let sides: BTreeSet<_> = (view.triangles.iter())
+        .flat_map(|triangle| [0, 1, 2].map(|k| [k, (k + 1) % 3].map(|k| triangle.vertices[k])))
+        .collect();
+    assert!(sides.iter().all(|[from, to]| sides.contains(&[*to, *from])));
+    let volume: f64 = (view.triangles.iter())
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|v| view.positions[v]);
+            (0..3)
+                .map(|i| {
+                    let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+                    a[i] * (b[j] * c[k] - b[k] * c[j]) / 6.0
+                })
+                .sum::<f64>()
+        })
+        .sum();
+    let ball = 2000.0 * std::f64::consts::PI / 3.0;
+    // The chord over the round's 628 mm2.
+    assert!((volume - ball).abs() < 1.9, "{volume} {ball}");
+}
+
 /// For each side where two of the triangles meet at an angle, the angle in degrees, which
 /// is more than nought where they bend inwards.
 fn inwards(positions: &[[f64; 3]], triangles: &[Triangle]) -> Vec<f64> {

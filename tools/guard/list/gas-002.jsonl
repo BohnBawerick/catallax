@@ -1,0 +1,13 @@
+{"part":"gas-002","step":"open","url":"https://raw.githubusercontent.com/mwolf1989/gastrogarden/0b6fcb41eaeca883e39bb74b3f93f7eaafd6bc2c/3d-druck/quelle_gn1_6/step/gn1_6_braun.step","sha256":"4e63a46310cb37086949a3197024e3836e6a3498b75047a6998cc5891d3e6246","chord":"0.047","seconds":81,"cpu":63.6,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":37,"volume":1668743.7719150817,"within":0.09345289056904474,"file":1668743.769},"truth":1668743.824,"truth_by":"occt"}
+
+{"part":"gas-002","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["24.24","36.2","229.5"]},"size":["100","110","190"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":34,"volume":1638631.3904006898,"within":1.0104143955057472,"file":1638631.354},"truth":1638631.443,"truth_by":"occt"}
+
+{"part":"gas-002","step":"hole","do":[{"at":[{"direction":["0","-0","1"],"id":"a","point":["-1.666667","65","-9.497979"]}],"depth":"through","diameter":"21","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":37,"volume":1662249.356450845,"within":2455.969467423577,"file":1662249.32},"truth":1662249.408,"truth_by":"occt"}
+
+{"part":"gas-002","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#5410"}},"step":"part"}}],"thickness":"9.5"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"gas-002","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":37,"volume":1668743.771915081,"within":1.0596172130164254,"file":1668743.736},"truth":1668743.824,"truth_by":"occt"}
+
+{"part":"gas-002","step":"move","do":{"body":0,"by":"9.5","face":"#5410"},"answer":{"code":"direct.move-face","is":"refused"},"why":"Refused since merge request 980 by the new mover, which tries the move and says what stops it."}
+
+{"part":"gas-002","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#26447"}},"step":"part"},{"role":{"imported":{"key":"#26460"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.5"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

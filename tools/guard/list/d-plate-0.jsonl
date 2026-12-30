@@ -1,0 +1,13 @@
+{"part":"d-plate-0","step":"open","file":"tools/guard/parts/d-plate-0.step","chord":"0.005","seconds":3,"cpu":1.5,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":6000.000000000098,"within":0.0003471629023323206,"file":6000.0},"truth":6000,"truth_by":"occt"}
+
+{"part":"d-plate-0","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["34.8","23.6","13.1"]},"size":["20","15","2.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5670.7680000001,"within":0.00034683980082807783,"file":5670.767966},"truth":5670.767954,"truth_by":"occt"}
+
+{"part":"d-plate-0","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["16.666667","20","16.004988"]}],"depth":"through","diameter":"4.2","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5930.727881988442,"within":0.0003513091831372983,"file":5930.727883},"truth":5930.727882,"truth_by":"occt"}
+
+{"part":"d-plate-0","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1742"}},"step":"part"}}],"thickness":"1"}],"answer":{"code":"tolerant.level-edge","is":"refused"},"truth":1744.655172,"truth_by":"occt"}
+
+{"part":"d-plate-0","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6000.000000000105,"within":0.0003471693442966681,"file":6000.0},"truth":6000,"truth_by":"occt"}
+
+{"part":"d-plate-0","step":"move","do":{"body":0,"by":"1","face":"#1742"},"answer":{"code":"direct.support-family","is":"refused"},"truth":7201.027924,"truth_by":"occt"}
+
+{"part":"d-plate-0","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1646"}},"step":"part"},{"role":{"imported":{"key":"#1742"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.84"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5993.943077763631,"within":0.012352955331373252,"file":5993.943044},"truth":5993.9433,"truth_by":"occt","why":"The saved file holds the volume the kernel states. The older reading was from before merge request 979 taught the judge to settle its two measurements by a third."}

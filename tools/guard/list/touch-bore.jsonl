@@ -1,0 +1,1 @@
+{"part":"touch-bore","step":"open","file":"tools/guard/parts/touch-bore.step","chord":"0.01","seconds":5,"cpu":0.2,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":28955.736814399665,"within":1.2995265162836134,"file":28955.73433},"truth":28955.75228,"truth_by":"formula"}

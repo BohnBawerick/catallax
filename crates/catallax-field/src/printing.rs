@@ -20,6 +20,7 @@ pub mod adaptive;
 mod box_tests;
 pub mod brep;
 pub(crate) mod certified;
+pub(crate) mod conforming;
 mod lattice_isotopy;
 mod membership;
 pub(crate) mod preview;
@@ -1158,10 +1159,24 @@ pub fn mesh_plan_connected(
 }
 
 /// Builds a watertight output from the field alone. No B-rep builder is called.
+/// A constant lattice or gyroid in a body of simple surfaces is interpolated on a grid that
+/// follows it.
 /// A gyroid at an accuracy of one hundredth of its period or finer, and a lattice
 /// or gyroid with a certified grade, use the adaptive certificate, because the uniform grid
 /// would need an edge of a quarter of the accuracy over the whole surface.
 pub fn mesh_plan(plan: &Plan, options: &Options, dec: &mut Decider) -> Result<Mesh, Refusal> {
+    conforming::mesh_or(plan, options, None, dec, |dec| {
+        mesh_plan_by_signs(plan, options, dec)
+    })
+}
+
+/// As [`mesh_plan`], from which grid corners are material alone. A display asks for less
+/// than the size of a beam, which the interpolated route always resolves.
+pub(crate) fn mesh_plan_by_signs(
+    plan: &Plan,
+    options: &Options,
+    dec: &mut Decider,
+) -> Result<Mesh, Refusal> {
     let fine_gyroid = plan.leaves.iter().any(|leaf| {
         matches!(leaf, geometry::Leaf::Gyroid(gyroid)
             if &options.tolerance * &q(100) <= *gyroid.period())

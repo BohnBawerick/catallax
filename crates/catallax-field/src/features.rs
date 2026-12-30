@@ -438,6 +438,67 @@ impl Feature {
         }
         Ok(Some(planes))
     }
+    /// The surfaces a straight extrusion is the intersection of, for a convex polygon or
+    /// a whole disk.
+    pub(crate) fn convex_supports(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Surface>>, Refusal> {
+        if let Some(planes) = self.convex_planes(dec)? {
+            return Ok(Some(planes.into_iter().map(Surface::Plane).collect()));
+        }
+        let Sweep::Extrude {
+            vector,
+            through: false,
+        } = &self.sweep
+        else {
+            return Ok(None);
+        };
+        if self.fillet.is_some()
+            || self.chamfer.is_some()
+            || self.algebraic_end.is_some()
+            || self.loops.len() != 1
+        {
+            return Ok(None);
+        }
+        let Some((centre, radius, _)) = &self.loops[0][0].circle else {
+            return Ok(None);
+        };
+        if self.loops[0].iter().any(|e| {
+            e.circle
+                .as_ref()
+                .is_none_or(|(c, r, _)| c != centre || r != radius)
+        }) {
+            return Ok(None);
+        }
+        let middle = point(centre)
+            .to_real()
+            .plus(&self.extrusion_vector(vector).scaled(&Real::from_rational(
+                Rational::from_ratio(1, 2).expect("nonzero"),
+            )));
+        let middle = self.inverse.inverse().apply_point(&middle);
+        let mut surfaces = Vec::new();
+        for constraint in &self.constraints {
+            match constraint.surface() {
+                Surface::Plane(plane) => {
+                    let mut plane = plane.clone();
+                    match geometry::sign(&middle.minus(&plane.origin).dot(&plane.normal), dec)? {
+                        Sign::Positive => plane.normal = plane.normal.scaled(&Real::from_i64(-1)),
+                        Sign::Zero => return Ok(None),
+                        Sign::Negative => (),
+                    }
+                    surfaces.push(Surface::Plane(plane));
+                }
+                Surface::Cylinder(_) => {
+                    if !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
+                        surfaces.push(constraint.surface().clone());
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(surfaces))
+    }
     pub(crate) fn display_box(&self, dec: &mut Decider) -> Result<Option<[Ball; 3]>, Refusal> {
         if self.algebraic_end.is_some() {
             return self.algebraic_display_box(dec);

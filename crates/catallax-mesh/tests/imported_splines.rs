@@ -351,9 +351,15 @@ fn a_sheet_torn_with_its_edges_is_drawn_with_the_way_across() {
                 0.5 * across.iter().map(|x| x * x).sum::<f64>().sqrt()
             })
             .sum();
-        // Two halves of 1 by 3, and the way from one height to the other.
+        // Two halves of 1 by 3, and the way from one height to the other. An edge is drawn
+        // within an eighth of the chord target, 0.01 mm, and a chord that cuts a corner by
+        // that much is shorter by no more than that.
         let whole = 6.0 + 3.0 * step;
-        assert!((area - whole).abs() < 1e-6 * whole, "{area} for {whole}");
+        let cut = 3.0 * 2.0 * 0.01 / 8.0;
+        assert!(
+            (whole - cut..whole + 1e-9).contains(&area),
+            "{area} for {whole}"
+        );
     }
 }
 

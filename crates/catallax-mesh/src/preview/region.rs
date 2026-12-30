@@ -8,6 +8,7 @@ use catallax_numbers::{Decider, Refusal};
 use spade::Triangulation;
 
 use super::{
+    chart::SAME_MM,
     crease::Crease,
     cut::{Cut, way_across, way_round},
     imported::{
@@ -231,6 +232,10 @@ pub(super) type Placing<'a> = dyn FnMut(f64, Uv, &mut Decider) -> Result<Option<
 /// All are found at once. The passes of a drawing are few, and how many halvings a
 /// chord takes hangs on how unevenly the parameters run: where they stand still at an
 /// end, each halving only halves what the chord is off.
+///
+/// A point at one place with an end of its chord is none to add. An edge that crosses a
+/// part of the surface where the chart runs on and space does not, comes to both corners
+/// of that part at once.
 pub(super) fn straightened<C: SurfaceSamples>(
     surface: &Turning<'_, C>,
     chord: &Chord,
@@ -267,11 +272,30 @@ pub(super) fn straightened<C: SurfaceSamples>(
             }
             Bend::Smooth => None,
         };
+        let carrier = surface.carrier;
+        let places = [
+            carrier.position(ends[0], dec)?,
+            carrier.position(ends[1], dec)?,
+        ];
+        let apart = |uv: Uv, dec: &mut Decider| -> Result<bool, Refusal> {
+            let at = carrier.position(uv, dec)?;
+            Ok(places.iter().all(|end| distance(*end, at) > SAME_MM))
+        };
+        let own = match own {
+            Some((at, uv)) if apart(uv, dec)? => Some((at, uv)),
+            _ => None,
+        };
         let (at, uv) = match own {
             Some((at, uv)) => (at, Some(uv)),
             None => (middle, placed(middle, between(ends, 0.5), dec)?),
         };
         if depth == DEEP || !(a.min(b) < at && at < a.max(b)) {
+            continue;
+        }
+        if own.is_none()
+            && let Some(uv) = uv
+            && !apart(uv, dec)?
+        {
             continue;
         }
         found.push(at);

@@ -15,7 +15,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::binary64::vector::{self, V};
+use catallax_shapes::binary64::vector::V;
 use catallax_shapes::binary64::{CurveForm, SurfaceForm};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, ChartedCurve, ChartedSurface, Circle, Cone, Curve, Cylinder,

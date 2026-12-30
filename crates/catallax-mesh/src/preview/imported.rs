@@ -18,7 +18,7 @@ use super::{
     untie::Untied,
 };
 use crate::{PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
-use catallax_import::{Placement, Surface};
+use catallax_import::Surface;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{
     BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface, Torus,

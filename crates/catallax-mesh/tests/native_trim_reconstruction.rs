@@ -1167,7 +1167,7 @@ fn wedges_of_a_ball_from_pole_to_pole_draw_whole() {
 }
 
 /// The one body of a file, all of its faces drawn.
-fn whole(source: &str, options: &PreviewOptions) -> PreviewMesh<String, String> {
+fn drawn_whole(source: &str, options: &PreviewOptions) -> PreviewMesh<String, String> {
     let view = preview(&import_unlimited(source), options);
     assert!(view.omitted.is_empty(), "{:?}", view.omitted);
     assert_covered(&view, 1.0, &|_, _| 0.0);
@@ -1195,7 +1195,7 @@ fn a_cap_with_the_wrong_sense_flag_draws_as_the_cap() {
             let bound = step.bound(&[(edge, false)], true);
             let disk = step.face(&[bound], plane, false);
             let source = step.solid(&[dome, disk], false);
-            let view = whole(&source, &PreviewOptions::default());
+            let view = drawn_whole(&source, &PreviewOptions::default());
             let expected = std::f64::consts::PI * 4.0 * 28.0 / 3.0;
             let volume = volume(&view);
             assert!(
@@ -1285,7 +1285,7 @@ fn a_dome_or_the_pocket_its_flag_describes_is_whichever_makes_a_solid() {
         ));
         let bound = step.bound(&[(edge, true)], true);
         faces.push(step.face(&[bound], surface, flag));
-        let view = whole(&step.solid(&faces, false), &PreviewOptions::default());
+        let view = drawn_whole(&step.solid(&faces, false), &PreviewOptions::default());
         let volume = volume(&view);
         assert!(
             (volume - expected).abs() < 10.0,
@@ -1404,7 +1404,7 @@ fn a_tube_thinner_than_the_chord_target_keeps_its_side() {
                 let segment = radius * radius * (std::f64::consts::FRAC_PI_4 - 0.5);
                 let whole = std::f64::consts::PI * radius * radius * top;
                 let expected = whole - if hole { segment * radius * 2.0 } else { 0.0 };
-                let view = whole(&step.solid(&faces, false), &options);
+                let view = drawn_whole(&step.solid(&faces, false), &options);
                 assert_eq!(view.faces.len(), count);
                 // Its rims are drawn as squares at the least.
                 let volume = volume(&view);

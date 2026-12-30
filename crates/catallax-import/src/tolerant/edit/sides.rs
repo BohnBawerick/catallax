@@ -97,15 +97,15 @@ const ODD: usize = 4;
 /// Points of a face that lines are drawn through at most.
 const POINTS: usize = 4;
 
-/// How narrow a face with no width may be, as a share of its body's size: numbers written
-/// to a few digits can put an edge and its double that far apart where no tolerance stored
-/// on either says so. Were such a face marked wrongly, the boundary would stay open by its
-/// area, which goes into what a weight states.
+/// How narrow a face with no width may be, as a share of its body's size: at most a
+/// ten-thousandth of it. Two copies of an edge written to a few digits can weave farther
+/// apart than the tolerances stored on them say. Were such a face marked wrongly, the
+/// boundary would stay open by its area, which goes into what a weight states.
 const WIDTH_SHARE: f64 = 1e-4;
 
-/// Whether every edge of a face lies on another one, as near as the two are loose and as
-/// narrow as a body of its size can be told apart. Of most faces the first place says that
-/// it does not.
+/// Whether every edge of a face lies on another one, as near as the two edges and the face
+/// may be off by and as narrow as a body of its size can tell apart. Of most faces the
+/// first place says that it does not.
 fn without_width(read: &Read<'_>, face: &Face) -> bool {
     let edges: Vec<usize> = face.loops.iter().flatten().map(|used| used.edge).collect();
     let body = WIDTH_SHARE * read.bounds.size();

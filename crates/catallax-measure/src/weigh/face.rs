@@ -74,10 +74,6 @@ const CUTS: usize = 64;
 /// How often the way along an edge is refined to follow its turns. Where the nearest place
 /// jumps to and fro between two sheets of a surface no refining makes it smooth.
 const REFINED: usize = 4096;
-/// How many knots of an edge a stretch begins with. Most are where a writer had a point of
-/// a smooth curve, and the curve runs on over them. A stretch that is not good enough is
-/// halved at the knot next to its middle.
-const KNOTS: usize = 4;
 /// The share of a stretch between knots that counts as being at its end.
 const AT_KNOT: f64 = 1e-9;
 /// How wide a surface is beside a pole where an edge is no longer followed to it, in
@@ -210,8 +206,6 @@ struct Inner<'a> {
     /// The parameter that runs across.
     across: usize,
     grids: [Grid; 2],
-    /// The stretches of each parameter that are read as one where nothing hangs on them.
-    wider: [Vec<f64>; 2],
     /// Where every integral starts.
     base: f64,
     rule: &'a Rule,
@@ -230,16 +224,11 @@ impl<'a> Inner<'a> {
         rule: &'a Rule,
     ) -> Self {
         let grids = ways.each_ref().map(|way| Grid::new(way, rule.halved));
-        let wider = grids.each_ref().map(|grid| match grid.ends[..] {
-            [] => Vec::new(),
-            ref ends => grouped(ends),
-        });
         Self {
             surface,
             about,
             across: plan.across,
             grids,
-            wider,
             base: plan.base,
             rule,
             tables: HashMap::new(),
@@ -345,19 +334,9 @@ impl<'a> Inner<'a> {
     fn cells(&self, uv: Uv) -> [i64; 2] {
         [0, 1].map(|i| self.grids[i].cell(uv[i]))
     }
-    /// How far places may be apart that are read in the same stretches. Along the face a
-    /// stretch only matters where whole ones across it are read between its places. Else
-    /// some go together.
+    /// How far places may be apart that are read in the same stretches.
     fn ranges(&self, cells: [i64; 2]) -> [Option<[f64; 2]>; 2] {
-        let (i, j) = (1 - self.across, self.across);
-        let mut out = [0, 1].map(|k| self.grids[k].range(cells[k]));
-        if self.grids[j].end(self.base) == cells[j] && !self.grids[i].ends.is_empty() {
-            let (own, shift) = self.grids[i].own(cells[i]);
-            let (at, wider) = (self.grids[i].ends[own], &self.wider[i]);
-            let after = wider.partition_point(|end| *end <= at);
-            out[i] = Some([wider[after - 1], wider[after]].map(|end| end + shift));
-        }
-        out
+        [0, 1].map(|k| self.grids[k].range(cells[k]))
     }
     /// The integral across from the base to a place in counted stretches.
     fn up_to(&mut self, cells: [i64; 2], uv: Uv) -> Sums {
@@ -1637,31 +1616,6 @@ fn pair(
     Ok(())
 }
 
-/// Takes stretches together, up to [`KNOTS`] of them, where they are about as long as each
-/// other. One that is far shorter than those beside it would have no place of a rule in it,
-/// and what happens there would go unseen.
-fn grouped(ends: &[f64]) -> Vec<f64> {
-    let long = |k: usize| (ends[k + 1] - ends[k]).abs();
-    let last = ends.len() - 1;
-    let mut out = vec![ends[0]];
-    let mut from = 0;
-    while from < last {
-        let mut to = from + 1;
-        let (mut least, mut most) = (long(from), long(from));
-        while to < last && to - from < KNOTS {
-            least = least.min(long(to));
-            most = most.max(long(to));
-            if most > 2.0 * least {
-                break;
-            }
-            to += 1;
-        }
-        out.push(ends[to]);
-        from = to;
-    }
-    out
-}
-
 /// Adds the integral along one part of a boundary.
 fn round(
     piece: &mut Piece<'_>,
@@ -1680,35 +1634,15 @@ fn round(
             vec![0.0, 1.0]
         }
     };
-    // Beside a pole every place told of is needed.
-    let told = match piece {
-        Piece::Run(run) => run.legs.iter().any(Option::is_some) || !run.beside.is_empty(),
-        Piece::Line(..) => true,
-    };
     let loose = match piece {
         Piece::Run(run) => run.edge.tolerance,
         Piece::Line(..) => 0.0,
     };
-    let last = ends.len() - 1;
-    let first = if told { ends.clone() } else { grouped(&ends) };
-    let mut stack: Vec<([f64; 2], u32)> = first
+    let mut stack: Vec<([f64; 2], u32)> = ends
         .windows(2)
         .rev()
         .map(|pair| ([pair[0], pair[1]], 0))
         .collect();
-    // Where a stretch is halved: at a knot, while there is one in it.
-    let way = (ends[last] - ends[0]).signum();
-    let halves = |[from, to]: [f64; 2]| {
-        let middle = 0.5 * (from + to);
-        let (a, b) = (
-            ends.partition_point(|x| way * x <= way * from),
-            ends.partition_point(|x| way * x < way * to),
-        );
-        let near = ends[a.min(b)..b]
-            .iter()
-            .min_by(|x, y| (*x - middle).abs().total_cmp(&(*y - middle).abs()));
-        near.copied().unwrap_or(middle)
-    };
     let most = CUTS + 4 * (inner.grids[0].count() + inner.grids[1].count());
     let rule = kronrod();
     let (mut halved, mut cuts) = (0, 0);
@@ -1733,7 +1667,7 @@ fn round(
                 size[k] -= gone.part.size[k];
             }
             let [from, to] = gone.ends;
-            let middle = halves(gone.ends);
+            let middle = 0.5 * (from + to);
             stack.push(([middle, to], gone.depth + 1));
             stack.push(([from, middle], gone.depth + 1));
             continue;
@@ -1781,7 +1715,7 @@ fn round(
         let sound = values.iter().flatten().all(|value| value.is_finite());
         if !sound && depth < DEEP && halved < HALVED {
             halved += 1;
-            let middle = halves([from, to]);
+            let middle = 0.5 * (from + to);
             stack.push(([middle, to], depth + 1));
             stack.push(([from, middle], depth + 1));
             continue;
@@ -1807,13 +1741,6 @@ fn round(
             own.part.long += half.abs() * w * node.speed;
             own.part.gap = own.part.gap.max(node.gap);
         }
-        // Whether the edge or its surface changes its law somewhere inside.
-        let kinked = {
-            let at = |x: f64| ends.partition_point(|end| way * end <= way * x);
-            let slack = AT_KNOT * (to - from);
-            let own = |place: usize| inner.grids[i].cell(nodes[place].1.uv[i]);
-            at(from + slack) != at(to - slack) || own(0) != own(nodes.len() - 1)
-        };
         // A piece of an edge that is shorter than the edge is loose says nothing more.
         let short = own.part.long <= FINE * loose;
         let mut bad = 0.0_f64;
@@ -1833,16 +1760,14 @@ fn round(
                 noise += w * value[k].abs() * node.noise;
             }
             let noise = half.abs() * noise;
-            // The estimate of QUADPACK, section 3.4.1. It takes the finer rule to be far
-            // better than the coarser one, as it is on one smooth piece. Over a knot it is
-            // hardly better, and the two are off by as much as they are apart.
+            // The estimate of QUADPACK, section 3.4.1. It holds on one smooth piece, so no
+            // stretch goes over a knot of the edge or of its surface.
             let apart = (fine - coarse).abs();
             let error = if spread > 0.0 {
                 spread * (200.0 * apart / spread).powf(1.5).min(1.0)
             } else {
                 0.0
             };
-            let error = if kinked { error.max(apart) } else { error };
             let [first, middle, end] = across.map(|own| own[k]);
             let unsure = (first - middle).abs().max((end - middle).abs());
             let error = half.abs() * error + (missed * unsure).abs();

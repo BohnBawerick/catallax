@@ -177,6 +177,11 @@ pub struct Weight {
     pub faces: Vec<FaceWeight>,
 }
 
+/// The share of its area that a boundary may leave open at most, whatever its tolerances
+/// and the corners its edges miss would explain. Past that it has a hole, and what it holds
+/// is anybody's guess.
+const OPEN: f64 = 1e-3;
+
 /// The relative accuracy of the quadrature where no other is asked for.
 pub const WITHIN: f64 = 1e-9;
 
@@ -300,7 +305,8 @@ impl face::Share {
         let area = of(face::AREA);
         let open: V = std::array::from_fn(|i| self.value[face::NORMAL + i]);
         let allowed: V = std::array::from_fn(|i| self.error[face::NORMAL + i]);
-        if length(open) > length(allowed) + area.error + 1e-7 * area.value {
+        let allowed = (length(allowed) + area.error).min(OPEN * area.value);
+        if length(open) > allowed + 1e-7 * area.value {
             return Err(refuse(
                 "measure.open-boundary",
                 format!(

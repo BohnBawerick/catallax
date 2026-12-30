@@ -5846,3 +5846,243 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
         assert!((found - expected).abs() < 0.3, "{keep}: {found}");
     }
 }
+
+/// A block of 30 by 20 by 8 mm with an upright hole or pocket that starts 3 mm
+/// from one long side, turned in space and written to so many digits: its file,
+/// the edge along that side, and the way back from a place in it.
+fn beside_a_hole(square: bool, digits: Option<usize>) -> (Vec<u8>, EdgeSelection) {
+    let dec = &mut Decider::default();
+    let made = json!({"id": "tool", "op": "block", "size": ["30", "20", "8"],
+        "pose": turned(UP, ["-15", "-20", "-8"])});
+    let hole = if square {
+        json!({"id": "tool", "op": "block", "size": ["6", "5", "4"],
+            "pose": turned(UP, ["-3", "-8", "-3"])})
+    } else {
+        rod(["0", "-5", "-9"], "2", "10")
+    };
+    let part = tool_solid(&made)
+        .boolean(&tool_solid(&hole), BooleanKind::Subtract, dec)
+        .unwrap()
+        .placed(leant(), AWAY, &Clone::clone);
+    let written = part.publish(dec).unwrap();
+    let sides = [json!("end"), json!({"side": {"segment": "y_max"}})].map(|role| {
+        let face = json!({"step": "tool", "role": role});
+        let named = |all: &Vec<Origin>| {
+            all.iter()
+                .any(|own| serde_json::to_value(own).unwrap() == face)
+        };
+        let (key, _) = written.origins.iter().find(|(_, all)| named(all)).unwrap();
+        json!({"step": "part", "role": {"imported": {"key": key}}})
+    });
+    let edge = serde_json::from_value(json!([{"between": sides}])).unwrap();
+    let bytes = match digits {
+        Some(digits) => to_digits(written.bytes, digits, &["CARTESIAN_POINT(", "DIRECTION("]),
+        None => written.bytes,
+    };
+    (bytes, edge)
+}
+
+/// A file with the numbers of these entities written to so many decimals.
+fn to_digits(bytes: Vec<u8>, digits: usize, of: &[&str]) -> Vec<u8> {
+    let mut text = String::new();
+    for entity in String::from_utf8(bytes).unwrap().split_inclusive(';') {
+        let numbers = of.iter().any(|kind| entity.contains(kind));
+        let Some((start, rest)) = entity.rsplit_once('(').filter(|_| numbers) else {
+            text += entity;
+            continue;
+        };
+        let (list, end) = rest.split_once(')').unwrap();
+        let list = list
+            .split(',')
+            .map(|x| format!("{:.digits$}", x.trim().parse::<f64>().unwrap()));
+        text += &format!("{start}({}){end}", list.collect::<Vec<_>>().join(","));
+    }
+    text.into_bytes()
+}
+
+/// A turn of 0.7 about (1, 2, 3), and a shift.
+fn leant() -> [[f64; 3]; 3] {
+    let long = 14f64.sqrt();
+    let [x, y, z] = [1.0, 2.0, 3.0].map(|k| k / long);
+    let (s, c) = 0.7f64.sin_cos();
+    let u = 1.0 - c;
+    [
+        [u * x * x + c, u * x * y - s * z, u * x * z + s * y],
+        [u * x * y + s * z, u * y * y + c, u * y * z - s * x],
+        [u * x * z - s * y, u * y * z + s * x, u * z * z + c],
+    ]
+}
+const AWAY: [f64; 3] = [12.5, -7.25, 31.0];
+
+/// A round or a bevel takes in the hole, the pocket or the bore it reaches: just past
+/// where it first touches one, and far past it, in a file of every digit and in one of
+/// four, whose edges are up to 0.0002 mm off their faces.
+#[test]
+fn a_strip_takes_in_the_hole_it_reaches() {
+    let step = StepId::new("strip").unwrap();
+    // How far a place is inside the strip's side, by its depths from the edge's two faces.
+    let strip = |blend: Blend, a: f64, b: f64| match blend {
+        Blend::Bevel([d, _]) => (a + b - d) * 0.5f64.sqrt(),
+        Blend::Round(r) if a < r && b < r => r - (r - a).hypot(r - b),
+        Blend::Round(_) => f64::MAX,
+    };
+    let mut wrong = Vec::new();
+    let mut judge = |name: String,
+                     body: &EditSolid,
+                     edge: &EdgeSelection,
+                     blend,
+                     inside: &dyn Fn([f64; 3]) -> f64,
+                     around| {
+        let made = body.blend(edge, blend, false, &step, &mut Decider::default());
+        let why = match &made {
+            Ok(made) => wrong_place(made, around, inside),
+            Err(refusal) => Some(format!("{refusal:?}")),
+        };
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    };
+    for (square, digits, blend) in [
+        (false, None, Blend::Round(3.0001)),
+        (true, None, Blend::Round(3.001)),
+        (false, Some(4), Blend::Round(5.0)),
+        (false, Some(4), Blend::Bevel([4.0, 4.0])),
+        (true, Some(4), Blend::Round(3.0)),
+        (true, Some(4), Blend::Bevel([5.0, 5.0])),
+    ] {
+        let (bytes, edge) = beside_a_hole(square, digits);
+        let turn = leant();
+        let inside = |p: [f64; 3]| {
+            let from: [f64; 3] = std::array::from_fn(|k| p[k] - AWAY[k]);
+            let q: [f64; 3] = std::array::from_fn(|k| (0..3).map(|i| turn[i][k] * from[i]).sum());
+            let hole = if square {
+                within(q, [-3.0, -8.0, -3.0], [3.0, -3.0, 1.0])
+            } else {
+                2.0 - q[0].hypot(q[1] + 5.0)
+            };
+            within(q, [-15.0, -20.0, -8.0], [15.0, 0.0, 0.0])
+                .min(-hole)
+                .min(strip(blend, -q[1], -q[2]))
+        };
+        // About the middle of the edge.
+        let around = [AWAY.map(|x| x - 5.0), AWAY.map(|x| x + 5.0)];
+        judge(
+            format!("{blend:?}, square {square}, {digits:?}"),
+            &read(&bytes),
+            &edge,
+            blend,
+            &inside,
+            around,
+        );
+    }
+    let bored = read(NUMERICAL);
+    let edge = serde_json::from_value(edge(["#127", "#163"])).unwrap();
+    for size in [5.001, 6.0] {
+        let blend = Blend::Round(size);
+        let inside = |p: [f64; 3]| {
+            within(p, [-10.0, -8.0, 0.0], [10.0, 8.0, 6.0])
+                .min(p[0].hypot(p[1]) - 3.0)
+                .min(strip(blend, 8.0 - p[1], 6.0 - p[2]))
+        };
+        judge(
+            format!("bored, {size}"),
+            &bored,
+            &edge,
+            blend,
+            &inside,
+            [[-6.0, 1.0, 0.0], [6.0, 9.0, 7.0]],
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A rod whose file gives its directions to a few digits, so that its rims are up to
+/// 0.001 mm off its faces, and a block whose top is level with the rod's end. The sides
+/// of the block go through the rim and, beside that, through the wall and the end. In
+/// the first those are three corners, and in the second they are one.
+#[test]
+fn a_block_level_with_the_end_of_a_loose_rod_is_cut() {
+    for ((radius, bore), digits, rod_at, block, block_at) in [
+        (
+            (
+                "10.441582680",
+                Some((["5.230103365", "2.829613842", "-5"], "1.591608310")),
+            ),
+            4,
+            (
+                [
+                    [0.679159889898, 0.561736487536, -0.472434082729],
+                    [-0.563222066599, 0.811577968077, 0.155312927436],
+                    [0.470662031238, 0.160602989709, 0.867573588837],
+                ],
+                [56.746927499771, -37.092146873474, 15.342911481857],
+            ),
+            ["9.178084916", "11.740015636", "5.967776775"],
+            (
+                [
+                    [0.840136441606, 0.266414708604, -0.472434082729],
+                    [-0.218187351956, 0.963468823584, 0.155312927436],
+                    [0.496553158213, -0.027404908707, 0.867573588837],
+                ],
+                [37.461641039123, -42.084859520723, 21.909074279089],
+            ),
+        ),
+        (
+            ("9.817957342", None),
+            5,
+            (
+                [
+                    [0.53467210088, -0.576335919471, -0.618031271433],
+                    [0.716214760918, 0.697210489622, -0.030560585803],
+                    [0.448511048676, -0.426303226693, 0.785559290014],
+                ],
+                [54.509382247925, 26.118078231812, 58.907346725464],
+            ),
+            ["11.622080129", "8.512592772", "6.015841961"],
+            (
+                [
+                    [0.775866035946, -0.126764513163, -0.618031271433],
+                    [0.137413945801, 0.990042149656, -0.030560585803],
+                    [0.615751006305, -0.061215195072, 0.785559290014],
+                ],
+                [35.434882541941, 24.242604979232, 61.629235702772],
+            ),
+        ),
+    ] {
+        let dec = &mut Decider::default();
+        let mut made = tool_solid(&rod(["0", "0", "0"], radius, "20"));
+        if let Some((at, radius)) = bore {
+            let bore = tool_solid(&rod(at, radius, "30"));
+            made = made.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
+        }
+        let turned_rod = made.placed(rod_at.0, rod_at.1, &Clone::clone);
+        let bytes = turned_rod.publish(dec).unwrap().bytes;
+        let part = read(&to_digits(bytes, digits, &["DIRECTION("]));
+        let tool = json!({"id": "tool", "op": "block", "size": block, "pose": pose([0; 3])});
+        let tool = tool_solid(&tool).placed(block_at.0, block_at.1, &Clone::clone);
+        let mut random = Random(5);
+        let lines: Vec<[[f64; 3]; 2]> = (0..300)
+            .map(|_| {
+                // A place in the block, and any way through it.
+                let at = block.map(|long| random.next(0.0, long.parse().unwrap()));
+                let way: [f64; 3] = std::array::from_fn(|_| random.next(-1.0, 1.0));
+                let long = way.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let place = |i: usize| (0..3).map(|k| block_at.0[i][k] * at[k]).sum::<f64>();
+                let from = std::array::from_fn(|i| block_at.1[i] + place(i));
+                [from, way.map(|x| x / long)]
+            })
+            .collect();
+        for kind in [
+            BooleanKind::Subtract,
+            BooleanKind::Intersect,
+            BooleanKind::Unite,
+        ] {
+            let made = part
+                .boolean(&tool, kind, dec)
+                .unwrap_or_else(|why| panic!("{radius}, {kind:?}: {why:?}"));
+            assert_eq!(
+                wrong_line([&part, &tool, &made], kind, &lines),
+                None,
+                "{radius}, {kind:?}"
+            );
+        }
+    }
+}

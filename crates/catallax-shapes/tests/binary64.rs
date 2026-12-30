@@ -1494,3 +1494,44 @@ fn one_half_of_a_mirrored_profile_is_the_whole_surface() {
     let aside = SurfaceForm::Revolved(egg([0.5, 0.0, 0.0]), axis, None);
     assert_eq!(aside.half(1e-6, 1.0), None);
 }
+
+/// Beside a pole the way round has next to no width, and one step along it is many
+/// thousand turns. The place that steps lead to from there is on the turn of the start, and
+/// as exact as from anywhere else: an angle of many turns has lost the digits.
+#[test]
+fn steps_from_beside_a_pole_stay_on_their_turn() {
+    let axis = Frame {
+        o: [31.7, -12.3, 8.9],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+    // A dome of radius 12: a parabola turned about its own axis.
+    let controls = [[0.0, 6.0], [6.0, 6.0], [12.0, 0.0]];
+    let controls = controls.map(|[x, z]| [31.7 + x, -12.3, 8.9 + z, 1.0]);
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let line = CurveForm::Spline(Strand::new(2, knots, controls.to_vec()).unwrap(), None);
+    let dome = SurfaceForm::Revolved(line, axis, None);
+    let mut found = 0;
+    for power in 0..16 {
+        for (round, up) in [(0.4, 0.3), (2.0, 0.7), (4.5, 0.9), (6.0, 0.05)] {
+            let start = [1.3, 10.0_f64.powi(-power)];
+            let target = dome.point([round, up]);
+            let by = dome.nearest_by(start, target, || true).unwrap();
+            if !by.settled || by.gap > 1e-6 {
+                continue;
+            }
+            found += 1;
+            assert!((by.uv[0] - start[0]).abs() <= PI + 1e-9, "{power} {by:?}");
+            // Told on the first turn, as a loop is put on one sheet.
+            let first = [by.uv[0] - (by.uv[0] / TAU).floor() * TAU, by.uv[1]];
+            let off = length(sub(dome.point(first), target));
+            assert!(
+                off < 1e-12,
+                "from 1e-{power} to {round}, {up}: off by {off:e}"
+            );
+        }
+    }
+    // From closest to the pole steps can end elsewhere, and say so. The search looks then.
+    assert!(found >= 32, "{found} of 64");
+}

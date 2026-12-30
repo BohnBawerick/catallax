@@ -144,10 +144,53 @@ then has to be known to about 3e-11 mm, not to 1e-30. The whole part answers
 with no mark at 269.4M operations under the default per-property limit, where
 450.4M gave a marked centroid and a full answer took 607.6M. The threaded boss
 takes 35.2M instead of 64.4M.
-`whole_part_properties_reach_the_default_accuracy` in
-`crates/catallax-app/tests/p8_threaded_boss.rs` holds it.
 
-The whole part is still above 100M. Its area takes 213.7M of the work.
+The whole part was still above 100M there. Its area took 213.7M of the work.
+
+## The whole part fits 100M
+
+Measured on 29 December 2026 on base `c86ce7ccd`, in a release build on one
+thread, as one properties request at the default accuracy. Each row adds one
+change to the row above.
+
+| Request work, whole part | Units |
+| --- | ---: |
+| Base | 269,394,066 |
+| Section traces round rational values without a charge ([display](p15-spring-junction.md#display-of-the-whole-part)) | 266,031,205 |
+| Separable area of the trimmed faces | 102,437,428 |
+| Rounds repeated for another face take the contributions they had | 94,171,198 |
+
+The request takes the same 94,171,198 units after the merge with main
+`eef441f97` and the [work on large files](large-files.md) at `847f1361d`, at a real
+100M allowance.
+
+The enclosures of volume and area agree with the base's. The area is
+10030.1721395259 with a width of 4.0e-11, against 1.0e-8 asked for, and
+nothing is marked.
+
+- **Separable area.** The area form of a span is `sqrt(Q) / (a b)^3`, with `Q`
+  the numerator of the squared normal. The square root does not separate, but
+  on a sweep `Q` is close to one product `q1(u) q2(v)`. What is left is written
+  as at most four more products and a remainder that is exact. The binomial
+  series of `sqrt(1 + s + d)` in those products then makes the form a sum of
+  at most 24 products `c(u) h(v)`, and each takes the path that volume and
+  centroid already take. The products left out, the rest of the series and the
+  remainder are bounded over the whole span from exact coefficients, and the
+  bound goes into every panel's error. A span on which any of these bounds
+  does not close, or which needs more products, keeps the product panels.
+- **Repeated rounds.** The grouped screw walls can ask for finer panels of
+  their own. The next round then has the same depth and precision for every
+  other face, and integrated them again to the same balls. It now takes the
+  contributions of the round before. They are dropped as soon as a round runs
+  at another depth or precision, or gives its charges back.
+
+The note above says that no route for the trimmed faces alone can bring the
+whole part under 100M. That was measured when the centroid was held to 1e-30
+and cost 51M without the trimmed faces.
+
+`whole_part_properties_at_default_accuracy_fit_100m` in
+`crates/catallax-app/tests/p8_threaded_boss.rs` holds the request to a real
+100M allowance.
 
 ## Census controls
 
@@ -180,7 +223,10 @@ identical responses and identical total work at both allowances.
 - `crates/catallax-measure/src/trimmed_patch/separable/tests.rs`: an
   expansion and its tail hold the arctangent at every sampled point; a
   weight with a root on the disk has no expansion.
+- `crates/catallax-measure/src/trimmed_patch/separable/area/tests.rs`: the
+  products and their bound hold the area form at sampled points, and a form
+  that does not separate is left to the product panels.
 - `crates/catallax-app/tests/rational_patches.rs`: the plane-cut domes.
 - `crates/catallax-app/tests/p8_threaded_boss.rs`: the whole part at the
-  default accuracy within 500M, volume and area against OpenCASCADE and the
-  centroid marked.
+  default accuracy within 100M, unmarked, with volume, area and centroid
+  against OpenCASCADE.

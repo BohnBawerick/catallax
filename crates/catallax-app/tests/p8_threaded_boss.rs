@@ -372,11 +372,11 @@ fn threaded_boss_properties_at_default_accuracy_fit_50m() {
 // and the slices at 180 + p and 180 - p add up to whole sections. Held to the size of the
 // part it is reached with every other number.
 #[test]
-fn whole_part_properties_reach_the_default_accuracy() {
+fn whole_part_properties_at_default_accuracy_fit_100m() {
     let (built, work) = build(prefix("part"), 100_000_000);
     let part = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     let accuracy = Accuracy::default();
-    let (found, work) = with_operation_budget(500_000_000, || {
+    let (found, work) = with_operation_budget(100_000_000, || {
         part.properties(&accuracy, &mut Decider::default())
     });
     let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
@@ -502,6 +502,20 @@ fn threaded_boss_display_fits_100m() {
     let threaded = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     let work = assert_display_fits_100m(&threaded);
     assert_eq!(work.refunded, 0, "{work:?}");
+}
+
+// The plate cuts 16 of the spring's wall patches, whose edges follow traced
+// sections. Reading a trace rounds rational coefficients and weights, and with
+// a decision's charge on each of those the mesh cost 140M even with local bounds.
+#[test]
+fn whole_part_display_fits_100m() {
+    let (built, work) = build(prefix("part"), 100_000_000);
+    let part = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let work = assert_display_fits_100m(&part);
+    assert!(
+        work.refunded > 0,
+        "the whole-span mesh must be tried first: {work:?}"
+    );
 }
 
 /// The threaded boss as SolidDraft writes it: the plate and the boss are

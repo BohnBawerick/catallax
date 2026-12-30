@@ -49,7 +49,7 @@ fn terms(poly: &RealPoly, free: usize, bits: u32, dec: &Decider) -> Result<Terms
         found.push((
             exponents[free] as usize,
             exponents[1 - free] as usize,
-            dec.enclose_at(&coefficient, bits)?,
+            dec.ball_at(&coefficient, bits)?,
         ));
     }
     Ok(found)
@@ -293,7 +293,7 @@ impl SectionTracePiece {
                 break;
             }
         }
-        let rate = dec.enclose_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
+        let rate = dec.ball_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
         let x = [at[free].clone(), rate];
         let slope = self.transverse.eval_ball(&at, dec)?;
         if slope.contains_zero() {

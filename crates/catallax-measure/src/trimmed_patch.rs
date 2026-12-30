@@ -554,16 +554,7 @@ impl Face {
             }
             level = at + 1;
         }
-        if self.composites.is_empty() {
-            self.composites = self
-                .terms
-                .iter()
-                .map(|term| match &self.separable[term.program] {
-                    Some(forms) => forms.term_program(self, term),
-                    None => self.composite(term),
-                })
-                .collect();
-        }
+        self.settle(level, work)?;
         let mut separable = std::mem::take(&mut self.separable);
         let found = self.term_sums(&mut separable, level, work);
         self.separable = separable;
@@ -571,6 +562,48 @@ impl Face {
         let values = self.oriented(sums.ok_or(Stop::Budget)?, work)?;
         self.best = Some((level, values.clone()));
         Ok(values)
+    }
+
+    /// Readies each term's program for panels at `level`. A span whose
+    /// products do not serve them takes the panels across the reach.
+    fn settle(&mut self, level: u32, work: &mut Work) -> Result<(), Stop> {
+        let mut changed = vec![self.composites.is_empty(); self.programs.len()];
+        let precision = work.precision;
+        work.precision = crate::integrate::section::precision(work);
+        let mut settled = Ok(());
+        for (forms, changed) in self.separable.iter_mut().zip(&mut changed) {
+            let Some(found) = forms else {
+                continue;
+            };
+            match found.settle(&self.base, level, work) {
+                Ok(separable::Products::Kept) => {}
+                Ok(separable::Products::Changed) => *changed = true,
+                Ok(separable::Products::Missing) => {
+                    *forms = None;
+                    *changed = true;
+                }
+                Err(stop) => {
+                    settled = Err(stop);
+                    break;
+                }
+            }
+        }
+        work.precision = precision;
+        settled?;
+        let mut composites = std::mem::take(&mut self.composites).into_iter();
+        self.composites = self
+            .terms
+            .iter()
+            .map(|term| {
+                let built = composites.next();
+                match (built, &self.separable[term.program]) {
+                    (Some(program), _) if !changed[term.program] => program,
+                    (_, Some(forms)) => forms.term_program(self, term),
+                    (_, None) => self.composite(term),
+                }
+            })
+            .collect();
+        Ok(())
     }
 
     /// The sum of every term's integral, signed by its direction.

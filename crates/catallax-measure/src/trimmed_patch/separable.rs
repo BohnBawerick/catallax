@@ -12,6 +12,9 @@
 //! middle by Cauchy's bound on the coefficients past its order, with `|c|`
 //! bounded on that disk by `|N|` over the least `|a|^k`, and the values at
 //! the middles are chained from the first row, where `C` is zero.
+//!
+//! An area's form has a root, and is a sum of such products only to within a
+//! bound: see [`area`].
 
 use super::{Face, Source, Term};
 use crate::integrate::section::{self, Along, Settled};
@@ -20,6 +23,8 @@ use crate::surface::Property;
 use catallax_numbers::{Ball, Rational, Real, RealPoly};
 use catallax_topology::Sense;
 use std::collections::BTreeMap;
+
+mod area;
 
 /// Equal parts of a span's first parameter, each with its own expansion.
 const PARTS: i64 = 8;
@@ -31,6 +36,11 @@ const SPLITS: u32 = 40;
 fn radius() -> Rational {
     Rational::one().mul_pow2(-1)
 }
+
+/// One inner form about one part's middle: its integral there, the
+/// coefficients of `x^1` up of the integral's polynomial, and the bound of
+/// the form on the disk.
+type Entry = (Ball, Vec<Ball>, Rational);
 
 /// One factor of the weight, by power.
 type Factor = Vec<(u32, Rational)>;
@@ -48,10 +58,19 @@ struct Pair {
 struct Expansions {
     precision: u32,
     order: usize,
-    /// Per part, per pair: the integral at the part's middle, the
-    /// coefficients of `x^1` up of the integral's polynomial, and the bound
-    /// of the inner form on the disk.
-    parts: Vec<Vec<(Ball, Vec<Ball>, Rational)>>,
+    /// The radius of every part's disk.
+    radius: Rational,
+    /// Per part, per product.
+    parts: Vec<Vec<Entry>>,
+}
+
+/// What [`SpanForms::settle`] did to an area's products.
+#[derive(PartialEq, Eq)]
+pub(super) enum Products {
+    Kept,
+    Changed,
+    /// The form is not a sum of few enough products.
+    Missing,
 }
 
 /// The separated forms of one span.
@@ -60,6 +79,10 @@ pub(super) struct SpanForms {
     b: Factor,
     pairs: Vec<Pair>,
     outputs: usize,
+    /// The squared normal's numerator, for an area.
+    square: Option<RealPoly>,
+    /// Its products, for the tolerance they were last asked for.
+    split: Option<area::Split>,
     expansions: Option<Expansions>,
 }
 
@@ -130,8 +153,9 @@ fn tail(bound: &Rational, r: &Rational, radius: &Rational, order: usize) -> Opti
 
 impl SpanForms {
     /// The separated forms of a span whose weight is `a(u) b(v)`: every
-    /// property whose form is a polynomial over a power of the weight. An
-    /// area's has a root, and `None` is given for it.
+    /// property whose form is a polynomial over a power of the weight, and
+    /// an area, whose products [`Self::settle`] finds. `None` for the first
+    /// moments of an area.
     pub(super) fn new(
         coordinates: &[RealPoly; 4],
         [a, b]: [Factor; 2],
@@ -139,6 +163,20 @@ impl SpanForms {
         sense: Sense,
     ) -> Option<Self> {
         let normal = crate::rational_patch::normal_numerator(coordinates);
+        if property == Property::Area {
+            let square = normal
+                .iter()
+                .fold(RealPoly::constant(2, Real::zero()), |sum, n| sum + n * n);
+            return Some(Self {
+                a,
+                b,
+                pairs: Vec::new(),
+                outputs: 1,
+                square: Some(square),
+                split: None,
+                expansions: None,
+            });
+        }
         let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
             sum + &coordinates[i] * &normal[i]
         });
@@ -158,7 +196,8 @@ impl SpanForms {
             Property::SecondMoment(i, j) => {
                 vec![(&(&coordinates[i] * &coordinates[j]) * &flux, 6, 5)]
             }
-            Property::Area | Property::FaceCentroid => return None,
+            Property::Area => unreachable!("an area has its own products"),
+            Property::FaceCentroid => return None,
         };
         let outputs = forms.len();
         let sign = if sense == Sense::Same { 1 } else { -1 };
@@ -188,8 +227,50 @@ impl SpanForms {
             b,
             pairs,
             outputs,
+            square: None,
+            split: None,
             expansions: None,
         })
+    }
+
+    /// How many products the forms are.
+    fn products(&self) -> usize {
+        self.split
+            .as_ref()
+            .map_or(self.pairs.len(), area::Split::len)
+    }
+
+    /// The output a product belongs to.
+    fn output(&self, index: usize) -> usize {
+        self.pairs.get(index).map_or(0, |pair| pair.output)
+    }
+
+    /// Finds an area's products and their expansions where the ones at hand
+    /// do not serve panels at `level`. Any other form's are exact.
+    pub(super) fn settle(
+        &mut self,
+        base: &Rational,
+        level: u32,
+        work: &mut Work,
+    ) -> Checked<Products> {
+        let Some(square) = &self.square else {
+            return Ok(Products::Kept);
+        };
+        let bits = area::bits(level, work);
+        if self
+            .split
+            .as_ref()
+            .is_some_and(|split| split.serves(bits, work))
+        {
+            return Ok(Products::Kept);
+        }
+        let found = area::Split::new(square, [&self.a, &self.b], base, bits, work)?;
+        self.split = found;
+        self.expansions = None;
+        if self.split.is_none() || self.expansions(base, work)?.is_none() {
+            return Ok(Products::Missing);
+        }
+        Ok(Products::Changed)
     }
 
     /// The program of one term over `(a0, a1, a2, middle)`: each pair's outer
@@ -204,15 +285,18 @@ impl SpanForms {
             None => u,
         };
         let weight = factor(&k, &self.b, v);
-        let mut outputs: Vec<_> = self
-            .pairs
-            .iter()
-            .map(|pair| {
-                k.r(pair.constant.clone()) * power(&k, v, pair.power)
-                    / power(&k, weight, pair.exponent)
-                    * rate
-            })
-            .collect();
+        let mut outputs: Vec<_> = match &self.split {
+            Some(split) => split.outer(&k, v, weight, rate),
+            None => self
+                .pairs
+                .iter()
+                .map(|pair| {
+                    k.r(pair.constant.clone()) * power(&k, v, pair.power)
+                        / power(&k, weight, pair.exponent)
+                        * rate
+                })
+                .collect(),
+        };
         outputs.push(u - k.input(3));
         outputs.push((u - base) * rate);
         k.finish(&outputs)
@@ -224,12 +308,67 @@ impl SpanForms {
         if self
             .expansions
             .as_ref()
-            .is_some_and(|expansions| expansions.precision == work.precision)
+            .is_none_or(|expansions| expansions.precision != work.precision)
         {
-            return Ok(self.expansions.as_ref());
+            let mut found = self.expand(base, radius(), work)?;
+            // The first factor of an area can vanish nearer than a weight.
+            if found.is_none() && self.split.is_some() {
+                found = self.expand(base, radius().mul_pow2(-1), work)?;
+            }
+            self.expansions = found;
         }
+        Ok(self.expansions.as_ref())
+    }
+
+    /// Every pair's inner form about one middle, with its integral there
+    /// left zero. `numerators` and `weight` are the coefficients about zero.
+    fn entries(
+        &self,
+        numerators: &[Vec<Ball>],
+        weight: &[Ball],
+        middle: &Rational,
+        radius: &Rational,
+        order: usize,
+        work: &mut Work,
+    ) -> Checked<Option<Vec<Entry>>> {
+        let zero = work.rational(&Rational::zero())?;
+        let middle = work.rational(middle)?;
+        // The series of 1 / a(middle + x)^k for each power k in use, and
+        // the least |a| on the disk: |a(middle)| less the other terms.
+        let weight = shifted(weight, &middle, work)?;
+        let Some(least) = least_on_disk(&weight, radius) else {
+            return Ok(None);
+        };
+        let mut inverses: BTreeMap<u32, Vec<Ball>> = BTreeMap::new();
+        for pair in &self.pairs {
+            if inverses.contains_key(&pair.exponent) {
+                continue;
+            }
+            let Some(series) = inverse_power(&weight, pair.exponent, order, work)? else {
+                return Ok(None);
+            };
+            inverses.insert(pair.exponent, series);
+        }
+        let mut found = Vec::with_capacity(self.pairs.len());
+        for (pair, numerator) in self.pairs.iter().zip(numerators) {
+            let numerator = shifted(numerator, &middle, work)?;
+            let bound =
+                bound_on_disk(&numerator, &least, pair.exponent, radius).ok_or(Stop::Split)?;
+            let series = &inverses[&pair.exponent];
+            let integral = integral_coefficients(&numerator, series, order, work)?;
+            found.push((zero.clone(), integral, bound));
+        }
+        Ok(Some(found))
+    }
+
+    /// The expansions on disks of one radius.
+    fn expand(
+        &self,
+        base: &Rational,
+        radius: Rational,
+        work: &mut Work,
+    ) -> Checked<Option<Expansions>> {
         let order = (work.precision / 2 + 8) as usize;
-        let radius = radius();
         let width = Rational::from_ratio(1, PARTS).expect("parts");
         let zero = work.rational(&Rational::zero())?;
         let mut numerators = Vec::with_capacity(self.pairs.len());
@@ -237,7 +376,7 @@ impl SpanForms {
             let degree = pair.numerator.iter().map(|(p, _)| *p).max().unwrap_or(0) as usize;
             let mut coefficients = vec![zero.clone(); degree + 1];
             for (p, value) in &pair.numerator {
-                coefficients[*p as usize] = work.dec.enclose_at(value, work.precision)?;
+                coefficients[*p as usize] = work.real(value)?;
             }
             numerators.push(coefficients);
         }
@@ -254,33 +393,13 @@ impl SpanForms {
         for part in 0..PARTS {
             work.dec.check_deadline()?;
             let middle = base + &(&width * &Rational::from_ratio(2 * part + 1, 2).expect("half"));
-            let middle_ball = work.rational(&middle)?;
-            // The series of 1 / a(middle + x)^k for each power k in use, and
-            // the least |a| on the disk: |a(middle)| less the other terms.
-            let shifted_weight = shifted(&weight, &middle_ball, work)?;
-            let Some(least) = least_on_disk(&shifted_weight, &radius) else {
+            let found = match &self.split {
+                Some(split) => split.entries(&self.a, &middle, &radius, order, work)?,
+                None => self.entries(&numerators, &weight, &middle, &radius, order, work)?,
+            };
+            let Some(mut found) = found else {
                 return Ok(None);
             };
-            let mut inverses: BTreeMap<u32, Vec<Ball>> = BTreeMap::new();
-            for pair in &self.pairs {
-                if inverses.contains_key(&pair.exponent) {
-                    continue;
-                }
-                let Some(series) = inverse_power(&shifted_weight, pair.exponent, order, work)?
-                else {
-                    return Ok(None);
-                };
-                inverses.insert(pair.exponent, series);
-            }
-            let mut found = Vec::with_capacity(self.pairs.len());
-            for (pair, numerator) in self.pairs.iter().zip(&numerators) {
-                let numerator = shifted(numerator, &middle_ball, work)?;
-                let bound =
-                    bound_on_disk(&numerator, &least, pair.exponent, &radius).ok_or(Stop::Split)?;
-                let series = &inverses[&pair.exponent];
-                let integral = integral_coefficients(&numerator, series, order, work)?;
-                found.push((zero.clone(), integral, bound));
-            }
             // The integral at this middle, from the first row or the last
             // middle.
             let step = if part == 0 {
@@ -318,12 +437,12 @@ impl SpanForms {
             previous = Some(next);
             parts.push(found);
         }
-        self.expansions = Some(Expansions {
+        Ok(Some(Expansions {
             precision: work.precision,
             order,
+            radius,
             parts,
-        });
-        Ok(self.expansions.as_ref())
+        }))
     }
 }
 
@@ -442,6 +561,17 @@ fn magnitude(coefficients: &[Ball], r: &Rational) -> Rational {
     sum
 }
 
+/// How many terms past the first an expansion needs at distance `r` from
+/// its middle for a rest near `2^-bits` of its form's bound on the disk. The
+/// rest itself is bounded at the order this gives, whatever that is.
+fn order_at(r: &Rational, radius: &Rational, bits: u32) -> usize {
+    let ratio = (r / radius).to_f64_nearest();
+    if ratio <= 0. {
+        return 0;
+    }
+    (f64::from(bits) / -ratio.min(0.99).log2()).ceil() as usize
+}
+
 /// The part whose middle is nearest `u`.
 fn part_of(u: &Ball, base: &Rational) -> usize {
     let offset = (&u.mid() - base).to_f64_nearest() * PARTS as f64;
@@ -508,9 +638,10 @@ fn panel(
     work: &mut Work,
 ) -> Checked<Option<Vec<Ball>>> {
     let expansions = forms.expansions.as_ref().expect("expansions");
-    let radius = radius();
-    let pairs = forms.pairs.len();
+    let radius = &expansions.radius;
+    let products = forms.products();
     let outputs = forms.outputs;
+    let bits = section::tolerance_bits(level, work) + 24;
     // The part: from u at the middle node.
     let nodes = along.nodes().to_vec();
     let probe = &nodes[nodes.len() / 2];
@@ -525,7 +656,7 @@ fn panel(
     else {
         return Ok(None);
     };
-    let part = part_of(&values[pairs][0], base);
+    let part = part_of(&values[products][0], base);
     let middle = base
         + &(&Rational::from_ratio(1, PARTS).expect("parts")
             * &Rational::from_ratio(2 * part as i64 + 1, 2).expect("half"));
@@ -542,23 +673,26 @@ fn panel(
         else {
             return Ok(None);
         };
-        let x = values[pairs][0].clone();
+        let x = values[products][0].clone();
         let reach = section::size(&x);
         let mut integrand = vec![zero.clone(); outputs + 1];
-        for (index, (pair, (at_middle, coefficients, bound))) in
-            forms.pairs.iter().zip(entries).enumerate()
-        {
-            let Some(rest) = tail(bound, &reach, &radius, expansions.order) else {
+        if &reach >= radius {
+            return Ok(None);
+        }
+        let order = order_at(&reach, radius, bits).min(expansions.order);
+        for (index, (at_middle, coefficients, bound)) in entries.iter().enumerate() {
+            let Some(rest) = tail(bound, &reach, radius, order) else {
                 return Ok(None);
             };
             let rest = work.interval(&-rest.clone(), &rest)?;
-            let polynomial = evaluate(coefficients, &x, work)?;
+            let polynomial = evaluate(&coefficients[..=order], &x, work)?;
             let inner = work.add(at_middle, &polynomial)?;
             let inner = work.add(&inner, &rest)?;
             let term = work.mul(&inner, &values[index][0])?;
-            integrand[pair.output] = work.add(&integrand[pair.output], &term)?;
+            let output = forms.output(index);
+            integrand[output] = work.add(&integrand[output], &term)?;
         }
-        integrand[outputs] = values[pairs + 1][0].clone();
+        integrand[outputs] = values[products + 1][0].clone();
         for ((sum, largest), value) in sums.iter_mut().zip(&mut sizes).zip(integrand) {
             *largest = largest.clone().max(section::size(&value));
             let term = work.mul(&value, weight)?;
@@ -584,25 +718,29 @@ fn panel(
         else {
             return Ok(None);
         };
-        let reach = bounds[pairs].clone();
+        let reach = bounds[products].clone();
         let mut moduli = vec![Rational::zero(); outputs + 1];
-        for (index, (pair, (at_middle, coefficients, bound))) in
-            forms.pairs.iter().zip(entries).enumerate()
-        {
-            let Some(rest) = tail(bound, &reach, &radius, expansions.order) else {
+        for (index, (at_middle, coefficients, bound)) in entries.iter().enumerate() {
+            let Some(rest) = tail(bound, &reach, radius, expansions.order) else {
                 return Ok(None);
             };
             let inner = &(&section::size(at_middle) + &magnitude(coefficients, &reach)) + &rest;
-            moduli[pair.output] = &moduli[pair.output] + &(&inner * &bounds[index]);
+            let output = forms.output(index);
+            moduli[output] = &moduli[output] + &(&inner * &bounds[index]);
         }
-        moduli[outputs] = bounds[pairs + 1].clone();
+        moduli[outputs] = bounds[products + 1].clone();
         let rho = Rational::from_i64(rho);
-        Ok(Some(
-            moduli
-                .iter()
-                .map(|modulus| section::ellipse_error(&half, modulus, &rho, points))
-                .collect(),
-        ))
+        let mut errors: Vec<Rational> = moduli
+            .iter()
+            .map(|modulus| section::ellipse_error(&half, modulus, &rho, points))
+            .collect();
+        // An area's products miss it by a bounded amount at every point of
+        // the reach, whose length times the rate is the last form.
+        if let Some(split) = &forms.split {
+            let swept = &half.mul_pow2(1) * &moduli[outputs];
+            errors[0] = &errors[0] + &(&split.error * &swept);
+        }
+        Ok(Some(errors))
     };
     let within = |errors: &[Rational]| errors.iter().zip(&allowed).all(|(e, a)| e <= a);
     let settled = match bound(4, work)? {

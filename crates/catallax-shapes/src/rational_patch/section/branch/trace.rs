@@ -169,15 +169,15 @@ impl SectionTracePiece {
             for end in 0..2 {
                 if t.lo() == Rational::from_i64(end as i64) {
                     return Ok([
-                        dec.enclose_at(&self.ends[end][0], bits)?,
-                        dec.enclose_at(&self.ends[end][1], bits)?,
+                        dec.ball_at(&self.ends[end][0], bits)?,
+                        dec.ball_at(&self.ends[end][1], bits)?,
                     ]);
                 }
             }
         }
         let free = 1 - cell.solved;
-        let start = dec.enclose_at(&self.ends[0][free], bits)?;
-        let speed = dec.enclose_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
+        let start = dec.ball_at(&self.ends[0][free], bits)?;
+        let speed = dec.ball_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
         let coordinate = &start + &(&speed * t);
         let mut parameters = box_balls(&cell.domain, bits);
         let free_low = coordinate.lo().max(cell.domain[free][0].clone());
@@ -521,7 +521,7 @@ impl SectionTracePiece {
         });
         if order > 0 {
             parameters[free][1] =
-                dec.enclose_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
+                dec.ball_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
             let derivative = self.transverse.eval_ball(&at, dec)?;
             for n in 1..=order {
                 let residual = series(&self.equation, &parameters, n, bits, dec)?
@@ -584,7 +584,7 @@ impl SectionTracePiece {
         let mut low: Option<Rational> = None;
         let mut high: Option<Rational> = None;
         for weight in self.branch.charts[cell.chart].carrier().weights() {
-            let bound = dec.enclose_at(weight, bits)?;
+            let bound = dec.ball_at(weight, bits)?;
             low = Some(low.map_or_else(|| bound.lo(), |old| old.min(bound.lo())));
             high = Some(high.map_or_else(|| bound.hi(), |old| old.max(bound.hi())));
         }

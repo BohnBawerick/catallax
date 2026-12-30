@@ -1221,13 +1221,19 @@ impl SurfaceForm {
     /// The foot of a point that steps from a place near it lead to. It is a
     /// nearest one only where the start is near enough. `None` once `pay` is.
     pub fn foot_from(&self, start: Uv, target: V, mut pay: impl FnMut() -> bool) -> Option<Climb> {
+        // A parameter that repeats has all its places within half a turn of the start.
+        // Beside a pole one step along it is many turns, and an angle of a thousand
+        // million turns no longer says which place it is.
         let (periods, limits) = (self.periods(), self.limits());
         climb(
             |uv| pay().then(|| self.jet(uv)),
             target,
             start,
-            [0, 1].map(|i| limits[i].filter(|_| periods[i].is_none())),
-            [false; 2],
+            [0, 1].map(|i| match periods[i] {
+                Some(period) => Some([-0.5, 0.5].map(|half| start[i] + half * period)),
+                None => limits[i],
+            }),
+            periods.map(|period| period.is_some()),
             self.rounding(target),
         )
     }
@@ -1269,7 +1275,7 @@ impl SurfaceForm {
     /// is nearer, and [`Self::nearest`] says whether one is elsewhere. A surface that
     /// a formula has the nearest place for gives that, on the turn beside the one
     /// given. `None` once `pay` is.
-    pub fn nearest_by(&self, place: Uv, target: V, mut pay: impl FnMut() -> bool) -> Option<Climb> {
+    pub fn nearest_by(&self, place: Uv, target: V, pay: impl FnMut() -> bool) -> Option<Climb> {
         let stop = self.rounding(target);
         if let (Core::Round(f, round), 0.0) = self.core() {
             let uv = self.beside(round.foot(f.local(target), stop, place[0]), place);
@@ -1282,15 +1288,7 @@ impl SurfaceForm {
                 settled: true,
             });
         }
-        let (periods, limits) = (self.periods(), self.limits());
-        climb(
-            |uv| pay().then(|| self.jet(uv)),
-            target,
-            place,
-            [0, 1].map(|i| limits[i].filter(|_| periods[i].is_none())),
-            [false; 2],
-            stop,
-        )
+        self.foot_from(place, target, pay)
     }
 
     /// The nearest place inside a rectangle of the parameters, which a surface

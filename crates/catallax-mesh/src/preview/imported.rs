@@ -2227,7 +2227,7 @@ pub fn preview_step(
     Ok(StepPreview {
         source_sha256: sha256_hex(bytes),
         source,
-        mesh,
+        mesh: mesh.joined(),
     })
 }
 

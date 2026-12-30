@@ -296,7 +296,7 @@ pub fn preview_mesh_body(
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh, Refusal> {
-    preview_checked(model, body, options, dec)
+    preview_checked(model, body, options, dec).map(PreviewMesh::joined)
 }
 
 /// What a refusal says where chords of two edges of one face cross.
@@ -371,7 +371,7 @@ pub fn preview_numerical_body(
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     validate(options)?;
-    numerical::preview(body, options, dec)
+    numerical::preview(body, options, dec).map(PreviewMesh::joined)
 }
 
 fn coarsen<T>(

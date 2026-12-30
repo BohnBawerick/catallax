@@ -293,9 +293,39 @@ fn reaches(
     whole
 }
 
+/// Three points of an edge that a surface has on one side only, and how far it may be off.
+#[derive(Clone, Copy)]
+struct Rim {
+    points: [V; 3],
+    tol: f64,
+}
+
+impl Rim {
+    fn of(edge: &Edge) -> Self {
+        let [from, to] = edge.range;
+        Self {
+            points: [0.25, 0.5, 0.75].map(|part| edge.curve.point(from + part * (to - from))),
+            tol: edge.tol,
+        }
+    }
+    /// Whether the edge runs along one of the two borders of a patch in a direction.
+    fn runs_along(&self, patch: &Surface, i: usize, ends: [f64; 2]) -> bool {
+        ends.into_iter().any(|end| {
+            self.points.iter().all(|p| {
+                let uv = patch.foot(*p, None).uv;
+                let mut border = uv;
+                border[i] = end;
+                let off = dist(patch.point(uv), patch.point(border));
+                off <= self.tol + binary64::CLOSES_MM
+            })
+        })
+    }
+}
+
 /// A surface from its form, wide enough for a place. Its normal may be either
 /// way. `side` is where a face lies on a closed profile. `None` where it cannot be
-/// followed closely enough.
+/// followed closely enough. `rims` are the edges that faces on it use once: where one runs
+/// along a border of a patch, that border and the one across from it are two.
 ///
 /// Of one that has to be fitted it is only what `loops` go round, where they are given.
 /// An offset of a surface that comes to a point is torn there, and no cubic keeps to it. A
@@ -305,6 +335,7 @@ fn surface_of(
     place: &Bounds,
     side: Option<Side>,
     loops: Option<&[Vec<V>]>,
+    rims: &[Rim],
 ) -> Option<Taken<Surface>> {
     Some(own(match form {
         SurfaceForm::Round(f, round) => {
@@ -357,7 +388,23 @@ fn surface_of(
                 ),
                 samples: Default::default(),
             };
-            Surface::Patch(patch.sound()?.ended())
+            let patch = patch.sound()?.ended();
+            // Sides that are one for the model are the same numbers here. Its edges are
+            // measured against that. A slit has an edge along each side and stays one.
+            let apart = |i: usize| {
+                let own = Surface::Patch(patch.clone());
+                rims.iter()
+                    .any(|rim| rim.runs_along(&own, i, patch.domain()[i]))
+            };
+            match patch.closed_within(binary64::CLOSES_MM, apart) {
+                Some(whole) => {
+                    return Some(Taken {
+                        shape: Surface::Patch(whole),
+                        fitted: true,
+                    });
+                }
+                None => Surface::Patch(patch),
+            }
         }
         SurfaceForm::Extruded(curve, d) => {
             let profile = curve_of(curve)?;
@@ -397,7 +444,7 @@ fn surface_of(
             });
         }
         SurfaceForm::Offset(basis, distance) => {
-            let inside = surface_of(basis, &place.grown(distance.abs()), side, None)?;
+            let inside = surface_of(basis, &place.grown(distance.abs()), side, None, rims)?;
             if let Some(shape) = alike(basis, &inside.shape, *distance) {
                 return Some(Taken {
                     shape,
@@ -772,6 +819,34 @@ fn as_marked(
     } else {
         place.grown(place.size() + 1e-3)
     };
+    // The edges that the faces on a surface use once between them all. An edge used twice
+    // is a seam, or lies between two faces on one surface.
+    let mut used: BTreeMap<shapes::SurfaceId, BTreeMap<EdgeId, usize>> = BTreeMap::new();
+    for id in model.faces_of_body(body) {
+        let face = model.face(id);
+        let used = used.entry(face.surface).or_default();
+        for boundary in &face.loops {
+            if let Loop::Coedges(row) = model.loop_(*boundary) {
+                dec.charge_work(row.len() as u64)?;
+                for coedge in row {
+                    *used.entry(model.coedge(*coedge).edge).or_default() += 1;
+                }
+            }
+        }
+    }
+    let read: BTreeMap<EdgeId, Rim> = (ids.iter().zip(&made))
+        .filter_map(|(id, edge)| Some((*id, Rim::of(&edge.as_ref()?.0))))
+        .collect();
+    let rims: BTreeMap<shapes::SurfaceId, Vec<Rim>> = (used.into_iter())
+        .map(|(surface, edges)| {
+            let once = edges.into_iter().filter(|(_, times)| *times == 1);
+            (
+                surface,
+                once.filter_map(|(id, _)| read.get(&id).copied()).collect(),
+            )
+        })
+        .collect();
+    let rims = |surface| rims.get(&surface).map_or(&[][..], Vec::as_slice);
     // The surfaces, each once for every side of it that a face is on.
     type Key = (shapes::SurfaceId, Option<([u64; 2], bool)>);
     let mut known: BTreeMap<Key, Option<(Arc<Surface>, bool)>> = BTreeMap::new();
@@ -800,14 +875,14 @@ fn as_marked(
             side.map(|side| (side.range.map(f64::to_bits), side.tip)),
         );
         if let std::collections::btree_map::Entry::Vacant(slot) = known.entry(key) {
-            let surface = surface_of(form, &wide, side, None);
+            let surface = surface_of(form, &wide, side, None, rims(stored));
             slot.insert(surface.map(|own| (Arc::new(own.shape), own.fitted)));
         }
         let surface = match &known[&key] {
             Some(surface) => surface.clone(),
             // What lies round this face alone may still be followed.
             None => outline(model, id, &ids, &made)
-                .and_then(|loops| surface_of(form, &wide, side, Some(&loops)))
+                .and_then(|loops| surface_of(form, &wide, side, Some(&loops), rims(stored)))
                 .map(|own| (Arc::new(own.shape), own.fitted))
                 .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?,
         };
@@ -826,7 +901,7 @@ fn as_marked(
         let mut pair = Vec::with_capacity(2);
         for surface in cut.surfaces {
             let form = geometry.surface_form(surface, dec)?;
-            let surface = surface_of(form, &wide, None, None)
+            let surface = surface_of(form, &wide, None, None, rims(surface))
                 .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?;
             pair.push(surface.shape);
         }
@@ -1195,8 +1270,9 @@ fn facing(
 /// Moves the borders of closed patches off their faces. A file may let a face
 /// run across them, but a path on a patch stops at its borders.
 ///
-/// A border may stand where no edge crosses it: in a gap between the edges,
-/// or at a corner that edges start from, where a loop goes all the way round.
+/// A border stands on the seam of a face that has one. Otherwise it may stand where
+/// no edge crosses it: in a gap between the edges, or at a corner that edges start
+/// from, where a loop goes all the way round.
 /// Where every place has an edge across it, those edges are cut there. Returns the
 /// edge that each new one was cut from.
 pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
@@ -1222,31 +1298,51 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 let at = e.curve.samples(e.range);
                 dec.charge_work(8 * at.len() as u64)?;
                 let mut path: Vec<f64> = Vec::with_capacity(at.len());
+                let mut skipped = 0;
                 for t in at {
                     let p = e.curve.point(t);
+                    // At a pole the angle has no value, and what is read there would
+                    // take an edge along the border for one across it. It is that of
+                    // the place beside it.
+                    if patch.poles().iter().any(|pole| dist(*pole, p) < 1e-6) {
+                        match path.last() {
+                            Some(last) => path.push(*last),
+                            None => skipped += 1,
+                        }
+                        continue;
+                    }
                     let x = face.surface.foot(p, None).uv[i];
                     path.push(match path.last() {
                         Some(last) => x + ((last - x) / turn).round() * turn,
                         None => x,
                     });
                 }
+                let first = path.first().copied().unwrap_or(from);
+                path.splice(0..0, std::iter::repeat_n(first, skipped));
                 paths.push(path);
             }
             // How many edges cross a border at `cut`, and how far the nearest
             // edge stays from it.
             let slack = 1e-6 * turn;
+            let ends = |path: &[f64]| {
+                [
+                    path.iter().copied().fold(f64::INFINITY, f64::min),
+                    path.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                ]
+            };
+            let across = |path: &[f64], cut: f64, slack: f64| {
+                let [low, high] = ends(path);
+                let first = cut + ((low - cut) / turn).ceil() * turn;
+                (0..)
+                    .map(|k| first + f64::from(k) * turn)
+                    .take_while(|at| *at <= high)
+                    .any(|at| at > low + slack && at < high - slack)
+            };
             let read = |cut: f64| -> (usize, f64) {
                 let mut crossed = 0;
                 let mut clear = f64::INFINITY;
                 for path in &paths {
-                    let low = path.iter().copied().fold(f64::INFINITY, f64::min);
-                    let high = path.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let first = cut + ((low - cut) / turn).ceil() * turn;
-                    let inside = (0..)
-                        .map(|k| first + f64::from(k) * turn)
-                        .take_while(|at| *at <= high)
-                        .any(|at| at > low + slack && at < high - slack);
-                    crossed += usize::from(inside);
+                    crossed += usize::from(across(path, cut, slack));
                     clear = path
                         .iter()
                         .map(|x| ((x - cut) / turn - ((x - cut) / turn).round()).abs() * turn)
@@ -1254,7 +1350,56 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 }
                 (crossed, clear)
             };
-            if read(from).0 == 0 {
+            let into = |x: f64| from + (x - from).rem_euclid(turn);
+            // A face that is cut open already has its seam at one value of this
+            // parameter, as near as the file's tolerance lets it. The border goes
+            // there: from anywhere else it would cut the face. Where a corner is loose,
+            // an edge that ends at the seam may run past it by as much. It ends at the
+            // border, or its path stops there. Only where another edge runs farther past
+            // a seam that is beside the border does that go well clear of the seam, and
+            // the edge is cut there.
+            let near = 1e-3 * turn;
+            let loose = |edge: usize| {
+                let e = &edges[edge];
+                let ends = e.range.into_iter().zip(e.ends);
+                ends.map(|(t, v)| {
+                    let p = e.curve.point(t);
+                    let off = 2.0 * e.tol.max(dist(p, solid.vertices[v].p));
+                    let (_, du, dv) = face.surface.at(face.surface.foot(p, None).uv);
+                    off / norm(if i == 0 { du } else { dv }).max(f64::MIN_POSITIVE)
+                })
+                .fold(slack, f64::max)
+                .min(near)
+            };
+            let seam = uses.iter().zip(&paths).find_map(|(edge, path)| {
+                let [low, high] = ends(path);
+                let twice = uses.iter().filter(|other| *other == edge).count() == 2;
+                (twice && high - low <= near).then(|| (*edge, into(0.5 * (low + high)), high - low))
+            });
+            let apart = |a: f64, b: f64| ((a - b) / turn - ((a - b) / turn).round()).abs() * turn;
+            let mut place = None;
+            if let Some((edge, at, wide)) = seam {
+                // Each of the two that meet at a corner may be loose there.
+                let room = |other: usize| (loose(other) + loose(edge) + wide).min(near);
+                let clear = |cut: f64| {
+                    (uses.iter().zip(&paths))
+                        .all(|(other, path)| *other == edge || !across(path, cut, room(*other)))
+                };
+                let crossed = |cut: f64| {
+                    (uses.iter().zip(&paths))
+                        .filter(|(other, path)| **other != edge && across(path, cut, slack))
+                        .count()
+                };
+                // A file of few digits puts the seam beside the surface's own border.
+                if apart(at, from) <= near && clear(from) {
+                    if crossed(from) == 0 {
+                        continue;
+                    }
+                    place = Some((edge, from, crossed(from)));
+                } else if clear(at) {
+                    place = Some((edge, at, crossed(at)));
+                }
+            } else if read(from).0 == 0 {
                 continue;
             }
             // An edge that the face has on both sides of its border holds the border there:
@@ -1262,17 +1407,19 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             let aside = |x: &f64| (x - from) / turn - ((x - from) / turn).round();
             let along = |k: usize| paths[k].iter().all(|x| aside(x).abs() * turn <= slack);
             let held = (0..uses.len()).any(|k| uses[..k].contains(&uses[k]) && along(k));
-            let into = |x: f64| from + (x - from).rem_euclid(turn);
             let mut all: Vec<f64> = paths.iter().flatten().map(|x| into(*x)).collect();
             all.sort_by(f64::total_cmp);
             let gaps = all.windows(2).map(|w| 0.5 * (w[0] + w[1]));
             let corners = paths.iter().map(|path| into(path[0]));
-            let Some(((crossed, _), cut)) = gaps
+            let best = gaps
                 .chain(corners)
-                .filter(|_| !held)
+                .filter(|cut| !held && seam.is_none_or(|(_, at, _)| apart(*cut, at) > near))
                 .chain(held.then_some(from))
                 .map(|cut| (read(cut), cut))
                 .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
+                .map(|((crossed, _), cut)| (crossed, cut));
+            let on_seam = place.map(|(edge, ..)| edge);
+            let Some((crossed, cut)) = place.map(|(_, cut, crossed)| (crossed, cut)).or(best)
             else {
                 continue;
             };
@@ -1280,6 +1427,9 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             let mut ended: Vec<(usize, usize, f64)> = Vec::new();
             if crossed > 0 {
                 for (edge, path) in uses.iter().zip(&paths) {
+                    if on_seam == Some(*edge) {
+                        continue;
+                    }
                     let e = &edges[*edge];
                     let at = e.curve.samples(e.range);
                     for k in 0..at.len() - 1 {
@@ -1313,6 +1463,8 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                         };
                         match [0, 1].into_iter().find(|k| within(*k)) {
                             Some(end) => ended.push((*edge, end, t)),
+                            // The path of the edge stops at the border.
+                            None if on_seam.is_some() => {}
                             None => cuts.entry(*edge).or_default().push(t),
                         }
                     }

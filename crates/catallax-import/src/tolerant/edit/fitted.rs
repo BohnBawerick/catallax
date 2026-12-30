@@ -7,7 +7,7 @@ pub(crate) const FIT: f64 = 2e-6;
 /// The share of the last fit's error that halving its pieces leaves at most, unless the
 /// surface is torn.
 const TORN: f64 = 0.6;
-/// The most pieces of a fit in one direction.
+/// The most pieces of a fitted curve.
 const MOST: usize = 512;
 
 /// A cubic through points of a curve, with more of them until it keeps to the
@@ -73,7 +73,7 @@ pub(crate) fn surface(
     };
     // How far the last fit was off, and how often halving hardly helped.
     let (mut before, mut stuck) = (f64::INFINITY, 0);
-    while us.len() <= MOST && vs.len() <= MOST && us.len() * vs.len() <= 1 << 14 {
+    while us.len() * vs.len() <= 1 << 14 {
         let thirds = |at: &[f64]| -> Vec<f64> {
             let mut out: Vec<f64> = at
                 .windows(2)
@@ -169,4 +169,35 @@ pub(crate) fn surface(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::geom::{along, cross, unit};
+    use super::*;
+
+    /// The flank of a thread has as many arcs as its turns need, here 80 as in public
+    /// part 00002619, and its offset takes several pieces for each.
+    #[test]
+    fn an_offset_of_the_flank_of_a_long_thread_is_followed() {
+        const ARC: f64 = 0.2 * std::f64::consts::PI;
+        const RISE: f64 = 2.5;
+        let mut flank = |[u, v]: [f64; 2]| -> V {
+            let (sin, cos) = (v * ARC).sin_cos();
+            let r = 5.0 + 8.0 * u;
+            // Square to the way out and to the way round.
+            let normal = cross(
+                [8.0 * cos, 8.0 * sin, 9.0],
+                [-r * ARC * sin, r * ARC * cos, RISE],
+            );
+            let place = [r * cos, r * sin, 9.0 * u + RISE * v];
+            along(place, unit(normal).unwrap(), 1.27)
+        };
+        let arcs = (0..=80).map(f64::from).collect();
+        let fit = surface([vec![0.0, 1.0], arcs], &mut flank).expect("a fit");
+        assert!(fit.controls[0].len() > 3 * MOST);
+        for uv in [[0.03, 0.07], [0.51, 40.4], [0.97, 79.9]] {
+            assert!(dist(fit.at(uv).0, flank(uv)) < FIT, "{uv:?}");
+        }
+    }
 }

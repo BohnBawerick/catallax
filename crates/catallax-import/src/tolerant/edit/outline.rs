@@ -23,7 +23,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
 use super::geom::{
-    Curve, Patch, Profile, Surface, Uv, V, cross, dist, dot, mul, norm, on_axis, sub, unit,
+    Curve, Patch, Profile, Surface, Uv, V, along, cross, dist, dot, mul, norm, on_axis, sub, unit,
 };
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
@@ -1069,15 +1069,37 @@ fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
     other.find(clear).unwrap_or(laid)
 }
 
+/// Whether a face lies on a cone and has the cone's tip on it: as a lone corner, or as
+/// the end of an edge, as near as those are known.
+pub(super) fn reaches_tip(solid: &Solid, face: usize) -> bool {
+    let face = &solid.faces[face];
+    let Surface::Cone { f, r, slope } = &*face.surface else {
+        return false;
+    };
+    let tip = along(f.o, f.z, -r / slope);
+    let near = |v: usize, tol: f64| {
+        let v = &solid.vertices[v];
+        dist(v.p, tip) <= 1e-6 + 2.0 * (v.tol + tol + face.tol)
+    };
+    face.points.iter().any(|v| near(*v, 0.0))
+        || face.loops.iter().flatten().any(|u| {
+            let e = &solid.edges[u.edge];
+            e.ends.iter().any(|v| near(*v, e.tol))
+        })
+}
+
 /// The lines to cut the faces of a solid open along, one way of the
 /// parameters.
-fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refusal> {
+fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec<Plan>, Refusal> {
     let read = Read::new(solid, dec)?;
     let mut out = Vec::new();
     let mut before = 0;
     for (face, f) in solid.faces.iter().enumerate() {
         let rows = before..before + f.loops.len();
         before = rows.end;
+        if !tips && reaches_tip(solid, face) {
+            continue;
+        }
         let surface = Arc::new(super::write::surface_of(solid, face));
         let shape = Shape::of(&surface);
         let Some(turn) = shape.periods[way] else {
@@ -1998,12 +2020,18 @@ fn mend(solid: &mut Solid, corner: usize) {
 /// boundaries close in the surface's parameters, and makes a face of every
 /// part that a boundary goes round. Returns the face each face of the solid
 /// was part of before.
-pub(super) fn close(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
+///
+/// A cone's face that goes up to the tip is cut only where `tips` says so.
+pub(super) fn close(
+    solid: &mut Solid,
+    tips: bool,
+    dec: &mut Decider,
+) -> Result<Vec<usize>, Refusal> {
     // A ball's seam is taken away first: its face is written with its poles
     // off it, or cut again in three.
     rejoin(solid, false)?;
     for way in 0..2 {
-        let plans = plans(solid, way, dec)?;
+        let plans = plans(solid, way, tips, dec)?;
         if !plans.is_empty() {
             cut(solid, plans)?;
         }

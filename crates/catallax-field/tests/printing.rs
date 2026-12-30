@@ -580,3 +580,118 @@ fn concave_profile_supports_are_not_mistaken_for_a_convex_solid() {
         "field.print-coverage"
     );
 }
+
+/// Whether every side of a triangle has its one other side, and the volume inside,
+/// with points at one place taken as one. Panics on a triangle without area.
+fn held(points: &[[f32; 3]], triangles: impl Iterator<Item = [usize; 3]>) -> (bool, f64) {
+    let at = |v: usize| points[v].map(f64::from);
+    let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let mut sides = BTreeMap::<_, i32>::new();
+    let mut volume = 0.0;
+    for t in triangles {
+        let [a, b, c] = t.map(at);
+        let normal = cross(sub(b, a), sub(c, a));
+        assert!(
+            normal.iter().any(|x| *x != 0.0),
+            "no area at {a:?} {b:?} {c:?}"
+        );
+        let [a, b, c] = [a, b, c].map(|p| sub(p, at(0)));
+        volume += a.iter().zip(cross(b, c)).map(|(x, y)| x * y).sum::<f64>() / 6.0;
+        let place = t.map(|v| points[v].map(f32::to_bits));
+        for k in 0..3 {
+            let (from, to) = (place[k], place[(k + 1) % 3]);
+            *sides.entry((from.min(to), from.max(to))).or_default() +=
+                if from < to { 1 } else { -1 };
+        }
+    }
+    (sides.values().all(|n| *n == 0), volume)
+}
+
+/// A half ball of radius 11 at an angle, as OpenCASCADE writes it: with 12 digits, so
+/// its rim's arcs end a last digit past a quarter turn, where the mesh has a corner of
+/// its own. In the 32 bit numbers of an STL, a 3D PDF and the screen the two are one.
+#[test]
+fn a_part_with_two_corners_a_hair_apart_is_printed_and_drawn() {
+    let bytes = include_bytes!("fixtures/half-ball-at-an-angle.step");
+    let sha256 = catallax_import::sha256_hex(bytes);
+    let files = catallax_features::ImportFiles::from([(sha256.clone(), &bytes[..])]);
+    let part = |at: [&str; 3]| {
+        json!({"id": "part", "op": "import_step",
+            "file": {"name": "part.step", "sha256": sha256},
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": at}})
+    };
+    let mirror = json!({"id": "mirror", "op": "mirror", "body": "part",
+        "plane": {"point": ["1", "0", "0"], "normal": ["1", "0", "0"]}, "keep_original": false});
+    let volume = 2.0 / 3.0 * std::f64::consts::PI * 11f64.powi(3);
+    let slack = 0.2 * 3.0 * std::f64::consts::PI * 121.0;
+    for (steps, result) in [
+        (vec![part(["0", "0", "0"])], "part"),
+        (vec![part(["0", "0", "0"]), mirror.clone()], "mirror"),
+        (vec![part(["-912.7", "431.3", "77.1"]), mirror], "mirror"),
+    ] {
+        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "part",
+            "steps": steps, "result": result});
+        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+        let dec = &mut Decider::default();
+        let built = catallax_features::evaluate_with_files(&recipe, &files, dec).unwrap();
+        let options = Options {
+            tolerance: Rational::parse("1/5").unwrap(),
+            ..Options::default()
+        };
+        let (stl, printed) = (printing::brep::mesh(&built, &options, dec).unwrap())
+            .stl()
+            .unwrap();
+        let printed = printed.mesh();
+        assert_eq!(stl.len(), 84 + 50 * printed.triangles.len());
+        let display = catallax_mesh::mesh_body(
+            &built.model,
+            built.result,
+            &catallax_mesh::MeshOptions::default(),
+            dec,
+        );
+        let display = display.unwrap().value;
+        let preview = catallax_mesh::preview_mesh_body(
+            &built.model,
+            built.result,
+            &catallax_mesh::PreviewOptions::default(),
+            dec,
+        );
+        let preview = preview.unwrap();
+        let short = |points: &[[f64; 3]]| -> Vec<[f32; 3]> {
+            points.iter().map(|p| p.map(|x| x as f32)).collect()
+        };
+        for (what, (closed, found)) in [
+            (
+                "print",
+                held(&printed.positions, printed.triangles.iter().copied()),
+            ),
+            (
+                "display",
+                held(
+                    &short(&display.positions),
+                    display.triangles.iter().map(|t| t.vertices),
+                ),
+            ),
+            (
+                "preview",
+                held(
+                    &short(&preview.positions),
+                    preview.triangles.iter().map(|t| t.vertices),
+                ),
+            ),
+        ] {
+            assert!(closed, "{result} {what} is open");
+            assert!(
+                (found - volume).abs() < slack,
+                "{result} {what}: {found} of {volume}"
+            );
+        }
+    }
+}

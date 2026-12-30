@@ -561,7 +561,7 @@ pub fn preview_tolerant_body(
         }
     }
     name_the_missing(body, &mut preview);
-    Ok(preview)
+    Ok(preview.joined())
 }
 
 /// Names every face that has no triangles where the drawing has an open side.

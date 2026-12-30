@@ -101,3 +101,57 @@ fn mixed_conical_scene_keeps_the_whole_export_on_legacy_topology() {
     assert!(model.check(lens).is_empty());
     assert!(model.check(frustum).is_empty());
 }
+
+/// A hole that just touches the pole of a ball leaves edges that close there. The file has
+/// the ball about another axis, on which none of them has its corner.
+#[test]
+fn a_ball_drilled_at_its_pole_is_written_about_another_axis() {
+    let mut model = Model::new();
+    let mut dec = Decider::default();
+    let ball = sphere(&mut model, n(2), &translated("0", "0", "0")).unwrap();
+    let place = translated("1/2", "0", "-3");
+    let tool = cylinder(&mut model, r("1/2"), n(6), &place).unwrap();
+    let cut = catallax_boolean::BoolOp::Subtract;
+    let body = catallax_boolean::boolean(&mut model, ball, tool, cut, &mut dec)
+        .unwrap()
+        .body;
+    let mut bytes = Vec::new();
+    let options = StepOptions::default();
+    write_step(&model, &[body], &options, &mut dec, &mut bytes).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let entities: std::collections::BTreeMap<&str, &str> = (text.split(";\n"))
+        .filter_map(|line| line.trim().strip_prefix('#')?.split_once('='))
+        .map(|(id, body)| (id.trim(), body.trim()))
+        .collect();
+    let refs = |body: &str| -> Vec<String> {
+        let ends = |c: char| !c.is_ascii_digit();
+        let parts = body.split('#').skip(1);
+        parts
+            .filter_map(|part| part.split(ends).next().map(str::to_owned))
+            .collect()
+    };
+    let numbers = |body: &str| -> Vec<f64> {
+        let list = body.split(['(', ')']).find(|part| part.contains(','));
+        let list = list.filter(|part| part.contains('.')).or_else(|| {
+            body.split(['(', ')'])
+                .find(|part| part.matches(',').count() == 2)
+        });
+        list.unwrap()
+            .split(',')
+            .filter_map(|x| x.trim().parse().ok())
+            .collect()
+    };
+    let corners: Vec<Vec<f64>> = (entities.values())
+        .filter(|body| body.starts_with("VERTEX_POINT"))
+        .map(|body| numbers(entities[refs(body)[0].as_str()]))
+        .collect();
+    assert!(corners.contains(&vec![0.0, 0.0, 2.0]), "{corners:?}");
+    let ball = (entities.values())
+        .find(|body| body.starts_with("SPHERICAL_SURFACE"))
+        .unwrap();
+    let axis = numbers(entities[refs(entities[refs(ball)[0].as_str()])[1].as_str()]);
+    for corner in corners {
+        let along: f64 = corner.iter().zip(&axis).map(|(a, b)| a * b).sum();
+        assert!(along.abs() < 1.99, "{corner:?} is on the axis {axis:?}");
+    }
+}

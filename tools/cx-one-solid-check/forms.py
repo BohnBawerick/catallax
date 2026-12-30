@@ -355,6 +355,79 @@ def tiny():
     return out
 
 
+def families():
+    """(name, cage maker, a value the head takes, a value it refuses or a smaller one, by ratio)."""
+    def pinch(g):
+        return block((3, 3, 1), lambda x, y, z: [60 * (x - 0.5), 60 * (y - 0.5), 20 * z if not (0.2 < x < 0.8 and 0.2 < y < 0.8) else (z - 0.5) * 2 * g + 10])
+
+    def eight(h):
+        def at(i, j):
+            u, v = 2 * math.pi * i / 16, 2 * math.pi * j / 6
+            c = [60 * math.sin(u), 30 * math.sin(2 * u), h * math.cos(u)]
+            d = [60 * math.cos(u), 60 * math.cos(2 * u), 0]
+            n = math.hypot(d[0], d[1])
+            side = [-d[1] / n, d[0] / n, 0]
+            return [c[0] + 5 * math.cos(v) * side[0], c[1] + 5 * math.cos(v) * side[1], c[2] + 5 * math.sin(v)]
+        return torus(16, 6, at)
+
+    def cee(delta, thick=10.0):
+        def bent(x, y, z):
+            a = x * (2 * math.pi - delta)
+            rad = 40 + thick * (y - 0.5)
+            return [rad * math.cos(a), rad * math.sin(a), 10 * z + 1.7 * x]
+        part = block((12, 1, 1), bent)
+        if signed_volume(part["points"], part["faces"]) < 0:
+            part["faces"] = [q[::-1] for q in part["faces"]]
+        return part
+
+    closing = lambda ratio: ring(8, 6, 10 * ratio, 10)
+    flat = lambda t: block((3, 3, 1), lambda x, y, z: [100 * x, 100 * y, t * z])
+    dome = lambda t: block((4, 4, 1), lambda x, y, z: [100 * x, 100 * y, t * z + 30 * (1 - (2 * x - 1) ** 2) * (1 - (2 * y - 1) ** 2)])
+    saddle = lambda t: block((4, 4, 1), lambda x, y, z: [100 * x, 100 * y, t * z + 20 * ((2 * x - 1) ** 2 - (2 * y - 1) ** 2)])
+    bent_strip = lambda t: block((8, 1, 1), lambda x, y, z: [100 * x, 10 * y, t * z + 40 * math.sin(3 * x)])
+    lens = lambda t: block((3, 3, 1), lambda x, y, z: [100 * x, 100 * y, (10 * z if x in (0, 1) or y in (0, 1) else t * z + 5)])
+    return [("pinch", pinch, -0.3, -1.0, False), ("eight", eight, 5.0, 3.0, False), ("closing", closing, 0.84, 0.8, False),
+            ("cee", cee, 1.0, -0.6, False), ("cee-thin", lambda d: cee(d, 0.001), 1.0, -0.6, False),
+            ("flat", flat, 1.0, 1e-12, True), ("dome", dome, 1.0, 1e-12, True), ("saddle", saddle, 1.0, 1e-12, True),
+            ("strip", bent_strip, 1.0, 1e-12, True), ("lens", lens, 0.5, -3.0, False),
+            ("small", lambda s: block((1, 1, 1), lambda x, y, z: [s * x, s * y, s * z]), 1.0, 1e-9, True)]
+
+
+def bisect(main_bin, head_bin, work, out):
+    def family(item):
+        name, make, good, bad, ratio = item
+        rows = []
+        for step in range(30):
+            mid = math.sqrt(good * bad) if ratio else (good + bad) / 2
+            part = make(mid)
+            pts = part["points"]
+            big = max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3))
+            built = {"open": [{"id": "form", "op": "form", "cage": cage(pts, part["faces"])}]}
+            row = {"id": f"{name}-{step}", "value": mid}
+            for side, binary in (("main", main_bin), ("head", head_bin)):
+                saves = work / name / f"{step}-{side}"
+                saves.mkdir(parents=True, exist_ok=True)
+                found = probe(binary, {"recipes": built, "saves": str(saves), "chord": fmt(max(big / 200.0, 1e-6))}, saves / "job.json", 600)
+                answer = found["open"]
+                files = answer.pop("files", None)
+                if files:
+                    answer["saved"] = [occ("judge.py", f) for f in files]
+                    for f in files:
+                        os.unlink(f)
+                row[side] = found
+            rows.append(row)
+            if row["head"]["open"].get("is") == "refused":
+                bad = mid
+            else:
+                good = mid
+            print(name, step, mid, row["main"]["open"].get("code") or "ok", row["head"]["open"].get("code") or "ok", flush=True)
+        return rows
+
+    with ThreadPoolExecutor(2) as pool:
+        rows = [row for found in pool.map(family, families()) for row in found]
+    Path(out).write_text(json.dumps(rows, indent=1))
+
+
 def probe(binary, job, path, limit):
     path.write_text(json.dumps(job))
     try:
@@ -417,6 +490,8 @@ def one(args):
 def main():
     main_bin, head_bin, work, out, kind = sys.argv[1:6]
     work = Path(work)
+    if kind == "bisect":
+        return bisect(main_bin, head_bin, work, out)
     tasks = []
     if kind == "ops":
         for name, part, hole, mirror in catalogue():

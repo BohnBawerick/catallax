@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        set: [tiny]
+        set: [bisect]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

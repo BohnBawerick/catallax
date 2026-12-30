@@ -185,29 +185,10 @@ fn loose() -> Settings {
 }
 
 #[test]
-fn a_thin_beam_below_the_minimum_detail_refuses_instead_of_refining() {
-    let coarse = Settings {
-        accuracy: q("1"),
-        minimum_detail: q("1"),
-        ..settings()
-    };
-    let stage = Stage::new(
-        &body("block", "2"),
-        thin("0.05"),
-        coarse,
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let error = stage.export(&mut Decider::default()).unwrap_err();
-    assert_eq!(error.code, "field.print-unresolved");
-    assert!(error.detail.contains("minimum detail"), "{}", error.detail);
-}
-
-#[test]
-fn the_same_thin_beam_exports_when_the_minimum_detail_allows_the_refinement() {
+fn a_beam_thinner_than_the_accuracy_and_the_minimum_detail_exports() {
     let fine = Settings {
         accuracy: q("1"),
-        minimum_detail: q("0.01"),
+        minimum_detail: q("1"),
         ..settings()
     };
     let stage = Stage::new(

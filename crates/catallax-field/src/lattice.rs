@@ -72,6 +72,7 @@ pub(crate) struct Lattice {
     fast_size: f64,
     beams: Vec<Beam>,
     cubic: bool,
+    preset: bool,
     span: i64,
     order: Vec<i64>,
     overhang_cells: i64,
@@ -242,6 +243,7 @@ impl Lattice {
         let lipschitz = &q(1) + &grade.slope_bound();
         Ok(Self {
             cubic: matches!(cell, LatticeCell::Cubic),
+            preset: template.preset,
             fast_inverse: fast_matrix(&inverse_rotation),
             fast_translation: translation.each_ref().map(f),
             rotation,
@@ -285,6 +287,104 @@ impl Lattice {
             return None;
         };
         Some((self.translation.clone(), self.size.clone(), radius.clone()))
+    }
+
+    /// Cell size and radius of a constant lattice.
+    pub(crate) fn constant(&self) -> Option<(&Rational, &Rational)> {
+        match &self.grade {
+            GradeDef::Constant(radius) => Some((&self.size, radius)),
+            _ => None,
+        }
+    }
+
+    /// Whether the cell is one of the named ones, which all have a cube's symmetries.
+    pub(crate) fn preset(&self) -> bool {
+        self.preset
+    }
+
+    /// Whether every node is a whole number of half cells from the origin along each axis,
+    /// with the three numbers all even or all odd.
+    pub(crate) fn nodes_alike(&self) -> bool {
+        self.beams.iter().all(|beam| {
+            let end: [Rational; 3] = std::array::from_fn(|i| &beam.start[i] + &beam.direction[i]);
+            [&beam.start, &end].into_iter().all(|node| {
+                let odd = node.each_ref().map(|x| {
+                    let halves = &x.mul_pow2(1) / &self.size;
+                    let half = halves.mul_pow2(-1);
+                    if half == Rational::from_integer(half.floor()) {
+                        Some(false)
+                    } else if halves == Rational::from_integer(halves.floor()) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                });
+                odd[0].is_some() && odd[0] == odd[1] && odd[1] == odd[2]
+            })
+        })
+    }
+
+    /// The rotation and translation of the cell grid, rounded.
+    pub(crate) fn fast_frame(&self) -> ([[f64; 3]; 3], [f64; 3]) {
+        (fast_matrix(&self.rotation), self.fast_translation)
+    }
+
+    /// Every straight line of beams near the first cell, as a point and a unit direction
+    /// in the lattice's frame. `None` if a beam ends where no other carries it on.
+    pub(crate) fn lines(&self) -> Option<Vec<([f64; 3], [f64; 3])>> {
+        // A line by its direction with first nonzero entry one, and its point where that
+        // coordinate is zero.
+        let line = |start: &[Rational; 3], along: &[Rational; 3]| {
+            let axis = along.iter().position(|v| !v.is_zero())?;
+            let along: [Rational; 3] = std::array::from_fn(|i| &along[i] / &along[axis]);
+            let point: [Rational; 3] =
+                std::array::from_fn(|i| &start[i] - &(&along[i] * &start[axis]));
+            Some((along, point))
+        };
+        // The two ends of each beam within the cell, and the way it leaves from them.
+        let place = |p: &[Rational; 3]| -> [Rational; 3] {
+            std::array::from_fn(|i| {
+                &p[i] - &(&Rational::from_integer((&p[i] / &self.size).floor()) * &self.size)
+            })
+        };
+        let mut ends = std::collections::BTreeSet::new();
+        for beam in &self.beams {
+            let (along, _) = line(&beam.start, &beam.direction)?;
+            let end: [Rational; 3] = std::array::from_fn(|i| &beam.start[i] + &beam.direction[i]);
+            let forward = (0..3)
+                .find_map(|i| (!beam.direction[i].is_zero()).then(|| beam.direction[i] > q(0)))?;
+            ends.insert((place(&beam.start), along.clone(), forward));
+            ends.insert((place(&end), along, !forward));
+        }
+        if ends
+            .iter()
+            .any(|(p, along, way)| !ends.contains(&(p.clone(), along.clone(), !way)))
+        {
+            return None;
+        }
+        let mut found = std::collections::BTreeSet::new();
+        for beam in &self.beams {
+            for x in -2i64..=2 {
+                for y in -2i64..=2 {
+                    for z in -2i64..=2 {
+                        let shift = [x, y, z];
+                        let start: [Rational; 3] =
+                            std::array::from_fn(|i| &beam.start[i] + &(&self.size * &q(shift[i])));
+                        found.insert(line(&start, &beam.direction)?);
+                    }
+                }
+            }
+        }
+        Some(
+            found
+                .into_iter()
+                .map(|(along, point)| {
+                    let along = along.each_ref().map(f);
+                    let size = dot(&along, &along).sqrt();
+                    (point.each_ref().map(f), along.map(|v| v / size))
+                })
+                .collect(),
+        )
     }
 
     /// The smallest radius of a cubic grid aligned with the model axes, constant or

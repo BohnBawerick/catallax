@@ -13,6 +13,7 @@ use super::super::native::{
     NativeCurve, NativeLocation, NativeProjection, NativeSample, NativeSurface, NativeUvCurve,
     sample_station,
 };
+use super::super::plain::PlainReader;
 use super::{
     EntityTolerance, Error, NativeTrim, NativeWarning, SampledCheck, TolerantBody, TolerantCounts,
     TolerantEvidence, UvSample, invalid,
@@ -40,6 +41,7 @@ pub(super) struct Context<'a> {
     angles: AngleUnit,
     pub(super) curves: BTreeMap<u64, Arc<NativeCurve>>,
     surfaces: BTreeMap<u64, Arc<NativeSurface>>,
+    pub(super) reader: PlainReader<'a>,
     held: Held,
     repair_cap: f64,
     pub(super) stage: super::NativeStage,
@@ -63,6 +65,7 @@ impl<'a> Context<'a> {
         Self {
             parsed,
             scale,
+            reader: PlainReader::new(parsed, scale, &angles),
             angles,
             curves,
             surfaces: BTreeMap::new(),
@@ -76,22 +79,22 @@ impl<'a> Context<'a> {
     pub fn swap(&mut self, held: Held) -> Held {
         std::mem::replace(&mut self.held, held)
     }
-    pub fn into_carriers(self) -> Carriers {
-        Carriers {
+    pub fn into_carriers(self) -> (Carriers, PlainReader<'a>) {
+        let carriers = Carriers {
             curves: self.curves,
             surfaces: self.surfaces,
             angles: self.angles,
-        }
+        };
+        (carriers, self.reader)
     }
     fn curve(&mut self, entity: u64, dec: &mut Decider) -> Result<Arc<NativeCurve>, Error> {
         if let Some(curve) = self.curves.get(&entity) {
             return Ok(Arc::clone(curve));
         }
-        let curve = Arc::new(NativeCurve::from_source(
-            self.parsed,
+        let curve = Arc::new(NativeCurve::read(
+            &mut self.reader,
             entity,
-            self.scale,
-            self.angles.clone(),
+            &self.angles,
             dec,
         )?);
         self.curves.insert(entity, Arc::clone(&curve));
@@ -101,11 +104,10 @@ impl<'a> Context<'a> {
         if let Some(surface) = self.surfaces.get(&entity) {
             return Ok(Arc::clone(surface));
         }
-        let surface = Arc::new(NativeSurface::from_source(
-            self.parsed,
+        let surface = Arc::new(NativeSurface::read(
+            &mut self.reader,
             entity,
-            self.scale,
-            self.angles.clone(),
+            &self.angles,
             dec,
         )?);
         self.surfaces.insert(entity, Arc::clone(&surface));
@@ -1197,7 +1199,6 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
 
 pub(super) fn check_body(
     context: &mut Context<'_>,
-    reader: &mut super::super::plain::PlainReader<'_>,
     body: &mut TolerantBody,
     evidence: &mut TolerantEvidence,
     dec: &mut Decider,
@@ -1709,7 +1710,7 @@ pub(super) fn check_body(
                     previous = Some(end.surface);
                     // The stations do not see what the edge does between them.
                     let between = plain::between_stations(
-                        reader,
+                        &mut context.reader,
                         face,
                         surface_entity,
                         edge,

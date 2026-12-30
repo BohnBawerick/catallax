@@ -4,28 +4,17 @@
 //! 4.1 item 5): "Reopening trusts the tolerance recorded at export." A
 //! numerical STEP export writes two strings in its header's
 //! `FILE_DESCRIPTION`. The first is the stamp: `catallax numerical
-//! approximate` and a list of `key=value` fields, among them the body's name
-//! and the receiver's, which are a caller's text. The second is the record:
+//! approximate` and a list of `key=value` fields. The second is the record:
 //! `catallax recorded tolerance` and two numbers the writer formats. This
 //! module reads the tolerance from the record.
 //!
-//! The record is kept apart from the stamp because a name can hold a `;` and
-//! look like a field. Text inside one STEP string cannot end it, so no name
-//! reaches the record's string. Nothing is read from the stamp of a file
-//! that has a record.
-//!
-//! The stamp's own `source_tolerance_mm` is the limit the body was built
-//! under. It is for a person, and a file with the stamp alone is measured.
+//! Nothing is read from the stamp: it is for a person, and a file with the
+//! stamp alone is measured.
 //!
 //! A third string may follow: how far healing moved a corner of the part from where its
 //! first file had it. That is no gap between an edge and its faces, which meet as closely
 //! as the record says. It is what the whole shape is known to, so the weight's error and
 //! the tolerance that is told hold it, and nothing else reads it.
-//!
-//! The scale of a scaled export is not read from the header at all. Such a
-//! file writes the model's millimetre values under a larger length unit, and
-//! its record is one of those values. The reader takes it in the file's own
-//! length unit, as it takes every other length.
 //!
 //! Nothing binds the record to the geometry under it: the file is trusted as
 //! Parasolid trusts the edge and vertex tolerances of an XT file.

@@ -188,20 +188,25 @@ fn sized(at: At<'_>, x: Rational) -> Rational {
 }
 
 /// Reads the forms of one file.
-pub(super) struct Shapes<'a> {
+pub(super) struct Shapes<'a, 'r> {
     source: &'a ParsedStep,
     length: Rational,
     angles: AngleUnit,
-    reader: PlainReader<'a>,
+    reader: &'r mut PlainReader<'a>,
 }
 
-impl<'a> Shapes<'a> {
-    pub(super) fn new(source: &'a ParsedStep, length: &Rational, angles: &AngleUnit) -> Self {
+impl<'a, 'r> Shapes<'a, 'r> {
+    /// `reader` reads the same file in the same units.
+    pub(super) fn new(
+        reader: &'r mut PlainReader<'a>,
+        length: &Rational,
+        angles: &AngleUnit,
+    ) -> Self {
         Self {
-            source,
+            source: reader.source(),
             length: length.clone(),
             angles: angles.clone(),
-            reader: PlainReader::new(source, length, angles),
+            reader,
         }
     }
 

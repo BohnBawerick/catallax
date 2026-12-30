@@ -106,6 +106,8 @@ pub struct Published {
     pub origins: BTreeMap<String, Vec<Origin>>,
     /// The tolerance the body states, in millimetres.
     pub tolerance_mm: Rational,
+    /// How much of it is for the numbers of the file, in millimetres.
+    pub rounding_mm: Rational,
     /// Where it touches itself ([`EditSolid::touches`]).
     pub touches: Vec<[f64; 3]>,
 }
@@ -168,7 +170,7 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            solid: numerical(body, origins, dec)?,
+            solid: numerical(body, origins, body.evidence().tolerance_mm(), dec)?,
             kept: None,
             copies: None,
         })
@@ -652,42 +654,50 @@ impl EditSolid {
         // Every file given out was judged. Where no judged operation made
         // the body as it stands, it is judged here as it is written: this is
         // the one way out, so no step can leave it out.
-        let write =
-            |kept: &gate::Kept, dec: &mut Decider| write::step(&self.solid, kept.patches, dec);
         let known = match &self.kept {
-            Some(kept) => Some((kept, write(kept, dec)?)),
+            Some(kept) => {
+                let same = write::step(&self.solid, kept.patches, dec)?.bytes == kept.bytes;
+                same.then(|| std::sync::Arc::clone(kept))
+            }
             None => None,
         };
-        let judged;
-        let (kept, written) = match known {
-            Some((kept, written)) if kept.bytes == written.bytes => (&**kept, written),
-            _ => {
-                judged = match &self.copies {
-                    Some(parts) => gate::moved(&self.solid, parts, dec)?,
-                    None => gate::written(&self.solid, dec)?,
-                };
-                let written = write(&judged, dec)?;
-                (&judged, written)
-            }
+        let kept = match (known, &self.copies) {
+            (Some(kept), _) => kept,
+            (None, Some(parts)) => std::sync::Arc::new(gate::moved(&self.solid, parts, dec)?),
+            (None, None) => std::sync::Arc::new(gate::written(&self.solid, dec)?),
         };
-        let (opened, tolerance_mm) = (
-            std::sync::Arc::clone(&kept.opened),
-            kept.tolerance_mm.clone(),
-        );
-        let origins = written
-            .faces
-            .iter()
-            .zip(&written.sources)
+        let faces = kept.faces.iter();
+        let origins = faces
             .map(|(id, face)| (format!("#{id}"), self.solid.faces[*face].origins.clone()))
             .collect();
         Ok(Published {
-            opened,
-            bytes: written.bytes,
+            opened: std::sync::Arc::clone(&kept.opened),
+            bytes: kept.bytes.clone(),
             origins,
-            tolerance_mm,
+            tolerance_mm: kept.tolerance_mm.clone(),
+            // As the header spells it.
+            rounding_mm: Rational::parse(&format!("{:?}", write::rounding(&self.solid)))
+                .expect("a finite number"),
             touches: self.solid.touches.clone(),
         })
     }
+}
+
+/// Writes a body the numerical checks admitted, and opens it from the written bytes.
+/// The file states no more than `within`, or than the body was admitted within where none
+/// is given, unless the body's own tolerances are wider.
+pub fn write_fitted(
+    body: &n::NumericalBody,
+    within: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    let within = within.unwrap_or_else(|| body.evidence().tolerance_mm());
+    EditSolid {
+        solid: numerical(body, &|_| Vec::new(), within, dec)?,
+        kept: None,
+        copies: None,
+    }
+    .publish(dec)
 }
 
 /// How much more than its widest gap a result may state: its corners have a tenth of room.
@@ -1013,6 +1023,7 @@ pub fn write_iges<W: std::io::Write>(
 fn numerical(
     body: &n::NumericalBody,
     origins: &dyn Fn(&str) -> Vec<Origin>,
+    within: &Rational,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     // The model's faces are in the order of the definition's.
@@ -1024,5 +1035,7 @@ fn numerical(
         .zip(&body.definition().faces)
         .map(|(face, own)| (face, own.key.as_str()))
         .collect();
-    taken::taken(model, id, &|face| origins(names[&face]), dec)
+    let origin = |face| origins(names[&face]);
+    let most = within.max(&body.tolerances().largest_mm()).to_f64_nearest();
+    taken::taken_within(model, id, &origin, most, dec)
 }

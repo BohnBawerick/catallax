@@ -2,10 +2,11 @@
 
 mod support;
 
-#[path = "../../catallax-step/tests/common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube_fixture;
 
 use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, with_operation_budget};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -462,12 +463,7 @@ fn saved_numerical_recipe_replays_in_all_request_forms() {
         }],
     };
     let expected = catallax_features::evaluate_numerical(&recipe, &mut Decider::default()).unwrap();
-    let expected = catallax_step::numerical::build(
-        expected.body(),
-        &Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let expected = write_fitted(expected.body(), None, &mut Decider::default()).unwrap();
     let saved: Value = serde_json::from_str(&recipe.to_json().unwrap()).unwrap();
     for (name, problem) in [
         ("plain", saved.clone()),
@@ -490,7 +486,7 @@ fn saved_numerical_recipe_replays_in_all_request_forms() {
         assert_eq!(manifest["status"], "answered", "{manifest}");
         assert_eq!(manifest["numerical"]["admission"]["verdict"], "admitted");
         let bytes = fs::read(out.join("answer.step")).unwrap();
-        assert_eq!(bytes, expected.bytes());
+        assert_eq!(bytes, expected.bytes);
         assert_step_has_vertex(&bytes, [0.0, 0.0, 2.0]);
         assert_eq!(manifest["step"]["tolerance_mm"], "1/500");
     }
@@ -1594,7 +1590,7 @@ fn numerical_step_requests_keep_tolerance_evidence_and_refused_artifacts_separat
             .unwrap()
             .last()
             .unwrap()["operation"],
-        "numerical-step-reread"
+        "numerical-step"
     );
     assert!(!late.join("answer.step").exists());
     for (request, expected_step) in [("0/question.json", None), ("7/question.json", Some(file))] {
@@ -1670,7 +1666,7 @@ fn skew_collar_numerical_request_exports_the_actual_hole_with_step_trace_spans()
         row["work"]["used"].as_u64().unwrap()
     );
     let operations = row["operation_log"]["operations"].as_array().unwrap();
-    for required in ["hole", "numerical-step", "numerical-step-reread"] {
+    for required in ["hole", "numerical-step"] {
         assert!(
             operations
                 .iter()
@@ -1790,16 +1786,6 @@ fn assert_written_record(numerical: &Value, cap: &str) {
         recorded <= (&cap + &rounding) * Rational::parse("1.000000000000001").unwrap(),
         "{recorded}"
     );
-    for field in [
-        "length_mm",
-        "direction",
-        "parameter",
-        "weight",
-        "line_magnitude",
-    ] {
-        assert!(written["largest_errors"][field].is_string(), "{field}");
-    }
-    assert!(written["levers"]["reach_mm"].as_f64().unwrap() > 0.0);
 }
 
 /// A fitted answer names the angles it does not build as asked, like an exact

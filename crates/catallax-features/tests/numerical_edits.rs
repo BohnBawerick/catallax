@@ -1,10 +1,11 @@
 //! N04 source -> sew -> dimension edit -> cut -> saved-definition replay.
-#[path = "../../catallax-step/tests/common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod fixture;
 use catallax_features::{
     evaluate_numerical,
     numerical::{NumericalEdit, NumericalOperation, NumericalRecipe},
 };
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{BudgetPolicy, Decider, NumericalCheck, with_operation_budget};
 use catallax_shapes::{Curve, Surface};
 use catallax_topology::numerical::NumericalOptions;
@@ -56,14 +57,9 @@ fn cut(axis: usize, at: &str, keep_lower: bool) -> NumericalEdit {
     )
 }
 fn step(body: &catallax_topology::numerical::NumericalBody) -> Vec<u8> {
-    catallax_step::numerical::build(
-        body,
-        &catallax_step::numerical::NumericalStepOptions::default(),
-        &mut Decider::default(),
-    )
-    .unwrap()
-    .bytes()
-    .to_vec()
+    write_fitted(body, None, &mut Decider::default())
+        .unwrap()
+        .bytes
 }
 fn volume(d: &catallax_topology::numerical::NumericalDefinition) -> catallax_numbers::Rational {
     // Independent oriented polygon tetrahedra, including the negative hole loops.
@@ -131,14 +127,8 @@ fn dimension_then_cut_replays_origins_repairs_current_checks_and_step() {
         assert_eq!(a.evidence, b.evidence);
     }
     assert_eq!(step(replay.body()), step(final_body.body()));
-    let exported = catallax_step::numerical::build(
-        replay.body(),
-        &Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    assert_eq!(exported.report().original_definition.vertices.len(), 17);
-    assert_eq!(exported.report().source_history.len(), 2);
+    assert_eq!(replay.body().source_definition().vertices.len(), 17);
+    assert_eq!(replay.body().history().len(), 2);
     let direct_replay =
         catallax_features::replay_numerical(&saved, &mut Decider::default()).unwrap();
     assert_eq!(direct_replay.body().evidence(), replay.body().evidence());

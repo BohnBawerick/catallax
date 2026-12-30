@@ -67,8 +67,8 @@ use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Surface};
 mod geometric;
 mod lift;
 mod numeric;
-/// New face copies of an edge use: a refit from its 3D curve (rules T3, T7
-/// and T8) and a change of parameter of the copy it has (decision Q9).
+/// New face copies of an edge use: a refit from its 3D curve (rules T3 and T7)
+/// and a change of parameter of the copy it has (decision Q9).
 pub mod refit;
 
 pub(in crate::numerical) use geometric::measure_geometric_counted;

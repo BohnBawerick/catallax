@@ -980,7 +980,7 @@ fn blend_vertices_lie_on_the_field_face(names: &[&str]) {
         .value;
         // A fitted band carries its certified bound; its vertices lie within
         // the part's tolerance of the exact face, the larger of 1 nm and that
-        // bound (rules T0 to T8).
+        // bound (rules T0 to T7).
         let mut indices: BTreeMap<usize, Rational> = BTreeMap::new();
         for face in &mesh.faces {
             if !built.model.face_origins(face.face).iter().any(|o| {

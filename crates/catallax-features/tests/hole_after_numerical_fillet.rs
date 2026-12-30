@@ -11,6 +11,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation,
     evaluate_incremental_outcome,
 };
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, OperationWork, with_operation_budget};
 use catallax_recipe::{HolePart, Origin, Recipe, Role};
 use serde_json::{Value, json};
@@ -152,13 +153,13 @@ fn a_fitted_round_on_a_part_with_a_cone_is_written() {
         panic!("the rim fillet is built by the rolling ball");
     };
     let dec = &mut Decider::default();
-    let written = catallax_step::numerical::build(rounded.body(), &Default::default(), dec);
+    let written = write_fitted(rounded.body(), None, dec);
     let written = written.unwrap();
-    let text = std::str::from_utf8(written.bytes()).unwrap();
+    let text = std::str::from_utf8(&written.bytes).unwrap();
     assert_eq!(text.matches("CONICAL_SURFACE(").count(), 1);
     let opened = catallax_import::tolerant::opened::open_step(
-        written.bytes(),
-        &catallax_import::sha256_hex(written.bytes()),
+        &written.bytes,
+        &catallax_import::sha256_hex(&written.bytes),
         &catallax_recipe::StepId::new("part").unwrap(),
         Default::default(),
         dec,

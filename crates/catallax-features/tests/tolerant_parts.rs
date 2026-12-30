@@ -927,8 +927,8 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
 /// OpenCASCADE. Its reader sets a seam's two curves in the surface's
 /// parameters again at each use of the seam, and reads the face right with
 /// no repair only where the use listed last goes the seam's way, or against
-/// it in a face that looks against its surface; a face on a turned or a
-/// spline surface is listed the other way round, which is what that reader's
+/// it in a face that looks against its surface; a face on a turned surface
+/// is listed the other way round, which is what that reader's
 /// repair leaves valid. No seam ends at a pole
 /// of a ball: there that reader has nothing to tell the two curves by, and
 /// a ball's face with a pole is written in two. And it tells the two curves
@@ -1011,11 +1011,18 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             if polar(edge) {
                 faults.push(format!("{face}: the seam {edge} ends at a pole"));
             }
-            // On a cylinder, a cone, a ball or a ring the use that goes
-            // the seam's way is last; on any other surface the other one.
-            let round = ["CYLINDRICAL_", "CONICAL_", "SPHERICAL_", "TOROIDAL_"]
-                .iter()
-                .any(|kind| of(&surface).starts_with(kind));
+            // On a cylinder, a cone, a ball, a ring or a spline surface the use
+            // that goes the seam's way is last; on any other surface the other one.
+            let round = [
+                "CYLINDRICAL_",
+                "CONICAL_",
+                "SPHERICAL_",
+                "TOROIDAL_",
+                "B_SPLINE_SURFACE",
+                "(BOUNDED_SURFACE()B_SPLINE_SURFACE",
+            ]
+            .iter()
+            .any(|kind| of(&surface).starts_with(kind));
             if (*forward == same) != round {
                 faults.push(format!(
                     "{face}: the seam {edge} is listed with the wrong use last"

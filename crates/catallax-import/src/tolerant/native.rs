@@ -191,13 +191,23 @@ impl NativeSurface {
         angles: AngleUnit,
         dec: &mut Decider,
     ) -> Result<Self, Error> {
-        let plain = PlainReader::new(source, length_mm, &angles)
+        let reader = &mut PlainReader::new(source, length_mm, &angles);
+        Self::read(reader, entity, &angles, dec)
+    }
+    /// The surface as `reader` has it.
+    pub(super) fn read(
+        reader: &mut PlainReader<'_>,
+        entity: EntityId,
+        angles: &AngleUnit,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let plain = reader
             .surface(entity, dec)?
             .ok_or_else(|| broken("the surface has no form that can be evaluated"))?;
         Ok(Self {
             source: entity,
             plain,
-            period: turn(&angles),
+            period: turn(angles),
         })
     }
     /// The centre and radius of a ball in millimetres, and the way of its axis.
@@ -402,13 +412,23 @@ impl NativeCurve {
         angles: AngleUnit,
         dec: &mut Decider,
     ) -> Result<Self, Error> {
-        let plain = PlainReader::new(source, length_mm, &angles)
+        let reader = &mut PlainReader::new(source, length_mm, &angles);
+        Self::read(reader, entity, &angles, dec)
+    }
+    /// The curve as `reader` has it.
+    pub(super) fn read(
+        reader: &mut PlainReader<'_>,
+        entity: EntityId,
+        angles: &AngleUnit,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let plain = reader
             .curve(entity, dec)?
             .ok_or_else(|| broken("the curve has no form that can be evaluated"))?;
         Ok(Self {
             source: entity,
             plain,
-            period: turn(&angles),
+            period: turn(angles),
         })
     }
     /// The curve of an edge that was drawn anew, which no entity of the file is. Its angles

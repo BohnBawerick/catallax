@@ -327,6 +327,12 @@ pub(super) fn flat(
         let two = cut(q[2], q[4]);
         area += (19.0 * four - 20.0 * two) / 45.0;
     }
+    // A boundary that only goes along edges and back holds nothing. What is left of its
+    // sum is what the readings were rounded by, of either sign.
+    let most = |i: usize| samples.iter().fold(0.0f64, |m, s| m.max(s.uv[i].abs()));
+    if area.abs() <= f64::EPSILON * count as f64 * most(0) * most(1) {
+        area = 0.0;
+    }
     Flat { samples, gap, area }
 }
 

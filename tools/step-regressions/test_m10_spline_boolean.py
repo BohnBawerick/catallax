@@ -246,7 +246,7 @@ class M10Outcomes:
             self.assertEqual([op['status'] for op in boolean], ['answered'])
             self.assertEqual(sum(selected.values()), boolean[0]['work']['used'])
             for stage in ['numerical-step-definition', 'numerical-step-feature-search', 'numerical-native-admission',
-                          'numerical-step-payload', 'numerical-step-reread']:
+                          'numerical-step-payload']:
                 self.assertEqual([op['status'] for op in operations if op['operation'] == stage],
                                  ['answered'])
             self.assertFalse(any(op['operation'] == 'step' for op in operations))
@@ -259,7 +259,7 @@ class M10Outcomes:
         expected = ('numbers.geometric-gap-unproven' if 'M10-008' <= number <= 'M10-011'
                     else 'step.unsupported-geometry')
         self.assertEqual(exact[0]['refusal']['code'], expected)
-        self.assertEqual([op['operation'] for op in operations[-1:]], ['numerical-step-reread'])
+        self.assertEqual([op['operation'] for op in operations[-1:]], ['numerical-step'])
         numerical = [op for op in operations if op['operation'] == 'numerical-step']
         self.assertEqual([op['status'] for op in numerical], ['answered'])
 

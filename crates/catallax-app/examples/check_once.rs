@@ -11,6 +11,7 @@
 //! the machine's load average beside it. Reopening is measured twice: under
 //! a work allowance large enough to count all of it, and as the application
 //! opens a file, with no allowance of its own.
+use catallax_import::tolerant::edit::write_fitted;
 use std::time::Instant;
 
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
@@ -187,16 +188,12 @@ fn main() {
             "exhausted":build.exhausted,"wall_ms":start.elapsed().as_secs_f64() * 1e3,
             "faces":result.body().definition().faces.len()})
     );
-    let options = catallax_step::numerical::NumericalStepOptions {
-        product_name: "Owner pocket R2".into(),
-        ..Default::default()
-    };
     let mut written = Vec::new();
     for run in 0..runs {
         let before = load();
         let start = Instant::now();
         let (step, export) = with_operation_budget(100_000_000, || {
-            catallax_step::numerical::build(result.body(), &options, &mut Decider::default())
+            write_fitted(result.body(), None, &mut Decider::default())
         });
         let wall_ms = start.elapsed().as_secs_f64() * 1e3;
         let step = step.unwrap();
@@ -204,12 +201,12 @@ fn main() {
             "{}",
             json!({"measure":"export","part":"owner pocket rim R2","run":run,
                 "work":export.used,"exhausted":export.exhausted,"wall_ms":wall_ms,
-                "bytes":step.bytes().len(),"sha256":sha256_hex(step.bytes()),
-                "recorded_tolerance_mm":step.report().uncertainty_mm.to_string(),
-                "rounding_error_mm":step.report().rounding.bound_mm.to_f64_nearest(),
+                "bytes":step.bytes.len(),"sha256":sha256_hex(&step.bytes),
+                "recorded_tolerance_mm":step.tolerance_mm.to_string(),
+                "rounding_error_mm":step.rounding_mm.to_f64_nearest(),
                 "load_before":before,"load_after":load()})
         );
-        written = step.bytes().to_vec();
+        written = step.bytes;
     }
     if let Some(path) = write {
         std::fs::write(&path, &written).unwrap();

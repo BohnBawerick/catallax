@@ -6,24 +6,24 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use catallax_numbers::{Ball, Decider, FactKind, Rational, Refusal};
-use catallax_shapes::{BSplineCurve, Circle, Curve, GeomKey, ParamKind, Point3, Surface, Vector3};
+use catallax_numbers::{Ball, Decider, Rational, Refusal};
+use catallax_shapes::{BSplineCurve, Circle, Curve, ParamKind, Point3, Surface, Vector3};
 
 use super::edge_gap::{face_copy, traversal};
 use super::gap::FaceCopyRef;
+use super::measure::{model_copy, on_all, uses};
 use super::{
-    BITS, NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
-    NumericalTrim,
+    BITS, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
 };
-use crate::{BodyId, EdgeId, Loop, Model, Tolerance};
+use crate::{BodyId, EdgeId, Model, Tolerance};
 
 /// The edge's identifier in the part passed to the proof request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EdgeProofKey {
-    /// Handle in the exact part's model.
-    Exact(EdgeId),
-    /// Stable edge key in the numerical definition.
-    Numerical(String),
+    /// Handle in the model that holds the body.
+    Model(EdgeId),
+    /// Name of the edge in an opened file's body.
+    Named(String),
 }
 
 /// Why an edge did not receive a whole-edge certificate.
@@ -57,9 +57,8 @@ pub enum EdgeProofOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeProof {
     /// Which body of the part the edge is in, counted as the part holds its
-    /// bodies: 0 for a part that is one body. An opened file holds each body
-    /// as it opened, and an exact body's edge handles are its own model's, so
-    /// two bodies may give the same key.
+    /// bodies: 0 for a part that is one body. Each body of an opened file may
+    /// have a model of its own, so two bodies may give the same key.
     pub body: usize,
     /// Edge identifier in that body.
     pub edge: EdgeProofKey,
@@ -70,7 +69,7 @@ pub struct EdgeProof {
 /// Request-local results. No part, tolerance or admission evidence is modified.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeProofReport {
-    /// One row per edge in the exact model or numerical definition order.
+    /// One row per edge, in the order of the body's faces and their loops.
     pub edges: Vec<EdgeProof>,
     /// Number of work units spent across the part.
     pub work: u64,
@@ -104,11 +103,11 @@ impl Work<'_> {
     }
 
     // A hard use cannot consume the whole part's allowance before other edges are tried.
-    fn edge(
+    fn edge<T>(
         &mut self,
         remaining_edges: usize,
-        prove: impl FnOnce(&mut Self) -> Result<Rational, EdgeProofFailure>,
-    ) -> EdgeProofOutcome {
+        prove: impl FnOnce(&mut Self) -> Result<T, EdgeProofFailure>,
+    ) -> Result<T, EdgeProofFailure> {
         let slice = self.left.div_ceil(remaining_edges as u64);
         let mut work = Self {
             left: slice,
@@ -116,65 +115,78 @@ impl Work<'_> {
         };
         let result = work.check_cancel().and_then(|()| prove(&mut work));
         self.left -= slice - work.left;
-        match work.check_cancel().and(result) {
-            Ok(upper_mm) => EdgeProofOutcome::Proved { upper_mm },
-            Err(reason) => EdgeProofOutcome::CouldNotProve(reason),
-        }
+        work.check_cancel().and(result)
     }
 }
 
-/// Proves zero gap from whole-carrier incidence for the edges of an exact part.
-/// One work unit checks one edge use. A stored tolerance is not a proof.
-pub fn prove_exact_edges(
+/// Proves for each edge of a body a distance to its copies no greater than
+/// `limit`.
+///
+/// An edge without a tolerance that is known to lie on the surfaces of its
+/// faces has no gap, and one work unit checks one of its uses. Any other edge is
+/// proved over its whole range against its copy on each face, and on a flat face
+/// against the plane. There one work unit visits one parameter interval, and
+/// cancellation is observed between visits. Spline range evaluations within a
+/// visit are synchronous. A stored tolerance is not a proof.
+pub fn prove_edges(
     model: &Model,
     body: BodyId,
+    limit: &Tolerance,
     work_cap: u64,
     cancel: &AtomicBool,
 ) -> EdgeProofReport {
-    let edges = model.edges_of_body(body);
-    let mut uses = Vec::new();
-    for face in model.faces_of_body(body) {
-        for boundary in &model.face(face).loops {
-            if let Loop::Coedges(coedges) = model.loop_(*boundary) {
-                uses.extend(coedges.iter().map(|id| (model.coedge(*id).edge, face)));
-            }
-        }
-    }
-    uses.sort_unstable();
+    let edges = uses(model, body);
+    let limit_sq = limit.mm() * limit.mm();
+    let dec = &mut Decider::default();
     let mut work = Work {
         left: work_cap,
         cancel,
         charged: false,
     };
     let mut report = Vec::with_capacity(edges.len());
-    for (i, &id) in edges.iter().enumerate() {
-        let begin = uses.partition_point(|&(edge, _)| edge < id);
-        let end = uses.partition_point(|&(edge, _)| edge <= id);
-        let adjacent = &uses[begin..end];
-        let outcome = work.edge(edges.len() - i, |work| {
-            let edge = model.edge(id);
-            if adjacent.is_empty() || edge.tolerance.is_some() {
+    for (i, (id, uses)) in edges.iter().enumerate() {
+        let proof = work.edge(edges.len() - i, |work| {
+            let edge = model.edge(*id);
+            if uses.is_empty() {
                 return Err(EdgeProofFailure::Unsupported);
             }
-            for &(_, face) in adjacent {
-                work.spend(None)?;
-                let face = model.face(face);
-                if face.tolerance.is_some()
-                    || !model.geom().facts().holds(
-                        FactKind::Incident,
-                        GeomKey::Curve(edge.curve),
-                        GeomKey::Surface(face.surface),
-                    )
-                {
-                    return Err(EdgeProofFailure::Unsupported);
+            let exact = edge.tolerance.is_none()
+                && uses
+                    .iter()
+                    .all(|(_, face)| model.face(*face).tolerance.is_none())
+                && on_all(model, *id, uses);
+            let mut upper = Rational::zero();
+            for (coedge, face) in uses {
+                if exact {
+                    work.spend(None)?;
+                    continue;
                 }
+                let ends = model.edge_range(*id).ok_or(EdgeProofFailure::Unsupported)?;
+                let surface = model.geom().surface(model.face(*face).surface);
+                let copies = UseCopies {
+                    curve: model.geom().curve(edge.curve),
+                    surface,
+                    ends: ends.each_ref(),
+                    copy: model_copy(model, *coedge, surface)
+                        .ok_or(EdgeProofFailure::Unsupported)?,
+                    declared: None,
+                };
+                let squared = prove_use_on(copies, &limit_sq, work, dec, ProofMode::General)?;
+                upper = upper.max(squared);
             }
-            Ok(Rational::zero())
+            Ok(if exact {
+                upper
+            } else {
+                distance_bound(&upper, limit.mm())
+            })
         });
         report.push(EdgeProof {
             body: 0,
-            edge: EdgeProofKey::Exact(id),
-            outcome,
+            edge: EdgeProofKey::Model(*id),
+            outcome: match proof {
+                Ok(upper_mm) => EdgeProofOutcome::Proved { upper_mm },
+                Err(reason) => EdgeProofOutcome::CouldNotProve(reason),
+            },
         });
     }
     EdgeProofReport {
@@ -186,29 +198,6 @@ pub fn prove_exact_edges(
 pub(super) type FaceUse = (usize, usize, usize);
 pub(super) type UseBounds = BTreeMap<FaceUse, Rational>;
 pub(super) type EdgeUseBounds = BTreeMap<usize, UseBounds>;
-
-/// Proves a distance upper bound no greater than `limit` for each numerical edge.
-/// One work unit visits one parameter interval, projected trim endpoint or control.
-/// Cancellation is observed between visits. Spline range evaluations within a
-/// visit are synchronous. The result never relies on admission samples or tags.
-pub fn prove_numerical_edges(
-    body: &NumericalBody,
-    limit: &Tolerance,
-    work_cap: u64,
-    cancel: &AtomicBool,
-) -> EdgeProofReport {
-    prove_numerical_selection(
-        body.definition(),
-        body.native_trims(),
-        limit,
-        work_cap,
-        cancel,
-        None,
-        None,
-        ProofMode::General,
-        &mut Decider::default(),
-    )
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProofMode {
@@ -224,90 +213,6 @@ impl ProofMode {
     /// Whether the Boolean enclosures apply.
     fn boolean(self) -> bool {
         matches!(self, Self::Boolean | Self::Sectioned)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn prove_numerical_selection(
-    definition: &NumericalDefinition,
-    native_trims: &[NumericalNativeTrim],
-    limit: &Tolerance,
-    work_cap: u64,
-    cancel: &AtomicBool,
-    selected: Option<&BTreeSet<usize>>,
-    mut bounds: Option<&mut EdgeUseBounds>,
-    mode: ProofMode,
-    dec: &mut Decider,
-) -> EdgeProofReport {
-    let native: BTreeMap<_, _> = native_trims
-        .iter()
-        .map(|trim| {
-            (
-                (trim.face.as_str(), trim.boundary, trim.use_index),
-                &trim.curve,
-            )
-        })
-        .collect();
-    let includes = |index| selected.is_none_or(|edges| edges.contains(&index));
-    let mut uses = Vec::new();
-    for (face_index, face) in definition.faces.iter().enumerate() {
-        for (boundary, trims) in face.loops.iter().enumerate() {
-            for (slot, trim) in trims.iter().enumerate() {
-                if includes(trim.edge) {
-                    uses.push((trim.edge, face_index, boundary, slot));
-                }
-            }
-        }
-    }
-    uses.sort_unstable();
-    let mut uses = uses.as_slice();
-    let limit_sq = limit.mm() * limit.mm();
-    let mut work = Work {
-        left: work_cap,
-        cancel,
-        charged: selected.is_some(),
-    };
-    let mut remaining = (0..definition.edges.len()).filter(|&i| includes(i)).count();
-    let mut report = Vec::with_capacity(remaining);
-    for (i, edge) in definition
-        .edges
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| includes(*i))
-    {
-        let (adjacent, rest) = uses.split_at(uses.partition_point(|&(edge, ..)| edge <= i));
-        uses = rest;
-        let outcome = work.edge(remaining, |work| {
-            if adjacent.is_empty() {
-                return Err(EdgeProofFailure::Unsupported);
-            }
-            let mut upper = Rational::zero();
-            for &(_, face_index, boundary, slot) in adjacent {
-                work.check_cancel()?;
-                let face = &definition.faces[face_index];
-                let trim = &face.loops[boundary][slot];
-                let native = native.get(&(face.key.as_str(), boundary, slot)).copied();
-                let squared = prove_use_on(edge, face, trim, native, &limit_sq, work, dec, mode)?;
-                if let Some(bounds) = bounds.as_deref_mut() {
-                    bounds.entry(i).or_default().insert(
-                        (face_index, boundary, slot),
-                        distance_bound(&squared, limit.mm()),
-                    );
-                }
-                upper = upper.max(squared);
-            }
-            Ok(distance_bound(&upper, limit.mm()))
-        });
-        remaining -= 1;
-        report.push(EdgeProof {
-            body: 0,
-            edge: EdgeProofKey::Numerical(edge.key.clone()),
-            outcome,
-        });
-    }
-    EdgeProofReport {
-        edges: report,
-        work: work_cap - work.left,
     }
 }
 
@@ -331,29 +236,69 @@ pub(super) fn certified_bounds(
             "a selected edge is absent",
         ));
     }
+    let native: BTreeMap<_, _> = native_trims
+        .iter()
+        .map(|trim| {
+            (
+                (trim.face.as_str(), trim.boundary, trim.use_index),
+                &trim.curve,
+            )
+        })
+        .collect();
+    let mut uses = Vec::new();
+    for (face_index, face) in definition.faces.iter().enumerate() {
+        for (boundary, trims) in face.loops.iter().enumerate() {
+            for (slot, trim) in trims.iter().enumerate() {
+                if selected.contains(&trim.edge) {
+                    uses.push((trim.edge, face_index, boundary, slot));
+                }
+            }
+        }
+    }
+    uses.sort_unstable();
+    let mut uses = uses.as_slice();
+    let cap = Tolerance::new(limit.clone())?;
+    let limit_sq = cap.mm() * cap.mm();
+    let mut work = Work {
+        left: super::DEFAULT_WORK,
+        cancel: &AtomicBool::new(false),
+        charged: true,
+    };
     let mut bounds = BTreeMap::new();
-    let report = prove_numerical_selection(
-        definition,
-        native_trims,
-        &Tolerance::new(limit.clone())?,
-        super::DEFAULT_WORK,
-        &AtomicBool::new(false),
-        Some(selected),
-        Some(&mut bounds),
-        mode,
-        dec,
-    );
-    dec.charge_traversal(0)?;
-    for proof in report.edges {
-        if !matches!(proof.outcome, EdgeProofOutcome::Proved { .. }) {
-            return Err(Refusal::new(
+    for (done, &i) in selected.iter().enumerate() {
+        let edge = &definition.edges[i];
+        let (adjacent, rest) = uses.split_at(uses.partition_point(|&(edge, ..)| edge <= i));
+        uses = rest;
+        let proof = work.edge(selected.len() - done, |work| {
+            if adjacent.is_empty() {
+                return Err(EdgeProofFailure::Unsupported);
+            }
+            let mut of = UseBounds::new();
+            for &(_, face_index, boundary, slot) in adjacent {
+                work.check_cancel()?;
+                let face = &definition.faces[face_index];
+                let trim = &face.loops[boundary][slot];
+                let native = native.get(&(face.key.as_str(), boundary, slot)).copied();
+                let copies = UseCopies::of_trim(edge, face, trim, native);
+                let squared = prove_use_on(copies, &limit_sq, work, dec, mode)?;
+                of.insert(
+                    (face_index, boundary, slot),
+                    distance_bound(&squared, cap.mm()),
+                );
+            }
+            Ok(of)
+        });
+        dec.charge_traversal(0)?;
+        let proof = proof.map_err(|failure| {
+            Refusal::new(
                 "numerical.edge-proof",
                 format!(
-                    "no whole-edge bound within the cap for {:?}: {:?}",
-                    proof.edge, proof.outcome
+                    "no whole-edge bound within the cap for {:?}: {failure:?}",
+                    edge.key
                 ),
-            ));
-        }
+            )
+        })?;
+        bounds.insert(i, proof);
     }
     Ok(bounds)
 }
@@ -375,10 +320,7 @@ pub(super) fn certified_refit_bound(
         };
         catallax_numbers::reuse_operation_enclosures();
         let proof = prove_use_on(
-            edge,
-            face,
-            trim,
-            Some(curve),
+            UseCopies::of_trim(edge, face, trim, Some(curve)),
             &(cap * cap),
             &mut work,
             dec,
@@ -710,10 +652,7 @@ fn prove_use(
     dec: &mut Decider,
 ) -> Result<Rational, EdgeProofFailure> {
     prove_use_on(
-        edge,
-        face,
-        trim,
-        native,
+        UseCopies::of_trim(edge, face, trim, native),
         limit_sq,
         work,
         dec,
@@ -721,12 +660,43 @@ fn prove_use(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The two copies of an edge at one of its uses.
+#[derive(Clone, Copy)]
+struct UseCopies<'a> {
+    curve: &'a Curve,
+    surface: &'a Surface,
+    /// The parameters where the face copy begins and ends.
+    ends: [&'a Rational; 2],
+    copy: FaceCopyRef<'a>,
+    /// The ends that a projected trim declares beside its curve.
+    declared: Option<&'a [[Rational; 2]; 2]>,
+}
+
+impl<'a> UseCopies<'a> {
+    fn of_trim(
+        edge: &'a NumericalEdge,
+        face: &'a NumericalFace,
+        trim: &'a NumericalTrim,
+        native: Option<&'a BSplineCurve>,
+    ) -> Self {
+        Self {
+            curve: &edge.curve,
+            surface: &face.surface,
+            ends: traversal(trim, edge),
+            copy: face_copy(face, trim, edge, native),
+            declared: Some(&trim.uv),
+        }
+    }
+}
+
 fn prove_use_on(
-    edge: &NumericalEdge,
-    face: &NumericalFace,
-    trim: &NumericalTrim,
-    native: Option<&BSplineCurve>,
+    UseCopies {
+        curve,
+        surface,
+        ends: [first, last],
+        copy,
+        declared,
+    }: UseCopies<'_>,
     limit_sq: &Rational,
     work: &mut Work<'_>,
     dec: &mut Decider,
@@ -734,15 +704,14 @@ fn prove_use_on(
 ) -> Result<Rational, EdgeProofFailure> {
     let optimized = mode != ProofMode::General;
     if !matches!(
-        edge.curve,
+        curve,
         Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) | Curve::BSpline(_)
     ) {
         return Err(EdgeProofFailure::Unsupported);
     }
-    let [first, last] = traversal(trim, edge);
     let mut upper = Rational::zero();
     let projection;
-    let map = match face_copy(face, trim, edge, native) {
+    let map = match copy {
         FaceCopyRef::Linear(uv) => {
             let span = last - first;
             if span == Rational::zero() {
@@ -754,18 +723,20 @@ fn prove_use_on(
                 slope: std::array::from_fn(|i| &(&uv[1][i] - &uv[0][i]) / &span),
             }
         }
-        FaceCopyRef::Native(curve) => ParameterMap::Native(curve),
+        FaceCopyRef::Native(copy) => ParameterMap::Native(copy),
         FaceCopyRef::Projected => {
-            let Surface::Plane(plane) = &face.surface else {
+            let Surface::Plane(plane) = surface else {
                 return Err(EdgeProofFailure::Unsupported);
             };
-            // The projected trim retains two declared endpoint copies as well.
-            for (t, uv) in [first, last].into_iter().zip(&trim.uv) {
+            for (t, uv) in [first, last]
+                .into_iter()
+                .zip(declared.into_iter().flatten())
+            {
                 work.spend(Some(dec))?;
-                let residual = position(&edge.curve, [t, t], BITS, dec)
+                let residual = position(curve, [t, t], BITS, dec)
                     .and_then(|c| {
                         let uv = uv.each_ref().map(|x| [x.clone(), x.clone()]);
-                        Ok(delta(&c, &chart(&face.surface, &uv, BITS, dec)?))
+                        Ok(delta(&c, &chart(surface, &uv, BITS, dec)?))
                     })
                     .map_err(|_| EdgeProofFailure::Unresolved)?;
                 let squared = norm_squared(&residual);
@@ -795,9 +766,7 @@ fn prove_use_on(
             ParameterMap::Projected(&projection)
         }
     };
-    if optimized
-        && let (ParameterMap::Projected(plane), Curve::BSpline(curve)) = (&map, &edge.curve)
-    {
+    if optimized && let (ParameterMap::Projected(plane), Curve::BSpline(curve)) = (&map, curve) {
         let mut hull = upper.clone();
         for p in curve.controls() {
             work.spend(Some(dec))?;
@@ -810,11 +779,11 @@ fn prove_use_on(
             return Ok(hull);
         }
     }
-    if optimized && let (ParameterMap::Projected(plane), Curve::Circle(_)) = (&map, &edge.curve) {
+    if optimized && let (ParameterMap::Projected(plane), Curve::Circle(_)) = (&map, curve) {
         let mut values = Vec::with_capacity(3);
         for t in cardinal_angles() {
             work.spend(Some(dec))?;
-            let p = position(&edge.curve, [&t.lo(), &t.hi()], BITS, dec)
+            let p = position(curve, [&t.lo(), &t.hi()], BITS, dec)
                 .map_err(|_| EdgeProofFailure::Unresolved)?;
             values.push(normal_residual(&delta(&p, &plane.origin), &plane.normal));
         }
@@ -824,36 +793,35 @@ fn prove_use_on(
         }
     }
     let (lo, hi) = (first.min(last), first.max(last));
-    if optimized && carrier_row(&edge.curve, &face.surface, &map, [lo, hi]) {
+    if optimized && carrier_row(curve, surface, &map, [lo, hi]) {
         return Ok(upper);
     }
     if optimized
-        && matches!(edge.curve, Curve::Circle(_))
+        && matches!(curve, Curve::Circle(_))
         && !matches!(map, ParameterMap::Projected(_))
-        && let Some(bound) =
-            circular_copy(&edge.curve, &face.surface, &map, [lo, hi], work, dec, mode)?
+        && let Some(bound) = circular_copy(curve, surface, &map, [lo, hi], work, dec, mode)?
         && bound <= *limit_sq
     {
         return Ok(bound);
     }
     if optimized
-        && matches!(face.surface, Surface::Cylinder(_) | Surface::Torus(_))
-        && let (Curve::BSpline(curve), ParameterMap::Native(uv)) = (&edge.curve, &map)
+        && matches!(surface, Surface::Cylinder(_) | Surface::Torus(_))
+        && let (Curve::BSpline(curve), ParameterMap::Native(uv)) = (curve, &map)
     {
         let preferred = limit_sq / &Rational::from(10_000);
-        return RoundFit::new(&face.surface, curve, uv, dec)
+        return RoundFit::new(surface, curve, uv, dec)
             .map_err(|_| EdgeProofFailure::Unresolved)?
             .prove(lo, hi, limit_sq, &preferred, work, dec);
     }
     let copies = Copies {
-        curve: &edge.curve,
-        surface: &face.surface,
+        curve,
+        surface,
         monotone_uv: work.charged
             && !mode.boolean()
-            && matches!(edge.curve, Curve::Circle(_))
+            && matches!(curve, Curve::Circle(_))
             && map.monotone_uv(),
         map,
-        optimized: optimized && (!matches!(edge.curve, Curve::Circle(_)) || mode.boolean()),
+        optimized: optimized && (!matches!(curve, Curve::Circle(_)) || mode.boolean()),
     };
     let bound = match mode {
         // The tests are not monotone under halving: a cell can stay unproved

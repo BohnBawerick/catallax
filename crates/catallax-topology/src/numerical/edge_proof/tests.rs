@@ -662,12 +662,24 @@ fn public_circle_proof_keeps_its_interval_work_limit() {
         super::super::build_with_native_trims(definition, vec![copy], Default::default(), &mut dec)
             .unwrap();
     let limit = Tolerance::new(Rational::from_ratio(1, 100).unwrap()).unwrap();
-    let public = prove_numerical_edges(&body, &limit, 1_000, &AtomicBool::new(false));
+    let index = body
+        .definition()
+        .edges
+        .iter()
+        .position(|edge| edge.key == key);
+    let (model, solid) = body.solid();
+    let handle = model.edge_handles()[index.unwrap()];
+    let public = prove_edges(model, solid, &limit, 1_000, &AtomicBool::new(false));
     let edge = public
         .edges
         .iter()
-        .find(|edge| edge.edge == EdgeProofKey::Numerical(key.clone()))
+        .find(|edge| edge.edge == EdgeProofKey::Model(handle))
         .unwrap();
+    // The edges that lie on their faces have no gap, whatever this one costs.
+    let none = EdgeProofOutcome::Proved {
+        upper_mm: Rational::zero(),
+    };
+    assert!(public.edges.iter().any(|edge| edge.outcome == none));
     assert_eq!(
         edge.outcome,
         EdgeProofOutcome::CouldNotProve(EdgeProofFailure::WorkCap)

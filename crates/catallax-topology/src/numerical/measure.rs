@@ -153,7 +153,7 @@ fn tolerances(
 
 /// Each edge of a body with its coedges there and their faces, in the body's
 /// order.
-fn uses(model: &Model, body: BodyId) -> Vec<(EdgeId, Vec<(CoedgeId, FaceId)>)> {
+pub(super) fn uses(model: &Model, body: BodyId) -> Vec<(EdgeId, Vec<(CoedgeId, FaceId)>)> {
     let mut of: BTreeMap<EdgeId, Vec<(CoedgeId, FaceId)>> = BTreeMap::new();
     for face in model.faces_of_body(body) {
         for boundary in &model.face(face).loops {
@@ -172,13 +172,28 @@ fn uses(model: &Model, body: BodyId) -> Vec<(EdgeId, Vec<(CoedgeId, FaceId)>)> {
 }
 
 /// Whether the edge's curve is known to lie on the surfaces of all its faces.
-fn on_all(model: &Model, edge: EdgeId, uses: &[(CoedgeId, FaceId)]) -> bool {
+pub(super) fn on_all(model: &Model, edge: EdgeId, uses: &[(CoedgeId, FaceId)]) -> bool {
     let curve = GeomKey::Curve(model.edge(edge).curve);
     uses.iter().all(|(_, face)| {
         let surface = GeomKey::Surface(model.face(*face).surface);
         let facts = model.geom().facts();
         facts.holds(FactKind::Incident, curve, surface)
     })
+}
+
+/// The copy of an edge on the surface of one of its faces: its trace there, or
+/// on a plane without one its own foot. `None` without either.
+pub(super) fn model_copy<'a>(
+    model: &'a Model,
+    coedge: CoedgeId,
+    surface: &Surface,
+) -> Option<FaceCopyRef<'a>> {
+    match (model.trace(coedge).map(|trace| &trace.path), surface) {
+        (Some(TracePath::Straight(uv)), _) => Some(FaceCopyRef::Linear(uv)),
+        (Some(TracePath::Curve(copy)), _) => Some(FaceCopyRef::Native(copy)),
+        (None, Surface::Plane(_)) => Some(FaceCopyRef::Projected),
+        (None, _) => None,
+    }
 }
 
 /// The vertices of an edge, each with whether it is at the high end of the
@@ -252,31 +267,22 @@ fn edge_tolerance(
     let mut places = 0u64;
     for (coedge, face) in uses {
         let surface = model.geom().surface(model.face(*face).surface);
-        let copy = match (model.trace(*coedge), surface) {
-            (Some(trace), _) => {
-                if let CopyTag::Derived { bound, .. } = &trace.tag {
-                    if *bound < Rational::zero() {
-                        return Err(bad(
-                            "definition",
-                            format!("edge {edge:?} states a negative bound for a derived copy"),
-                        ));
-                    }
-                    widest = widest.max(bound.clone());
-                    continue;
-                }
-                match &trace.path {
-                    TracePath::Straight(uv) => FaceCopyRef::Linear(uv),
-                    TracePath::Curve(copy) => FaceCopyRef::Native(copy),
-                }
-            }
-            (None, Surface::Plane(_)) => FaceCopyRef::Projected,
-            (None, _) => {
+        if let Some(CopyTag::Derived { bound, .. }) = model.trace(*coedge).map(|trace| &trace.tag) {
+            if *bound < Rational::zero() {
                 return Err(bad(
-                    "trim",
-                    format!("edge {edge:?} has no copy on face {face:?}"),
+                    "definition",
+                    format!("edge {edge:?} states a negative bound for a derived copy"),
                 ));
             }
-        };
+            widest = widest.max(bound.clone());
+            continue;
+        }
+        let copy = model_copy(model, *coedge, surface).ok_or_else(|| {
+            bad(
+                "trim",
+                format!("edge {edge:?} has no copy on face {face:?}"),
+            )
+        })?;
         let copies = EdgeCopies {
             curve: GapCurve::Kernel(curve),
             parameters: ends,

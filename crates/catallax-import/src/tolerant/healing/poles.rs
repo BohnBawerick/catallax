@@ -32,6 +32,10 @@ const MEANT: f64 = 0.01;
 /// none of these.
 const PART: f64 = 1.0 / 3.0;
 
+/// How near two edges come to the pole for both to go through it, against how far the
+/// corner is from it.
+const THROUGH: f64 = 0.02;
+
 /// A corner this near to a pole is on it, in millimetres.
 const ON_IT: f64 = 1e-10;
 
@@ -191,7 +195,9 @@ fn meant(
         *own = sub(out, scaled(way, dot(out, way)));
     }
     let [a, b] = beside;
-    let part = off <= NOTHING || norm(sub(a, b)) > PART * off;
+    // Edges that both go through the pole say it too, however little they miss each other.
+    let through = norm(a).max(norm(b)) <= THROUGH * off;
+    let part = off <= NOTHING || through || norm(sub(a, b)) > PART * off;
     Ok(part.then_some(spot))
 }
 

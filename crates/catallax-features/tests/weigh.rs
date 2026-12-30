@@ -582,6 +582,20 @@ fn a_ring_of_splines_that_touches_its_axis_is_weighed() {
     holds("rod with a horn", found.volume, 14_704.014_964, 1e-3);
 }
 
+/// A circle turned about a line across it gives a lemon inside an apple. The one face of
+/// this file is on both, and goes through itself where they meet. What its surface goes
+/// round once and what it goes round twice add up to the volume of no solid.
+#[test]
+fn a_turned_face_on_both_sides_of_its_axis_has_no_weight() {
+    let text = include_str!("fixtures/ring-through-itself.step");
+    let sha = catallax_import::sha256_hex(text.as_bytes());
+    let step = catallax_recipe::StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let opened = opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+    let refusal = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap_err();
+    assert_eq!(refusal.code, "tolerant.geometry", "{refusal:?}");
+}
+
 /// A surface model whose faces close is taken for a solid, so its marks are looked at as
 /// those of one. Where the faces share no edge, that is after they are sewn.
 #[test]

@@ -227,6 +227,11 @@ fn one_side(
         .collect();
     let [_, poles] = form.poles(1e-7);
     let first = edges.first().map_or(0.62 * turn, |edge| edge[2]);
+    if on_both_sides(form, &edges, first) {
+        return Err(unread(
+            "a turned face goes over its axis, where its surface passes through itself",
+        ));
+    }
     let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);
     let (Some(low), Some(high)) = (next(false), next(true)) else {
         let (mut held, mut last) = ([first; 2], first);
@@ -255,6 +260,30 @@ fn one_side(
             .reduce(f64::max)
             .unwrap_or(high.at),
     ])
+}
+
+/// Whether the edges of a face run on both sides of the axis that its profile is turned
+/// about. The two parts of a profile that is no mirror image of itself meet at the axis
+/// alone. A face on both goes through itself there, and is the boundary of no solid.
+fn on_both_sides(form: &SurfaceForm, edges: &[[f64; 5]], first: f64) -> bool {
+    let SurfaceForm::Revolved(_, axis, _) = form else {
+        return false;
+    };
+    let places = edges.iter().flatten().map(|v| {
+        let [x, y, _] = axis.local(form.point([0.0, *v]));
+        [x, y]
+    });
+    let places: Vec<[f64; 2]> = places.collect();
+    let far = |[x, y]: [f64; 2]| x.hypot(y);
+    let Some(out) = (places.iter().copied()).max_by(|a, b| far(*a).total_cmp(&far(*b))) else {
+        return false;
+    };
+    let widest = far(out);
+    // What an edge misses its face by, and the last digits of a file, are far less.
+    let clear = 1e-2 * widest;
+    let level = (places.iter()).all(|p| (out[0] * p[1] - out[1] * p[0]).abs() <= clear * widest);
+    let over = (places.iter()).any(|p| out[0] * p[0] + out[1] * p[1] < -clear * widest);
+    level && over && form.half(clear, first).is_none()
 }
 
 /// Where a face lies on a closed profile that is turned about an axis.

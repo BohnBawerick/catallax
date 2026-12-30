@@ -217,7 +217,13 @@ def main():
     dest = Path(sys.argv[5])
     rows = load_manifest(parts)
     print("made", len(rows), flush=True)
-    rows.extend(download(public_parts(repo, 40), parts / "public"))
+    pin = HERE / "public-pin.jsonl"
+    if pin.is_file():
+        pinned = [json.loads(line) for line in pin.read_text().splitlines() if line.strip()]
+        print("pinned", len(pinned), flush=True)
+        rows.extend(download(pinned, parts / "public"))
+    else:
+        rows.extend(download(public_parts(repo, 40), parts / "public"))
     print("with public", len(rows), flush=True)
     # Source files the generator did not measure, and a check of the ones it did.
     missing = [row["path"] for row in rows if row.get("volume") is None]

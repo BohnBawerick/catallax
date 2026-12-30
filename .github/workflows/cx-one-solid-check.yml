@@ -1,11 +1,10 @@
 name: cx-one-solid-check
 
-# One scratch run. Compares two commits on parts made here, and asks whether
-# the model check refuses what the pair rule and the shell rule refuse.
+# One scratch run. Same parts on the drawing head and on its merge base.
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-s0
+      - scratch/cx-one-solid-check-draw
   workflow_dispatch:
 
 permissions:
@@ -31,7 +30,7 @@ jobs:
         with:
           step-name: Set up Rust toolchain
       - name: Fetch the two commits
-        run: git fetch --no-tags origin main scratch/cx-own-parts-one-solid
+        run: git fetch --no-tags origin scratch/cx-one-solid-model-2
       - name: OpenCASCADE
         run: |
           python3 -m venv "$RUNNER_TEMP/ocp"
@@ -40,14 +39,14 @@ jobs:
         run: cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
       - name: Build the main probe
         run: |
-          git checkout -f --detach origin/main
+          git checkout -f --detach 76a49a03567a19b75a33865a3aa5cb9c78899204
           python3 "$RUNNER_TEMP/kit/apply_iges.py" crates/catallax-features/examples/guard_probe.rs
           cargo build --locked --release -p catallax-features --example guard_probe
           mkdir -p "$RUNNER_TEMP/bins"
           cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/main-probe"
       - name: Build the head probe
         run: |
-          git checkout -f --detach origin/scratch/cx-own-parts-one-solid
+          git checkout -f --detach b994f4dc45e1f90ef9c0b38b24b135846207c662
           python3 "$RUNNER_TEMP/kit/apply_iges.py" crates/catallax-features/examples/guard_probe.rs
           cargo build --locked --release -p catallax-features --example guard_probe
           cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/head-probe"
@@ -60,42 +59,12 @@ jobs:
             "$RUNNER_TEMP/answers.jsonl"
           "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/cmp.py" \
             "$RUNNER_TEMP/answers.jsonl" "$RUNNER_TEMP/result.json" \
-            "$(git rev-parse origin/main)" \
-            "$(git rev-parse origin/scratch/cx-own-parts-one-solid)"
+            76a49a03567a19b75a33865a3aa5cb9c78899204 \
+            b994f4dc45e1f90ef9c0b38b24b135846207c662
       - uses: actions/upload-artifact@v4
         with:
-          name: slice0-result
+          name: draw-result
           path: |
             ${{ runner.temp }}/result.json
             ${{ runner.temp }}/answers.jsonl
-          if-no-files-found: error
-
-  rules:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/ci/rustc-tests
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          step-name: Set up Rust toolchain
-      - name: Fetch the head
-        run: git fetch --no-tags origin scratch/cx-own-parts-one-solid
-      - name: Keep the probe scripts
-        run: cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
-      - name: Pair rule and shell rule against the model check
-        run: |
-          git checkout -f --detach origin/scratch/cx-own-parts-one-solid
-          cp "$RUNNER_TEMP/kit/rule_probe.rs" crates/catallax-topology/src/numerical/rule_probe.rs
-          python3 "$RUNNER_TEMP/kit/insert_mod.py" crates/catallax-topology/src/numerical.rs
-          RULE_OUT="$RUNNER_TEMP/rule-probe.json" \
-            cargo test -p catallax-topology --lib pair_and_shell_against_the_model_check -- --nocapture
-          test -s "$RUNNER_TEMP/rule-probe.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: slice0-rules
-          path: ${{ runner.temp }}/rule-probe.json
           if-no-files-found: error

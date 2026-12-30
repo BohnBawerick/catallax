@@ -342,8 +342,15 @@ pub struct TolerantSolid {
     source_index: usize,
     recorded_mm: Option<Rational>,
     gaps: Vec<super::gaps::EdgeGap>,
+    /// Of a body that closes only once it is sewn, what its faces say of their marks.
+    sided: Option<healing::Sided>,
 }
 impl TolerantSolid {
+    /// What the faces say of their marks, of a body that closes only once it is sewn. All
+    /// that was wrong is turned. `None` where that is known of the file's own body.
+    pub(super) fn sided(&self) -> Option<&healing::Sided> {
+        self.sided.as_ref()
+    }
     /// What the reader measured of each edge, or nothing where it took the file's
     /// word.
     pub(super) fn gaps(&self) -> &[super::gaps::EdgeGap] {
@@ -610,6 +617,16 @@ impl TolerantImport {
         self.source
             .definition_of(std::slice::from_ref(&body.body), dec)
     }
+    /// The face of a body whose material side nothing tells for sure, if it has one. See
+    /// [`super::opened::OpenedStep::unsure_side`].
+    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+        let body = self.bodies.get(index)?;
+        if let Some(Err(side)) = body.sided() {
+            return Some(side);
+        }
+        let id = body.name().strip_prefix('#')?.parse().ok()?;
+        self.parsed.unsure_side(id)
+    }
     /// All measured tolerances, samples, repairs and limitations.
     pub fn evidence(&self) -> &TolerantEvidence {
         &self.evidence
@@ -641,7 +658,7 @@ impl TolerantImport {
             self.parsed.schemas()?,
             &metadata,
             None,
-            crate::geometry_source::StepGraphKind::Native,
+            crate::geometry_source::StepGraphKind::Native(self.moved_note(&self.bodies)),
             dec,
         )?;
         Ok(NativeStepFile {
@@ -650,6 +667,14 @@ impl TolerantImport {
             checks: built.checks,
         })
     }
+    /// How far healing moved a corner of these bodies, in the file's length unit, for a
+    /// copy of them to say. None where it moved none.
+    pub(super) fn moved_note(&self, bodies: &[TolerantSolid]) -> Option<f64> {
+        let moved = bodies.iter().map(|body| body.body.moved_mm()).max()?;
+        let written = (moved / self.source.mm_per_unit.clone()).to_f64_nearest();
+        (written > 0.0).then_some(written)
+    }
+
     /// Export selected body-local geometry. Product occurrences and unrelated
     /// bodies are excluded; use `export_step` to preserve the source document.
     pub fn export_body(&self, index: usize, dec: &mut Decider) -> Result<NativeStepFile, Error> {
@@ -657,6 +682,7 @@ impl TolerantImport {
             .bodies
             .get(index)
             .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
+        super::edit::check_volume(self, index, dec)?;
         let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
         let (root, _) = step::standalone_frame(
             self,
@@ -686,7 +712,9 @@ impl TolerantImport {
             self.parsed.schemas()?,
             &metadata,
             Some(reached),
-            crate::geometry_source::StepGraphKind::Native,
+            crate::geometry_source::StepGraphKind::Native(
+                self.moved_note(std::slice::from_ref(body)),
+            ),
             dec,
         )?;
         Ok(NativeStepFile {
@@ -1423,6 +1451,18 @@ fn admit_rounds(
                     let (counts, measured) =
                         fit::plain::check_body(fits, &mut reader, &mut body, evidence, dec)?;
                     gaps = measured;
+                    // A corner that was moved to its flats has no gap from them any
+                    // more. The file has it that far off.
+                    for (gap, edge) in gaps.iter_mut().zip(&body.edges) {
+                        for vertex in edge.vertices.map(|end| &body.vertices[end]) {
+                            let gap_mm = vertex.moved_mm.to_f64_nearest();
+                            if gap_mm > 0.0 {
+                                let at = &vertex.source.point;
+                                let at_mm = at.each_ref().map(Rational::to_f64_nearest);
+                                gap.ends(super::gaps::Gap { gap_mm, at_mm });
+                            }
+                        }
+                    }
                     counts
                 }
                 (_, Some(recorded)) => {
@@ -1430,6 +1470,14 @@ fn admit_rounds(
                 }
                 _ => fit::check_body(&mut fits, &mut reader, &mut body, &mut evidence, dec)?,
             };
+            // The file does not say which corners were moved before it was written, so
+            // each may have been.
+            if let Some(moved) = parsed.recorded_moved(&source.mm_per_unit) {
+                for vertex in &mut body.vertices {
+                    vertex.moved_mm = vertex.moved_mm.clone().max(moved.clone());
+                }
+            }
+            body.maximum_attained_mm = body.maximum_attained_mm.clone().max(body.moved_mm());
             dec.check_deadline()?;
             if catallax_numbers::current_operation_work().exhausted {
                 return Err(ImportRefusal::ResourceLimit.into());
@@ -1440,6 +1488,7 @@ fn admit_rounds(
                 source_index,
                 recorded_mm: recorded.cloned(),
                 gaps,
+                sided: repaired.sided,
             })
         };
         let (candidate, given_back) = match share {

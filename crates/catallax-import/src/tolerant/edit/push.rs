@@ -2797,6 +2797,7 @@ impl Build<'_, '_> {
                 points: Vec::new(),
                 origins,
                 tol: 0.0,
+                moved: solid.moved(),
                 body: 0,
             });
         }
@@ -3004,6 +3005,7 @@ impl Build<'_, '_> {
             points: Vec::new(),
             origins: f.origins.clone(),
             tol: 0.0,
+            moved: f.moved,
             body: 0,
         });
         Ok(())

@@ -268,7 +268,11 @@ fn as_edited(source: &[u8], what: &str) -> [Result<f64, String>; 2] {
     let opened = open(source);
     let step = StepId::new("part").unwrap();
     let dec = &mut Decider::default();
-    let body = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+    let body = match EditSolid::of_opened(&opened, &step, None, dec) {
+        Ok(body) => body,
+        // What could not be taken for a solid has no edit at all.
+        Err(refusal) => return [(); 2].map(|()| Err(format!("{what}: {refusal:?}"))),
+    };
     let rows = [[-1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
     let image = body.placed(rows, [2., 0., 0.], &|own| own.clone());
     [body, image].map(|body| {
@@ -321,8 +325,9 @@ fn hollows_that_cross_are_refused() {
     let outer = f.block([[0.; 3], [10.; 3]], &|p| p, true);
     let holes = [[[2.; 3], [6.; 3]], [[4., 3., 3.], [8., 5., 5.]]];
     let holes = holes.map(|hole| f.block(hole, &|p| p, true));
-    let [_, image] = as_edited(&f.hollowed(&outer, &holes), "crossing");
-    assert!(image.is_err(), "{image:?}");
+    for made in as_edited(&f.hollowed(&outer, &holes), "crossing") {
+        assert!(made.is_err(), "{made:?}");
+    }
 }
 
 /// An egg from an ellipse turned about its long axis, whole or cut flat. Its profile

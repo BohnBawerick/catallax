@@ -41,7 +41,8 @@ pub struct EdgeGap {
     /// an edge of no length.
     pub faces: Vec<FaceGap>,
     /// The worse of the corners at its ends: how far one is from the curve's end or
-    /// from a face.
+    /// from a face. A corner that was put where its flats meet counts as far off as
+    /// the file has it.
     pub corner: Option<Gap>,
 }
 

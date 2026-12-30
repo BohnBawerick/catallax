@@ -2388,7 +2388,7 @@ pub(super) enum Glued {
     /// The body, which of its faces are parts of the sheet's faces, what
     /// stands where the sheet took a face away, and where the sheet may touch
     /// the body without a shared edge: a few points for each contact.
-    Done(Solid, Vec<(usize, usize)>, Vec<Stand>, Vec<Vec<V>>),
+    Done(Box<Solid>, Vec<(usize, usize)>, Vec<Stand>, Vec<Vec<V>>),
     /// A border of the sheet stops inside the body, near a point.
     Short(V),
     /// The sheet meets a face beside it off their common border, or no proof
@@ -2874,7 +2874,7 @@ fn fitted(
     out.faces
         .extend(discs.into_iter().map(|disc| Face { body: own, ..disc }));
     finish(&mut out, &[body], dec)?;
-    Ok(Glued::Done(out, made, feet, near))
+    Ok(Glued::Done(Box::new(out), made, feet, near))
 }
 
 /// How far a curve two faces share may be from a corner on it. Off the

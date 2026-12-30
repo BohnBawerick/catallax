@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def fmt(x):
-    s = f"{x:.6f}".rstrip("0").rstrip(".")
+    s = f"{x:.11f}".rstrip("0").rstrip(".")
     return "0" if s in ("-0", "") else s
 
 
@@ -335,6 +335,26 @@ def folds():
     return out + more
 
 
+def tiny():
+    """Forms near the limits of size and wall."""
+    out = []
+    add = lambda name, part: out.append((name, part))
+    plate = lambda a, t, far=0.0: block((3, 3, 1), lambda x, y, z: [a * x + far, a * y + far, t * z + far])
+    for k, t in enumerate((1, 0.1, 0.01, 1e-3, 2e-4, 1e-4, 5e-5, 2e-5, 1e-5, 1e-6, 1e-7)):
+        add(f"thin-{k}", plate(100.0, t))
+        add(f"thinfar-{k}", plate(100.0, t, 1e5))
+    for k, a in enumerate((10, 1, 0.1, 0.01, 1e-3, 3e-4, 1e-4, 3e-5, 1e-5, 1e-6, 1e4, 1e6)):
+        add(f"cube-{k}", block((1, 1, 1), lambda x, y, z: [a * x, a * y, a * z]))
+        add(f"cubefar-{k}", block((1, 1, 1), lambda x, y, z: [a * x + 2e5, a * y + 2e5, a * z + 2e5]))
+    for k, r in enumerate((1, 0.01, 1e-3, 1e-4, 2e-5, 5e-6, 1e-6)):
+        add(f"wire-{k}", ring(8, 6, 100, r))
+    for k, up in enumerate((0.01, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8)):
+        add(f"wafer-{k}", spindle(6, 1, up))
+    for k, g in enumerate((0.1, 1e-3, 1e-4, 3e-5, 1e-5, 1e-6, 0)):
+        add(f"slit-{k}", block((4, 4, 1), lambda x, y, z: [100 * x, 100 * y, (10 * z if x != 0.5 else (z - 0.5) * g + 5)]))
+    return out
+
+
 def probe(binary, job, path, limit):
     path.write_text(json.dumps(job))
     try:
@@ -384,7 +404,7 @@ def one(args):
             files = answer.pop("files", None)
             if files:
                 answer["saved"] = [occ("judge.py", f) for f in files]
-                if kind == "folds":
+                if kind != "ops":
                     answer["selfx"] = occ("selfx.py", files[0])
         row[side] = found
     for f in (work / name).rglob("*.step"):
@@ -406,7 +426,7 @@ def main():
                 extra = {"own": volume_of(part), "own_bend": bent_volume(part, info["oy"], info["R"])}
             tasks.append(((main_bin, head_bin, work, name, built, info, kind), extra))
     else:
-        for name, part in folds():
+        for name, part in (tiny() if kind == "tiny" else folds()):
             pts = part["points"]
             big = max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3))
             built = {"open": [{"id": "form", "op": "form", "cage": cage(pts, part["faces"])}]}

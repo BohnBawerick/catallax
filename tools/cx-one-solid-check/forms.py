@@ -489,6 +489,10 @@ def one(args):
 
 def main():
     main_bin, head_bin, work, out, kind = sys.argv[1:6]
+    part_of = None
+    if "-" in kind:
+        kind, part_of = kind.split("-")
+        part_of = int(part_of)
     work = Path(work)
     if kind == "bisect":
         return bisect(main_bin, head_bin, work, out)
@@ -506,6 +510,8 @@ def main():
             big = max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3))
             built = {"open": [{"id": "form", "op": "form", "cage": cage(pts, part["faces"])}]}
             tasks.append(((main_bin, head_bin, work, name, built, {"chord": big / 200.0}, kind), {}))
+    if part_of is not None:
+        tasks = tasks[part_of::4]
     print("cases", len(tasks), flush=True)
     with ThreadPoolExecutor(2) as pool:
         rows = list(pool.map(one, [t for t, _ in tasks]))

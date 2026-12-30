@@ -1083,6 +1083,22 @@ mod tests {
         assert_eq!((faces, work.used), (6, 0));
     }
 
+    /// The copies of the edges are most of a body's cost, and only edits read them.
+    #[test]
+    fn a_reader_does_not_pay_for_the_copies_of_the_edges() {
+        let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
+        let opened = open(text, n::DEFAULT_WORK);
+        let dec = &mut Decider::default();
+        let copies = |filled: &crate::tolerant::Filled| {
+            let edges = filled.edges.iter().filter_map(|(_, edge)| *edge);
+            let uses = edges.flat_map(|edge| filled.model.coedges_of_edge(edge));
+            uses.filter(|id| filled.model.trace(*id).is_some()).count()
+        };
+        assert_eq!(copies(opened.solid(0, dec).unwrap()), 0);
+        assert!(opened.bodies[0].followed.get().is_none());
+        assert!(copies(opened.followed(0, dec).unwrap()) > 0);
+    }
+
     /// The same solid, opened with too little left to prove it, can be proved
     /// later, and is after a reopening.
     #[test]

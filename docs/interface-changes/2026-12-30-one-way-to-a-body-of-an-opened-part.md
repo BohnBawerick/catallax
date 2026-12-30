@@ -15,3 +15,5 @@ let names = solid.edges.iter().map(|(name, _)| name);
 ```
 
 An exact body has names of its edges there too. `edge_names` gave none.
+
+The model that `solid` gives has no copies of the edges on their faces, but where only a copy tells which part of a surface is meant. Its tolerances are those found when the file was opened. A caller that wants the copies makes them with `TolerantImport::filled`.

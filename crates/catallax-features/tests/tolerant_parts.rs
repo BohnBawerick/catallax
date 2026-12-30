@@ -5783,15 +5783,18 @@ fn beside_a_hole(square: bool, digits: Option<usize>) -> (Vec<u8>, EdgeSelection
         json!({"step": "part", "role": {"imported": {"key": key}}})
     });
     let edge = serde_json::from_value(json!([{"between": sides}])).unwrap();
-    let Some(digits) = digits else {
-        return (written.bytes, edge);
+    let bytes = match digits {
+        Some(digits) => to_digits(written.bytes, digits, &["CARTESIAN_POINT(", "DIRECTION("]),
+        None => written.bytes,
     };
+    (bytes, edge)
+}
+
+/// A file with the numbers of these entities written to so many decimals.
+fn to_digits(bytes: Vec<u8>, digits: usize, of: &[&str]) -> Vec<u8> {
     let mut text = String::new();
-    for entity in String::from_utf8(written.bytes)
-        .unwrap()
-        .split_inclusive(';')
-    {
-        let numbers = entity.contains("CARTESIAN_POINT(") || entity.contains("DIRECTION(");
+    for entity in String::from_utf8(bytes).unwrap().split_inclusive(';') {
+        let numbers = of.iter().any(|kind| entity.contains(kind));
         let Some((start, rest)) = entity.rsplit_once('(').filter(|_| numbers) else {
             text += entity;
             continue;
@@ -5802,7 +5805,7 @@ fn beside_a_hole(square: bool, digits: Option<usize>) -> (Vec<u8>, EdgeSelection
             .map(|x| format!("{:.digits$}", x.trim().parse::<f64>().unwrap()));
         text += &format!("{start}({}){end}", list.collect::<Vec<_>>().join(","));
     }
-    (text.into_bytes(), edge)
+    text.into_bytes()
 }
 
 /// A turn of 0.7 about (1, 2, 3), and a shift.
@@ -5897,4 +5900,89 @@ fn a_strip_takes_in_the_hole_it_reaches() {
         );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A rod whose file gives its directions to a few digits, so that its rims are up to
+/// 0.001 mm off its faces, and a block whose top is level with the rod's end. The sides
+/// of the block go through the rim and, beside that, through the wall and the end. In
+/// the first those are three corners, and in the second they are one.
+#[test]
+fn a_block_level_with_the_end_of_a_loose_rod_is_cut() {
+    for (radius, digits, rod_at, block, block_at) in [
+        (
+            "16.749579191",
+            4,
+            (
+                [
+                    [0.303707317539, -0.925852766634, 0.224852217664],
+                    [-0.097977208538, -0.265097824287, -0.959230738751],
+                    [0.947714267003, 0.269295001947, -0.171224618691],
+                ],
+                [-52.365288734436, -27.276231050491, 9.641132354736],
+            ),
+            ["16.821458990", "13.763592470", "2.532090187"],
+            (
+                [
+                    [-0.157022819525, 0.961657586857, 0.224852217664],
+                    [0.137756738644, 0.246778181355, -0.959230738751],
+                    [-0.977940138816, -0.119646206991, -0.171224618691],
+                ],
+                [-59.314127322625, -46.972717520813, 8.84161933458],
+            ),
+        ),
+        (
+            "9.817957342",
+            5,
+            (
+                [
+                    [0.53467210088, -0.576335919471, -0.618031271433],
+                    [0.716214760918, 0.697210489622, -0.030560585803],
+                    [0.448511048676, -0.426303226693, 0.785559290014],
+                ],
+                [54.509382247925, 26.118078231812, 58.907346725464],
+            ),
+            ["11.622080129", "8.512592772", "6.015841961"],
+            (
+                [
+                    [0.775866035946, -0.126764513163, -0.618031271433],
+                    [0.137413945801, 0.990042149656, -0.030560585803],
+                    [0.615751006305, -0.061215195072, 0.785559290014],
+                ],
+                [35.434882541941, 24.242604979232, 61.629235702772],
+            ),
+        ),
+    ] {
+        let dec = &mut Decider::default();
+        let turned_rod = tool_solid(&rod(["0", "0", "0"], radius, "20")).placed(
+            rod_at.0,
+            rod_at.1,
+            &Clone::clone,
+        );
+        let bytes = turned_rod.publish(dec).unwrap().bytes;
+        let part = read(&to_digits(bytes, digits, &["DIRECTION("]));
+        let tool = json!({"id": "tool", "op": "block", "size": block, "pose": pose([0; 3])});
+        let tool = tool_solid(&tool).placed(block_at.0, block_at.1, &Clone::clone);
+        let mut random = Random(5);
+        let lines: Vec<[[f64; 3]; 2]> = (0..300)
+            .map(|_| {
+                // A place in the block, and any way through it.
+                let at = block.map(|long| random.next(0.0, long.parse().unwrap()));
+                let way: [f64; 3] = std::array::from_fn(|_| random.next(-1.0, 1.0));
+                let long = way.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let place = |i: usize| (0..3).map(|k| block_at.0[i][k] * at[k]).sum::<f64>();
+                let from = std::array::from_fn(|i| block_at.1[i] + place(i));
+                [from, way.map(|x| x / long)]
+            })
+            .collect();
+        for kind in [BooleanKind::Subtract, BooleanKind::Intersect] {
+            let made = part
+                .boolean(&tool, kind, dec)
+                .unwrap_or_else(|why| panic!("{radius}, {kind:?}: {why:?}"));
+            assert_eq!(
+                wrong_line([&part, &tool, &made], kind, &lines),
+                None,
+                "{radius}, {kind:?}"
+            );
+        }
+    }
 }

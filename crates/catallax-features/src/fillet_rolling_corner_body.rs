@@ -100,14 +100,14 @@ struct Closing {
 }
 
 pub(crate) fn build(
-    source: &NumericalBody,
+    source: &Admission,
     chains: &[RolledChain],
     corners: &[VertexBlend],
     touching: &super::rolling::TouchingEnds,
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     let original = source.definition();
     let strips: Vec<_> = chains
         .iter()

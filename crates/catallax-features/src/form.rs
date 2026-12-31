@@ -395,7 +395,6 @@ pub fn form_solid(cage: &Cage, dec: &mut Decider) -> Result<Arc<ModelBody>, Buil
     };
     match evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)? {
         EvaluationOutcome::Model(form) => Ok(form),
-        EvaluationOutcome::Numerical(_) => unreachable!("a form is a body of the model"),
         EvaluationOutcome::Exact(_) => unreachable!("a form is admitted within a tolerance"),
         EvaluationOutcome::Tolerant(_) => unreachable!("nothing was cut from the form"),
     }

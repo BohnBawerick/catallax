@@ -56,7 +56,7 @@ fn cut(axis: usize, at: &str, keep_lower: bool) -> NumericalEdit {
         },
     )
 }
-fn step(body: &catallax_topology::numerical::NumericalBody) -> Vec<u8> {
+fn step(body: &catallax_topology::numerical::Admission) -> Vec<u8> {
     write_fitted(body, None, &mut Decider::default())
         .unwrap()
         .bytes

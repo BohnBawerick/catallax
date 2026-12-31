@@ -9,7 +9,7 @@ use catallax_shapes::{
 use catallax_topology::{
     Sense,
     numerical::{
-        self, NumericalBody, NumericalDefinition as Def, NumericalEdge, NumericalFace,
+        self, Admission, NumericalDefinition as Def, NumericalEdge, NumericalFace,
         NumericalOptions, NumericalTrim, NumericalVertex,
     },
 };
@@ -303,7 +303,7 @@ fn beside(d: &mut Def, [u, v]: [f64; 2], out: f64, hollow: bool) {
     cube(d, "c", low, thousandths(1.), hollow);
 }
 
-fn built(make: impl FnOnce(&mut Def, &mut Decider)) -> Result<NumericalBody, Refusal> {
+fn built(make: impl FnOnce(&mut Def, &mut Decider)) -> Result<Admission, Refusal> {
     let mut definition = Def {
         name: "shells".into(),
         vertices: Vec::new(),

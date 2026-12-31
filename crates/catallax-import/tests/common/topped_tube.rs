@@ -6,7 +6,7 @@ pub mod tube;
 
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, Rational};
-use catallax_topology::numerical::{self as n, NumericalBody, NumericalOptions};
+use catallax_topology::numerical::{self as n, Admission, NumericalOptions};
 use tube::q;
 
 fn options() -> NumericalOptions {
@@ -17,7 +17,7 @@ fn options() -> NumericalOptions {
 }
 
 /// The body's STEP file and the uncertainty it records.
-pub fn written(body: &NumericalBody) -> (Vec<u8>, Rational) {
+pub fn written(body: &Admission) -> (Vec<u8>, Rational) {
     let file = write_fitted(body, None, &mut Decider::default()).unwrap();
     (file.bytes, file.tolerance_mm)
 }
@@ -39,7 +39,7 @@ pub fn unstamped(bytes: &[u8]) -> Vec<u8> {
 /// its edges. A spline face with a real gap is taken by neither the certified
 /// import nor the analytic one, so the file opens as a native tolerant body,
 /// the way the R2 rim does.
-pub fn spline_topped_tube() -> NumericalBody {
+pub fn spline_topped_tube() -> Admission {
     use catallax_shapes::{BSplineSurface, Point3, RationalPatch, Surface};
     let mut definition = tube::tube();
     let mut dec = Decider::default();

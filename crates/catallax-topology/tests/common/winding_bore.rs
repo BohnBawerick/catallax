@@ -6,7 +6,7 @@ use catallax_shapes::{
 };
 use catallax_topology::{Sense, numerical as n};
 
-pub fn body(axis: usize, split: bool, dec: &mut Decider) -> n::NumericalBody {
+pub fn body(axis: usize, split: bool, dec: &mut Decider) -> n::Admission {
     let uv = |u: Rational, v: Rational| {
         if axis == 0 {
             [u, v]

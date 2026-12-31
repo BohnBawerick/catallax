@@ -7,7 +7,7 @@ use crate::tolerant::{ToleranceOptions, healing::HealedFile};
 /// A diagnostic definition fingerprint is not an imported STEP source identity.
 #[derive(Debug)]
 pub struct SewnSurfaceBody {
-    body: n::NumericalBody,
+    body: n::Admission,
     faces: std::sync::Arc<[crate::Face]>,
     healing: HealedFile,
     pair_checks: Vec<NumericalSourcePairCheck>,
@@ -17,7 +17,7 @@ pub struct SewnSurfaceBody {
 
 impl SewnSurfaceBody {
     /// Checked closed material, always numerical even when all gaps are zero.
-    pub fn body(&self) -> &n::NumericalBody {
+    pub fn body(&self) -> &n::Admission {
         &self.body
     }
     /// Canonical 3D inputs used by the completed numerical reconstruction.

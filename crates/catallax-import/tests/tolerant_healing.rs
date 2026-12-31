@@ -217,7 +217,7 @@ fn slightly_skew_line_carriers_sew_by_their_complete_finite_segments() {
 // Independent consumer of the derived fixture through the public numerical
 // B-rep builder. Retain the supplied 3D line carriers: an exact constructor
 // would correctly refuse their nonzero, explicitly measured incidence gaps.
-fn checked_planar_fixture(file: &catallax_import::StepFile) -> n::NumericalBody {
+fn checked_planar_fixture(file: &catallax_import::StepFile) -> n::Admission {
     use catallax_shapes::{Curve, Line, Plane, RPoint3, RVector3, Surface};
     use std::collections::BTreeMap;
     let dot = |a: &[catallax_numbers::Rational; 3], b: &[catallax_numbers::Rational; 3]| {

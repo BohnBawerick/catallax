@@ -1,6 +1,6 @@
 use super::*;
 use crate::Sense;
-use crate::numerical::{CopyTag, NumericalBody, certified_edge_keys};
+use crate::numerical::{Admission, CopyTag, certified_edge_keys};
 use catallax_numbers::Real;
 use catallax_shapes::{Plane, Point3, Vector3};
 
@@ -437,7 +437,7 @@ fn an_edited_body_is_saved_with_its_history() {
         .unwrap();
 
     let bytes = encode(&next, &mut dec).unwrap();
-    let decoded: NumericalBody = decode(&bytes, &mut dec).unwrap();
+    let decoded: Admission = decode(&bytes, &mut dec).unwrap();
     assert_eq!(decoded.definition().name, "edited quarter");
     let [trim] = decoded.native_trims() else {
         panic!("one native trim must be retained");
@@ -481,8 +481,7 @@ fn certified_boolean_admits_a_gap_just_under_the_cap() {
         .rebuild_with_certified_edges(definition, vec![copy], &proved, &mut dec)
         .unwrap();
     let certified_bytes = catallax_numbers::transfer::encode(&next, &mut dec).unwrap();
-    let next: NumericalBody =
-        catallax_numbers::transfer::decode(&certified_bytes, &mut dec).unwrap();
+    let next: Admission = catallax_numbers::transfer::decode(&certified_bytes, &mut dec).unwrap();
     let stored = next.stored_tolerance(EntityKind::Edge, &key).unwrap().mm();
     let midpoint_gap = Rational::parse("0.0057").unwrap();
     assert!(stored >= &midpoint_gap && stored <= &options.tolerance_mm);

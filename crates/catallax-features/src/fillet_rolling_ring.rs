@@ -65,12 +65,12 @@ fn section_line(tau: &Rational, dec: &mut Decider) -> Result<BSplineCurve, Refus
 
 /// Replaces a closed edge by the strip rolled round it and publishes the edit.
 pub(crate) fn cap_ring(
-    source: &NumericalBody,
+    source: &Admission,
     strip: &RolledStrip,
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     let original = source.definition();
     let edge_key = format!("{:?}", strip.source.edge);
     let selected = original

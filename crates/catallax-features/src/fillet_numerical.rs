@@ -15,7 +15,7 @@ use catallax_shapes::{
 use catallax_topology::{
     Sense,
     numerical::{
-        NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
+        Admission, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
         NumericalTrim, NumericalVertex,
     },
 };
@@ -352,8 +352,8 @@ fn domain(atlas: &RationalAtlas) -> [[Rational; 2]; 2] {
 /// Numerical fillet result, retaining the original source for radius edits.
 #[derive(Clone, Debug)]
 pub struct NumericalFilletBuilt {
-    source: Arc<NumericalBody>,
-    body: NumericalBody,
+    source: Arc<Admission>,
+    body: Admission,
     edge: String,
     key: String,
     radius: Rational,
@@ -362,12 +362,12 @@ pub struct NumericalFilletBuilt {
     constrained_parameter_controls: usize,
 }
 impl NumericalFilletBuilt {
-    pub(crate) fn into_body(self) -> NumericalBody {
+    pub(crate) fn into_body(self) -> Admission {
         self.body
     }
 
     /// Complete admitted numerical body, suitable for the numerical STEP writer.
-    pub fn body(&self) -> &NumericalBody {
+    pub fn body(&self) -> &Admission {
         &self.body
     }
     /// Numerical carrier and its separate sampled rolling-ball checks.
@@ -407,7 +407,7 @@ impl NumericalFilletBuilt {
 /// states rule T2's target here, so its spline fillets are held to the
 /// target, inside rule T2's cap.
 pub fn build(
-    source: NumericalBody,
+    source: Admission,
     edge: &str,
     key: &str,
     radius: Rational,
@@ -453,7 +453,7 @@ pub(super) fn blend_row() -> catallax_topology::numerical::CopyTag {
     }
 }
 
-fn native_rows(source: &NumericalBody) -> Result<NativeRows, Refusal> {
+fn native_rows(source: &Admission) -> Result<NativeRows, Refusal> {
     let definition = source.definition();
     let faces: BTreeMap<_, _> = definition
         .faces
@@ -671,12 +671,12 @@ fn at_stage(stage: &str, mut refusal: Refusal) -> Refusal {
 
 #[allow(clippy::too_many_arguments)]
 fn build_impl(
-    source: Arc<NumericalBody>,
+    source: Arc<Admission>,
     edge_key: &str,
     key: &str,
     radius: Rational,
     tolerance_mm: Rational,
-    previous: Option<&NumericalBody>,
+    previous: Option<&Admission>,
     dec: &mut Decider,
 ) -> Result<NumericalFilletBuilt, Refusal> {
     if key.is_empty()
@@ -1148,7 +1148,7 @@ pub(super) mod tag_audit {
     /// rail uses tagged as rows of its surface with a zero bound. Admission
     /// recorded the bound for each without measuring. The full check on each
     /// must find the gap inside the bound plus its measurement error.
-    pub fn assert_blend_rows(body: &NumericalBody, blend_faces: usize) {
+    pub fn assert_blend_rows(body: &Admission, blend_faces: usize) {
         let definition = body.definition();
         let tagged: Vec<&str> = definition
             .faces

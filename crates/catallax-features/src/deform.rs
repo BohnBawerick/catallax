@@ -37,8 +37,8 @@ use catallax_shapes::{
 };
 use catallax_topology::Sense;
 use catallax_topology::numerical::{
-    CopyRule, CopySource, CopyTag, NumericalBody, NumericalDefinition, NumericalEdge,
-    NumericalFace, NumericalNativeTrim, NumericalTrim, NumericalVertex, tolerance,
+    Admission, CopyRule, CopySource, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace,
+    NumericalNativeTrim, NumericalTrim, NumericalVertex, tolerance,
 };
 use source::{CurveSource, SplineCurve, SurfaceSource};
 use std::collections::BTreeMap;
@@ -594,7 +594,7 @@ pub(crate) struct SourceGaps<'a> {
 /// The proved gaps the records of a numerical body state, by face, loop and
 /// use: a whole-range proof or the bound of a derived copy. A measured use
 /// has none.
-pub(crate) fn stated_gaps(body: &NumericalBody) -> Vec<Vec<Vec<Option<Rational>>>> {
+pub(crate) fn stated_gaps(body: &Admission) -> Vec<Vec<Vec<Option<Rational>>>> {
     let records: Vec<Option<Rational>> = body
         .evidence()
         .checks()

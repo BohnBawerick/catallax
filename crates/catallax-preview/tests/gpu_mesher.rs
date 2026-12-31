@@ -553,7 +553,7 @@ async fn check_corpus(adapter: wgpu::Adapter) {
                 EvaluationOutcome::Tolerant(_) => {
                     Err("a body with a stated tolerance has no GPU description".to_owned())
                 }
-                EvaluationOutcome::Model(body) => {
+                EvaluationOutcome::Model(body) if body.admission().is_none() => {
                     let model = body.model().clone();
                     let id_body = body.body();
                     let description = describe_body(&model, id_body, &corpus_display_options())
@@ -584,8 +584,8 @@ async fn check_corpus(adapter: wgpu::Adapter) {
                     }))
                     .map_err(|_| "geometry check failed".to_owned())
                 }
-                EvaluationOutcome::Numerical(built) => {
-                    let (model, body) = built.body().solid();
+                EvaluationOutcome::Model(built) => {
+                    let (model, body) = built.admission().unwrap().solid();
                     let description = describe_body(model, body, &corpus_display_options())
                         .map_err(|error| error.to_string())?;
                     let gpu = corpus_gpu(id, &mesher, &device, &description, started, &mut grid_faces)

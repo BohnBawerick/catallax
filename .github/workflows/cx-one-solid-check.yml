@@ -1,17 +1,17 @@
 name: cx-one-solid-check
 
-# One scratch run. Thin strips and closing rings, drawn on the drawing head and on main.
+# One scratch run. The lost-weights fix that asks the loops first, on main and on the head.
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-strips4
+      - scratch/cx-one-solid-check-lw53
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: cx-one-solid-check-strips
+  group: cx-one-solid-check-lw53
   cancel-in-progress: true
 
 env:
@@ -19,13 +19,9 @@ env:
   CARGO_BUILD_JOBS: "4"
 
 jobs:
-  strips:
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [0, 1, 2, 3]
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,26 +30,62 @@ jobs:
         with:
           step-name: Set up Rust toolchain
       - name: Fetch the two commits
-        run: git fetch --no-tags origin main scratch/cx-one-solid-model-2
+        run: git fetch --no-tags origin main scratch/cx-lost-files-fix
       - name: Keep the probe scripts
         run: cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
-      - name: Build both probes
+      - name: Build main, head and the head that says where paths contradict
         run: |
           mkdir -p "$RUNNER_TEMP/bins"
-          for pair in main:7043468cf7bca8489ae6b0c8e128c5e47b410cfd head:5f9f01809fb251da68abd190b4201ae5275a9229; do
-            git checkout -f --detach "${pair#*:}"
-            git clean -fdq crates
-            python3 "$RUNNER_TEMP/kit/make_strip_probe.py"
-            cargo build --locked --release -p catallax-features --example strip_probe
-            cp target/release/examples/strip_probe "$RUNNER_TEMP/bins/${pair%:*}-probe"
-          done
-      - name: Draw them
+          git checkout -f --detach 7043468cf7bca8489ae6b0c8e128c5e47b410cfd
+          cargo build --locked --release -p catallax-features --example guard_probe
+          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/main-probe"
+          git checkout -f --detach 53cb7630ca0341284e9c901731dbb8621ad75b95
+          cargo build --locked --release -p catallax-features --example guard_probe
+          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/head-probe"
+          python3 "$RUNNER_TEMP/kit/add_torn_log.py"
+          cargo build --locked --release -p catallax-features --example guard_probe
+          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/diag-probe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bins
+          path: ${{ runner.temp }}/bins
+          retention-days: 1
+          if-no-files-found: error
+
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: bins
+          path: ${{ runner.temp }}/bins
+      - name: OpenCASCADE
         run: |
-          python3 -I "$RUNNER_TEMP/kit/strips.py" "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" "$RUNNER_TEMP/out" ${{ matrix.part }} 4
+          python3 -m venv "$RUNNER_TEMP/ocp"
+          "$RUNNER_TEMP/ocp/bin/pip" install cadquery-ocp==8.0.1.2.0
+      - name: Compare
+        run: |
+          chmod +x "$RUNNER_TEMP"/bins/*
+          cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
+          cp tools/guard/public-parts.jsonl "$RUNNER_TEMP/kit/public-parts.jsonl"
+          mkdir -p "$RUNNER_TEMP/out"
+          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/check53.py" \
+            "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" "$RUNNER_TEMP/bins/diag-probe" \
+            "$RUNNER_TEMP/work" ${{ matrix.shard }} 6 "$RUNNER_TEMP/out/answers.jsonl"
+          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/cmp.py" \
+            "$RUNNER_TEMP/out/answers.jsonl" "$RUNNER_TEMP/out/result.json" \
+            7043468cf7bca8489ae6b0c8e128c5e47b410cfd 53cb7630ca0341284e9c901731dbb8621ad75b95
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: strips-result-${{ matrix.part }}
-          path: |
-            ${{ runner.temp }}/out/strips.json
-            ${{ runner.temp }}/out/files
+          name: check-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out

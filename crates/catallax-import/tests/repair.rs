@@ -185,16 +185,22 @@ fn an_edge_whose_line_is_far_off_is_not_hidden_by_sewing() {
     let replaced = sewn(&open(&text), 0)[0][1].to_owned();
     let first = text.lines().find(|l| l.contains("=LINE(")).unwrap();
     let of_replaced = line_of(&text, &format!("#{}", refs(&line_of(&text, &replaced))[3]));
+    let mut seen = Vec::new();
     for line in [first, of_replaced.as_str()] {
         let origin = format!(",#{}", refs(line)[1]);
         let far = text.replacen(line, &line.replacen(&origin, ",#900001", 1), 1);
         let far = with_entities(&far, "#900001=CARTESIAN_POINT('',(100.,100.,100.));");
         let file = open(&far);
         let body = &file.bodies()[0];
-        let found = (body.tier(), body.refusal());
-        println!("{found:?} {:?} {:?}", body.changes(), shape(&file, 0));
-        panic!("look");
+        let shape = shape(&file, 0);
+        seen.push(format!(
+            "{:?} {:?} {:?} {shape:?}",
+            body.tier(),
+            body.refusal(),
+            body.changes()
+        ));
     }
+    assert!(seen.is_empty(), "{seen:#?}");
 }
 
 #[test]

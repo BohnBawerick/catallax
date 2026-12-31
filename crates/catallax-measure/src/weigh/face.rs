@@ -28,7 +28,7 @@
 //! stretch ends where the boundary crosses a knot, so every rule sees a function
 //! that is smooth.
 
-use super::rules::{Rule, kronrod, rules};
+use super::rules::{MOST, Rule, kronrod, rules};
 use super::{Carrier, Edge, Face, Way, refuse};
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, along, cross, dot, length, scaled, sub};
@@ -64,10 +64,16 @@ const POWERS: [i32; COUNT] = [2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 2, 2, 2,
 const HALVED: usize = 4096;
 /// How often one stretch is halved at most. It is down to its rounding long before.
 const DEEP: u32 = 40;
-/// Places at which one edge is cut because it leaves a stretch of the parameters. An edge
-/// that would need more runs to and fro over a knot and is refused: a table is never read
-/// outside its stretch.
-const CUTS: usize = 1 << 17;
+/// The share of an edge's tolerance under which a stretch of it is halved no more.
+const FINE: f64 = 0.1;
+/// Places at which one edge is cut because it leaves a stretch of the parameters, besides
+/// four for each stretch there is. An edge that would need more runs along a knot and to
+/// and fro over it. From there on each of its places is read in the stretch it is in, and
+/// the kinks cost halvings as any other.
+const CUTS: usize = 64;
+/// How often the way along an edge is refined to follow its turns. Where the nearest place
+/// jumps to and fro between two sheets of a surface no refining makes it smooth.
+const REFINED: usize = 4096;
 /// The share of a stretch between knots that counts as being at its end.
 const AT_KNOT: f64 = 1e-9;
 /// Values of a parameter are one where they are no farther apart than this share of its
@@ -81,9 +87,6 @@ const RIDGE: f64 = 1e-3;
 const BESIDE_RIDGE: f64 = 1e-6;
 /// An edge no farther off its face than this share of the size of the solid is on it.
 const OFF: f64 = 1e-9;
-/// Points no farther apart than this share of the size of the solid are one. The search for
-/// the nearest place ends within less.
-const ONE_POINT: f64 = 1e-11;
 /// How wide a surface is beside a pole where an edge is no longer followed to it, in
 /// shares of the size of the solid.
 const BESIDE_POLE: f64 = 1e-5;
@@ -189,12 +192,6 @@ impl Grid {
         let at = self.ends.partition_point(|end| *end <= own).clamp(1, count) - 1;
         turns as i64 * count as i64 + at as i64
     }
-    /// How far past an end of a stretch still counts as at it. Where a ridge begins to hold
-    /// the nearest place or lets it go, rounding puts it to this side of the knot or to that.
-    fn slack(&self, [low, high]: [f64; 2]) -> f64 {
-        let wide = high - low;
-        (AT_KNOT * wide).max((ONE_PLACE * self.turn()).min(1e-3 * wide))
-    }
     /// The stretch in the first turn, and how far that is from the counted one.
     fn own(&self, cell: i64) -> (usize, f64) {
         if self.ends.is_empty() {
@@ -245,11 +242,12 @@ impl<'a> Inner<'a> {
         plan: &Plan,
         rule: &'a Rule,
     ) -> Self {
+        let grids = ways.each_ref().map(|way| Grid::new(way, rule.halved));
         Self {
             surface,
             about,
             across: plan.across,
-            grids: ways.each_ref().map(|way| Grid::new(way, rule.halved)),
+            grids,
             base: plan.base,
             rule,
             tables: HashMap::new(),
@@ -258,14 +256,7 @@ impl<'a> Inner<'a> {
         }
     }
     /// The densities at a place.
-    fn density(&mut self, along: f64, across: f64) -> Sums {
-        self.read += 1;
-        let uv = if self.across == 1 {
-            [along, across]
-        } else {
-            [across, along]
-        };
-        let jet = self.surface.jet(uv);
+    fn density(&self, jet: &Jet) -> Sums {
         let (p, n) = (sub(jet.p, self.about), cross(jet.d[0], jet.d[1]));
         let mut out = [0.0; COUNT];
         let size = length(n);
@@ -286,13 +277,21 @@ impl<'a> Inner<'a> {
     fn stretch(&mut self, along: f64, [from, to]: [f64; 2]) -> Sums {
         let (middle, half) = (0.5 * (from + to), 0.5 * (to - from));
         let mut out = [0.0; COUNT];
-        for k in 0..self.rule.gauss.len() {
-            let [x, w] = self.rule.gauss[k];
-            let own = self.density(along, middle + half * x);
-            for (sum, value) in out.iter_mut().zip(own) {
-                *sum += half * w * value;
-            }
+        let gauss = &self.rule.gauss;
+        let mut places = [0.0; MOST];
+        for (place, [x, _]) in places.iter_mut().zip(gauss) {
+            *place = middle + half * x;
         }
+        let mut weights = gauss.iter().map(|[_, w]| half * w);
+        let mut each = |jet: Jet| {
+            let weight = weights.next().expect("a weight for each place");
+            for (sum, value) in out.iter_mut().zip(self.density(&jet)) {
+                *sum += weight * value;
+            }
+        };
+        let places = &places[..gauss.len()];
+        self.surface.jets(self.across, along, places, &mut each);
+        self.read += gauss.len() as u64;
         out
     }
     /// A whole stretch across at the places along one stretch.
@@ -349,6 +348,10 @@ impl<'a> Inner<'a> {
             }
         }
         out
+    }
+    /// The stretches that a place is in.
+    fn cells(&self, uv: Uv) -> [i64; 2] {
+        [0, 1].map(|i| self.grids[i].cell(uv[i]))
     }
     /// The integral across from the base to a place in counted stretches.
     fn up_to(&mut self, cells: [i64; 2], uv: Uv) -> Sums {
@@ -893,6 +896,7 @@ impl Follower<'_> {
         let ends = [0, 1].map(|end| run.legs[end].map_or(run.ends[end], |leg| leg.from));
         let ahead = (to - from).signum();
         goals.retain(|t| ahead * (t - ends[0]) > 0.0 && ahead * (ends[1] - t) >= 0.0);
+        let mut refined = 0;
         for goal in goals {
             let mut steps = vec![goal];
             while let Some(t) = steps.last().copied() {
@@ -905,7 +909,8 @@ impl Follower<'_> {
                     let told = 0.5 * (node.rate[i] + last.1.rate[i]) * (t - last.0);
                     went.abs() <= 0.2 * turn && (went - told).abs() <= 0.2 * turn
                 });
-                if smooth || steps.len() > 40 {
+                refined += usize::from(!smooth);
+                if smooth || steps.len() > 40 || refined > REFINED {
                     run.stations.push((t, node.uv));
                     last = (t, node);
                     steps.pop();
@@ -1054,6 +1059,19 @@ impl Piece<'_> {
             Self::Line(from, to) => [from, to].into_iter().for_each(moved),
         }
     }
+    /// About how long it is in space.
+    fn long(&self) -> f64 {
+        match self {
+            Self::Run(run) => {
+                let at = |t: f64| run.edge.path.at(t)[0];
+                let pairs = run.stations.windows(2);
+                pairs
+                    .map(|pair| length(sub(at(pair[1].0), at(pair[0].0))))
+                    .sum()
+            }
+            Self::Line(..) => 0.0,
+        }
+    }
     fn places(&self) -> Vec<Uv> {
         match self {
             Self::Run(run) => run.stations.iter().map(|(_, uv)| *uv).collect(),
@@ -1072,6 +1090,8 @@ struct Outline<'a> {
 struct Plan {
     across: usize,
     base: f64,
+    /// Whether the base may be anywhere, as no turn is left open and no pole is met.
+    free: bool,
     /// The whole surface in the parameters, where the face may be what its boundary leaves
     /// of it.
     all: Option<f64>,
@@ -1118,9 +1138,33 @@ impl PartialEq for Worst {
 }
 impl Eq for Worst {}
 
+/// The share of what the tolerances leave open that the sums may be off besides.
+const MEANT: f64 = 1e-2;
+
+/// How well the area in the parameters is known, in shares of the box round the boundary.
+const TELLS: f64 = 1e-6;
+
 /// The share of a face.
 pub(super) fn share(
     face: &Face<'_>,
+    edges: &[Edge<'_>],
+    about: V,
+    reach: f64,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<Share, Refusal> {
+    let mut on = |same: bool| on_side(face, same, edges, about, reach, within, dec);
+    match on(face.same) {
+        // On its other side the boundary goes round it the right way.
+        Err(refusal) if face.loops_tell && refusal.code == OPEN => on(!face.same),
+        share => share,
+    }
+}
+
+/// The share of a face whose outward side is that of its derivatives' product or not.
+fn on_side(
+    face: &Face<'_>,
+    same: bool,
     edges: &[Edge<'_>],
     about: V,
     reach: f64,
@@ -1137,7 +1181,7 @@ pub(super) fn share(
         reach,
         poles: poles(surface, &ways),
     };
-    let side = if face.same { 1.0 } else { -1.0 };
+    let side = if same { 1.0 } else { -1.0 };
     let mut outlines = Vec::with_capacity(face.loops.len());
     for row in &face.loops {
         let outline = outline(row, edges, side, &follower)?;
@@ -1149,7 +1193,14 @@ pub(super) fn share(
         dec.charge_work(1 + read as u64)?;
         outlines.push(outline);
     }
-    let plan = plan(&mut outlines, &ways, side)?;
+    let mut plan = plan(&mut outlines, &ways, side)?;
+    let wide = extent(&outlines, &plan);
+    let cut = close_in(&ways, wide, &mut plan);
+    // What the tolerances leave open of the area, as in [`stated`]: the rim is not known
+    // any better, so there is no use in summing along it as if it were.
+    let runs = outlines.iter().flat_map(|own| &own.pieces);
+    let long: f64 = runs.map(|piece| piece.long()).sum();
+    let swept = long * tolerance(face, edges);
     let whole: f64 = closed.iter().map(|end| end.open).sum();
     let left_open: f64 = closed
         .iter()
@@ -1162,16 +1213,25 @@ pub(super) fn share(
     let allowed: Sums = std::array::from_fn(|k| match k {
         // It only weighs a tolerance, and has a corner where the curvatures cancel.
         GROWTH => f64::INFINITY,
-        // Its sign tells a face from the rest of its surface.
-        PLACE => {
-            let long = |way: &Way| way.limits.map_or(f64::INFINITY, |[low, high]| high - low);
-            within * long(&ways[0]) * long(&ways[1])
+        // Its sign tells a face from the rest of its surface, and that is all it is for.
+        // Where an edge runs along the end of the surface it has a kink wherever the edge
+        // is just over it, and following each to the last digit costs all the time.
+        PLACE if plan.all.is_some() && !outlines.is_empty() => {
+            let [u, v] = wide.map(|[low, high]| high - low);
+            TELLS * u * v
         }
-        _ => within * reach.powi(POWERS[k]),
+        PLACE => f64::INFINITY,
+        _ => (within * reach.powi(POWERS[k])).max(match k {
+            AREA => MEANT * swept,
+            _ if k < VOLUME => MEANT * swept * reach,
+            // It has to show whether the faces close.
+            _ if (NORMAL..GROWTH).contains(&k) => 0.1 * MEANT * swept,
+            _ => 0.0,
+        }),
     });
     let mut last: Option<Part> = None;
     for (at, rule) in rules().iter().enumerate() {
-        let mut inner = Inner::new(surface, &ways, about, &plan, rule);
+        let mut inner = Inner::new(surface, &cut, about, &plan, rule);
         let mut part = Part::default();
         for piece in outlines.iter_mut().flat_map(|own| &mut own.pieces) {
             round(
@@ -1194,7 +1254,7 @@ pub(super) fn share(
         let place = part.value[PLACE];
         let turns = match plan.all {
             Some(_) if outlines.is_empty() || place < 0.0 => 1.0,
-            Some(all) if place > all * (1.0 + 1e-9) => -1.0,
+            Some(all) if place > all * (1.0 + 2.0 * TELLS) => -1.0,
             _ => 0.0,
         };
         let left_open = if turns == 0.0 { left_open } else { whole };
@@ -1245,6 +1305,13 @@ pub(super) fn share(
     unreachable!("the last rule gives an answer")
 }
 
+/// How far a face or its edges may be off.
+fn tolerance(face: &Face<'_>, edges: &[Edge<'_>]) -> f64 {
+    let uses = face.loops.iter().flatten();
+    uses.map(|used| edges[used.edge].tolerance)
+        .fold(face.tolerance, f64::max)
+}
+
 /// The sums of a face with their errors.
 fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &Sums) -> Share {
     let mut out = Share {
@@ -1257,9 +1324,7 @@ fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &
     // Where two edges do not end at one point, the boundary is open by as much.
     let corner = openings(face, edges).fold(0.0, f64::max);
     let corner = corner * corner * uses().count() as f64;
-    let own = uses()
-        .map(|used| edges[used.edge].tolerance)
-        .fold(face.tolerance, f64::max);
+    let own = tolerance(face, edges);
     // A gap that is only rounding is no tolerance.
     let gap = if part.gap > 1e-12 * reach {
         part.gap
@@ -1279,7 +1344,7 @@ fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &
             _ if k < SECOND => volume * reach,
             _ if k < NORMAL => volume * reach * reach,
             // The strips close the boundary but for the corners.
-            _ => off * off * uses().count() as f64,
+            _ => off * off * face.loops.iter().flatten().count() as f64,
         };
         let arm = match k {
             AREA => 1.0,
@@ -1592,8 +1657,11 @@ fn joint((at, pole, came): Reached, first: Uv, next: usize, side: f64, by: &Foll
     onto
 }
 
+/// The code of a boundary that does not close.
+const OPEN: &str = "measure.open-boundary";
+
 fn open(detail: &str) -> Refusal {
-    refuse("measure.open-boundary", detail)
+    refuse(OPEN, detail)
 }
 
 /// Chooses the parameter that runs across and where its integrals start.
@@ -1614,6 +1682,7 @@ fn plan(outlines: &mut [Outline<'_>], ways: &[Way; 2], side: f64) -> Result<Plan
             Ok(Plan {
                 across: 1,
                 base: ways[1].limits.map_or(0.0, |[low, _]| low),
+                free: false,
                 all: Some(all),
             })
         } else {
@@ -1669,7 +1738,8 @@ fn plan(outlines: &mut [Outline<'_>], ways: &[Way; 2], side: f64) -> Result<Plan
                 }
             }
         }
-        1 | -1 if !way.closes => {
+        // Where a tube touches its axis its section closes, and a face can end there too.
+        1 | -1 if !way.closes || !way.points.is_empty() => {
             let [low, high] = ends(outlines);
             let slack = 1e-6 * (high - low);
             let mut points = way.points.iter().copied();
@@ -1688,8 +1758,69 @@ fn plan(outlines: &mut [Outline<'_>], ways: &[Way; 2], side: f64) -> Result<Plan
     Ok(Plan {
         across,
         base,
+        free: turns == 0 && held.is_empty(),
         all: (shut && (!way.closes || !(round[0] || round[1]))).then_some(all),
     })
+}
+
+/// How many times longer than a face a stretch of its surface is before it is cut.
+const LONG: f64 = 8.0;
+
+/// Cuts the stretches of the parameters that are far longer than the face, a little
+/// outside of it, and puts the start of the sums there. Writers give a small face any
+/// length of the surface it is on. Summed from the far end of kilometres, a face is the
+/// difference of two numbers that have no digit of it left. `wide` is what the boundary
+/// takes of each parameter.
+fn close_in(ways: &[Way; 2], wide: [[f64; 2]; 2], plan: &mut Plan) -> [Way; 2] {
+    let mut ways = ways.clone();
+    for (way, [low, high]) in ways.iter_mut().zip(wide) {
+        let Some([from, to]) = way.limits else {
+            continue;
+        };
+        let room = (high - low) / LONG;
+        if room.is_nan() || room <= 0.0 {
+            continue;
+        }
+        let grid = Grid::new(way, 0);
+        let ends = [low - room, high + room].map(|x| {
+            if way.closes {
+                from + (x - from).rem_euclid(to - from)
+            } else {
+                x
+            }
+        });
+        let far = ends.into_iter().filter(|x| {
+            *x > from
+                && *x < to
+                && grid
+                    .range(grid.cell(*x))
+                    .is_some_and(|[a, b]| b - a > LONG * (high - low))
+        });
+        let far: Vec<f64> = far.collect();
+        way.breaks.extend(far);
+        way.breaks.sort_by(f64::total_cmp);
+    }
+    if plan.free {
+        let low = wide[plan.across][0];
+        let grid = Grid::new(&ways[plan.across], 0);
+        plan.base = grid.range(grid.cell(low)).map_or(low, |[from, _]| from);
+    }
+    ways
+}
+
+/// What the boundaries and the base take of each parameter.
+fn extent(outlines: &[Outline<'_>], plan: &Plan) -> [[f64; 2]; 2] {
+    let places = outlines.iter().flat_map(|own| &own.pieces);
+    let mut wide = places
+        .flat_map(Piece::places)
+        .fold([[f64::INFINITY, f64::NEG_INFINITY]; 2], |wide, uv| {
+            std::array::from_fn(|i| [wide[i][0].min(uv[i]), wide[i][1].max(uv[i])])
+        });
+    if !plan.free {
+        let [low, high] = wide[plan.across];
+        wide[plan.across] = [low.min(plan.base), high.max(plan.base)];
+    }
+    wide
 }
 
 /// Puts the boundaries that go round a ring on turns that follow each other, so that
@@ -1775,11 +1906,16 @@ fn round(
             vec![0.0, 1.0]
         }
     };
+    let loose = match piece {
+        Piece::Run(run) => run.edge.tolerance,
+        Piece::Line(..) => 0.0,
+    };
     let mut stack: Vec<([f64; 2], u32)> = ends
         .windows(2)
         .rev()
         .map(|pair| ([pair[0], pair[1]], 0))
         .collect();
+    let most = CUTS + 4 * (inner.grids[0].count() + inner.grids[1].count());
     let rule = kronrod();
     let (mut halved, mut cuts) = (0, 0);
     // The stretches so far, those that may still be halved with the worst first, and what
@@ -1813,36 +1949,34 @@ fn round(
         for [x, ..] in &rule {
             nodes.push((middle + half * x, piece.at(middle + half * x, by)?));
         }
-        let cells = [0, 1].map(|i| inner.grids[i].cell(nodes[7].1.uv[i]));
-        // Between two jumps an edge may be in a stretch no node falls in, but its end does.
-        let ends = [(from, piece.at(from, by)?), (to, piece.at(to, by)?)];
-        if let Some(cut) = leaves(piece, by, &inner.grids, cells, &nodes, &ends)? {
+        let (i, j) = (1 - inner.across, inner.across);
+        let cells = inner.cells(nodes[7].1.uv);
+        let cut = if cuts < most {
+            leaves(piece, by, &inner.grids, cells, &nodes)?
+        } else {
+            None
+        };
+        if let Some(cut) = cut {
             cuts += 1;
-            if cuts > CUTS {
-                return Err(refuse(
-                    "measure.edge-lost",
-                    "an edge runs to and fro between two stretches of its face",
-                ));
-            }
-            // Where all of a stretch is one point, rounding takes the nearest place to and
-            // fro over the knot, and it would be cut for ever: it is one step. So is one
-            // that is cut at its own end. A boundary may go down its parameter as well.
-            let [mut low, mut high] = cut;
-            let ended = (low - high).abs() <= 0.0 && (low <= from.min(to) || low >= from.max(to));
-            if ended || one_point(piece, by, [from, middle, to]) {
-                (low, high) = (from, to);
-            }
-            step(piece, by, inner, [low, high], out)?;
-            stack.push(([high, to], depth));
-            stack.push(([from, low], depth));
+            stack.push(([cut, to], depth));
+            stack.push(([from, cut], depth));
             continue;
         }
-        let (i, j) = (1 - inner.across, inner.across);
         let turn = if j == 1 { -1.0 } else { 1.0 };
         let mut values = Vec::with_capacity(rule.len());
-        for (_, node) in &nodes {
-            let mut value = inner.up_to(cells, node.uv);
+        // The integrals across, before they are taken along.
+        let mut across = [[0.0; COUNT]; 3];
+        for (place, (_, node)) in nodes.iter().enumerate() {
+            let own = if cuts < most {
+                cells
+            } else {
+                inner.cells(node.uv)
+            };
+            let mut value = inner.up_to(own, node.uv);
             value[PLACE] = node.uv[j] - inner.base;
+            if place % 7 == 0 {
+                across[place / 7] = value;
+            }
             for k in 0..COUNT {
                 value[k] = turn * node.rate[i] * value[k] + node.strip[k];
             }
@@ -1852,6 +1986,7 @@ fn round(
         let sound = values.iter().flatten().all(|value| value.is_finite());
         if !sound && depth < DEEP && halved < HALVED {
             halved += 1;
+            let middle = 0.5 * (from + to);
             stack.push(([middle, to], depth + 1));
             stack.push(([from, middle], depth + 1));
             continue;
@@ -1861,6 +1996,24 @@ fn round(
             depth,
             ..Stretch::default()
         };
+        // Where the edge goes over the end of its surface, or its nearest place jumps from
+        // one sheet to another, the speed is wrong on a piece that no place of the rule
+        // may be in. So each stretch is held to where it does end. What it misses that by
+        // counts with what is across it there, and is as sure as that is the same all
+        // along the stretch.
+        let missed = {
+            let ends = [piece.at(from, by)?.uv[i], piece.at(to, by)?.uv[i]];
+            let went = rule.iter().zip(&nodes);
+            let went: f64 = went.map(|([_, w, _], (_, node))| w * node.rate[i]).sum();
+            let missed = ends[1] - ends[0] - half * went;
+            if missed.is_finite() { missed } else { 0.0 }
+        };
+        for ([_, w, _], (_, node)) in rule.iter().zip(&nodes) {
+            own.part.long += half.abs() * w * node.speed;
+            own.part.gap = own.part.gap.max(node.gap);
+        }
+        // A piece of an edge that is shorter than the edge is loose says nothing more.
+        let short = own.part.long <= FINE * loose;
         let mut bad = 0.0_f64;
         for k in 0..COUNT {
             let sum = |at: usize| -> f64 {
@@ -1878,28 +2031,27 @@ fn round(
                 noise += w * value[k].abs() * node.noise;
             }
             let noise = half.abs() * noise;
-            // The estimate of QUADPACK, section 3.4.1.
+            // The estimate of QUADPACK, section 3.4.1. It holds on one smooth piece, so no
+            // stretch goes over a knot of the edge or of its surface.
             let apart = (fine - coarse).abs();
             let error = if spread > 0.0 {
                 spread * (200.0 * apart / spread).powf(1.5).min(1.0)
             } else {
                 0.0
             };
-            let error = half.abs() * error;
-            own.part.value[k] = half * fine;
+            let [first, middle, end] = across.map(|own| own[k]);
+            let unsure = (first - middle).abs().max((end - middle).abs());
+            let error = half.abs() * error + (missed * unsure).abs();
+            own.part.value[k] = half * fine + turn * missed * middle;
             own.part.error[k] = error + noise;
             own.part.size[k] = half.abs() * whole;
             size[k] += own.part.size[k];
             // What is down to its rounding gets no better, so nothing waits for it.
-            if depth < DEEP && error > noise.max(1e-14 * own.part.size[k]) {
+            if depth < DEEP && !short && error > noise.max(1e-14 * own.part.size[k]) {
                 own.left[k] = error;
                 left[k] += error;
                 bad = bad.max(error / allowed[k]);
             }
-        }
-        for ([_, w, _], (_, node)) in rule.iter().zip(&nodes) {
-            own.part.long += half.abs() * w * node.speed;
-            own.part.gap = own.part.gap.max(node.gap);
         }
         if bad > 0.0 {
             worst.push(Worst(bad, done.len()));
@@ -1918,73 +2070,20 @@ fn round(
     Ok(())
 }
 
-/// Whether an edge is at one point from one value to another, as far as numbers tell.
-fn one_point(piece: &Piece<'_>, by: &Follower<'_>, [from, middle, to]: [f64; 3]) -> bool {
-    let Piece::Run(run) = piece else {
-        return false;
-    };
-    let [a, m, b] = [from, middle, to].map(|t| run.edge.path.at(t)[0]);
-    length(sub(a, m)).max(length(sub(b, m))) <= ONE_POINT * by.reach
-}
-
-/// Adds what a boundary goes over between two places of an edge that no number parts, in
-/// a straight line. Beside a crease of the face the nearest place on it jumps, and what
-/// is under the jump belongs to the face too.
-fn step(
-    piece: &mut Piece<'_>,
-    by: &Follower<'_>,
-    inner: &mut Inner<'_>,
-    [from, to]: [f64; 2],
-    out: &mut Part,
-) -> Result<(), Refusal> {
-    let ends = [piece.at(from, by)?.uv, piece.at(to, by)?.uv];
-    let way: Uv = std::array::from_fn(|i| ends[1][i] - ends[0][i]);
-    let uv: Uv = std::array::from_fn(|i| ends[0][i] + 0.5 * way[i]);
-    let cells = [0, 1].map(|i| inner.grids[i].cell(uv[i]));
-    let (i, j) = (1 - inner.across, inner.across);
-    let turn = if j == 1 { -1.0 } else { 1.0 };
-    let mut value = inner.up_to(cells, uv);
-    value[PLACE] = uv[j] - inner.base;
-    // The edge stays where it is, and the strip to it turns about that place.
-    let mut beside = [0.0; COUNT];
-    if let Piece::Run(run) = piece {
-        let [a, b] = ends.map(|uv| by.surface.jet(by.own(uv)).p);
-        let middle = scaled(add(a, b), 0.5);
-        let c = run.edge.path.at(from)[0];
-        let own = [sub(b, a), [0.0; 3]];
-        strip(
-            [sub(middle, by.about), sub(c, middle)],
-            own,
-            None,
-            &mut beside,
-        );
-    }
-    for k in 0..COUNT {
-        let own = turn * way[i] * value[k] + beside[k];
-        out.value[k] += own;
-        out.size[k] += own.abs();
-        // A straight line stands for a way that is not known.
-        out.error[k] += own.abs();
-    }
-    Ok(())
-}
-
 /// Where a stretch of a boundary first leaves the stretches of the parameters that its
-/// middle is in, seen from the middle: the places before and after, which are one but for
-/// where the nearest place on the face jumps.
+/// middle is in, seen from the middle.
 fn leaves(
     piece: &mut Piece<'_>,
     by: &Follower<'_>,
     grids: &[Grid; 2],
     cells: [i64; 2],
     nodes: &[(f64, Node)],
-    ends: &[(f64, Node); 2],
-) -> Result<Option<[f64; 2]>, Refusal> {
+) -> Result<Option<f64>, Refusal> {
     let ranges = [0, 1].map(|i| grids[i].range(cells[i]));
     let past = |uv: Uv| -> Option<(usize, f64)> {
         (0..2).find_map(|i| {
             let [low, high] = ranges[i]?;
-            let slack = grids[i].slack([low, high]);
+            let slack = AT_KNOT * (high - low);
             if uv[i] < low - slack {
                 Some((i, low))
             } else if uv[i] > high + slack {
@@ -1994,41 +2093,31 @@ fn leaves(
             }
         })
     };
-    // From the middle outwards, each with the one before it.
-    let row = |k: usize| match k {
-        0 => &ends[0],
-        16 => &ends[1],
-        k => &nodes[k - 1],
-    };
-    let found = (1..=8).find_map(|k| {
-        [(8 - k, 9 - k), (8 + k, 7 + k)]
+    let found = (1..=7).find_map(|k| {
+        [(7 - k, 8 - k), (7 + k, 6 + k)]
             .into_iter()
-            .find_map(|(out, before)| past(row(out).1.uv).map(|knot| (row(before), row(out), knot)))
+            .find_map(|(out, before)| past(nodes[out].1.uv).map(|knot| (before, out, knot)))
     });
     let Some((before, out, (i, knot))) = found else {
         return Ok(None);
     };
-    let (mut a, mut b) = (before.0, out.0);
-    let (mut fa, mut fb) = (before.1.uv[i] - knot, out.1.uv[i] - knot);
-    let slack = ranges[i].map_or(0.0, |range| grids[i].slack(range));
-    // It is at the knot already, a place inside the stretch.
-    if fa.abs() <= slack || (fa < 0.0) == (fb < 0.0) {
-        return Ok(Some([a; 2]));
+    let (mut a, mut b) = (nodes[before].0, nodes[out].0);
+    let (mut fa, mut fb) = (nodes[before].1.uv[i] - knot, nodes[out].1.uv[i] - knot);
+    if fa == 0.0 || (fa < 0.0) == (fb < 0.0) {
+        return Ok(Some(a));
     }
     // False position, with the kept end's value halved (the rule of Illinois).
-    for round in 0..80 {
+    let slack = ranges[i].map_or(0.0, |[low, high]| 0.25 * AT_KNOT * (high - low));
+    for _ in 0..60 {
         let t = (a * fb - b * fa) / (fb - fa);
-        let t = if round < 30 && (t - a) * (t - b) < 0.0 {
+        let t = if (t - a) * (t - b) < 0.0 {
             t
         } else {
             0.5 * (a + b)
         };
         let f = piece.at(t, by)?.uv[i] - knot;
-        if f.abs() <= 0.25 * slack {
-            return Ok(Some([t; 2]));
-        }
-        if (b - a).abs() <= 1e-15 * (a.abs() + b.abs()) {
-            break;
+        if f.abs() <= slack || (b - a).abs() <= 1e-15 * (a.abs() + b.abs()) {
+            return Ok(Some(t));
         }
         if (f < 0.0) == (fb < 0.0) {
             fa *= 0.5;
@@ -2037,7 +2126,5 @@ fn leaves(
         }
         (b, fb) = (t, f);
     }
-    // The way the boundary goes.
-    let ahead = (b - a) * (ends[1].0 - ends[0].0) > 0.0;
-    Ok(Some(if ahead { [a, b] } else { [b, a] }))
+    Ok(Some(b))
 }

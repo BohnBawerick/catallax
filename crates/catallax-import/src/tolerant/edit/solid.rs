@@ -331,6 +331,8 @@ impl<'a> Read<'a> {
                 pieces,
                 sides,
                 &corners,
+                &|edge| self.solid.edges[edge].tol,
+                true,
                 &self.visits,
             )
         })
@@ -363,15 +365,28 @@ impl<'a> Read<'a> {
         // each: it is no nearer to the edge's chords. They are read from
         // the nearest box on, and those whose box alone is farther off than
         // the edges to be kept are not read.
+        let slack = 4.0 * self.chords.first().map_or(0.0, |c| c.sag) + tol;
+        let mut read = 0u64;
+        // No edge is nearer than its box, so what is farther than the nearest box's edge
+        // is left out before the rest is put in order.
+        let (mut first, mut nearest) = (f64::INFINITY, f64::INFINITY);
         let mut boxes: Vec<(f64, usize, Use)> = Vec::new();
         for (order, u) in f.loops.iter().flatten().enumerate() {
-            if !self.is_seam(face, u.edge) {
-                boxes.push((self.chords[u.edge].bounds.away(q), order, *u));
+            read += 1;
+            let away = self.chords[u.edge].bounds.away(q);
+            if away > (first + slack) * (1.0 + 1e-9) || self.is_seam(face, u.edge) {
+                continue;
+            }
+            boxes.push((away, order, *u));
+            if away < nearest {
+                let ((gap, _), more) = self.chords[u.edge].nearest_read(q);
+                read += more;
+                (first, nearest) = (first.min(gap), away);
             }
         }
-        let mut read = boxes.len() as u64;
+        let bound = (first + slack) * (1.0 + 1e-9);
+        boxes.retain(|(away, ..)| *away <= bound);
         boxes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let slack = 4.0 * self.chords.first().map_or(0.0, |c| c.sag) + tol;
         let mut least = f64::INFINITY;
         let mut uses: Vec<(f64, usize, Use)> = Vec::new();
         for (away, order, u) in boxes {
@@ -405,8 +420,8 @@ impl<'a> Read<'a> {
         // there starts on a line of the chart, and none would tell.
         let on_seam = |u: &Use| {
             let chords = &self.chords[u.edge];
-            self.is_seam(face, u.edge)
-                && chords.bounds.away(q) <= SEAM
+            chords.bounds.away(q) <= SEAM
+                && self.is_seam(face, u.edge)
                 && chords.nearest(q).0 <= SEAM + 2.0 * chords.sag
                 && {
                     let near = self.nearest_on(u.edge, q);
@@ -1497,13 +1512,21 @@ impl Solid {
                             .iter()
                             .map(|row| {
                                 if mirrors {
-                                    row.iter()
+                                    let mut out: Vec<Use> = row
+                                        .iter()
                                         .rev()
                                         .map(|u| Use {
                                             edge: u.edge,
                                             forward: !u.forward,
                                         })
-                                        .collect()
+                                        .collect();
+                                    // Turn every loop over, as the surface is, and start it
+                                    // where it started before, so a face taken as written
+                                    // still reads so.
+                                    if out.len() > 1 {
+                                        out.rotate_right(1);
+                                    }
+                                    out
                                 } else {
                                     row.clone()
                                 }

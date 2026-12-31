@@ -13,6 +13,7 @@ use catallax_numbers::{Decider, ExactWork, Rational, Real, Refusal, Sign};
 mod bicubic;
 mod build;
 mod edit;
+mod heal;
 
 pub use bicubic::BicubicGrid;
 

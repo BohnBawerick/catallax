@@ -291,11 +291,14 @@ impl Joined {
 /// Where the edges do not close the boundary, only what the lines do say is turned, and
 /// nothing is called unsure: the body may be sewn yet.
 pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal> {
+    eprintln!("DBG settle enter faces={} work={}", solid.faces.len(), catallax_numbers::current_operation_work().used);
     let found = settle_with(solid, dec, false)?;
+    eprintln!("DBG settle first work={} unsure={:?}", catallax_numbers::current_operation_work().used, found.unsure.as_ref().map(|u| (u.face, u.why.clone())));
     if found.unsure.is_none() {
         return Ok(found);
     }
     let again = settle_with(solid, dec, true)?;
+    eprintln!("DBG settle second work={} unsure={:?}", catallax_numbers::current_operation_work().used, again.unsure.as_ref().map(|u| (u.face, u.why.clone())));
     Ok(if again.unsure.is_none() { again } else { found })
 }
 
@@ -325,7 +328,11 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
     let mut regions = Vec::with_capacity(count);
     for face in 0..count {
         dec.charge_work(4)?;
-        let Some(own) = region(&read, face, flat_torn) else {
+        let before = catallax_numbers::current_operation_work().used;
+        let own = region(&read, face, flat_torn);
+        let after = catallax_numbers::current_operation_work().used;
+        eprintln!("DBG region face={face} flat_torn={flat_torn} ok={} work_before={before} work_after={after} delta={} regions={regions:?}", own.is_some(), after - before, own.as_ref().map(|o| (o.flat, o.either)));
+        let Some(own) = own else {
             read.charge(dec)?;
             return Ok(unsure(
                 face,
@@ -335,6 +342,7 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
         regions.push(own);
     }
     read.charge(dec)?;
+    eprintln!("DBG after regions flat_torn={flat_torn} work={}", catallax_numbers::current_operation_work().used);
     if let Some(sides) = as_marked(&read, &regions, dec)? {
         return Ok(match all_but_a_round(&read, &regions) {
             Some(face) => unmarked(
@@ -377,15 +385,18 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
     // What is known: of the first face of each shell whether it is to be turned, and
     // after those of each face whether it is the other part of its surface.
     let mut known: BTreeMap<usize, bool> = BTreeMap::new();
+    eprintln!("DBG before lines flat_torn={flat_torn} work={}", catallax_numbers::current_operation_work().used);
     let mut tables = match lines.all(dec)? {
         Ok(tables) => tables,
         Err(face) => {
+            eprintln!("DBG lines err face={face} work={}", catallax_numbers::current_operation_work().used);
             return Ok(unsure(
                 face,
                 "lines through it do not go in and out of the body in turn",
             ));
         }
     };
+    eprintln!("DBG after lines flat_torn={flat_torn} work={}", catallax_numbers::current_operation_work().used);
     if let Some(face) = narrowed(&mut tables, &mut known) {
         return Ok(unsure(face, "two lines through it do not agree"));
     }

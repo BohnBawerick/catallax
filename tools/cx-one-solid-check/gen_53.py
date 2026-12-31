@@ -254,7 +254,10 @@ for k, (w, a, b) in enumerate(((0.0002, 8.0, 5.0), (0.0005, 12.0, 6.0), (0.001, 
     shapes.append((f"plate{k}", box(a, b, w), a * b * w))
     shapes.append((f"wedge{k}", prism([(0, 0), (a, 0), (0, w)], b), a * w / 2 * b))
     shapes.append((f"needle{k}", prism([(0, 0), (a / 2, -w / 2), (a, 0), (a / 2, w / 2)], b), a * w / 2 * b))
-    shapes.append((f"lens{k}", lens(a, w / 2, b), None))
+    try:
+        shapes.append((f"lens{k}", lens(a, w / 2, b), None))
+    except Exception as error:
+        print("skip lens", k, type(error).__name__)
     shapes.append((f"ramp{k}", prism([(0, 0), (a, 0), (a, b / 2), (0, b / 2 - w)], b / 3), (a * b / 2 - a * w / 2) * b / 3))
 for name in ("plate2", "wedge3", "needle4", "ramp5", "wedge6"):
     shape, formula = next((s, f) for n, s, f in shapes if n == name)

@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: cx-one-solid-check-lw53
@@ -19,41 +20,7 @@ env:
   CARGO_BUILD_JOBS: "4"
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          step-name: Set up Rust toolchain
-      - name: Fetch the two commits
-        run: git fetch --no-tags origin main scratch/cx-lost-files-fix
-      - name: Keep the probe scripts
-        run: cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
-      - name: Build main, head and the head that says where paths contradict
-        run: |
-          mkdir -p "$RUNNER_TEMP/bins"
-          git checkout -f --detach 7043468cf7bca8489ae6b0c8e128c5e47b410cfd
-          cargo build --locked --release -p catallax-features --example guard_probe
-          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/main-probe"
-          git checkout -f --detach 53cb7630ca0341284e9c901731dbb8621ad75b95
-          cargo build --locked --release -p catallax-features --example guard_probe
-          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/head-probe"
-          python3 "$RUNNER_TEMP/kit/add_torn_log.py"
-          cargo build --locked --release -p catallax-features --example guard_probe
-          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/diag-probe"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bins
-          path: ${{ runner.temp }}/bins
-          retention-days: 1
-          if-no-files-found: error
-
   check:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +35,8 @@ jobs:
         with:
           name: bins
           path: ${{ runner.temp }}/bins
+          run-id: 52875904652
+          github-token: ${{ github.token }}
       - name: OpenCASCADE
         run: |
           python3 -m venv "$RUNNER_TEMP/ocp"

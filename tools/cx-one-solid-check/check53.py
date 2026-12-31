@@ -73,6 +73,8 @@ def made_parts(work, shard):
         dest = work / folder
         proc = subprocess.run([sys.executable, str(HERE / script), str(dest)], capture_output=True, text=True)
         print(script, proc.returncode, proc.stdout.splitlines()[-1:] if proc.stdout else proc.stderr[-400:], flush=True)
+        if not (dest / "manifest.jsonl").is_file():
+            raise SystemExit(f"{script} made no parts: {proc.stderr[-600:]}")
         found = run.load_manifest(dest)
         if script == "gen.py":
             found = [r for r in found if r["kind"] != "public"]

@@ -26,10 +26,8 @@ jobs:
         include:
           - name: main
             sha: d929117af
-          - name: head
-            sha: 0011ce9ac0
-          - name: landing
-            sha: 9074465fc7ed53c97c2751b215204a13806b6660
+          - name: fixed
+            sha: 8f20c458a7246ce6502eb98bf9e80866b8914d80
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,13 +79,13 @@ jobs:
           for _ in range(5):
               cpu, found, code = one(steps)
               full.append((cpu, found, code))
-          print('HEAD {{ matrix.name }} FULL_CPU', [round(x[0], 3) for x in full],
+          print('HEAD ${{ matrix.name }} FULL_CPU', [round(x[0], 3) for x in full],
                 'MEDIAN', med([x[0] for x in full]), flush=True)
           for step in steps:
               works = [full[i][1].get(step, {}).get('work') for i in range(5)]
               kinds = [full[i][1].get(step, {}).get('is') for i in range(5)]
               codes = [full[i][1].get(step, {}).get('code') for i in range(5)]
-              print('HEAD {{ matrix.name }} FULL_STEP', step, 'work', works,
+              print('HEAD ${{ matrix.name }} FULL_STEP', step, 'work', works,
                     'is', kinds[0], 'code', codes[0], flush=True)
           open_cpu = []
           per = {step: [] for step in steps}
@@ -98,12 +96,12 @@ jobs:
                                     found.get(step, {}).get('is'),
                                     found.get(step, {}).get('code')))
           base = med([x[0] for x in per['open']])
-          print('HEAD {{ matrix.name }} OPEN_CPU_MEDIAN', base, flush=True)
+          print('HEAD ${{ matrix.name }} OPEN_CPU_MEDIAN', base, flush=True)
           for step in steps:
               cpus = [x[0] for x in per[step]]
               works = [x[1] for x in per[step]]
               net = [c - base for c in cpus]
-              print('HEAD {{ matrix.name }} STEP', step,
+              print('HEAD ${{ matrix.name }} STEP', step,
                     'cpu', [round(x, 3) for x in cpus],
                     'median', med(cpus), 'net_median', med(net),
                     'work', works,

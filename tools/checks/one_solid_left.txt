@@ -20,8 +20,6 @@
 #   the public build_numerical: catallax-app/src/lib.rs
 # Go with the last maker: catallax-features/src/model_body.rs (the builder) and
 # catallax-topology/src/numerical (the admission reads it).
-NumericalBody catallax-features/tests/m11_spline_fillet.rs
-NumericalBody catallax-import/src/tolerant/edit.rs
 NumericalDefinition catallax-app/src/lib.rs
 NumericalDefinition catallax-app/tests/numerical_cases/mod.rs
 NumericalDefinition catallax-features/src/deform.rs

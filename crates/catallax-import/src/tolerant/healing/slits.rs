@@ -21,12 +21,12 @@ use crate::tolerant::plain::PlainReader;
 /// ends further away is a real slit.
 const MEANT: f64 = 0.01;
 
-/// Puts the loose seams of a body right, and names them.
+/// Puts the loose seams of a body right.
 pub(crate) fn settle_loose_seams(
     body: &mut TolerantBody,
     reader: &mut PlainReader<'_>,
     dec: &mut Decider,
-) -> Result<Vec<String>, Error> {
+) -> Result<(), Error> {
     let mut users: Vec<Vec<usize>> = vec![Vec::new(); body.vertices.len()];
     for usage in uses(body) {
         dec.charge_work(1)?;
@@ -36,7 +36,6 @@ pub(crate) fn settle_loose_seams(
             }
         }
     }
-    let mut settled = Vec::new();
     for shell in 0..body.shells.len() {
         for face in 0..body.shells[shell].faces.len() {
             for boundary in 0..body.shells[shell].faces[face].loops.len() {
@@ -133,12 +132,11 @@ pub(crate) fn settle_loose_seams(
                     edge.redrawn = true;
                     // It counts along the file's curve.
                     edge.source_range = None;
-                    settled.push(edge.name.clone());
                 }
             }
         }
     }
-    Ok(settled)
+    Ok(())
 }
 
 fn exact(place: [f64; 3]) -> Option<Vec3> {

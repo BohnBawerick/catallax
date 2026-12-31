@@ -30,14 +30,12 @@ pub(in super::super) struct Place {
     pub gap: f64,
 }
 
-/// What [`widest`] found beyond the places it was given.
+/// The widest gap that was found.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in super::super) struct Widest {
     pub gap: f64,
     /// The parameter of the edge where it is that wide.
     pub t: f64,
-    /// How many places it added.
-    pub places: usize,
 }
 
 impl Widest {
@@ -281,7 +279,6 @@ pub(in super::super) fn widest(
     let (Some(first), Some(last)) = (places.first(), places.last()) else {
         return Widest::default();
     };
-    let given = places.len();
     let mut more: Vec<f64> = Vec::new();
     let (p, k) = (curve.degree(), surface.degree());
     let mut joints = curve.joints(first.t, last.t);
@@ -325,10 +322,7 @@ pub(in super::super) fn widest(
         let there = look(t, beside, meter);
         places.insert(after, there);
     }
-    let mut widest = Widest {
-        places: places.len() - given,
-        ..Widest::of(&places)
-    };
+    let mut widest = Widest::of(&places);
     if widest.gap <= floor {
         return widest;
     }
@@ -360,7 +354,6 @@ pub(in super::super) fn widest(
         }
         widest.take(&left);
         widest.take(&right);
-        widest.places += CLIMB_STEPS + 2;
     }
     widest
 }

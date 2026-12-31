@@ -1,13 +1,11 @@
 //! Native sewing uses measured finite samples, never an exact-image claim.
-use std::sync::Arc;
-
-use super::super::native::{NativeCurve, NativeSample, sample_station};
+use super::super::native::{NativeSample, sample_station};
+use super::super::plain::{Meter, PlainReader};
 use super::{sewing, *};
 use crate::geometry_source::{AngleUnit, ParsedStep};
 
 const STATIONS: usize = 16;
 type Samples = [NativeSample; STATIONS + 1];
-type Curves = BTreeMap<u64, Arc<NativeCurve>>;
 
 /// A file, and how to read its lengths and angles.
 #[derive(Clone, Copy)]
@@ -35,10 +33,7 @@ fn point(value: &Vec3) -> Result<[f64; 3], Error> {
 }
 
 fn sample_edge(
-    parsed: &ParsedStep,
-    scale: &Rational,
-    angles: &AngleUnit,
-    curves: &mut Curves,
+    reader: &mut PlainReader<'_>,
     body: &TolerantBody,
     edge_index: usize,
     dec: &mut Decider,
@@ -48,32 +43,40 @@ fn sample_edge(
         point(&body.vertices[edge.vertices[0]].source.point)?,
         point(&body.vertices[edge.vertices[1]].source.point)?,
     ];
-    if let Some(entity) = edge.source_curve(parsed, dec)? {
-        let curve = match curves.entry(entity) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Arc::new(
-                NativeCurve::from_source(parsed, entity, scale, angles.clone(), dec)?,
-            )),
-        };
-        let a = curve.project(endpoints[0], dec)?;
-        let b = curve.project(endpoints[1], dec)?;
-        let range = curve.finite_range(
-            [a.location.parameters[0], b.location.parameters[0]],
-            edge.curve_same_sense,
-            edge.vertices[0] == edge.vertices[1],
-            dec,
-        )?;
-        let evaluate = |station: usize, dec: &mut Decider| {
-            let parameter = sample_station(range, station, STATIONS);
-            curve.sample(curve.location(parameter)?, dec)
-        };
-        let first = evaluate(0, dec)?;
-        let mut samples = [first; STATIONS + 1];
-        for (station, value) in samples.iter_mut().enumerate().skip(1) {
-            *value = evaluate(station, dec)?;
+    if let Some(entity) = edge.source_curve(reader.source(), dec)? {
+        let curve = reader.curve(entity, dec)?.ok_or_else(|| {
+            failure(
+                "import.tolerant-broken-geometry",
+                "the curve has no form that can be evaluated",
+            )
+        })?;
+        let closed = edge.vertices[0] == edge.vertices[1];
+        if closed && curve.period().is_none() && curve.limits().is_none() {
+            return Err(failure(
+                "import.tolerant-broken-geometry",
+                "closed edge has no finite or periodic source curve domain",
+            ));
         }
-        if edge.vertices[0] == edge.vertices[1] {
-            let last = samples[STATIONS];
+        let mut meter = Meter::default();
+        let ends = endpoints.map(|point| curve.project(point, &mut meter));
+        let range = curve.finite_range(ends, edge.curve_same_sense, closed, &mut meter);
+        let samples: Samples = std::array::from_fn(|station| {
+            let t = sample_station(range, station, STATIONS);
+            let (point_mm, uncertainty_mm) = curve.point(t, &mut meter);
+            NativeSample {
+                point_mm,
+                uncertainty_mm,
+            }
+        });
+        meter.charge(dec)?;
+        if (samples.iter()).any(|at| !(norm(&at.point_mm) + at.uncertainty_mm).is_finite()) {
+            return Err(failure(
+                "import.tolerant-broken-geometry",
+                "source carrier sample has non-finite coordinates",
+            ));
+        }
+        let [first, .., last] = samples;
+        if closed {
             let gap = distance(&first.point_mm, &last.point_mm)
                 + first.uncertainty_mm
                 + last.uncertainty_mm;
@@ -137,16 +140,10 @@ fn plainly_apart(a: &crate::Vec3, b: &crate::Vec3, cap: f64) -> bool {
 pub(super) fn sew(
     body_index: usize,
     body: &mut TolerantBody,
-    source: Source<'_>,
-    curves: &mut Curves,
+    reader: &mut PlainReader<'_>,
     plan: &mut Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
-    let Source {
-        parsed,
-        scale,
-        angles,
-    } = source;
     let mut samples = BTreeMap::<usize, Samples>::new();
     let join_shells = !body.declared_solid;
     sewing::sew_with(
@@ -186,7 +183,7 @@ pub(super) fn sew(
                 }
                 for edge in [a, b] {
                     if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(edge) {
-                        entry.insert(sample_edge(parsed, scale, angles, curves, body, edge, dec)?);
+                        entry.insert(sample_edge(reader, body, edge, dec)?);
                     }
                 }
                 let first = &samples[&a];

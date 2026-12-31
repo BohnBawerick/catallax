@@ -435,19 +435,6 @@ impl RetainedGeometry {
     pub fn length_mm(&self) -> &catallax_numbers::Rational {
         &self.length_mm
     }
-    /// This surface with its own parameters, in the angle unit of its model.
-    pub fn native_surface(
-        &self,
-        dec: &mut Decider,
-    ) -> Result<crate::tolerant::native::NativeSurface, crate::tolerant::Error> {
-        crate::tolerant::native::NativeSurface::from_source(
-            &self.source,
-            self.entity,
-            &self.length_mm,
-            self.angles()?,
-            dec,
-        )
-    }
     /// The angle unit of its model.
     pub(crate) fn angles(&self) -> Result<AngleUnit, ImportRefusal> {
         let degrees = crate::recognize::degree_context(&self.source.graph, self.body)?;

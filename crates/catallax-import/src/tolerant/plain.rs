@@ -1,7 +1,7 @@
 //! Source curves and surfaces read straight into binary64.
 //!
-//! The plain pass of the tolerant admission (`admission::fit::plain`) asks a
-//! carrier only for points and for the nearest point to a point. This reads the
+//! The measuring pass of the reader (`admission::fit`) asks a carrier only for
+//! points and for the nearest point to a point. This reads the
 //! file's numbers as doubles and hands them to the one evaluator there is
 //! ([`catallax_shapes::binary64`]): what is here is which form a file means, in
 //! which units its parameters count, and how forms hold each other.
@@ -1348,8 +1348,6 @@ pub(crate) struct PlainReader<'a> {
     length: f64,
     angle: f64,
     held: Held,
-    /// The curves and surfaces it has read and given away.
-    past: [BTreeSet<EntityId>; 2],
 }
 impl<'a> PlainReader<'a> {
     pub(crate) fn new(source: &'a ParsedStep, length_mm: &Rational, angles: &AngleUnit) -> Self {
@@ -1362,7 +1360,6 @@ impl<'a> PlainReader<'a> {
                 AngleUnit::ScaledRadians(factor) => factor.to_f64_nearest(),
             },
             held: Held::default(),
-            past: Default::default(),
         }
     }
     pub(super) fn source(&self) -> &'a ParsedStep {
@@ -1370,14 +1367,7 @@ impl<'a> PlainReader<'a> {
     }
     /// Goes on with what was read before, and gives away what it holds.
     pub(super) fn swap(&mut self, held: Held) -> Held {
-        self.past[0].extend(self.held.curves.keys());
-        self.past[1].extend(self.held.surfaces.keys());
         std::mem::replace(&mut self.held, held)
-    }
-    /// The physical curves and surfaces it has read.
-    pub(super) fn into_read(mut self) -> [BTreeSet<EntityId>; 2] {
-        self.swap(Held::default());
-        self.past
     }
 
     pub(super) fn curve(

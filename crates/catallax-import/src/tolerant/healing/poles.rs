@@ -49,13 +49,13 @@ struct Spot {
     ball: Option<(V3, f64)>,
 }
 
-/// Puts the corners of a body on the poles they were meant for, and names the edges drawn
+/// Puts the corners of a body on the poles they were meant for, and draws their edges
 /// anew.
 pub(crate) fn settle_corners(
     body: &mut TolerantBody,
     reader: &mut PlainReader<'_>,
     dec: &mut Decider,
-) -> Result<Vec<String>, Error> {
+) -> Result<(), Error> {
     let mut spots: BTreeMap<usize, Spot> = BTreeMap::new();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         let mut surface = None;
@@ -103,7 +103,6 @@ pub(crate) fn settle_corners(
         }
         spots.retain(|corner, _| !kept.contains(corner));
     };
-    let mut names = Vec::new();
     for (index, curve) in drawn {
         let edge = &mut body.edges[index];
         edge.curve = curve;
@@ -111,7 +110,6 @@ pub(crate) fn settle_corners(
         edge.redrawn = true;
         // It counts along the file's curve.
         edge.source_range = None;
-        names.push(edge.name.clone());
     }
     for (corner, spot) in spots {
         let moved = norm(sub(place(body, corner), spot.place));
@@ -121,7 +119,7 @@ pub(crate) fn settle_corners(
             vertex.moved_mm = vertex.moved_mm.clone().max(moved);
         }
     }
-    Ok(names)
+    Ok(())
 }
 
 fn carrier(

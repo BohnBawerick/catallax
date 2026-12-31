@@ -283,7 +283,7 @@ impl OpenedStep {
             let outcome = &mut bodies[body.source_index()];
             outcome.storage = Storage::Tolerant(index);
             outcome.tier = tolerant_tier(body);
-            outcome.changes = changes_of(&native, body);
+            outcome.changes = body.changes().to_vec();
         }
         Self {
             source,
@@ -624,20 +624,18 @@ fn admit_prepared(
         .iter()
         .map(|_| BodyOutcome::retained())
         .collect();
-    let recorded = parsed.recorded_tolerance(&source.mm_per_unit);
     let before = current_operation_work().used;
     let mut native = admission::admit(
         Arc::clone(&parsed),
         Arc::clone(&source),
         angles.clone(),
-        admission::AdmissionPolicy::Opening(&vec![true; bodies.len()]),
-        recorded.as_ref(),
+        &vec![true; bodies.len()],
         dec,
     )?;
     dec.check_deadline_if_set()?;
     let native_admission_work_used = current_operation_work().used.saturating_sub(before);
     for body in native.bodies() {
-        bodies[body.source_index()].changes = changes_of(&native, body);
+        bodies[body.source_index()].changes = body.changes().to_vec();
     }
     let before = current_operation_work().used;
     let read = Read {
@@ -690,17 +688,6 @@ fn admit_prepared(
         asked: Default::default(),
     }
     .without_guesses())
-}
-
-fn changes_of(
-    native: &admission::TolerantImport,
-    body: &admission::TolerantSolid,
-) -> Vec<healing::HealingChange> {
-    let changes = native.repairs_of(body.name());
-    changes
-        .filter(|change| change.connects())
-        .cloned()
-        .collect()
 }
 
 /// The reader's own version of a body that it does not take as the file wrote it:

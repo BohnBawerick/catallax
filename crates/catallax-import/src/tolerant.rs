@@ -232,7 +232,7 @@ impl TolerantBody {
         }
         let edges = self.edges.iter().zip(uses);
         edges
-            .filter(|(edge, uses)| *uses > 0 && !edge.degenerate)
+            .filter(|(edge, uses)| *uses > 0)
             .all(|(_, uses)| uses == 2)
     }
     /// Decoded source shells, in source order. Materialize a deferred declaration first.

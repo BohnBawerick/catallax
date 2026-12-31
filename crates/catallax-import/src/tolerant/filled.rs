@@ -199,7 +199,7 @@ pub(super) fn fill_from(
     let healed = healed(body);
     for (edge, used) in body.edges.iter().zip(used) {
         let opened = (asked.as_opened).then(|| edge.tolerance_mm().to_f64_nearest());
-        spans.push(if used && !edge.degenerate {
+        spans.push(if used {
             let mut span = span(&mut model, source, &mut shapes, edge, &corners, dec)?;
             let own = healed.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));

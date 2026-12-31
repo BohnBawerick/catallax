@@ -137,21 +137,6 @@ pub enum HealingChange {
         /// The names of all of them.
         shells: Vec<String>,
     },
-    /// A face trace was reconstructed from its finite 3D curve and surface.
-    TraceRebuilt {
-        /// Source body.
-        body: String,
-        /// Source face.
-        face: String,
-        /// Source edge.
-        edge: String,
-        /// Replaced trace, or no original trace.
-        source_pcurve: Option<u64>,
-        /// Evaluated reconstruction stations.
-        samples: usize,
-        /// Largest measured 3D correspondence residual in millimetres.
-        maximum_residual_mm: String,
-    },
     /// Faces were left out: those on a surface of a kind nothing here reads,
     /// without which a solid is a sheet, or those no closed part of a solid's
     /// shell can hold, such as a wall drawn inside it.
@@ -160,36 +145,6 @@ pub enum HealingChange {
         body: String,
         /// The faces.
         faces: Vec<LeftOutFace>,
-    },
-    /// Adjacent boundary curves were cut at their measured crossing.
-    WireCrossingCut {
-        /// Source body.
-        body: String,
-        /// Source face.
-        face: String,
-        /// Source boundary.
-        boundary: usize,
-        /// The two affected source edges.
-        edges: [String; 2],
-        /// New common point, in millimetres.
-        point_mm: [String; 3],
-        /// Natural curve parameters at the cut.
-        parameters: [String; 2],
-    },
-    /// A collapsed surface boundary received a missing degenerate edge.
-    DegenerateEdgeInserted {
-        /// Source body.
-        body: String,
-        /// Source face.
-        face: String,
-        /// Source boundary.
-        boundary: usize,
-        /// New edge identity.
-        edge: String,
-        /// Existing physical pole vertex.
-        vertex: String,
-        /// Largest measured pole-collapse residual in millimetres.
-        maximum_residual_mm: String,
     },
 }
 
@@ -203,16 +158,6 @@ pub struct LeftOutFace {
 }
 
 impl HealingChange {
-    /// Whether this changed which faces the body has, how they meet or where, as
-    /// opposed to where one is drawn in its own coordinates.
-    pub(crate) fn connects(&self) -> bool {
-        !matches!(
-            self,
-            Self::TraceRebuilt { .. }
-                | Self::WireCrossingCut { .. }
-                | Self::DegenerateEdgeInserted { .. }
-        )
-    }
     /// Source body owning this repair, including derived boundary entities.
     pub fn body(&self) -> &str {
         match self {
@@ -225,10 +170,7 @@ impl HealingChange {
             | Self::SmallLineRemoved { body, .. }
             | Self::ShellsSewn { body, .. }
             | Self::ShellsSeparated { body, .. }
-            | Self::FacesLeftOut { body, .. }
-            | Self::TraceRebuilt { body, .. }
-            | Self::WireCrossingCut { body, .. }
-            | Self::DegenerateEdgeInserted { body, .. } => body,
+            | Self::FacesLeftOut { body, .. } => body,
         }
     }
 }
@@ -396,9 +338,6 @@ fn failure(code: &'static str, detail: &str) -> Error {
 pub(crate) struct NativeTopologyRepair {
     pub candidate: TolerantBody,
     pub changes: Vec<HealingChange>,
-    pub checks: Vec<HealingCheck>,
-    pub measurements: Vec<HealingMeasurement>,
-    pub issues: Vec<HealingIssue>,
     /// Of a body that closes only once it is sewn, what its faces say of their marks.
     /// `None` where the marks were read as the file has them.
     pub sided: Option<Sided>,
@@ -529,7 +468,6 @@ fn leave_out_unread(
 pub(crate) fn repair_native_topology(
     source: &TolerantBody,
     file: NativeSource<'_>,
-    curves: &mut BTreeMap<u64, std::sync::Arc<super::native::NativeCurve>>,
     reader: &mut super::plain::PlainReader<'_>,
     stage: &mut super::admission::NativeStage,
     dec: &mut Decider,
@@ -586,7 +524,7 @@ pub(crate) fn repair_native_topology(
         corners::place(&mut candidate, file, &mut plan, dec)?;
     }
     *stage = super::admission::NativeStage::Sewing;
-    native_sewing::sew(0, &mut candidate, file, curves, &mut plan, dec)?;
+    native_sewing::sew(0, &mut candidate, reader, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ShellIncidence;
     checks::shells(&mut candidate, &mut plan, dec)?;
     // A source that declares no solid may be a sheet. The incidence check that
@@ -630,9 +568,6 @@ pub(crate) fn repair_native_topology(
     Ok(NativeTopologyRepair {
         candidate,
         changes: plan.changes,
-        checks: plan.checks,
-        measurements: plan.measurements,
-        issues: plan.issues,
         sided,
     })
 }

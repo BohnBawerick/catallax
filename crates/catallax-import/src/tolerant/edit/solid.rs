@@ -1516,13 +1516,18 @@ impl Solid {
                             .iter()
                             .map(|row| {
                                 if mirrors && mode & 1 == 0 {
-                                    row.iter()
+                                    let mut out: Vec<Use> = row
+                                        .iter()
                                         .rev()
                                         .map(|u| Use {
                                             edge: u.edge,
                                             forward: !u.forward,
                                         })
-                                        .collect()
+                                        .collect();
+                                    if mode & 4 != 0 && out.len() > 1 {
+                                        out.rotate_right(1);
+                                    }
+                                    out
                                 } else {
                                     row.clone()
                                 }

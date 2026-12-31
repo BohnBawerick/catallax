@@ -161,7 +161,7 @@ fn assert_pattern_origins(
 ) {
     let definition = edited.admission().unwrap().definition();
     let mut counts = vec![0; expected.len()];
-    for (key, origins) in edited.face_origins() {
+    for (key, origins) in &edited.face_origins() {
         let mut named = None;
         for origin in origins {
             let found = match &origin.role {

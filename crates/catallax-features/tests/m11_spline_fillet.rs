@@ -670,14 +670,12 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
     for (key, origins) in round.face_origins() {
         assert_eq!(cut.face_origins().get(&key), Some(&origins), "{key}");
     }
-    let made: Vec<&String> = cut
-        .face_origins()
+    let made: Vec<&String> = cut_origins
         .iter()
         .filter(|(_, origins)| origins.iter().any(|origin| origin.step.as_str() == "tool"))
         .map(|(key, _)| key)
         .collect();
-    let parts: Vec<&String> = cut
-        .face_origins()
+    let parts: Vec<&String> = cut_origins
         .keys()
         .filter(|key| !round.face_origins().contains_key(*key) && !made.contains(key))
         .collect();

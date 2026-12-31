@@ -1,7 +1,7 @@
 //! Signed offsets used by numerical rolling-ball continuation.
 
 use super::*;
-use crate::{SplineSupport, Surface};
+use crate::{RationalAtlas, SplineSupport, Surface};
 
 /// An atlas support's charts. Each chart's exact polynomial support is
 /// built the first time a contact lands in it: a cut across a long fitted
@@ -94,13 +94,6 @@ pub(super) struct Contact {
 }
 
 impl NumericalFilletSupport {
-    pub(super) fn atlas(&self) -> Option<&RationalAtlas> {
-        match &self.geometry {
-            Geometry::Atlas(charts) => Some(&charts.atlas),
-            Geometry::Native { .. } => None,
-        }
-    }
-
     /// Retains the surface's native parameters. A negative distance places the
     /// ball opposite `S_u cross S_v`; zero traces the unoffset sharp guide.
     pub fn new(

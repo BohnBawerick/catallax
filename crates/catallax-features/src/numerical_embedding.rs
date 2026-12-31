@@ -1,9 +1,9 @@
 //! Numerical embedding of retained exact topology and carriers.
 //!
 //! Planes and native spline carriers are kept. Each traced patch-section or
-//! patch-pair edge becomes a fitted cubic. New edge uses on spline faces get
-//! fitted native UV curves at the edge's parameter. Edits can supply retained
-//! uses through [`Handover`]. Binary64 arithmetic only proposes fits.
+//! patch-pair edge becomes a fitted cubic. Edge uses on spline faces get
+//! fitted native UV curves at the edge's parameter. Binary64 arithmetic only
+//! proposes fits.
 //! Numerical admission must recheck every edge, trim and loop at 128 bits
 //! under the declared tolerance. This returns no admitted body, exact answer,
 //! complete body bound, or STEP authority.
@@ -123,13 +123,6 @@ pub(crate) fn surface_parameters(
 /// Native carriers and explicit line/circle/spline edges are retained; other
 /// curves require a retained trace. This does not qualify charts or admission.
 pub fn embeds(model: &Model, body: BodyId) -> bool {
-    embeds_with(model, body, &BTreeSet::new())
-}
-
-/// [`embeds`], with the faces that are copied whole from an edited body
-/// left out of the check that no face uses an edge twice: such a face keeps
-/// the seam it has.
-fn embeds_with(model: &Model, body: BodyId, whole: &BTreeSet<FaceId>) -> bool {
     let counts = model.counts(body);
     if counts.lumps != 1 {
         return false;
@@ -145,7 +138,7 @@ fn embeds_with(model: &Model, body: BodyId, whole: &BTreeSet<FaceId>) -> bool {
                 return false;
             };
             for coedge in uses {
-                if !seen.insert(model.coedge(*coedge).edge) && !whole.contains(&id) {
+                if !seen.insert(model.coedge(*coedge).edge) {
                     return false;
                 }
             }
@@ -571,19 +564,6 @@ fn rational_curve<const D: usize>(
         rational_curve_definition(knots, controls, domain, ends, face, dec)?;
     let weights = vec![Real::one(); points.len()];
     BSplineCurve::new(degree, knots, points, weights, dec)
-}
-
-/// A u/v curve from binary64 knots and controls that a caller fitted, with
-/// its end parameters and end values exact. A use that is given such a
-/// curve through `definition_from_handover` is not fitted again.
-pub(crate) fn uv_curve(
-    knots: &[f64],
-    controls: &[[f64; 2]],
-    domain: [&Rational; 2],
-    ends: [[Rational; 3]; 2],
-    dec: &mut Decider,
-) -> Result<BSplineCurve, Refusal> {
-    rational_curve(knots, controls, domain, ends, None, dec)
 }
 
 fn uv_end(uv: &Uv) -> [Rational; 3] {
@@ -1022,17 +1002,7 @@ pub(crate) fn definition_keeping_edges(
         let (model, body) = scratch
             .as_ref()
             .map_or((model, body), |(model, body)| (model, *body));
-        match embed(
-            model,
-            body,
-            name.clone(),
-            tolerance_mm,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            None,
-            Some(keep),
-            dec,
-        )? {
+        match embed(model, body, name.clone(), tolerance_mm, keep, dec)? {
             Embedded::Whole(mut definition, mut trims) => {
                 names.restore(model, body, &mut definition, &mut trims);
                 return Ok(KeptEmbedding {
@@ -1056,195 +1026,19 @@ enum Embedded {
     Blocked(seams::Cut),
 }
 
-impl Embedded {
-    /// The definition of a body embedded without looking for seam cuts.
-    fn whole(self) -> (NumericalDefinition, Vec<NumericalNativeTrim>) {
-        match self {
-            Self::Whole(definition, trims) => (definition, trims),
-            Self::Blocked(_) => unreachable!("no seam cut was asked for"),
-        }
-    }
-}
-
-/// One use of an edge on a face: the face, the edge and the sense the
-/// face's boundary takes it in.
-pub(crate) type TrimUse = (FaceId, EdgeId, Sense);
-type CornerUvs = BTreeMap<TrimUse, [Option<Uv>; 2]>;
-
-/// The face copy of one use of an edge, taken over from the body an edit
-/// changes.
-pub(crate) struct CarriedUse {
-    /// The u/v ends in the edge's own direction.
-    pub ends: [[Rational; 2]; 2],
-    /// The u/v curve the body retained for the use, over the edge's own
-    /// parameter.
-    pub curve: Option<BSplineCurve>,
-}
-
-impl CarriedUse {
-    pub fn from_trim(trim: &NumericalTrim, curve: Option<&BSplineCurve>) -> Self {
-        let mut ends = trim.uv.clone();
-        if trim.sense == Sense::Reversed {
-            ends.reverse();
-        }
-        Self {
-            ends,
-            curve: curve.cloned(),
-        }
-    }
-
-    /// Keep the old parameterization, including the projection of a
-    /// spatial conic or spline onto a plane without a native UV curve.
-    pub fn restrict(
-        &mut self,
-        old: &[Rational; 2],
-        range: &[Rational; 2],
-        surface: &Surface,
-        curve: &Curve,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        if old == range {
-            return Ok(true);
-        }
-        let original = self.ends.clone();
-        for (end, t) in range.iter().enumerate() {
-            if t == &old[end] {
-                continue;
-            }
-            self.ends[end] = if let Some(spline) = &self.curve {
-                let [lo, hi] = spline.domain();
-                if t < lo || t > hi {
-                    return Ok(false);
-                }
-                let at = spline.point_at(&Real::from_rational(t.clone()), dec)?;
-                let (Some(x), Some(y)) = (dec.rational_value(&at.x)?, dec.rational_value(&at.y)?)
-                else {
-                    return Ok(false);
-                };
-                [x, y]
-            } else if matches!(surface, Surface::Plane(_))
-                && matches!(
-                    curve,
-                    Curve::Circle(_) | Curve::Ellipse(_) | Curve::BSpline(_)
-                )
-            {
-                let Some(point) = curve.evaluate(&Ball::from_rational(t, BITS), dec)? else {
-                    return Ok(false);
-                };
-                let Some(uv) = surface.parameters_of(&point, dec)? else {
-                    return Ok(false);
-                };
-                uv.each_ref().map(Ball::mid)
-            } else {
-                let share = (t - &old[0]) / (&old[1] - &old[0]);
-                let [a, b] = &original;
-                std::array::from_fn(|axis| &a[axis] + &(&share * &(&b[axis] - &a[axis])))
-            };
-        }
-        Ok(true)
-    }
-}
-
-/// What an edit of a numerical body takes over from that body, in place of
-/// what the embedding would make.
-///
-/// The edit decides each use of an edge on a face once, before any geometry
-/// is made here:
-///
-/// - **Carried.** The face is a face of the body and the edge is an edge of
-///   it with the same curve over the same range. The use is in `uses` with
-///   the two u/v ends and the u/v curve the body holds for it.
-/// - **Shortened.** The same, over a part of the range. The use is in `uses`
-///   in the representation the body holds: the same u/v curve, and u/v ends
-///   that are points of the old copy at the new parameters.
-/// - **Made.** Anything else. The use is not in `uses`, and the embedding
-///   inverts and fits it as it does for an exact body.
-///
-/// A face whose every use is in `uses` is copied whole: its
-/// records are written as they are given, and nothing of it is inverted,
-/// lifted, reordered or closed here. On any other face a loop corner that a
-/// use in `uses` meets has that use's value, and every made use there starts
-/// and ends at its corners' values.
-pub(crate) struct Handover {
-    /// The parameters of an edge at its two ends, in the edge's own
-    /// direction, for every edge that is carried or shortened.
-    pub parameters: BTreeMap<EdgeId, [Rational; 2]>,
-    pub uses: BTreeMap<TrimUse, CarriedUse>,
-    /// Guides fitted by the edit for made uses, never retained copies.
-    pub guides: BTreeMap<(FaceId, EdgeId), BSplineCurve>,
-}
-
-impl Handover {
-    /// The faces that are copied whole.
-    fn whole(&self, model: &Model, body: BodyId) -> BTreeSet<FaceId> {
-        model
-            .faces_of_body(body)
-            .into_iter()
-            .filter(|id| {
-                model.face(*id).loops.iter().all(|lp| {
-                    matches!(model.loop_(*lp), Loop::Coedges(uses) if uses.iter().all(|coedge| {
-                        let coedge = model.coedge(*coedge);
-                        self.uses.contains_key(&(*id, coedge.edge, coedge.sense))
-                    }))
-                })
-            })
-            .collect()
-    }
-}
-
-/// [`definition_from_exact_model`] for the result of an edit of a numerical
-/// body, with what the edit takes over from that body ([`Handover`]).
-///
-/// It refuses `features.retained-trim` where a use that is taken over cannot
-/// be kept: two of them disagree at a loop corner, a retained u/v curve does
-/// not cover its range, or a face that is not copied whole uses an edge
-/// twice.
-pub(crate) fn definition_from_handover(
-    model: &Model,
-    body: BodyId,
-    name: String,
-    tolerance_mm: &Rational,
-    handover: &Handover,
-    dec: &mut Decider,
-) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
-    embed(
-        model,
-        body,
-        name,
-        tolerance_mm,
-        &handover.parameters,
-        &handover.guides,
-        Some(handover),
-        None,
-        dec,
-    )
-    .map(Embedded::whole)
-}
-
-#[allow(clippy::too_many_arguments)]
 fn embed(
     model: &Model,
     body: BodyId,
     name: String,
     tolerance_mm: &Rational,
-    known: &BTreeMap<EdgeId, [Rational; 2]>,
-    kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
-    handover: Option<&Handover>,
-    // Whether to stop at a band whose seam needs a rim arc cut first, and
-    // then the edges that must stay whole.
-    cut_seams: Option<&BTreeSet<EdgeId>>,
+    // The edges that stay whole where a band's seam needs a rim arc cut.
+    keep: &BTreeSet<EdgeId>,
     dec: &mut Decider,
 ) -> Result<Embedded, Refusal> {
-    let whole = handover.map_or_else(BTreeSet::new, |handover| handover.whole(model, body));
-    let retained = handover.map(|handover| &handover.uses);
-    if !embeds_with(model, body, &whole) {
-        return Err(match handover {
-            Some(_) => Refusal::new(
-                "features.retained-trim",
-                "the edit changes a face that uses an edge twice, or leaves no single closed shell",
-            ),
-            None => unsupported("numerical embedding needs one closed shell of supported carriers"),
-        });
+    if !embeds(model, body) {
+        return Err(unsupported(
+            "numerical embedding needs one closed shell of supported carriers",
+        ));
     }
     let tolerance = tolerance_mm.to_f64_nearest();
     let tolerances = Tolerances {
@@ -1262,15 +1056,7 @@ fn embed(
     for id in &vertex_ids {
         dec.charge_work(1)?;
         let p = model.geom().position(model.vertex(*id).point);
-        // The edit's model holds the source vertices and rational rail ends
-        // explicitly. A binary enclosure midpoint would round them again.
-        let position = if handover.is_some()
-            && let Some(coords) = p.rational_components()
-        {
-            coords.map(Clone::clone)
-        } else {
-            [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?]
-        };
+        let position = [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?];
         vertices.push(NumericalVertex {
             key: format!("{id:?}"),
             position,
@@ -1292,65 +1078,12 @@ fn embed(
     let face_ids = model.faces_of_body(body);
     let mut carriers = Vec::with_capacity(face_ids.len());
     let mut edge_faces: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
-    let mut corners = CornerUvs::new();
     let mut uvs: BTreeMap<(usize, usize), Uv> = BTreeMap::new();
     for (index, id) in face_ids.iter().enumerate() {
         dec.charge_work(1)?;
         let face = model.face(*id);
         let surface = model.geom().surface(face.surface);
-        if whole.contains(id) {
-            carriers.push(None);
-            // Copied whole: its uses are registered and nothing is inverted.
-            for lp in &face.loops {
-                let Loop::Coedges(uses) = model.loop_(*lp) else {
-                    unreachable!("checked by embeds")
-                };
-                for coedge in uses {
-                    let use_ = model.coedge(*coedge);
-                    edge_faces
-                        .entry(use_.edge)
-                        .or_default()
-                        .push((index, use_.sense));
-                }
-            }
-            continue;
-        }
         let carrier = carrier(surface, dec)?;
-        if let Some(retained) = retained {
-            for lp in &face.loops {
-                let Loop::Coedges(uses) = model.loop_(*lp) else {
-                    unreachable!("checked by embeds")
-                };
-                for (position, handle) in uses.iter().enumerate() {
-                    let current = model.coedge(*handle);
-                    let next = model.coedge(uses[(position + 1) % uses.len()]);
-                    let current_key = (*id, current.edge, current.sense);
-                    let next_key = (*id, next.edge, next.sense);
-                    let end = usize::from(current.sense == Sense::Same);
-                    let start = usize::from(next.sense == Sense::Reversed);
-                    let a = retained.get(&current_key).map(|trim| &trim.ends[end]);
-                    let b = retained.get(&next_key).map(|trim| &trim.ends[start]);
-                    if let (Some(a), Some(b)) = (a, b)
-                        && a != b
-                    {
-                        return Err(Refusal::new(
-                            "features.retained-trim",
-                            format!("face {id:?} has incompatible retained UVs at a corner"),
-                        ));
-                    }
-                    if let Some(exact) = a.or(b) {
-                        let uv = Uv {
-                            approx: exact.each_ref().map(Rational::to_f64_nearest),
-                            exact: exact.clone(),
-                        };
-                        corners.entry(current_key).or_default()[end] = Some(uv.clone());
-                        corners.entry(next_key).or_default()[start] = Some(uv.clone());
-                        let vertex = edge_ends[&current.edge][end];
-                        uvs.entry((index, vertex)).or_insert(uv);
-                    }
-                }
-            }
-        }
         let mut previous_native_uv = None;
         for lp in &face.loops {
             let Loop::Coedges(uses) = model.loop_(*lp) else {
@@ -1364,10 +1097,7 @@ fn embed(
                     .or_default()
                     .push((index, use_.sense));
                 for vertex in edge_ends[&edge] {
-                    if let Some(uv) = uvs.get(&(index, vertex)) {
-                        if retained.is_some() {
-                            previous_native_uv = Some(uv.approx);
-                        }
+                    if uvs.contains_key(&(index, vertex)) {
                         continue;
                     }
                     let uv = match &carrier {
@@ -1435,7 +1165,7 @@ fn embed(
                 }
             }
         }
-        carriers.push(Some(carrier));
+        carriers.push(carrier);
     }
     let mut endpoint_uvs = BTreeMap::new();
     charts::lift(
@@ -1443,8 +1173,6 @@ fn embed(
         body,
         &carriers,
         &edge_ends,
-        known,
-        &corners,
         &vertices,
         &mut uvs,
         &mut endpoint_uvs,
@@ -1510,11 +1238,10 @@ fn embed(
                         _ => unreachable!("retained primitive curve"),
                     })
                 };
-                let parameters = match (known.get(id), curve) {
-                    (Some(parameters), _) => parameters.clone(),
+                let parameters = match curve {
                     // A closed spline ring runs over its whole domain from
                     // its vertex, its first control point.
-                    (None, Curve::BSpline(spline)) if ends[0] == ends[1] => {
+                    Curve::BSpline(spline) if ends[0] == ends[1] => {
                         let [lo, hi] = spline.domain();
                         if edge.sense == Sense::Same {
                             [lo.clone(), hi.clone()]
@@ -1522,7 +1249,7 @@ fn embed(
                             [hi.clone(), lo.clone()]
                         }
                     }
-                    (None, _) => {
+                    _ => {
                         let mut parameters = [parameter(ends[0], dec)?, parameter(ends[1], dec)?];
                         if matches!(curve, Curve::Circle(_)) {
                             let period = Ball::pi(BITS).mid().mul_pow2(1);
@@ -1544,24 +1271,7 @@ fn embed(
                     [&parameters[1], &parameters[0]]
                 };
                 for &(face, sense) in &faces {
-                    let use_key = (face_ids[face], *id, sense);
-                    if let Some(trim) = retained.and_then(|uses| uses.get(&use_key)) {
-                        if let Some(curve) = &trim.curve {
-                            let [lo, hi] = curve.domain();
-                            if interval[0] < lo || interval[1] > hi {
-                                return Err(Refusal::new(
-                                    "features.retained-trim",
-                                    format!(
-                                        "edge {id:?} has no retained UV range on {:?}",
-                                        face_ids[face]
-                                    ),
-                                ));
-                            }
-                            uv_curves.insert((face, index, sense), curve.clone());
-                        }
-                        continue;
-                    }
-                    let carrier = carriers[face].as_ref().expect("face of a new trim");
+                    let carrier = &carriers[face];
                     let Some(parametric) = carrier.parametric() else {
                         continue;
                     };
@@ -1573,76 +1283,11 @@ fn embed(
                     }
                     let [a, b] = [0, 1].map(|end| {
                         let vertex = ends[end];
-                        corners
-                            .get(&use_key)
-                            .and_then(|row| row[end].as_ref())
-                            .or_else(|| endpoint_uvs.get(&(face, *id, vertex)))
+                        endpoint_uvs
+                            .get(&(face, *id, vertex))
                             .unwrap_or(&uvs[&(face, vertex)])
                     });
                     let ends = if ascending { [a, b] } else { [b, a] };
-                    if let Some(curve) = kept.get(&(face_ids[face], *id)) {
-                        // The kept curve is taken where it ends, to a
-                        // thousandth of a parameter unit, at the u/v ends
-                        // found here, or at them one or more whole turns of
-                        // a periodic parameter away; it is then moved by
-                        // those turns. What is compared is the turn, and
-                        // admission measures the gap.
-                        let reading = Strand::read(curve, dec)?;
-                        let [lo, hi] = curve.domain();
-                        let periodic = match parametric {
-                            ParametricFace::Native(surface) => surface
-                                .domain()
-                                .map(|kind| kind == catallax_shapes::ParamKind::Periodic),
-                            ParametricFace::Spline(_) => [false; 2],
-                        };
-                        let mut turns = [0i64; 2];
-                        let mut same_turn = interval[0] >= lo && interval[1] <= hi;
-                        for (place, (t, end)) in interval.iter().zip(ends).enumerate() {
-                            let at = reading.point(t.to_f64_nearest());
-                            for axis in 0..2 {
-                                let gap = end.approx[axis] - at[axis];
-                                let whole = if periodic[axis] {
-                                    (gap / std::f64::consts::TAU).round() as i64
-                                } else {
-                                    0
-                                };
-                                if place == 0 {
-                                    turns[axis] = whole;
-                                }
-                                same_turn &= whole == turns[axis]
-                                    && (gap - whole as f64 * std::f64::consts::TAU).abs() <= 1e-3;
-                            }
-                        }
-                        if same_turn {
-                            let curve = if turns == [0; 2] {
-                                curve.clone()
-                            } else {
-                                let period = Ball::pi(BITS).mid().mul_pow2(1);
-                                let shift = [
-                                    Real::from(&period * &Rational::from_i64(turns[0])),
-                                    Real::from(&period * &Rational::from_i64(turns[1])),
-                                ];
-                                BSplineCurve::new(
-                                    curve.degree(),
-                                    curve.knots().to_vec(),
-                                    curve
-                                        .controls()
-                                        .map(|p| {
-                                            Point3::new(
-                                                &p.x + &shift[0],
-                                                &p.y + &shift[1],
-                                                p.z.clone(),
-                                            )
-                                        })
-                                        .collect(),
-                                    curve.weights().cloned().collect(),
-                                    dec,
-                                )?
-                            };
-                            uv_curves.insert((face, index, sense), curve);
-                            continue;
-                        }
-                    }
                     if native.is_none() {
                         native = Some(Native::new(curve, dec)?);
                     }
@@ -1690,7 +1335,7 @@ fn embed(
                 let mut parametric_faces = Vec::new();
                 let mut planes = Vec::new();
                 for &(face, sense) in &faces {
-                    let carrier = carriers[face].as_ref().expect("face of a fitted edge");
+                    let carrier = &carriers[face];
                     match carrier {
                         Carrier::Spline(_) | Carrier::Native(_) => {
                             parametric_faces.push((face, sense));
@@ -1698,10 +1343,8 @@ fn embed(
                                 face: carrier.parametric().expect("parametric carrier"),
                                 ends: [0, 1].map(|end| {
                                     let vertex = ends[end];
-                                    corners
-                                        .get(&(face_ids[face], *id, sense))
-                                        .and_then(|row| row[end].as_ref())
-                                        .or_else(|| endpoint_uvs.get(&(face, *id, vertex)))
+                                    endpoint_uvs
+                                        .get(&(face, *id, vertex))
                                         .unwrap_or(&uvs[&(face, vertex)])
                                 }),
                             });
@@ -1762,7 +1405,6 @@ fn embed(
         dec.charge_work(1)?;
         let face = model.face(*id);
         let key = format!("{id:?}");
-        let copied = whole.contains(id);
         let mut loops = Vec::with_capacity(face.loops.len());
         for lp in &face.loops {
             let Loop::Coedges(coedges) = model.loop_(*lp) else {
@@ -1772,29 +1414,10 @@ fn embed(
             for coedge in coedges {
                 let coedge = model.coedge(*coedge);
                 let edge = edge_index[&coedge.edge];
-                if copied {
-                    // The record the body held, as it was handed over.
-                    let carried = retained
-                        .and_then(|uses| uses.get(&(*id, coedge.edge, coedge.sense)))
-                        .expect("a face copied whole has every use");
-                    let mut uv = carried.ends.clone();
-                    if coedge.sense == Sense::Reversed {
-                        uv.reverse();
-                    }
-                    trims.push(NumericalTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        edge,
-                        sense: coedge.sense,
-                        uv,
-                    });
-                    continue;
-                }
-                let corner = corners.get(&(*id, coedge.edge, coedge.sense));
                 let mut uv = [0, 1].map(|end| {
                     let vertex = edges[edge].vertices[end];
-                    corner
-                        .and_then(|row| row[end].as_ref())
-                        .or_else(|| endpoint_uvs.get(&(index, coedge.edge, vertex)))
+                    endpoint_uvs
+                        .get(&(index, coedge.edge, vertex))
                         .unwrap_or(&uvs[&(index, vertex)])
                         .exact
                         .clone()
@@ -1806,8 +1429,8 @@ fn embed(
                 // band's seam and ends on the other, as its u/v curve does.
                 if edges[edge].vertices[0] == edges[edge].vertices[1]
                     && matches!(
-                        carriers[index].as_ref(),
-                        Some(Carrier::Spline(spline)) if spline.periodic.is_some()
+                        &carriers[index],
+                        Carrier::Spline(spline) if spline.periodic.is_some()
                     )
                     && let Some(curve) = uv_curves.get(&(index, edge, coedge.sense))
                     && let Some(ends) = bands::ring_trim_ends(
@@ -1833,22 +1456,16 @@ fn embed(
             sense: face.sense,
             loops,
         };
-        // A face copied whole keeps the order of its loops and the seam it
-        // has.
-        if !copied {
-            planar::outer_first(&mut numerical_face, &edges, dec)?;
-            if let Some(keep) = cut_seams
-                && let Some(rim) = rings::seam_meets_rim(&numerical_face, &edges)
-                && let Some(cut) =
-                    seams::plan(*id, &numerical_face, rim, &edges, &edge_ids, keep, dec)?
-            {
-                return Ok(Embedded::Blocked(cut));
-            }
-            rings::close_band(&mut numerical_face, &vertices, &mut edges, dec)?;
-            if let Some(lines) = bands::close_spline_band(&mut numerical_face, &mut edges, dec)? {
-                for (seam, sense, line) in lines {
-                    uv_curves.insert((index, seam, sense), line);
-                }
+        planar::outer_first(&mut numerical_face, &edges, dec)?;
+        if let Some(rim) = rings::seam_meets_rim(&numerical_face, &edges)
+            && let Some(cut) = seams::plan(*id, &numerical_face, rim, &edges, &edge_ids, keep, dec)?
+        {
+            return Ok(Embedded::Blocked(cut));
+        }
+        rings::close_band(&mut numerical_face, &vertices, &mut edges, dec)?;
+        if let Some(lines) = bands::close_spline_band(&mut numerical_face, &mut edges, dec)? {
+            for (seam, sense, line) in lines {
+                uv_curves.insert((index, seam, sense), line);
             }
         }
         for (boundary, uses) in numerical_face.loops.iter().enumerate() {

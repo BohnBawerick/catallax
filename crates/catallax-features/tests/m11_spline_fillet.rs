@@ -3,6 +3,8 @@
 //! the material between them, the fitted face is proved against the
 //! rolling-ball definition, and the loft's caps cut it.
 
+mod edits;
+
 use catallax_import::tolerant::edit::write_fitted;
 use std::num::NonZeroUsize;
 
@@ -621,28 +623,15 @@ fn slot_recipe() -> Recipe {
     Recipe::parse(&value.to_string()).unwrap()
 }
 
-/// The slot is cut and published: a closed body that keeps every face of
-/// the round under its key and origins, with the blend in two parts and the
-/// tool's faces inside the round, every new edge proved under the round's
-/// cap, and a STEP file that reads back as the body.
+/// The slot is cut: every face of the round keeps its origins, the blend is in two parts, the
+/// tool's faces are inside the round, and lines through the slot meet what they ought to. Four
+/// workers write the same file, and less allowance than the cut needs refuses by name.
 #[test]
 fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
-    use catallax_features::EvaluationOutcome;
-    use catallax_topology::numerical::tolerance::EntityKind;
-    let (round, _) = with_operation_budget(100_000_000, || {
-        evaluate_incremental_outcome(
-            &smooth_recipe(),
-            None,
-            &ImportFiles::default(),
-            &mut Decider::default(),
-        )
-    });
-    let EvaluationOutcome::Numerical(round) = round.unwrap() else {
-        panic!("the round is numerical");
-    };
-    let slot = |workers: usize| {
+    let round = edits::part("round", &smooth_recipe());
+    let slot = |workers: usize, allowance: u64| {
         catallax_numbers::set_threads(NonZeroUsize::new(workers));
-        let run = with_operation_budget(100_000_000, || {
+        let run = with_operation_budget(allowance, || {
             evaluate_incremental_outcome(
                 &slot_recipe(),
                 None,
@@ -653,99 +642,52 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
         catallax_numbers::set_threads(None);
         run
     };
-    let (outcome, work) = slot(1);
+    let (outcome, work) = slot(1, 100_000_000);
     let outcome = outcome.unwrap_or_else(|error| panic!("{error:?}, {work:?}"));
     assert!(!work.exhausted, "{work:?}");
-    println!(
-        "slot: {} of 100,000,000 units, {} to spare",
-        work.used,
-        100_000_000 - work.used
-    );
-    let EvaluationOutcome::Numerical(cut) = outcome else {
-        panic!("a cut of a body with tolerant entities stays one");
-    };
-    let body = cut.body();
-    let cut_origins = cut.face_origins().clone();
-    assert_eq!(body.topology_faults(), Vec::new());
-    for (key, origins) in round.face_origins() {
-        assert_eq!(cut.face_origins().get(key), Some(origins), "{key}");
+    println!("slot: {} units", work.used);
+    let cut = edits::read("slot", outcome);
+    if let Some(path) = std::env::var_os("CATALLAX_M11_SLOT_STEP_OUT") {
+        std::fs::write(path, &cut.step).unwrap();
     }
-    let made: Vec<&String> = cut
-        .face_origins()
-        .iter()
-        .filter(|(_, origins)| origins.iter().any(|origin| origin.step.as_str() == "tool"))
-        .map(|(key, _)| key)
-        .collect();
-    let parts: Vec<&String> = cut
-        .face_origins()
-        .keys()
-        .filter(|key| !round.face_origins().contains_key(*key) && !made.contains(key))
-        .collect();
-    println!("faces of the tool {made:?}, further parts {parts:?}");
-    assert_eq!(made.len(), 5, "{made:?}");
-    assert_eq!(parts, ["round/blend/#20/slot/1"]);
-    assert_eq!(
-        cut.face_origins().get(parts[0].as_str()),
-        round.face_origins().get("round/blend/#20")
-    );
-    assert_eq!(body.counts().faces, cut.face_origins().len());
-    let cap = round.body().options().tolerance_mm.clone();
-    for edge in &body.definition().edges {
-        if let Some(stored) = body.stored_tolerance(EntityKind::Edge, &edge.key) {
-            assert!(stored.mm() <= &cap, "{} stores {}", edge.key, stored.mm());
+    let named = |part: &edits::Part| {
+        let mut names = std::collections::BTreeMap::<String, usize>::new();
+        for origins in &part.origins {
+            *names.entry(format!("{origins:?}")).or_default() += 1;
         }
-        if edge.key.starts_with("slot/c") {
-            assert!(
-                body.evidence().checks().iter().any(|check| matches!(
-                    check,
-                    catallax_numbers::NumericalCheck::Passed { name, scope }
-                        if name == "edge.whole-range-gap" && scope == &edge.key
-                )),
-                "{} has no proof",
-                edge.key
-            );
-        }
-    }
-    let (written, export) = with_operation_budget(100_000_000, || {
-        let mut dec = Decider::default();
-        let written = write_fitted(body, None, &mut dec)?;
-        if let Some(path) = std::env::var_os("CATALLAX_M11_SLOT_STEP_OUT") {
-            std::fs::write(path, &written.bytes).unwrap();
-        }
-        Ok::<_, catallax_numbers::Refusal>(written.bytes)
-    });
-    assert!(!export.exhausted, "{export:?}");
-    let written = written.unwrap();
-    println!("slot STEP: {} bytes, {} units", written.len(), export.used);
-    // Four workers give the same body, work and file.
-    let (again, again_work) = slot(4);
-    let EvaluationOutcome::Numerical(again) = again.unwrap() else {
-        panic!("a cut of a body with tolerant entities stays one");
+        names
     };
-    assert_eq!(again_work.used, work.used);
-    assert_eq!(again.face_origins(), &cut_origins);
-    let bytes = write_fitted(again.body(), None, &mut Decider::default()).unwrap();
-    assert!(bytes.bytes == written, "four workers wrote another file");
-}
+    let (before, after) = (named(&round), named(&cut));
+    let blend = |name: &str| name.contains("Blend");
+    for (name, count) in &before {
+        let parts = if blend(name) { count + 1 } else { *count };
+        assert_eq!(after.get(name), Some(&parts), "{name}");
+    }
+    assert_eq!(before.keys().filter(|name| blend(name)).count(), 1);
+    assert_eq!(cut.made_by("tool"), 5);
+    assert_eq!(cut.origins.len(), round.origins.len() + 6);
 
-/// The same cut with less allowance than it needs, about 69 million, refuses by
-/// name.
-#[test]
-fn a_slot_past_its_allowance_refuses_by_name() {
-    let (result, work) = with_operation_budget(60_000_000, || {
-        evaluate_incremental_outcome(
-            &slot_recipe(),
-            None,
-            &ImportFiles::default(),
-            &mut Decider::default(),
-        )
-    });
-    let Err(BuildError::Geometry { step, refusal }) = result else {
+    let tool = edits::alone(&[edits::block(
+        "tool",
+        ["0.7", "-0.6", "0.75"],
+        ["1.1", "0.5", "0.5"],
+    )]);
+    let mut random = edits::Random(0x51_07);
+    let mut lines = random.lines([[0.6, -0.7, 0.65], [1.9, 0.0, 1.35]], 300);
+    lines.extend(random.lines([[-1.5, -1.5, 0.0], [1.5, 1.5, 2.0]], 100));
+    let kind = catallax_import::tolerant::edit::BooleanKind::Subtract;
+    let wrong = edits::wrong_line([&round.solid, &tool, &cut.solid], kind, &lines, 2e-5);
+    assert_eq!(wrong, None);
+
+    let again = edits::read("slot", slot(4, 100_000_000).0.unwrap());
+    assert!(again.step == cut.step, "four workers wrote another file");
+
+    let short = slot(1, work.used - 1).0;
+    let Err(BuildError::Geometry { step, refusal }) = short else {
         panic!("the cut must refuse past its allowance");
     };
     assert_eq!(step.as_str(), "slot");
     assert_eq!(refusal.code, "numbers.operation-budget", "{refusal:?}");
-    assert!(work.exhausted, "{work:?}");
 }
 
 #[test]
@@ -781,213 +723,6 @@ fn m11_smooth_edge_names_the_missing_cross_chart_proof() {
         }
     }
     catallax_numbers::set_threads(None);
-}
-
-#[test]
-fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
-    use catallax_features::EvaluationOutcome;
-    let mut previous = None;
-    for workers in [1, 2, 4] {
-        catallax_numbers::set_threads(NonZeroUsize::new(workers));
-        let (result, work) = with_operation_budget(100_000_000, || {
-            let mut dec = Decider::default();
-            let EvaluationOutcome::Numerical(rounded) = evaluate_incremental_outcome(
-                &smooth_recipe(),
-                None,
-                &ImportFiles::default(),
-                &mut dec,
-            )
-            .unwrap() else {
-                panic!("expected a numerical round")
-            };
-            let body = rounded.body();
-            let (face, strip) = body
-                .definition()
-                .faces
-                .iter()
-                .find_map(|face| rounded.rolling_strip(&face.key).map(|strip| (face, strip)))
-                .unwrap();
-            let cover = strip.rolling_cover(&mut dec).unwrap();
-            let mut intervals = cover.intervals();
-            let [first, mut last] = intervals.next().unwrap();
-            for [a, b] in intervals {
-                assert_eq!(a, last);
-                last = b;
-            }
-            assert_eq!([first, last], strip.surface().source().domain()[0]);
-            assert!(cover.error_mm() <= strip.spine().tolerance_mm());
-            assert!(cover.error_mm() <= &body.tolerances().cap_mm);
-            assert_eq!(
-                cover.regularity_margin().sign(),
-                catallax_numbers::Sign::Positive
-            );
-            for trim in face.loops.iter().flatten() {
-                for [tau, w] in &trim.uv {
-                    assert!(first <= tau && tau <= last);
-                    assert!((q("0")..=q("1")).contains(w));
-                }
-            }
-            let again = strip.rolling_cover(&mut dec).unwrap();
-            assert!(std::sync::Arc::ptr_eq(&cover, &again));
-            (
-                cover.intervals().len(),
-                cover.error_mm().clone(),
-                cover.regularity_margin().clone(),
-            )
-        });
-        assert!(!work.exhausted);
-        println!(
-            "rolling proof: {workers} workers, {} intervals, {:.10e} mm, margin {:.10e}, construction and proof {} work",
-            result.0,
-            result.1.to_f64_nearest(),
-            result.2.to_f64_nearest(),
-            work.used
-        );
-        let evidence = (result, work.used);
-        if let Some(previous) = &previous {
-            assert_eq!(&evidence, previous);
-        }
-        previous = Some(evidence);
-    }
-    catallax_numbers::set_threads(None);
-}
-
-/// The slot's tool block in [`slot_recipe`].
-fn slot_box() -> [[Rational; 2]; 3] {
-    [
-        [q("7/10"), q("9/5")],
-        [q("-3/5"), q("-1/10")],
-        [q("3/4"), q("5/4")],
-    ]
-}
-
-#[test]
-fn a_tool_local_cover_proves_only_the_stations_the_tool_reaches() {
-    use catallax_features::EvaluationOutcome;
-    let ((missed, local), work) = with_operation_budget(200_000_000, || {
-        let mut dec = Decider::default();
-        let EvaluationOutcome::Numerical(rounded) =
-            evaluate_incremental_outcome(&smooth_recipe(), None, &ImportFiles::default(), &mut dec)
-                .unwrap()
-        else {
-            panic!("expected a numerical round")
-        };
-        let body = rounded.body();
-        let strip = body
-            .definition()
-            .faces
-            .iter()
-            .find_map(|f| rounded.rolling_strip(&f.key))
-            .unwrap();
-        let used = || catallax_numbers::current_operation_work().used;
-        let start = used();
-        let far = [[q("-1"), q("1")], [q("-1"), q("1")], [q("10"), q("11")]];
-        let none = strip.rolling_cover_near(&far, &mut dec).unwrap();
-        assert_eq!(none.intervals().len(), 0);
-        let missed = used() - start;
-        let near = strip.rolling_cover_near(&slot_box(), &mut dec).unwrap();
-        let local = used() - start - missed;
-        let mut intervals = near.intervals();
-        let [first, mut last] = intervals.next().unwrap();
-        for [a, b] in intervals {
-            assert_eq!(a, last);
-            last = b;
-        }
-        let [lo, hi] = strip.surface().source().domain()[0];
-        assert!(
-            lo < first && last < hi,
-            "the window must leave stations unproved"
-        );
-        assert!(near.error_mm() <= strip.spine().tolerance_mm());
-        assert!(near.error_mm() <= &body.tolerances().cap_mm);
-        assert_eq!(
-            near.regularity_margin().sign(),
-            catallax_numbers::Sign::Positive
-        );
-        let whole = strip.rolling_cover(&mut dec).unwrap();
-        assert!(whole.intervals().len() > near.intervals().len());
-        // A later request reuses the whole cover.
-        let again = strip.rolling_cover_near(&slot_box(), &mut dec).unwrap();
-        assert!(std::sync::Arc::ptr_eq(&whole, &again));
-        println!(
-            "tool-local cover: {} of {} intervals, {:.10e} mm, margin {:.10e}",
-            near.intervals().len(),
-            whole.intervals().len(),
-            near.error_mm().to_f64_nearest(),
-            near.regularity_margin().to_f64_nearest()
-        );
-        (missed, local)
-    });
-    assert!(!work.exhausted);
-    println!("tool-local cover work: far region {missed}, slot region {local}");
-    assert!(missed < 1_000_000, "{missed}");
-}
-
-#[test]
-fn the_rounded_slot_source_has_checked_native_edge_uses() {
-    use catallax_features::EvaluationOutcome;
-    // Admission and the edit share the request's enclosure policy.
-    // Measure both prerequisites in one enclosure cache. The application
-    // budget is covered separately by the slot request itself.
-    let ((construction, proof), work) = with_operation_budget(200_000_000, || {
-        let mut dec = Decider::default();
-        let EvaluationOutcome::Numerical(rounded) =
-            evaluate_incremental_outcome(&smooth_recipe(), None, &ImportFiles::default(), &mut dec)
-                .unwrap()
-        else {
-            panic!("expected a numerical round")
-        };
-        let construction = catallax_numbers::current_operation_work().used;
-        let body = rounded.body();
-        let strip = body
-            .definition()
-            .faces
-            .iter()
-            .find_map(|f| rounded.rolling_strip(&f.key))
-            .unwrap();
-        let cover = strip.rolling_cover_near(&slot_box(), &mut dec).unwrap();
-        assert!(cover.error_mm() <= &body.tolerances().cap_mm);
-        let proof = catallax_numbers::current_operation_work().used;
-        let bounds =
-            catallax_numbers::Ball::with_series_reciprocals(|| body.boolean_edge_bounds(&mut dec))
-                .unwrap();
-        for edge in &body.definition().edges {
-            assert!(bounds.as_map()[edge.key.as_str()] <= body.tolerances().cap_mm);
-        }
-        (construction, proof)
-    });
-    println!(
-        "publication inputs: construction {construction}, strip {}, native source edges {}, together {}",
-        proof - construction,
-        work.used - proof,
-        work.used
-    );
-    assert!(!work.exhausted);
-}
-
-#[test]
-fn tight_refit_stays_within_its_own_cap_after_a_budget_refusal() {
-    let ((refit, _, limit), work) =
-        with_operation_budget(100_000_000, || round_the_smooth_loft(&q("1/10")));
-    assert!(!work.exhausted);
-    let refit = refit.unwrap();
-    let (proof, work) =
-        with_operation_budget(1, || refit.fillet().rolling_cover(&mut Decider::default()));
-    assert!(work.exhausted);
-    assert_eq!(proof.unwrap_err().code, "numbers.operation-budget");
-    let (proof, work) = with_operation_budget(200_000_000, || {
-        refit.fillet().rolling_cover(&mut Decider::default())
-    });
-    assert!(!work.exhausted);
-    let proof = proof.unwrap();
-    assert!(proof.error_mm() <= &limit);
-    println!(
-        "tight refit: {} intervals, {:.10e} mm, margin {:.10e}, proof {} work",
-        proof.intervals().len(),
-        proof.error_mm().to_f64_nearest(),
-        proof.regularity_margin().to_f64_nearest(),
-        work.used
-    );
 }
 
 /// The smooth loft as a numerical body, with the edge between its two

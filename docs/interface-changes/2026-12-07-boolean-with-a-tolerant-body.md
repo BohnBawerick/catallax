@@ -1,8 +1,10 @@
 ## 2026-12-07: Booleans after a numerical fillet
 
+Superseded on 31 December 2026: [one cut and one hole](2026-12-31-one-cut-and-one-hole.md). The text below is as it was written.
+
 Pieces: 3 (topology), 7 (features), the application build through `evaluate_incremental_outcome`
 
-Change: Supported Booleans after a numerical fillet return `EvaluationOutcome::Numerical`. See the [recipe reference](../RECIPE.md#44-boolean) for the supported inputs and the [implementation](../../crates/catallax-features/src/boolean_tolerant.rs) for construction refusal codes.
+Change: Supported Booleans after a numerical fillet return `EvaluationOutcome::Numerical`. See the [recipe reference](../RECIPE.md#44-boolean) for the supported inputs and the implementation of that time for construction refusal codes.
 
 Why: [Roadmap addition P3, slice 1](../../ROADMAP.md#phase-6-additions-5-dec-2026) adds kernel support for cuts, bosses and patterned cuts after a rolling-ball fillet.
 

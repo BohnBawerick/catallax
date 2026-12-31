@@ -2,7 +2,6 @@
 
 use super::tolerant::{OpenedFiles, TolerantEvaluation};
 use super::*;
-use crate::boolean_tolerant::finite::{self, Provenance};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
 use catallax_topology::{
     EdgeId, FaceId,
@@ -66,7 +65,6 @@ pub struct NumericalFilletEvaluation {
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
     deformation: Option<Arc<crate::deform::DeformBounds>>,
-    provenance: Option<Arc<Provenance>>,
     offset: Option<Arc<crate::OffsetBounds>>,
 }
 impl NumericalFilletEvaluation {
@@ -81,11 +79,6 @@ impl NumericalFilletEvaluation {
     /// Canonical origins keyed by the numerical definition's stable face keys.
     pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
         &self.origins
-    }
-    /// Stored rolling construction, including its numerical spine and rails.
-    /// The fit's sampled error is not a certificate for a section.
-    pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
-        self.provenance.as_ref()?.strip(face)
     }
     /// What the refit proved, where this body is the result of a bend or a
     /// twist: for every face and edge, an upper bound on its distance from
@@ -149,183 +142,6 @@ impl Context {
     /// Whether `step` built a body with tolerant entities.
     pub(super) fn has(&self, step: &StepId) -> bool {
         self.bodies.contains_key(step)
-    }
-
-    pub(super) fn has_fitted_corner(&self, id: &StepId) -> bool {
-        self.bodies.get(id).is_some_and(|source| {
-            source.body.definition().faces.iter().any(|face| {
-                matches!(
-                    face.surface,
-                    catallax_shapes::Surface::BSpline(
-                        catallax_shapes::SplineSupport::RationalAtlas(_)
-                    )
-                ) && source
-                    .origins
-                    .get(&face.key)
-                    .into_iter()
-                    .flatten()
-                    .any(|origin| {
-                        matches!(origin.role, Role::Corner { .. })
-                            && face
-                                .key
-                                .strip_prefix(origin.step.as_str())
-                                .is_some_and(|suffix| suffix.starts_with("/corner/"))
-                            && source.recipe.steps.iter().any(|step| {
-                                step.id == origin.step
-                                    && matches!(
-                                        step.op,
-                                        Operation::FilletG2 { .. }
-                                            | Operation::Fillet {
-                                                corner: Some(FilletCorner::Curvature),
-                                                ..
-                                            }
-                                    )
-                            })
-                    })
-            })
-        })
-    }
-
-    pub(super) fn continues_fillet(&self, target: &StepId, recipe: &Recipe) -> bool {
-        if !self.has(target) {
-            return false;
-        }
-        let mut ancestor = target;
-        for step in recipe.steps.iter().rev() {
-            if &step.id != ancestor {
-                continue;
-            }
-            match &step.op {
-                Operation::Fillet { .. } => return true,
-                // A hole in such a body is cut within a tolerance and is no
-                // numerical body any more, so none is an ancestor here.
-                Operation::Boolean { target, .. } => ancestor = target,
-                Operation::Chamfer { body, .. } => ancestor = body,
-                _ => return false,
-            }
-        }
-        false
-    }
-
-    /// Subtracts an exact tool from a body with tolerant entities, or unites
-    /// the two (Checkpoint 2 decisions, section 4.5: tolerant entities never
-    /// reach the exact intersector).
-    ///
-    /// The construction is [`crate::boolean_tolerant`]. The tool is embedded
-    /// one closed shell at a time, to rule T2's fit target in the source
-    /// body's frame, so a patterned tool of several lumps is one operand.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn boolean(
-        &mut self,
-        model: &Model,
-        target: &StepId,
-        tool: BodyId,
-        kind: catallax_recipe::BooleanKind,
-        step: &StepId,
-        recipe: &Recipe,
-        dec: &mut Decider,
-    ) -> Result<(), Refusal> {
-        let source = Arc::clone(&self.bodies[target]);
-        let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
-        let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
-        let certified = if let Some(geometry) = source.provenance.as_deref()
-            && let Some(hit) = finite::incidence(&source.body, geometry, model, tool, dec)
-        {
-            Some(finite::prepare(
-                &source.body,
-                geometry,
-                model,
-                tool,
-                Some(hit),
-                dec,
-            )?)
-        } else {
-            None
-        };
-        let origins = |face: &str| source.origins.get(face).cloned().unwrap_or_default();
-        let built = crate::boolean_tolerant::boolean(
-            &source.body,
-            &shells,
-            kind,
-            step.as_str(),
-            &origins,
-            certified.as_ref(),
-            dec,
-        )
-        .or_else(|error| {
-            // A fitted face may be disjoint. Let the ordinary walker exclude
-            // it or finish the Boolean before asking for a finite section.
-            if error.code == "boolean.tolerant-fitted-face"
-                && certified.is_none()
-                && let Some(source_geometry) = source.provenance.as_deref()
-            {
-                let certified =
-                    finite::prepare(&source.body, source_geometry, model, tool, None, dec)?;
-                return crate::boolean_tolerant::boolean(
-                    &source.body,
-                    &shells,
-                    kind,
-                    step.as_str(),
-                    &origins,
-                    Some(&certified),
-                    dec,
-                );
-            }
-            Err(error)
-        })?;
-        self.bodies.insert(
-            step.clone(),
-            Arc::new(NumericalFilletEvaluation {
-                recipe: Arc::new(recipe.clone()),
-                body: built.body,
-                origins: built.origins,
-                deformation: None,
-                provenance: None,
-                offset: None,
-            }),
-        );
-        Ok(())
-    }
-
-    /// Rounds or bevels edges of a body with tolerant entities (Checkpoint 2
-    /// decisions, section 4.5: tolerant entities never reach the exact
-    /// intersector).
-    ///
-    /// See [`crate::boolean_tolerant::blend`] for the supported edges and ends.
-    /// `curvature_corner` is a round's `"corner": "curvature"`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn blend(
-        &mut self,
-        target: &StepId,
-        selection: &EdgeSelection,
-        edit: &crate::boolean_tolerant::blend::Edit<'_>,
-        curvature_corner: bool,
-        step: &StepId,
-        recipe: &Recipe,
-        dec: &mut Decider,
-    ) -> Result<(), Refusal> {
-        let source = Arc::clone(&self.bodies[target]);
-        let built = crate::boolean_tolerant::blend::blend(
-            &source.body,
-            edit,
-            selection,
-            curvature_corner,
-            step,
-            &|face| source.origins.get(face).cloned().unwrap_or_default(),
-            dec,
-        )?;
-        self.bodies.insert(
-            step.clone(),
-            Arc::new(NumericalFilletEvaluation {
-                recipe: Arc::new(recipe.clone()),
-                body: built.body,
-                origins: built.origins,
-                deformation: None,
-                provenance: None,
-                offset: None,
-            }),
-        );
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -440,7 +256,7 @@ impl Context {
                     tolerance,
                     dec,
                 )?;
-                let (body, provenance) = Provenance::spline(model, target.body, step.as_str(), *edge, built)?;
+                let body = built.into_body();
                 let origins = body
                     .definition()
                     .faces
@@ -462,7 +278,6 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
-                    provenance: Some(Arc::new(provenance)),
                     offset: None,
                 });
             }
@@ -517,7 +332,6 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
-                    provenance: None,
                     offset: None,
                 });
             }
@@ -754,13 +568,11 @@ impl Context {
                         })
                 })
                 .collect::<Result<_, _>>()?;
-            let provenance = Provenance::rolling(model, target.body, step.as_str(), chains);
             Ok(NumericalFilletEvaluation {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
                 deformation: None,
-                provenance: Some(Arc::new(provenance)),
                 offset: None,
             })
         })()
@@ -843,7 +655,6 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
-                provenance: None,
                 offset: None,
             }),
         );
@@ -989,7 +800,6 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
-                provenance: None,
                 offset: Some(Arc::new(bounds)),
             }),
         );
@@ -1062,7 +872,6 @@ impl Context {
                 body,
                 origins: built.origins,
                 deformation: None,
-                provenance: None,
                 offset: Some(Arc::new(bounds)),
             }),
         );
@@ -1103,7 +912,7 @@ impl Context {
             bounds,
             fitted.target_mm.to_f64_nearest(),
             &crate::deform::SourceGaps {
-                stated,
+                stated: Some(stated),
                 cap_mm: crate::deform::below(&least_cap),
                 exact: limits.is_none(),
             },
@@ -1158,7 +967,6 @@ impl Context {
                 body,
                 origins,
                 deformation: Some(Arc::new(warped.bounds)),
-                provenance: None,
                 offset: None,
             }),
         );
@@ -1581,14 +1389,15 @@ pub(super) fn closure_refusal() -> Refusal {
 /// several edges or neither end of its edge, and laws that share an edge
 /// or disagree at a shared end.
 /// The fitted strip also cannot replace a failed rolling envelope at a
-/// countersink mouth or land a proved off-face cylinder rail.
+/// countersink mouth or land a proved off-face cylinder rail. No construction
+/// makes good a step that is at fault itself ([`step::own_fault`]).
 fn shared_refusal(refusal: &Refusal) -> bool {
     refusal.blocks_fitted_continuation()
+        || step::own_fault(refusal)
         || matches!(
             refusal.code,
             "fillet.lost-edge"
                 | "recipe.ambiguous-reference"
-                | "fillet.ambiguous-edge"
                 | "fillet.invalid-law-endpoint"
                 | "fillet.conflicting-radius-laws"
                 | "fillet.incompatible-radius-laws"
@@ -1642,6 +1451,8 @@ fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
         {
             Ok(())
         }
+        // Either is cut within a tolerance where the exact cut refuses.
+        Operation::Boolean { .. } | Operation::Hole { .. } => Ok(()),
         _ => Err(None),
     }
 }

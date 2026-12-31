@@ -32,7 +32,6 @@ NAMED = re.compile(rf"\b(?:{'|'.join(REPLACED)})\b")
 # Solids beside the Model that are still to go, by file. A line leaves with its type.
 GOING = {
     "catallax-app/src/outcome.rs": "NumericalApplicationBody",
-    "catallax-features/src/boolean_tolerant/operand.rs": "Operand",
     "catallax-import/src/numerical/analytic/constructed.rs": "SewnSurfaceBody",
     "catallax-import/src/recognize.rs": "Solid",
     "catallax-import/src/tolerant.rs": "TolerantBody",

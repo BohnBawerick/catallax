@@ -425,11 +425,14 @@ fn a_hole_after_a_fitted_fillet_answers_with_a_stated_tolerance() {
         fs::remove_file(dir.join("answer.step")).unwrap();
     }
     // A tolerance asked for is a limit, and a file that misses it is not left.
-    // The exact step's own refusal stands, and the log says why.
+    // The refusal names the tolerance, as a wider one would do.
     let response = answer_recipe(explicit("1/10000000000"), &dir, 200_000_000);
     let manifest = &response["manifest"];
     assert_eq!(manifest["status"], "refused", "{manifest}");
-    assert_eq!(manifest["refusal"]["code"], "fillet.unsupported-topology");
+    assert_eq!(
+        manifest["refusal"]["code"],
+        "numbers.numerical-tolerance-exceeded"
+    );
     let log = response["operation_log"]["operations"].as_array().unwrap();
     assert!(log.iter().any(|operation| {
         operation["operation"] == "numerical-step-preflight"
@@ -859,6 +862,9 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         }
     }
 
+    // A hole across a bevel has no exact form, and is cut within a tolerance:
+    // beside a field that the result does not read, and in a collar with one
+    // bevel as in one with two.
     let skew = collar_with_skew_hole("2");
     let mut with_lattice = skew.clone();
     let steps = with_lattice["steps"].as_array_mut().unwrap();
@@ -866,72 +872,27 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         steps.len() - 1..steps.len() - 1,
         [block("stock"), lattice("stock")],
     );
-    // The exact refusal stands with no more allowance than the exact
-    // evaluation needs, where no retry can start.
-    let used = |response: &Value| response["work"]["used"].as_u64().unwrap();
-    let trace_work = used(&answer_recipe(with_lattice.clone(), &dir, 100_000_000));
-    assert!(trace_work < 30_000, "{trace_work}");
-    for problem in [with_lattice.clone(), seamed(&with_lattice)] {
-        let response = answer_recipe(problem, &dir, trace_work);
-        assert_eq!(
-            response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
-            "{response}"
-        );
-        assert_eq!(response["work"]["used"], trace_work);
-        assert_eq!(response["work"]["refunded"], 0);
-        assert_eq!(response["work"]["exhausted"], false);
-        assert!(!dir.join("answer.step").exists());
-    }
-    for problem in [skew.clone(), seamed(&skew)] {
-        let response = answer_recipe(problem, &dir, 1_000_000);
-        assert_eq!(
-            response["manifest"]["format"],
-            "catallax-numerical-manifest/1"
-        );
-        assert_eq!(
-            response["manifest"]["refusal"]["code"],
-            "numbers.operation-budget"
-        );
-        assert_eq!(response["work"]["exhausted"], true);
-        assert!(!dir.join("answer.step").exists());
-    }
-    // The retry can build the stock but still cannot finish the hole.
-    let response = answer_recipe(skew.clone(), &dir, trace_work + 5_000);
-    assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
-    assert_eq!(
-        response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
-        "{response}"
-    );
-    assert_eq!(response["work"]["used"], trace_work);
-    assert_eq!(response["work"]["exhausted"], false);
-    // A collar without its lower bevel is stock the numerical Hole does not
-    // build. The retry says so in the log and the exact refusal stands. It
-    // also stands at the exact evaluation's work limit, where
-    // the retry cannot start on the stock.
     let mut one_bevel = skew.clone();
     one_bevel["steps"][2]["edges"]
         .as_array_mut()
         .unwrap()
         .remove(0);
-    let one_bevel_work = used(&answer_recipe(one_bevel.clone(), &dir, 100_000_000));
-    assert!(one_bevel_work < 30_000, "{one_bevel_work}");
-    for (allowance, retried, last) in [
-        (100_000_000, true, "hole.numerical-stock"),
-        (one_bevel_work, false, "numbers.operation-budget"),
-    ] {
-        for problem in [one_bevel.clone(), seamed(&one_bevel)] {
-            let response = answer_recipe(problem, &dir, allowance);
-            assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
+    for (recipe, faces) in [(skew, 7), (with_lattice, 7), (one_bevel, 6)] {
+        for problem in forms(&recipe) {
+            let response = answer_recipe(problem.clone(), &dir, 100_000_000);
+            let manifest = &response["manifest"];
+            assert_eq!(manifest["status"], "answered", "{manifest}");
+            assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+            assert_eq!(manifest["result"]["faces"], faces);
+            let used = response["work"]["used"].as_u64().unwrap();
+            assert!(used < 20_000_000, "{used}");
+            assert!(dir.join("answer.step").exists());
+            // Too small an allowance is what the refusal names, as more would do.
+            let response = answer_recipe(problem, &dir, used / 2);
             assert_eq!(
-                response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
+                response["manifest"]["refusal"]["code"], "numbers.operation-budget",
                 "{response}"
             );
-            assert_eq!(response["work"]["used"], one_bevel_work);
-            let refunded = response["work"]["refunded"].as_u64().unwrap();
-            assert_eq!(refunded > 0, retried, "{refunded}");
-            assert_eq!(response["work"]["exhausted"], false);
-            let operations = response["operation_log"]["operations"].as_array().unwrap();
-            assert_eq!(operations.last().unwrap()["refusal"]["code"], last);
             assert!(!dir.join("answer.step").exists());
         }
     }
@@ -1188,13 +1149,12 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
     }) {
         let response = answer_recipe(problem, &dir, 20_000_000);
         let manifest = &response["manifest"];
-        assert_eq!(manifest["format"], "catallax-manifest/5");
+        assert_eq!(manifest["format"], "catallax-manifest/3");
         assert_eq!(
             manifest["refusal"]["code"],
             "deform.requires-numerical-evaluation"
         );
         assert_eq!(manifest["refusal"]["step"], "unused-bend");
-        assert_eq!(manifest["refusal"]["stage"], "source-build");
         assert!(!dir.join("answer.step").exists());
     }
 
@@ -1630,7 +1590,7 @@ fn skew_collar_numerical_request_exports_the_actual_hole_with_step_trace_spans()
     }));
     recipe["result"] = json!("hole");
     let request = json!({"format":"catallax-request/1","source":"recipe",
-        "problem":{"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"1e-7"},
+        "problem":{"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"1e-5"},
         "max_work":20_000_000,"out":dir});
     let mut child = bin_command!("catallax-verify")
         .arg("stream")
@@ -1647,14 +1607,9 @@ fn skew_collar_numerical_request_exports_the_actual_hole_with_step_trace_spans()
     assert_eq!(manifest["proof"], "numerical");
     assert_eq!(manifest["exact"], false);
     assert_eq!(manifest["category"], "approximate");
-    assert_eq!(manifest["result"]["faces"], 23);
-    assert!(
-        !manifest["numerical"]
-            .as_object()
-            .unwrap()
-            .contains_key("admission")
-    );
-    assert_eq!(manifest["step"]["tolerance_mm"], "1/10000000");
+    assert_eq!(manifest["result"]["faces"], 7);
+    let stated = &manifest["numerical"]["admission"]["largest_entity_tolerance_mm"];
+    assert_eq!(manifest["step"]["tolerance_mm"], *stated);
     assert!(row["work"]["used"].as_u64().unwrap() < 20_000_000);
     assert_eq!(
         manifest["work_stages"]
@@ -1666,14 +1621,11 @@ fn skew_collar_numerical_request_exports_the_actual_hole_with_step_trace_spans()
         row["work"]["used"].as_u64().unwrap()
     );
     let operations = row["operation_log"]["operations"].as_array().unwrap();
-    for required in ["hole", "numerical-step"] {
-        assert!(
-            operations
-                .iter()
-                .any(|operation| operation["operation"] == required),
-            "{required}"
-        );
-    }
+    assert!(
+        operations
+            .iter()
+            .any(|operation| operation["operation"] == "hole"),
+    );
     let file = fs::read(dir.join("answer.step")).unwrap();
     assert!(catallax_step::check_seams(&file).is_ok());
     fs::write(
@@ -1681,6 +1633,14 @@ fn skew_collar_numerical_request_exports_the_actual_hole_with_step_trace_spans()
         serde_json::to_vec_pretty(&row).unwrap(),
     )
     .unwrap();
+    // The curves of the cut are found to a millionth of a millimetre. A request for
+    // less is refused for its tolerance.
+    let finer = json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"1e-9"});
+    let finer = answer_recipe(finer, &dir.join("finer"), 20_000_000);
+    assert_eq!(
+        finer["manifest"]["refusal"]["code"], "numbers.numerical-tolerance-exceeded",
+        "{finer}"
+    );
     if proof.is_none() {
         fs::remove_dir_all(dir).unwrap();
     }
@@ -1719,7 +1679,11 @@ fn numerical_hole_refuses_a_field_envelope() {
     recipe["result"] = json!("hole");
     let (row, dir, temporary) = numerical_hole_review_request(recipe, "field-envelope");
     assert_eq!(row["manifest"]["status"], "refused", "{row}");
-    assert_eq!(row["manifest"]["refusal"]["code"], "field.stand-in-export");
+    // The envelope of a field is not cut within a tolerance, so the exact refusal stands.
+    assert_eq!(
+        row["manifest"]["refusal"]["code"],
+        "intersect.trace-native-cover"
+    );
     assert!(!dir.join("answer.step").exists());
     if temporary {
         fs::remove_dir_all(dir).unwrap();

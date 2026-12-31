@@ -10,7 +10,6 @@
 
 use super::jet::{I, Jet, Jet3, Shape, is_zero, one, point, rational, zero};
 use super::{BITS, V, add, scale};
-use crate::numerical_embedding::Circle64;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_shapes::binary64::{Frame, Net, Round, Strand, Tube};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Plane, Point3, Surface, Vector3};
@@ -658,12 +657,14 @@ pub(super) enum CurveSource {
         origin: Pair3,
         dir: Pair3,
     },
-    Circle {
+    /// A circle or an ellipse.
+    Round {
         center: [I; 3],
         /// The two radius vectors, a quarter turn apart.
         x: [I; 3],
         y: [I; 3],
-        copy: Circle64,
+        /// The three in binary64.
+        copy: [V; 3],
     },
     Spline {
         bounds: SplineCurve,
@@ -687,26 +688,18 @@ impl CurveSource {
                     dir: Pair3::of(&dir),
                 }
             }
-            Curve::Circle(circle) => {
-                // The circle's frame is the frame of its plane, as the
-                // embedding reads it.
-                let plane = Surface::Plane(Plane {
-                    origin: circle.center.clone(),
-                    normal: circle.normal.clone(),
-                    ref_dir: circle.ref_dir.clone(),
-                });
-                let at = Ball::from_rational(&Rational::zero(), BITS);
-                let [x, y] = plane.derivatives(&at, &at, dec)?;
-                let radius = enclose(&circle.radius_sq.sqrt(), dec)?.to_interval();
-                Self::Circle {
-                    center: point_balls(&circle.center, dec)?
-                        .each_ref()
-                        .map(Ball::to_interval),
-                    x: x.each_ref().map(|b| b.to_interval() * radius),
-                    y: y.each_ref().map(|b| b.to_interval() * radius),
-                    copy: Circle64::new(circle, dec)?,
-                }
-            }
+            Curve::Circle(circle) => Self::round(
+                [&circle.normal, &circle.ref_dir],
+                &circle.center,
+                [&circle.radius_sq; 2],
+                dec,
+            )?,
+            Curve::Ellipse(ellipse) => Self::round(
+                [&ellipse.normal, &ellipse.major_dir],
+                &ellipse.center,
+                [&ellipse.major_sq, &ellipse.minor_sq],
+                dec,
+            )?,
             Curve::BSpline(spline) => Self::Spline {
                 bounds: SplineCurve::of(spline, dec)?,
                 copy: Strand::read(spline, dec)?,
@@ -715,18 +708,42 @@ impl CurveSource {
         }))
     }
 
+    /// A circle or an ellipse by its normal and first direction and the squares of its
+    /// halves. Its frame is the frame of its plane, as the embedding reads it.
+    fn round(
+        [normal, first]: [&Vector3; 2],
+        center: &Point3,
+        squares: [&Real; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let plane = Surface::Plane(Plane {
+            origin: center.clone(),
+            normal: normal.clone(),
+            ref_dir: first.clone(),
+        });
+        let at = Ball::from_rational(&Rational::zero(), BITS);
+        let [x, y] = plane.derivatives(&at, &at, dec)?;
+        let [a, b] = squares.map(|square| enclose(&square.sqrt(), dec));
+        let (a, b) = (a?.to_interval(), b?.to_interval());
+        let center = point_balls(center, dec)?.each_ref().map(Ball::to_interval);
+        let x = x.each_ref().map(|part| part.to_interval() * a);
+        let y = y.each_ref().map(|part| part.to_interval() * b);
+        let copy = [center, x, y].map(|part| part.map(|x| 0.5 * (x.lo() + x.hi())));
+        Ok(Self::Round { center, x, y, copy })
+    }
+
     pub(super) fn is_line(&self) -> bool {
         matches!(self, Self::Line { .. })
     }
 
-    /// The degree of the fit of this curve's warp: quintic for a circle,
-    /// which follows a turn in an eighth of the spans a cubic needs, and
+    /// The degree of the fit of this curve's warp: quintic for a circle
+    /// or an ellipse, which follows a turn in an eighth of the spans a cubic needs, and
     /// cubic for a line and for a spline, as in the first build. Faces stay
     /// cubic: the chart admission and the STEP writer cost about forty times
     /// more for a quintic cell, which is more than the cells it saves.
     pub(super) fn fit_degree(&self) -> usize {
         match self {
-            Self::Circle { .. } => 5,
+            Self::Round { .. } => 5,
             _ => 3,
         }
     }
@@ -742,7 +759,13 @@ impl CurveSource {
     pub(super) fn point(&self, t: f64) -> V {
         match self {
             Self::Line { origin, dir } => add(origin.mid, scale(dir.mid, t)),
-            Self::Circle { copy, .. } => copy.point(t),
+            Self::Round {
+                copy: [center, x, y],
+                ..
+            } => {
+                let (sin, cos) = libm::sincos(t);
+                add(*center, add(scale(*x, cos), scale(*y, sin)))
+            }
             Self::Spline { copy, .. } => copy.point(t),
         }
     }
@@ -752,7 +775,7 @@ impl CurveSource {
             Self::Line { origin, dir } => Some(std::array::from_fn(|i| {
                 t.scale(dir.bound[i]).offset(origin.bound[i])
             })),
-            Self::Circle { center, x, y, .. } => {
+            Self::Round { center, x, y, .. } => {
                 let (sin, cos) = t.sin_cos();
                 Some(std::array::from_fn(|i| {
                     cos.scale(x[i]).add(&sin.scale(y[i])).offset(center[i])
@@ -767,7 +790,9 @@ impl CurveSource {
 mod tests {
     use super::*;
     use crate::deform::jet::{between, point};
-    use catallax_shapes::{Cone, Cylinder, EllipticCylinder, Sphere, Torus, TorusSheet};
+    use catallax_shapes::{
+        Circle, Cone, Cylinder, Ellipse, EllipticCylinder, Sphere, Torus, TorusSheet,
+    };
 
     fn real(value: f64) -> Real {
         Rational::from_f64_exact(value).unwrap().into()
@@ -970,6 +995,39 @@ mod tests {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// A circle and an ellipse on a frame that is not unit, against the kernel's evaluator.
+    #[test]
+    fn a_round_curve_agrees_with_the_kernels_evaluator() {
+        let dec = &mut Decider::default();
+        let center = Point3::new(real(1.5), real(-2.0), real(0.75));
+        let along = |x: f64, y: f64, z: f64| Vector3::new(real(x), real(y), real(z));
+        let (normal, first) = (along(1.0, 2.0, 2.0), along(2.0, -2.0, 1.0));
+        let circle = Circle::new(
+            center.clone(),
+            normal.clone(),
+            real(6.25),
+            first.clone(),
+            dec,
+        );
+        let ellipse = Ellipse::new(center, normal, first, real(9.0), real(2.25), dec);
+        for curve in [
+            Curve::Circle(circle.unwrap()),
+            Curve::Ellipse(ellipse.unwrap()),
+        ] {
+            let source = CurveSource::new(&curve, dec).unwrap().unwrap();
+            for t in [0.0, 0.7, 2.9, 5.5] {
+                let want = curve.evaluate(&ball(t), dec).unwrap().unwrap();
+                let found = source.point(t);
+                let jet = source.jet(&Jet::variable(Shape { u: 1, v: 1 }, 0, point(t)), t);
+                let jet = jet.unwrap();
+                for i in 0..3 {
+                    assert!((found[i] - want[i].mid().to_f64_nearest()).abs() <= 1e-12);
+                    assert!(holds(jet[i].coefficient(0, 0), &want[i]), "{t} {i}");
                 }
             }
         }

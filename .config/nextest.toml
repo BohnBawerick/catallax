@@ -6,11 +6,6 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 [profile.ci.junit]
 path = "junit.xml"
 
-# This unchanged 20M source check passed in 739s in its focused run.
-[[profile.ci.overrides]]
-filter = 'binary_id(catallax-cli::numerical_loft_source) & test(=recorded_top_intersection_admits_a_numerical_source_body)'
-slow-timeout = { period = "60s", terminate-after = 20 }
-
 # Construction, independent proof and radius edit have separate work allowances.
 [[profile.ci.overrides]]
 filter = 'binary_id(catallax-features::m11_spline_fillet) & test(=numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam)'

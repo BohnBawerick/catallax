@@ -34,7 +34,6 @@ mod germ;
 mod glue;
 mod graph;
 mod imprinting;
-pub mod numerical;
 mod patch_chart;
 mod point_identity;
 mod points;

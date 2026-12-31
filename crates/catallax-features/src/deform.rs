@@ -44,10 +44,12 @@ use source::{CurveSource, SplineCurve, SurfaceSource};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod fit;
+mod held;
 mod jet;
 mod source;
 mod space;
 
+pub(crate) use held::warped;
 pub(crate) use space::WarpBounds;
 
 const BITS: u32 = 128;
@@ -578,8 +580,9 @@ pub struct DeformBounds {
 /// What a warp knows of the gaps of its source's edge uses.
 pub(crate) struct SourceGaps<'a> {
     /// The proved gap of a source use, by the indices of its face, its loop
-    /// and its place in the loop, where the source body states one.
-    pub stated: &'a dyn Fn(usize, usize, usize) -> Option<Rational>,
+    /// and its place in the loop, where the source body states one. Without this the
+    /// source is a body whose gaps are measured, and those of the result are too.
+    pub stated: Option<&'a dyn Fn(usize, usize, usize) -> Option<Rational>>,
     /// The largest tolerance an edge of the result may store, in
     /// millimetres.
     pub cap_mm: f64,
@@ -661,7 +664,8 @@ struct UseCopy {
 /// ([`CopyRule::WarpRefit`]). Its bound is the edge's refit bound, plus the
 /// face's, plus the gap of the source use times the warp's stretch along the
 /// edge. The gap of a source use is the one the source body states, or one
-/// the kernel's whole-range edge prover finds here.
+/// the kernel's whole-range edge prover finds here. Where the source's gaps are
+/// only measured, each use is [`CopyTag::Independent`] and the caller measures it.
 pub(crate) fn warp(
     source: &NumericalDefinition,
     native_trims: &[NumericalNativeTrim],
@@ -699,7 +703,10 @@ pub(crate) fn warp(
         curves.push(CurveSource::new(&edge.curve, dec)?.ok_or_else(|| {
             refusal(
                 "deform.unsupported-edge",
-                format!("edge {} is neither a line, a circle nor a spline", edge.key),
+                format!(
+                    "edge {} is neither a line, a circle, an ellipse nor a spline",
+                    edge.key
+                ),
             )
         })?);
     }
@@ -877,8 +884,12 @@ pub(crate) fn warp(
             let mut known = Vec::with_capacity(row.len());
             for (use_index, (trim, copy)) in row.iter().zip(uses).enumerate() {
                 dec.charge_work(1)?;
+                let Some(source_gap) = gaps.stated else {
+                    known.push(None);
+                    continue;
+                };
                 let mut gap = if copy.kept {
-                    (gaps.stated)(index, boundary, use_index)
+                    source_gap(index, boundary, use_index)
                 } else {
                     None
                 };
@@ -968,24 +979,26 @@ pub(crate) fn warp(
                 row.iter().zip(copies).zip(stated).enumerate()
             {
                 let edge = &source.edges[trim.edge];
-                let gap = match stated.or_else(|| found.get(&edge.key).cloned()) {
-                    Some(gap) => gap,
+                let tag = match stated.or_else(|| found.get(&edge.key).cloned()) {
+                    Some(gap) => {
+                        let (edge_bound, stretch) = edge_bounds[trim.edge];
+                        let bound = (jet::point(edge_bound)
+                            + jet::point(fitted.bound)
+                            + jet::point(stretch) * jet::rational(&gap))
+                        .hi();
+                        CopyTag::Derived {
+                            from: CopySource::SourceUse,
+                            rule: CopyRule::WarpRefit,
+                            bound: exact(bound)?,
+                        }
+                    }
+                    None if gaps.stated.is_none() => CopyTag::Independent,
                     None => {
                         return Err(refusal(
                             "deform.source",
                             format!("edge {} has no proved gap on face {}", edge.key, face.key),
                         ));
                     }
-                };
-                let (edge_bound, stretch) = edge_bounds[trim.edge];
-                let bound = (jet::point(edge_bound)
-                    + jet::point(fitted.bound)
-                    + jet::point(stretch) * jet::rational(&gap))
-                .hi();
-                let tag = CopyTag::Derived {
-                    from: CopySource::SourceUse,
-                    rule: CopyRule::WarpRefit,
-                    bound: exact(bound)?,
                 };
                 native.push(NumericalNativeTrim {
                     face: face.key.clone(),

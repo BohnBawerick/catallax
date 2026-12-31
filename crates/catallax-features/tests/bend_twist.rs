@@ -7,11 +7,11 @@
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
-use catallax_import::tolerant::edit::write_fitted;
+use catallax_import::tolerant::edit::{EditSolid, write_fitted};
 use catallax_numbers::{
     Ball, Decider, NumericalCheck, OperationWork, Rational, with_operation_budget,
 };
-use catallax_recipe::Recipe;
+use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{Curve, Surface};
 use catallax_topology::numerical::{CopyRule, NumericalBody, audit_derived_copies};
 use serde_json::{Value, json};
@@ -519,6 +519,80 @@ fn a_twisted_bar_bends() {
     assert_eq!(body.definition().faces.len(), 6);
     assert_eq!(body.definition().edges.len(), 12);
     keep("twisted-bent.step", &step);
+}
+
+/// The bent bar's map: its axis goes along x through (0, -60, 0).
+fn bent_bar(p: [f64; 3]) -> [f64; 3] {
+    let (sine, cosine) = (p[2] / 60.0).sin_cos();
+    [p[0], (p[1] + 60.0) * cosine - 60.0, (p[1] + 60.0) * sine]
+}
+
+/// A twisted bar cut by a tool, then bent: every corner of the cut bar goes where the
+/// bend takes it.
+fn cut_and_bent(name: &str, tool: Value, faces: usize) {
+    let mut text: Value = serde_json::from_str(&twisted_bar("90").to_text()).unwrap();
+    text["steps"].as_array_mut().unwrap().extend([
+        tool,
+        json!({"id": "cut", "op": "boolean", "kind": "subtract",
+            "target": "twisted", "tool": "tool"}),
+        json!({"id": "bent", "op": "bend", "body": "cut",
+            "axis": {"point": ["0", "-60", "0"], "direction": ["1", "0", "0"]},
+            "toward": ["0", "1", "0"], "radius": "60"}),
+    ]);
+    let result = |text: &mut Value, id: &str| {
+        text["result"] = json!(id);
+        Recipe::parse(&text.to_string()).unwrap()
+    };
+    let (cut, _) = build(&result(&mut text, "cut"));
+    let EvaluationOutcome::Tolerant(cut) = cut.unwrap() else {
+        panic!("{name}: a cut of a refitted body is a body within a tolerance");
+    };
+    let (bent, work) = build(&result(&mut text, "bent"));
+    assert!(!work.exhausted, "{name}: {work:?}");
+    let EvaluationOutcome::Tolerant(bent) = bent.unwrap() else {
+        panic!("{name}: the bend of a body within a tolerance is one too");
+    };
+    // The faces keep the names of the cut: a warp makes no faces of its own.
+    for origins in bent.face_origins().values() {
+        assert!(!origins.is_empty(), "{name}");
+        assert!(origins.iter().all(|o| o.step.as_str() != "bent"), "{name}");
+    }
+    let [(before, _), (after, found)] = [cut.opened(), bent.opened()].map(|opened| {
+        let dec = &mut Decider::default();
+        let step = StepId::new("read").unwrap();
+        let solid = EditSolid::of_opened(opened, &step, None, dec).unwrap();
+        let (model, body) = solid.to_model(dec).unwrap();
+        let places: Vec<[f64; 3]> = (model.vertices_of_body(body).into_iter())
+            .map(|id| {
+                let p = model.geom().position(model.vertex(id).point);
+                [&p.x, &p.y, &p.z].map(|x| x.plain_rational().unwrap().to_f64_nearest())
+            })
+            .collect();
+        (places, model.faces_of_body(body).len())
+    });
+    assert_eq!(found, faces, "{name}");
+    for corner in before.into_iter().map(bent_bar) {
+        let off = |p: &[f64; 3]| (0..3).map(|i| (p[i] - corner[i]).powi(2)).sum::<f64>();
+        let nearest = after.iter().map(off).fold(f64::INFINITY, f64::min).sqrt();
+        assert!(nearest <= 1e-5, "{name}: {corner:?} is {nearest:e} off");
+    }
+    keep(&format!("{name}.step"), bent.step_bytes().unwrap());
+}
+
+/// A step across the bar's top: every face it cuts is a refitted one.
+#[test]
+fn a_twisted_bar_bends_after_a_cut() {
+    let tool = json!({"id": "tool", "op": "block", "size": ["20", "10", "30"],
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-10", "1", "80"]}});
+    cut_and_bent("twisted-cut-bent", tool, 8);
+}
+
+/// A blind hole on the slant into the bar's flat end: its rim is an ellipse.
+#[test]
+fn a_twisted_bar_bends_after_a_slanted_hole() {
+    let tool = json!({"id": "tool", "op": "cylinder", "radius": "3/2", "height": "20",
+        "pose": {"rotation": ["60/61", "11/61", "0", "0"], "translation": ["0", "1", "92"]}});
+    cut_and_bent("twisted-drilled-bent", tool, 8);
 }
 
 /// An exact spline face: a prism under a Bezier arch. Its arched wall is a

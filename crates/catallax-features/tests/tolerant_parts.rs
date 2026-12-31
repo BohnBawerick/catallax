@@ -14,9 +14,11 @@ use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
+use edits::Random;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod edits;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 #[path = "../../catallax-import/tests/common/step_parts.rs"]
@@ -266,6 +268,12 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
 /// Its two rims start a quarter turn apart and no seam is written, so wherever
 /// the spline's border is put, an edge crosses it.
 fn spline_rod() -> &'static [u8] {
+    spline_rod_run(1.0)
+}
+
+/// [`spline_rod`] whose wall is followed so many times as fast, and as slow, at the ends of
+/// its quarters as it would be evenly.
+fn spline_rod_run(fast: f64) -> &'static [u8] {
     let mut file = step_file::File::default();
     let mut rows = Vec::new();
     for (x, y) in [
@@ -284,7 +292,7 @@ fn spline_rod() -> &'static [u8] {
     }
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let weights: Vec<String> = (0..9)
-        .map(|k| if k % 2 == 0 { 1.0 } else { half })
+        .map(|k| [1.0, half * fast, fast * fast, half * fast][k % 4])
         .map(|w| format!("({w:?},{w:?})"))
         .collect();
     let wall = file.add(format!(
@@ -327,38 +335,14 @@ fn an_edge_may_cross_the_border_of_a_closed_spline() {
     let wrong = wrong_line(
         [&plain, &tool_solid(&slot), &result],
         BooleanKind::Subtract,
-        &Random(1).lines(400),
+        &Random(1).lines(NEAR, 400),
     );
     assert_eq!(wrong, None);
 }
 
-/// Numbers in a range that look random and are the same each run.
-struct Random(u64);
-impl Random {
-    fn next(&mut self, low: f64, high: f64) -> f64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        low + (high - low) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
-    }
-    /// A whole number from one to another, both among them.
-    fn whole(&mut self, low: i32, high: i32) -> i32 {
-        let steps = self.next(0.0, f64::from(high - low + 1)) as i32;
-        (low + steps).min(high)
-    }
-    /// Lines through points in and near the block, in any direction.
-    fn lines(&mut self, count: usize) -> Vec<[[f64; 3]; 2]> {
-        (0..count)
-            .map(|_| {
-                let at = [(11.0, 0.0), (9.0, 0.0), (5.0, 3.0)]
-                    .map(|(half, middle)| middle + self.next(-half, half));
-                [at, [(); 3].map(|()| self.next(-1.0, 1.0))]
-            })
-            .collect()
-    }
-}
+/// The space in and near the block.
+const NEAR: [[f64; 3]; 2] = [[-11.0, -9.0, -2.0], [11.0, 9.0, 8.0]];
 
-/// The tool of a recipe step as a solid by itself.
 /// The spline of the rod's wall starts and ends along one line, and a cut may run
 /// along that line where the wall still goes all the way round below it. Then
 /// only another line of the wall is clear of the cut.
@@ -376,54 +360,83 @@ fn a_cut_may_run_along_the_border_of_a_closed_spline() {
     }
 }
 
-fn tool_solid(tool: &Value) -> EditSolid {
-    let recipe = json!({"format": catallax_recipe::FORMAT, "name": "tool",
-        "steps": [tool], "result": "tool"});
-    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+/// On a wall that is a spline the edges of a cut may be two straight lines of its
+/// parameters, which meet a few last digits of the file away from each other. A reader takes
+/// that for one place, and nobody can move the end of a straight line along it.
+#[test]
+fn straight_lines_of_a_spline_may_meet_at_a_corner() {
     let dec = &mut Decider::default();
-    let built = catallax_features::evaluate(&recipe, dec).unwrap();
-    EditSolid::of_model(&built.model, built.result, dec).unwrap()
+    let written = |solid: &EditSolid, tool: &Value, dec: &mut Decider| {
+        let cut = solid.boolean(&tool_solid(tool), BooleanKind::Subtract, dec);
+        read(&cut.and_then(|cut| cut.publish(dec)).unwrap().bytes)
+    };
+    let (rod_of_spline, whole) = (
+        read(spline_rod()),
+        tool_solid(&rod(["0", "0", "0"], "5", "10")),
+    );
+    let lines = Random(2).lines(NEAR, 300);
+    for x in ["0", "1.3", "-2.7", "4.1"] {
+        let tool = cube([x, "-7", "-1"], ["12", "14", "12"]);
+        let result = written(&rod_of_spline, &tool, dec);
+        let solids = [&whole, &tool_solid(&tool), &result];
+        let wrong = wrong_line(solids, BooleanKind::Subtract, &lines);
+        assert_eq!(wrong, None, "{x}");
+    }
+    // Half of a bored ball.
+    let bore = rod(["30", "30", "10"], "2", "20");
+    let half = cube(["30", "20", "10"], ["10", "20", "20"]);
+    let results = [
+        tool_solid(&ball(["30", "30", "20"], "7")),
+        read(SPLINE_BALL),
+    ]
+    .map(|ball| {
+        let bored = written(&ball, &bore, dec);
+        [written(&bored, &half, dec), bored]
+    });
+    let near = Random(3).lines([[22.0, 22.0, 12.0], [38.0, 38.0, 28.0]], 300);
+    let [[_, bored], [cut, _]] = &results;
+    let wrong = wrong_line(
+        [bored, &tool_solid(&half), cut],
+        BooleanKind::Subtract,
+        &near,
+    );
+    assert_eq!(wrong, None);
 }
 
-/// Compares a result with its two bodies along lines, where a Boolean of
-/// solids is one of intervals and needs no geometry. No other kernel, mesh or
-/// volume is asked. Returns the first line that is wrong.
+/// A closed spline may be followed at very uneven speed. Its parameters then say little of
+/// how far a boundary goes on it.
+#[test]
+fn a_closed_spline_of_uneven_speed_may_be_cut() {
+    let dec = &mut Decider::default();
+    let (uneven, whole) = (
+        read(spline_rod_run(20.0)),
+        tool_solid(&rod(["0", "0", "0"], "5", "10")),
+    );
+    let lines = Random(4).lines(NEAR, 300);
+    let mut skew = cube(["-7", "-7", "6"], ["14", "14", "12"]);
+    skew["pose"]["rotation"] = json!(["10", "1", "2", "0"]);
+    for tool in [skew, cube(["1.3", "-7", "-1"], ["12", "14", "12"])] {
+        let tool = tool_solid(&tool);
+        let cut = uneven.boolean(&tool, BooleanKind::Subtract, dec).unwrap();
+        let result = read(&cut.publish(dec).unwrap().bytes);
+        let wrong = wrong_line([&whole, &tool, &result], BooleanKind::Subtract, &lines);
+        assert_eq!(wrong, None);
+    }
+}
+
+/// The tool of a recipe step as a solid by itself.
+fn tool_solid(tool: &Value) -> EditSolid {
+    edits::alone(std::slice::from_ref(tool))
+}
+
+/// Compares a result with its two bodies along lines. The part's loose corner is 0.003 mm
+/// off its faces.
 fn wrong_line(
-    [target, tool, result]: [&EditSolid; 3],
+    solids: [&EditSolid; 3],
     kind: BooleanKind,
     lines: &[[[f64; 3]; 2]],
 ) -> Option<String> {
-    let dec = &mut Decider::default();
-    let [a, b, found] = [target, tool, result].map(|s| s.spans_inside(lines, dec).unwrap());
-    let inside = |spans: &[[f64; 2]], t: f64| spans.iter().any(|s| s[0] < t && t < s[1]);
-    let mut read = 0;
-    for (i, line) in lines.iter().enumerate() {
-        let (Some(a), Some(b), Some(found)) = (&a[i], &b[i], &found[i]) else {
-            continue;
-        };
-        read += 1;
-        let mut ends: Vec<f64> = [a, b, found]
-            .into_iter()
-            .flatten()
-            .flatten()
-            .copied()
-            .collect();
-        ends.sort_by(f64::total_cmp);
-        for pair in ends.windows(2) {
-            let t = 0.5 * (pair[0] + pair[1]);
-            let (a, b) = (inside(a, t), inside(b, t));
-            let expected = match kind {
-                BooleanKind::Unite => a || b,
-                BooleanKind::Subtract => a && !b,
-                BooleanKind::Intersect => a && b,
-            };
-            // The part's loose corner is 0.003 mm off its faces.
-            if pair[1] - pair[0] > 0.02 && expected != inside(found, t) {
-                return Some(format!("{pair:?} along {line:?}: {a} {b}"));
-            }
-        }
-    }
-    (10 * read < 9 * lines.len()).then(|| format!("only {read} of {} lines read", lines.len()))
+    edits::wrong_line(solids, kind, lines, 0.02)
 }
 
 const UP: [i32; 4] = [1, 0, 0, 0];
@@ -465,7 +478,7 @@ fn a_tool_may_touch_the_part_in_any_way() {
     let block = EditSolid::of_opened(&part.opened, &step, None, &mut Decider::default()).unwrap();
     let knife = json!({"id": "tool", "op": "block", "size": ["3", "3", "3"],
         "pose": turned([2, 1, 0, 0], ["5", "6", "6"])});
-    let lines = Random(1).lines(400);
+    let lines = Random(1).lines(NEAR, 400);
     let mut wrong = Vec::new();
     // The lumps, and whether a contact without an edge is left for the maker
     // to be told of.
@@ -672,7 +685,7 @@ fn a_boolean_is_one_of_intervals_along_every_line() {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut wrong = Vec::new();
     for (i, (name, target, tool)) in random_pairs(&mut random).iter().enumerate() {
-        let lines = random.lines(200);
+        let lines = random.lines(NEAR, 200);
         for kind in [
             BooleanKind::Unite,
             BooleanKind::Intersect,
@@ -774,7 +787,7 @@ fn right_or_refused(found: Vec<String>, known: &[&str]) {
 
 /// All three Booleans of two solids, judged along lines.
 fn judged(name: &str, target: &EditSolid, tool: &EditSolid, wrong: &mut Vec<String>) {
-    let lines = Random(7).lines(300);
+    let lines = Random(7).lines(NEAR, 300);
     for kind in [
         BooleanKind::Unite,
         BooleanKind::Subtract,
@@ -845,7 +858,7 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
             .boolean(&bore(x, "20", "3"), BooleanKind::Subtract, dec)
             .unwrap();
     }
-    let lines = Random(11).lines(300);
+    let lines = Random(11).lines(NEAR, 300);
     let mut wrong = Vec::new();
     for (name, tool, kind, refused) in [
         (
@@ -1048,7 +1061,7 @@ fn a_ball_is_one_face_whenever_it_is_opened() {
         assert_eq!(solid.origins().count(), count(&file.bytes)[1]);
     }
     // A step on the opened part finds the one face.
-    let lines = Random(23).lines(200);
+    let lines = Random(23).lines(NEAR, 200);
     let bore = tool_solid(&rod(["10", "0", "9"], "0.5", "6"));
     let drilled = opened.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
     let why = wrong_line([&opened, &bore, &drilled], BooleanKind::Subtract, &lines);
@@ -1072,7 +1085,7 @@ fn a_seam_is_listed_as_its_reader_takes_it() {
     let block = tool_solid(&cube(["0", "0", "0"], ["20", "20", "10"]));
     let large = tool_solid(&ball(["0", "0", "0"], "6"));
     let on = |at: [&str; 3], radius: &str| tool_solid(&ball(at, radius));
-    let lines = Random(17).lines(300);
+    let lines = Random(17).lines(NEAR, 300);
     let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let mut faults = Vec::new();
     for (name, target, tool, kind) in [
@@ -1152,7 +1165,7 @@ fn a_bore_may_break_through_by_less_than_a_corner_is_wide() {
     let block = tool_solid(&cube(["0", "0", "0"], ["60", "40", "10"]));
     let bore = |x: &str, y: &str, radius: &str| tool_solid(&rod([x, y, "-1"], radius, "12"));
     let far = bore("10", "10", "2");
-    let lines = Random(13).lines(300);
+    let lines = Random(13).lines(NEAR, 300);
     let mut wrong = Vec::new();
     for (name, first, second) in [
         (
@@ -1451,7 +1464,7 @@ fn a_strip_may_break_into_a_hollow() {
         };
         let plain = solid(&[strip("part")]);
         let broken = solid(&[pocket.clone(), hollow.clone(), strip("hollow")]);
-        let lines = Random(5).lines(1500);
+        let lines = Random(5).lines(NEAR, 1500);
         let bodies = [&plain, &tool_solid(&pocket), &broken];
         wrong.extend(
             wrong_line(bodies, BooleanKind::Subtract, &lines).map(|why| format!("{op}: {why}")),
@@ -2035,7 +2048,7 @@ fn a_loose_part_joins_its_own_copy() {
                 BooleanKind::Subtract,
                 BooleanKind::Intersect,
             ] {
-                let lines = Random(k as u64 + 1).lines(200);
+                let lines = Random(k as u64 + 1).lines(NEAR, 200);
                 let why = match part.boolean(&copy, kind, dec) {
                     Ok(result) => wrong_line([&part, &copy, &result], kind, &lines),
                     // The part without itself.

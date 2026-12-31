@@ -574,20 +574,6 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 return Ok(manifest);
             }
             let mut dec = Decider::default();
-            if request.source == "recipe"
-                && checks.is_none()
-                && let Some(manifest) =
-                    crate::numerical_loft_step::evaluate(&recipe, files, &request.out, &mut dec)?
-            {
-                return crate::numerical_step::after_loft_preflight(
-                    &recipe,
-                    files,
-                    &manifest,
-                    &request.out,
-                    &mut dec,
-                )
-                .unwrap_or(Ok(manifest));
-            }
             let built = if checks.is_none() {
                 use crate::numerical_step::RecipeBuild;
                 match crate::numerical_step::build_recipe(

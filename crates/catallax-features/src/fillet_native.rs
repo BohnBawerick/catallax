@@ -17,14 +17,13 @@
 //! counted, and the predictor's done-when lines ask for the same work on two
 //! machines (Checkpoint 2 decisions, section 4.5).
 //!
-//! Except for rational bevel closures, positions are binary64 proposals.
-//! The body is assembled beside
-//! the exact model, embedded and admitted by the ordinary numerical checks at
+//! Positions are binary64 proposals. The body is assembled beside the exact
+//! model, embedded and admitted by the ordinary numerical checks at
 //! the stated tolerance; nothing in this file is authority for the result.
 
 use super::*;
 use catallax_recipe::{EdgeName, Origin, Role, StepId};
-use catallax_shapes::{Circle, Cylinder, Line, Plane, PointDef, Torus, Vector3};
+use catallax_shapes::{Circle, Cylinder, Line, PointDef, Torus, Vector3};
 use catallax_topology::{
     BodyId, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Shell, Vertex, VertexId,
     numerical::NumericalOptions,
@@ -345,21 +344,8 @@ impl Spine {
     }
 }
 
-/// What a strip's cross-section is.
-#[derive(Clone, Copy, Debug)]
-enum Profile {
-    /// The ball's arc between its two contacts, by the angle from the first.
-    Round,
-    /// A bevel: the straight line between two setback contacts, by the share
-    /// of it from the first. The path is the edge itself. `feet` are the
-    /// contacts at the path parameter `at`, and they move rigidly with it.
-    Flat { at: f64, feet: [V; 2] },
-}
-
-/// One rolled or bevelled edge: its supports in input-face order, the path
-/// and the path parameters under the edge's start and end vertices. The path
-/// of a rolled edge is the ball's centre's, and `radius` the ball's. The path
-/// of a bevelled edge is the edge, and `radius` its longer setback.
+/// One rolled edge: its supports in input-face order, the path of the ball's
+/// centre and the path parameters under the edge's start and end vertices.
 struct Strip {
     edge: EdgeId,
     faces: [FaceId; 2],
@@ -369,27 +355,11 @@ struct Strip {
     convex: bool,
     range: [f64; 2],
     name: EdgeName,
-    profile: Profile,
 }
 
 impl Strip {
     fn contact(&self, side: usize, t: f64) -> Option<V> {
-        match self.profile {
-            Profile::Round => self.supports[side].foot(self.spine.point(t)),
-            Profile::Flat { at, feet } => {
-                Some(add(feet[side], mul(self.spine.tangent(at), t - at)))
-            }
-        }
-    }
-
-    /// How far the cross-section's parameter runs from the first contact to
-    /// the second: the angle between the contacts of a round strip, and one
-    /// for a flat strip.
-    fn span(&self, t: f64) -> Option<f64> {
-        match self.profile {
-            Profile::Round => Some(self.section(t)?.3),
-            Profile::Flat { .. } => Some(1.0),
-        }
+        self.supports[side].foot(self.spine.point(t))
     }
 
     /// Centre, the unit direction to the first contact, the unit direction
@@ -405,10 +375,6 @@ impl Strip {
     }
 
     fn point(&self, t: f64, angle: f64) -> Option<V> {
-        if let Profile::Flat { .. } = self.profile {
-            let (first, second) = (self.contact(0, t)?, self.contact(1, t)?);
-            return Some(add(first, mul(sub(second, first), angle)));
-        }
         let (centre, first, across, _) = self.section(t)?;
         Some(add(
             centre,
@@ -419,12 +385,8 @@ impl Strip {
         ))
     }
 
-    /// How the strip point at `angle` moves per radian round its section, or
-    /// per unit of share across a flat one.
+    /// How the strip point at `angle` moves per radian round its section.
     fn around(&self, t: f64, angle: f64) -> Option<V> {
-        if let Profile::Flat { .. } = self.profile {
-            return Some(sub(self.contact(1, t)?, self.contact(0, t)?));
-        }
         let (_, first, across, _) = self.section(t)?;
         Some(add(
             mul(first, -self.radius * libm::sin(angle)),
@@ -460,10 +422,6 @@ struct Fan {
     faces: BTreeMap<EdgeId, Vec<(FaceId, Sense)>>,
     edges: BTreeMap<VertexId, Vec<EdgeId>>,
     positions: BTreeMap<VertexId, V>,
-    /// Whether the vertices are only near their faces: those of a body with
-    /// tolerant entities. A path is then placed on its supports and not at
-    /// the vertices.
-    proposed: bool,
 }
 
 impl Fan {
@@ -501,34 +459,8 @@ impl Fan {
             faces,
             edges,
             positions,
-            proposed: false,
         }))
     }
-}
-
-/// The point next to `p` on both supports: `p` moved along their two
-/// plane normals.
-fn on_both(supports: &[Support; 2], p: V) -> Option<V> {
-    let [
-        Support::Plane { normal: n0, .. },
-        Support::Plane { normal: n1, .. },
-    ] = *supports
-    else {
-        return None;
-    };
-    let (s0, s1) = (supports[0].signed(p), supports[1].signed(p));
-    let cosine = dot(n0, n1);
-    let determinant = 1.0 - cosine * cosine;
-    if determinant.partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
-        return None;
-    }
-    Some(add(
-        p,
-        add(
-            mul(n0, (cosine * s1 - s0) / determinant),
-            mul(n1, (cosine * s0 - s1) / determinant),
-        ),
-    ))
 }
 
 /// Whether the two supports meet in a straight edge.
@@ -594,40 +526,31 @@ fn strip(
     edge: EdgeId,
     radius: f64,
     dec: &Decider,
-) -> Result<Result<Strip, Unbuilt>, Refusal> {
+) -> Result<Option<Strip>, Refusal> {
     let Some([(first, first_use), (second, _)]) = fan.faces.get(&edge).map(Vec::as_slice) else {
-        return miss(Part::Source, "the edge does not have two incident faces");
+        return Ok(None);
     };
     let faces = [*first, *second];
     let (Some(a), Some(b)) = (
         Support::read(model, faces[0], dec)?,
         Support::read(model, faces[1], dec)?,
     ) else {
-        return miss(
-            Part::Support,
-            "a support is neither a plane nor a circular cylinder",
-        );
+        return Ok(None);
     };
     let supports = [a, b];
     let definition = model.edge(edge);
     let (Some(start), Some(end)) = (definition.start, definition.end) else {
-        return miss(Part::Support, "the edge has no finite ends");
+        return Ok(None);
     };
     let ends = [fan.positions[&start], fan.positions[&end]];
     let Some(along) = travel(model, fan, edge, &supports, false, dec)? else {
-        return miss(
-            Part::Support,
-            "the edge has no usable line or circle tangent",
-        );
+        return Ok(None);
     };
     let (Some(n0), Some(n1)) = (supports[0].normal(ends[0]), supports[1].normal(ends[0])) else {
-        return miss(Part::Source, "the edge starts on a cylinder axis");
+        return Ok(None);
     };
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
-        return miss(
-            Part::Support,
-            "the edge has no resolvable turn between its supports",
-        );
+        return Ok(None);
     };
     // The centre sits one radius inside the material of a convex edge and one
     // radius outside it at a concave one.
@@ -636,20 +559,7 @@ fn strip(
     let spine = match supports {
         [Support::Plane { .. }, Support::Plane { .. }] => {
             let Some(dir) = unit(cross(n0, n1)) else {
-                return miss(Part::Support, "the planes have no common line direction");
-            };
-            // The line the two planes share, and not the chord of two
-            // vertices that are only near it.
-            let middle = if fan.proposed {
-                let Some(solved) = on_both(&supports, middle) else {
-                    return miss(
-                        Part::Support,
-                        "the support planes are too nearly parallel to locate their line",
-                    );
-                };
-                solved
-            } else {
-                middle
+                return Ok(None);
             };
             let share = depth / (1.0 + dot(n0, n1));
             Spine::Line {
@@ -677,10 +587,7 @@ fn strip(
         ] => {
             let offset = cylinder + outward * depth;
             if offset <= 1e-9 {
-                return miss(
-                    Part::Clearance,
-                    "the ball radius collapses the offset cylinder",
-                );
+                return Ok(None);
             }
             let lean = dot(normal, axis);
             if lean.abs() > 1.0 - 1e-12 {
@@ -690,7 +597,7 @@ fn strip(
                     sub(ends[0], centre),
                     mul(axis, dot(sub(ends[0], centre), axis)),
                 )) else {
-                    return miss(Part::Source, "the circular path starts on its axis");
+                    return Ok(None);
                 };
                 Spine::Circle {
                     centre,
@@ -704,10 +611,7 @@ fn strip(
                 let height = dot(sub(on_axis, point), normal) - depth;
                 let reach = offset * offset - height * height;
                 if reach <= 0.0 {
-                    return miss(
-                        Part::Clearance,
-                        "the offset plane does not cross the offset cylinder",
-                    );
+                    return Ok(None);
                 }
                 let side = cross(axis, normal);
                 let foot = sub(on_axis, mul(normal, height));
@@ -720,14 +624,11 @@ fn strip(
                 };
                 Spine::Line { origin, dir: axis }
             } else {
-                return miss(Part::Support, "the plane is oblique to the cylinder axis");
+                return Ok(None);
             }
         }
         _ => {
-            return miss(
-                Part::Support,
-                "a round between two cylinders has no strip construction",
-            );
+            return Ok(None);
         }
     };
     let first_parameter = spine.parameter(ends[0], 0.0);
@@ -736,10 +637,10 @@ fn strip(
         Spine::Circle { axis, .. } => {
             // The edge's own circle says which way round it runs.
             let Curve::Circle(circle) = model.geom().curve(definition.curve) else {
-                return miss(Part::Support, "the circular path needs a circle edge");
+                return Ok(None);
             };
             let Some(normal) = unit(vector64(&circle.normal, dec)?) else {
-                return miss(Part::Source, "the circle has no normal");
+                return Ok(None);
             };
             let turn = dot(normal, axis).signum()
                 * if definition.sense == Sense::Same {
@@ -757,13 +658,10 @@ fn strip(
         }
     };
     if (range[1] - range[0]).abs() * spine.speed() < 1e-6 {
-        return miss(
-            Part::Clearance,
-            "the round path is shorter than 0.000001 mm",
-        );
+        return Ok(None);
     }
     let Some(name) = model.edge_name(body, edge) else {
-        return miss(Part::Source, "the edge has no source name");
+        return Ok(None);
     };
     let strip = Strip {
         edge,
@@ -774,15 +672,11 @@ fn strip(
         convex,
         range,
         name,
-        profile: Profile::Round,
     };
     // Both contacts and a quarter turn or so between them, or no strip.
     for t in [range[0], 0.5 * (range[0] + range[1]), range[1]] {
         let Some((centre, _, _, angle)) = strip.section(t) else {
-            return miss(
-                Part::Support,
-                "the contact directions do not define a round section",
-            );
+            return Ok(None);
         };
         let touching = (0..2).all(|side| {
             strip
@@ -790,128 +684,13 @@ fn strip(
                 .is_some_and(|contact| (distance(contact, centre) - radius).abs() < SAME)
         });
         if !touching {
-            return miss(
-                Part::Clearance,
-                "the ball does not touch both supports along the path",
-            );
+            return Ok(None);
         }
         if !(1e-3..std::f64::consts::PI - 1e-3).contains(&angle) {
-            return miss(
-                Part::Support,
-                "the section angle is too close to zero or a half turn",
-            );
+            return Ok(None);
         }
     }
-    Ok(Ok(strip))
-}
-
-/// A bevelled edge between two planes (RECIPE.md section 4.6): the edge as
-/// the path, and on each plane the contact at its setback from the edge, in
-/// the edge's normal plane. `setbacks` are in the order of the edge's faces.
-/// The strip is flat, in a plane.
-fn bevel(
-    model: &Model,
-    body: BodyId,
-    fan: &Fan,
-    edge: EdgeId,
-    setbacks: [f64; 2],
-    dec: &Decider,
-) -> Result<Result<Strip, Unbuilt>, Refusal> {
-    let Some([(first, first_use), (second, _)]) = fan.faces.get(&edge).map(Vec::as_slice) else {
-        return miss(Part::Source, "the edge does not have two incident faces");
-    };
-    let faces = [*first, *second];
-    let (Some(a), Some(b)) = (
-        Support::read(model, faces[0], dec)?,
-        Support::read(model, faces[1], dec)?,
-    ) else {
-        return miss(
-            Part::Support,
-            "a support is neither a plane nor a circular cylinder",
-        );
-    };
-    let supports = [a, b];
-    let [
-        Support::Plane { normal: n0, .. },
-        Support::Plane { normal: n1, .. },
-    ] = supports
-    else {
-        return miss(
-            Part::Support,
-            "a bevel against a cylinder needs a nonplanar strip",
-        );
-    };
-    let definition = model.edge(edge);
-    let (Some(start), Some(end)) = (definition.start, definition.end) else {
-        return miss(Part::Support, "the edge has no finite ends");
-    };
-    let ends = [fan.positions[&start], fan.positions[&end]];
-    let Some(along) = travel(model, fan, edge, &supports, false, dec)? else {
-        return miss(
-            Part::Support,
-            "the edge has no usable line or circle tangent",
-        );
-    };
-    let Some(convex) = convexity([n0, n1], along, *first_use) else {
-        return miss(
-            Part::Support,
-            "the edge has no resolvable turn between its supports",
-        );
-    };
-    // The line the two planes share, and not the chord of two vertices
-    // that are only near it.
-    let (Some(origin), Some(dir)) = (
-        on_both(&supports, mul(add(ends[0], ends[1]), 0.5)),
-        unit(cross(n0, n1)),
-    ) else {
-        return miss(
-            Part::Support,
-            "the support planes are too nearly parallel to locate their line",
-        );
-    };
-    let dir = if dot(dir, along) < 0.0 {
-        mul(dir, -1.0)
-    } else {
-        dir
-    };
-    let spine = Spine::Line { origin, dir };
-    let range = [spine.parameter(ends[0], 0.0), spine.parameter(ends[1], 0.0)];
-    if (range[1] - range[0]).abs() < 1e-6 {
-        return miss(
-            Part::Clearance,
-            "the bevel path is shorter than 0.000001 mm",
-        );
-    }
-    // Each face runs from the edge square to it, away from the other face's
-    // material side at a convex edge and toward it at a concave one.
-    let at = spine.point(range[0]);
-    let cosine = dot(n0, n1);
-    let sine = (1.0 - cosine * cosine).sqrt();
-    let away = if convex { -1.0 } else { 1.0 } / sine;
-    let feet = [0, 1].map(|side| {
-        let (own, other) = ([n0, n1][side], [n1, n0][side]);
-        add(at, mul(sub(other, mul(own, cosine)), away * setbacks[side]))
-    });
-    if distance(feet[0], feet[1]).partial_cmp(&SAME) != Some(std::cmp::Ordering::Greater) {
-        return miss(
-            Part::Clearance,
-            "the bevel setbacks leave no separation between rails",
-        );
-    }
-    let Some(name) = model.edge_name(body, edge) else {
-        return miss(Part::Source, "the edge has no source name");
-    };
-    Ok(Ok(Strip {
-        edge,
-        faces,
-        supports,
-        spine,
-        radius: setbacks[0].max(setbacks[1]),
-        convex,
-        range,
-        name,
-        profile: Profile::Flat { at: range[0], feet },
-    }))
+    Ok(Some(strip))
 }
 
 /// A root of `f` between `inside`, where it is not positive, and the first
@@ -1189,50 +968,6 @@ fn other(strip: &Strip, face: FaceId) -> usize {
     usize::from(strip.faces[0] == face)
 }
 
-/// The third edge's stored vertices need not lie on either wall. Prove
-/// oriented tangency along a generator from the carriers themselves.
-fn tangent_walls(a: &Surface, b: &Surface, same_sense: bool) -> Option<bool> {
-    use catallax_numbers::Sign;
-    match (a, b) {
-        (Surface::Plane(a), Surface::Plane(b)) => {
-            let n = a.normal.as_rational()?;
-            let m = b.normal.as_rational()?;
-            let offset = a.origin.as_rational()?.minus(&b.origin.as_rational()?);
-            Some(
-                n.cross(&m).is_zero()
-                    && n.dot(&offset).is_zero()
-                    && (n.dot(&m).sign() == Sign::Positive) == same_sense,
-            )
-        }
-        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
-            let n = p.normal.as_rational()?;
-            let h = n.dot(&p.origin.as_rational()?.minus(&c.origin.as_rational()?));
-            Some(
-                n.dot(&c.axis.as_rational()?).is_zero()
-                    && (h.sign() == Sign::Positive) == same_sense
-                    && &h * &h == c.radius_sq.rational_ref()? * &n.norm_squared(),
-            )
-        }
-        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
-            let axis = a.axis.as_rational()?;
-            if !axis.cross(&b.axis.as_rational()?).is_zero() {
-                return Some(false);
-            }
-            let delta = b.origin.as_rational()?.minus(&a.origin.as_rational()?);
-            let d2 = delta.cross(&axis).norm_squared() / axis.norm_squared();
-            let (r2, s2) = (a.radius_sq.rational_ref()?, b.radius_sq.rational_ref()?);
-            // External tangency has opposite radial normals, internal
-            // tangency (including coincident walls) has agreeing ones.
-            let gap = d2 - (r2 + s2);
-            Some(
-                (gap.sign() == Sign::Negative) == same_sense
-                    && &gap * &gap == (r2 * s2).mul_pow2(2),
-            )
-        }
-        _ => None,
-    }
-}
-
 fn junction(
     model: &Model,
     fan: &Fan,
@@ -1255,10 +990,6 @@ fn junction(
         return Ok(None);
     }
     let [a, b] = ends.map(|(strip, _)| &strips[strip]);
-    // Where two bevels meet is a corner, which has its own construction.
-    if !matches!((a.profile, b.profile), (Profile::Round, Profile::Round)) {
-        return Ok(None);
-    }
     let Some(common) = a.faces.into_iter().find(|face| b.faces.contains(face)) else {
         return Ok(None);
     };
@@ -1291,22 +1022,6 @@ fn junction(
         return Ok(None);
     }
     if dot(wall_a, wall_b) > 1.0 - 1e-12 {
-        if fan.proposed {
-            let [left, right] = wall_faces.map(|face| model.face(face));
-            if tangent_walls(
-                model.geom().surface(left.surface),
-                model.geom().surface(right.surface),
-                left.sense == right.sense,
-            ) != Some(true)
-            {
-                return Err(Refusal::new(
-                    "fillet.tolerant-end",
-                    format!(
-                        "corner {vertex:?}: the source walls at {third:?} do not prove a tangent junction"
-                    ),
-                ));
-            }
-        }
         // The edge runs on tangentially: one cross-section serves both strips.
         let centre = a.spine.point(parameters[0]);
         if !same(centre, b.spine.point(parameters[1])) {
@@ -1338,9 +1053,6 @@ fn junction(
             },
             step: None,
         }));
-    }
-    if fan.proposed {
-        return Ok(None);
     }
     // A sharp third edge. Two convex strips run on past the vertex only where
     // that edge is concave, and meet in the curve their surfaces share.
@@ -1580,21 +1292,7 @@ struct OpenEnd {
     /// The face both borders bound, which cuts the strip.
     face: FaceId,
     /// The cut across the strip, from its first rail to its second.
-    cut: EndCut,
-}
-
-enum EndCut {
-    Line([V; 2]),
-    Fitted(Samples),
-}
-
-impl EndCut {
-    fn points(&self) -> &[V] {
-        match self {
-            Self::Line(ends) => ends,
-            Self::Fitted(samples) => &samples.0,
-        }
-    }
+    cut: Samples,
 }
 
 fn open_end(
@@ -1640,58 +1338,40 @@ fn open_end(
         return Ok(None);
     };
     let at = strip.range[end.1];
-    let cut = if let (Profile::Flat { at: start, feet }, Support::Plane { normal, .. }) =
-        (strip.profile, wall)
-    {
-        let along = strip.spine.tangent(at);
-        let rate = dot(normal, along);
-        if rate == 0.0 {
-            return Ok(None);
-        }
-        let ends = feet.map(|foot| {
-            let rail = add(foot, mul(along, at - start));
-            add(rail, mul(along, -wall.signed(rail) / rate))
-        });
-        if !ends.iter().flatten().all(|value| value.is_finite()) {
-            return Ok(None);
-        }
-        EndCut::Line(ends)
-    } else {
-        let Some(across) = strip.span(at) else {
-            return Ok(None);
-        };
-        let width = strip.radius / strip.spine.speed() / 16.0;
-        let cut = |s: f64| -> Option<(V, V)> {
-            let angle = s * across;
-            // At a fixed angle a straight strip translates along its spine.
-            // An oblique plane can meet it arbitrarily far from the old end.
-            let t = match (strip.spine, wall) {
-                (Spine::Line { dir, .. }, Support::Plane { normal, .. }) => {
-                    let rate = dot(normal, dir);
-                    if rate == 0.0 {
-                        return None;
-                    }
-                    at - wall.signed(strip.point(at, angle)?) / rate
+    let Some((.., across)) = strip.section(at) else {
+        return Ok(None);
+    };
+    let width = strip.radius / strip.spine.speed() / 16.0;
+    let cut = |s: f64| -> Option<(V, V)> {
+        let angle = s * across;
+        // At a fixed angle a straight strip translates along its spine.
+        // An oblique plane can meet it arbitrarily far from the old end.
+        let t = match (strip.spine, wall) {
+            (Spine::Line { dir, .. }, Support::Plane { normal, .. }) => {
+                let rate = dot(normal, dir);
+                if rate == 0.0 {
+                    return None;
                 }
-                _ => root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?,
-            };
-            let point = strip.point(t, angle)?;
-            let slope = strip.sliding(t, angle, wall.normal(point)?)?;
-            Some((point, mul(slope, across)))
+                at - wall.signed(strip.point(at, angle)?) / rate
+            }
+            _ => root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?,
         };
-        // The section angle is the cut's natural parameter and usually its
-        // smoothest. Close to the largest radius that fits, the cut runs almost
-        // along the strip and passes through most of its length in a sliver of
-        // that angle; there it is smoother by arc length. The fit takes whichever
-        // needs fewer spans, and the angle when they need the same.
-        let by_angle = sampled(cut);
-        let by_arc = by_length(cut).and_then(sampled);
-        EndCut::Fitted(match (by_angle, by_arc) {
-            (Some(angle), Some(arc)) if arc.0.len() < angle.0.len() => arc,
-            (Some(angle), _) => angle,
-            (None, Some(arc)) => arc,
-            (None, None) => return Ok(None),
-        })
+        let point = strip.point(t, angle)?;
+        let slope = strip.sliding(t, angle, wall.normal(point)?)?;
+        Some((point, mul(slope, across)))
+    };
+    // The section angle is the cut's natural parameter and usually its
+    // smoothest. Close to the largest radius that fits, the cut runs almost
+    // along the strip and passes through most of its length in a sliver of
+    // that angle; there it is smoother by arc length. The fit takes whichever
+    // needs fewer spans, and the angle when they need the same.
+    let by_angle = sampled(cut);
+    let by_arc = by_length(cut).and_then(sampled);
+    let cut = match (by_angle, by_arc) {
+        (Some(angle), Some(arc)) if arc.0.len() < angle.0.len() => arc,
+        (Some(angle), _) => angle,
+        (None, Some(arc)) => arc,
+        (None, None) => return Ok(None),
     };
     Ok(Some(OpenEnd {
         vertex,
@@ -1709,21 +1389,14 @@ struct Scratch<'a> {
 
 impl Scratch<'_> {
     fn vertex(&mut self, at: V) -> Result<VertexId, Refusal> {
-        Ok(self.vertex_at(exact_point(at)?))
-    }
-
-    fn vertex_at(&mut self, at: Point3) -> VertexId {
-        let point = self.model.geom_mut().add_point(PointDef::Explicit(at));
-        self.model.add_vertex(Vertex {
+        let point = self
+            .model
+            .geom_mut()
+            .add_point(PointDef::Explicit(exact_point(at)?));
+        Ok(self.model.add_vertex(Vertex {
             point,
             tolerance: None,
-        })
-    }
-
-    fn line_between(&mut self, ends: [VertexId; 2]) -> EdgeId {
-        let [origin, to] = ends.map(|v| self.model.geom().position(self.model.vertex(v).point));
-        let dir = to.minus(&origin);
-        self.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
+        }))
     }
 
     fn edge(&mut self, curve: Curve, sense: Sense, ends: [VertexId; 2]) -> EdgeId {
@@ -1869,90 +1542,9 @@ fn walk(
 /// The admitted body and the origins of its faces by numerical face key.
 pub(crate) type Built = (NumericalBody, BTreeMap<String, Vec<Origin>>);
 
-/// What the strips are made as.
-pub(crate) enum Blend<'a> {
-    /// The ball's round, at this radius.
-    Round(&'a Rational),
-    /// A bevel: for each edge, the face that takes the first setback, and
-    /// the two setbacks in millimetres.
-    Flat(&'a BTreeMap<EdgeId, (FaceId, [Rational; 2])>),
-}
-
-/// Intersect the rail's two plane equations with the end plane. Moving a
-/// distance d on A, square to the edge, changes B's equation by
-/// ±d |A × B| / |A|. Only that ratio needs a rational square root.
-fn bevel_endpoint(
-    model: &Model,
-    strip: &Strip,
-    side: usize,
-    end: FaceId,
-    setback: &Rational,
-) -> Option<Point3> {
-    let plane = |id| {
-        let face = model.face(id);
-        let Surface::Plane(p) = model.geom().surface(face.surface) else {
-            return None;
-        };
-        let normal = p.normal.as_rational()?;
-        let origin = p.origin.as_rational()?;
-        Some((normal, origin, face.sense))
-    };
-    let (a, origin, _) = plane(strip.faces[side])?;
-    let (b, other, sense) = plane(strip.faces[1 - side])?;
-    let (c, wall, _) = plane(end)?;
-    let axis = a.cross(&b);
-    let det = axis.dot(&c);
-    if det.is_zero() {
-        return None;
-    }
-    let reach = setback * &crate::extrude::sqrt(&(axis.norm_squared() / a.norm_squared()))?;
-    let offset = if strip.convex == (sense == Sense::Same) {
-        -reach
-    } else {
-        reach
-    };
-    let rb = b.dot(&other.minus(&origin)) + offset;
-    let rc = c.dot(&wall.minus(&origin));
-    let delta = c.cross(&a).scaled(&rb).plus(&axis.scaled(&rc));
-    Some(
-        origin
-            .plus(&delta.scaled(&(Rational::from_i64(1) / det)))
-            .to_real(),
-    )
-}
-
-/// The part of the construction that has no case for an input.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Part {
-    /// Missing or inconsistent source data.
-    Source,
-    /// The requested size leaves no usable path or contact.
-    Clearance,
-    /// The two faces of a selected edge.
-    Support,
-    /// What a strip's end closes against.
-    End,
-    /// An edge a strip ends on.
-    Border,
-}
-
-/// Why a selection has no strip network here.
-#[derive(Debug)]
-pub(crate) struct Unbuilt {
-    pub part: Part,
-    pub detail: String,
-}
-
-fn miss<T>(part: Part, detail: impl Into<String>) -> Result<Result<T, Unbuilt>, Refusal> {
-    Ok(Err(Unbuilt {
-        part,
-        detail: detail.into(),
-    }))
-}
-
 /// A strip network beside its source. Every position in it is a proposal:
 /// nothing is embedded or admitted.
-pub(crate) struct Network {
+struct Network {
     pub model: Model,
     pub body: BodyId,
     /// Each face of the source, in the source's order, and the face that
@@ -1960,20 +1552,6 @@ pub(crate) struct Network {
     pub kept: Vec<(FaceId, FaceId)>,
     /// The strips' faces, in the order of the selected edges.
     pub strips: Vec<FaceId>,
-    /// The two faces of the source each strip lies between.
-    pub sides: Vec<[FaceId; 2]>,
-    /// Each strip's two rails, on those faces in that order, as the points
-    /// they run between.
-    pub rails: Vec<[[V; 2]; 2]>,
-    /// Whether each strip's edge is convex, so that the strip takes material
-    /// away.
-    pub convex: Vec<bool>,
-    /// Points of the curves that close each strip at its edge's start and at
-    /// its end.
-    pub closings: Vec<[Vec<V>; 2]>,
-    /// The source edges a strip ends on, and the edge that replaces each:
-    /// the same curve, to an end the strip moved.
-    pub replaced: BTreeMap<EdgeId, EdgeId>,
 }
 
 /// Rounds the selected edges where every one of them rolls a native strip
@@ -1994,16 +1572,7 @@ pub(crate) fn build(
     cap: &NumericalOptions,
     dec: &mut Decider,
 ) -> Result<Option<Built>, Refusal> {
-    let Ok(network) = construct(
-        model,
-        body,
-        selected,
-        &Blend::Round(radius),
-        step,
-        false,
-        dec,
-    )?
-    else {
+    let Some(network) = construct(model, body, selected, radius, step, dec)? else {
         return Ok(None);
     };
     let (definition, trims) = catallax_numbers::Ball::with_series_reciprocals(|| {
@@ -2036,43 +1605,25 @@ pub(crate) fn build(
 
 /// The strip network of the selected edges: every input face again with its
 /// boundary following the rails, and the strips between them.
-///
-/// `proposed` says that the body's vertices are only near its faces, as
-/// those of a body with tolerant entities are.
-pub(crate) fn construct(
+fn construct(
     model: &Model,
     body: BodyId,
     selected: &[EdgeId],
-    blend: &Blend<'_>,
+    radius: &Rational,
     step: &StepId,
-    proposed: bool,
     dec: &mut Decider,
-) -> Result<Result<Network, Unbuilt>, Refusal> {
-    let Some(mut fan) = Fan::read(model, body, dec)? else {
-        return miss(Part::Support, "a face boundary is not a loop of edges");
+) -> Result<Option<Network>, Refusal> {
+    let Some(fan) = Fan::read(model, body, dec)? else {
+        return Ok(None);
     };
-    fan.proposed = proposed;
     let chosen: BTreeSet<EdgeId> = selected.iter().copied().collect();
     let mut strips = Vec::with_capacity(selected.len());
     for edge in selected {
         dec.charge_work(64)?;
-        let made = match blend {
-            Blend::Round(radius) => strip(model, body, &fan, *edge, radius.to_f64_nearest(), dec)?,
-            Blend::Flat(setbacks) => {
-                let (first, distances) = &setbacks[edge];
-                let [one, other] = distances.each_ref().map(Rational::to_f64_nearest);
-                let leads = fan
-                    .faces
-                    .get(edge)
-                    .is_some_and(|faces| faces.first().is_some_and(|(face, _)| face == first));
-                let ordered = if leads { [one, other] } else { [other, one] };
-                bevel(model, body, &fan, *edge, ordered, dec)?
-            }
+        let Some(strip) = strip(model, body, &fan, *edge, radius.to_f64_nearest(), dec)? else {
+            return Ok(None);
         };
-        match made {
-            Ok(strip) => strips.push(strip),
-            Err(reason) => return miss(reason.part, format!("edge {edge:?}: {}", reason.detail)),
-        }
+        strips.push(strip);
     }
     // A strip end closes against the end of one other strip at its vertex, or
     // alone against the face it runs into.
@@ -2081,7 +1632,7 @@ pub(crate) fn construct(
         let edge = model.edge(strip.edge);
         for (end, vertex) in [edge.start, edge.end].into_iter().enumerate() {
             let Some(vertex) = vertex else {
-                return miss(Part::Support, "a selected edge has no end vertex");
+                return Ok(None);
             };
             at_vertex.entry(vertex).or_default().push((index, end));
         }
@@ -2093,10 +1644,7 @@ pub(crate) fn construct(
         match ends[..] {
             [end] => {
                 let Some(found) = open_end(model, &fan, &strips, *vertex, end, dec)? else {
-                    return miss(
-                        Part::End,
-                        format!("no face cuts the strip that ends at {vertex:?} cleanly"),
-                    );
+                    return Ok(None);
                 };
                 open_ends.push(found);
             }
@@ -2104,24 +1652,18 @@ pub(crate) fn construct(
                 let Some(found) =
                     junction(model, &fan, &strips, *vertex, [first, second], &chosen, dec)?
                 else {
-                    return miss(
-                        Part::End,
-                        format!("the two strips at {vertex:?} have no junction"),
-                    );
+                    return Ok(None);
                 };
                 junctions.push(found);
             }
-            _ => return miss(Part::End, format!("more than two strips end at {vertex:?}")),
+            _ => return Ok(None),
         }
     }
 
     let mut scratch_model = model.clone();
     let mut scratch = Scratch {
         model: &mut scratch_model,
-        radius_sq: Real::from_rational(match blend {
-            Blend::Round(radius) => *radius * *radius,
-            Blend::Flat(_) => q(0),
-        }),
+        radius_sq: Real::from_rational(radius * radius),
     };
     // New vertices: each rail end, each moved end of a third edge.
     let mut rail_ends: BTreeMap<(usize, usize, usize), (VertexId, V)> = BTreeMap::new();
@@ -2191,28 +1733,12 @@ pub(crate) fn construct(
         }
     }
     for found in &open_ends {
-        let points = found.cut.points();
+        let points = &found.cut.0;
         let from = points[0];
         let to = *points.last().expect("cut has two ends");
         let (strip, end) = found.end;
-        let mut endpoint = |side: usize, at| {
-            if let (Blend::Flat(setbacks), EndCut::Line(_)) = (blend, &found.cut) {
-                let band = &strips[strip];
-                let (first, distances) = &setbacks[&band.edge];
-                let distance = &distances[usize::from(band.faces[side] != *first)];
-                if let Some(point) = bevel_endpoint(model, band, side, found.face, distance) {
-                    return Ok(scratch.vertex_at(point));
-                }
-            }
-            scratch.vertex(at)
-        };
-        let ends = [endpoint(0, from)?, endpoint(1, to)?];
-        let cut = match &found.cut {
-            EndCut::Line(_) => scratch.line_between(ends),
-            EndCut::Fitted(samples) => {
-                scratch.shared(&Shared::Fitted(samples.clone()), from, to, ends, dec)?
-            }
-        };
+        let ends = [scratch.vertex(from)?, scratch.vertex(to)?];
+        let cut = scratch.shared(&Shared::Fitted(found.cut.clone()), from, to, ends, dec)?;
         for side in 0..2 {
             let at = [from, to][side];
             rail_ends.insert((strip, side, end), (ends[side], at));
@@ -2232,12 +1758,9 @@ pub(crate) fn construct(
                 rail_ends.get(&(index, side, 0)).copied(),
                 rail_ends.get(&(index, side, 1)).copied(),
             ) else {
-                return miss(Part::End, "a strip end has no closing");
+                return Ok(None);
             };
             let edge = match strip.spine {
-                Spine::Line { .. } if matches!(strip.profile, Profile::Flat { .. }) => {
-                    scratch.line_between([from, to])
-                }
                 Spine::Line { .. } => scratch.edge(
                     Curve::Line(Line {
                         origin: exact_point(from_at)?,
@@ -2250,7 +1773,7 @@ pub(crate) fn construct(
                     centre: hub, axis, ..
                 } => {
                     let Some(through) = strip.contact(side, middle) else {
-                        return miss(Part::Support, "a strip has no contact at its middle");
+                        return Ok(None);
                     };
                     let height = dot(sub(through, hub), axis);
                     let ring = add(hub, mul(axis, height));
@@ -2267,77 +1790,43 @@ pub(crate) fn construct(
             };
             rails.insert((index, side), edge);
         }
-        let (surface, sense) = match blend {
-            Blend::Round(radius) => {
-                let Some((centre, first, across, angle)) = strip.section(middle) else {
-                    return miss(Part::Support, "a strip has no cross-section at its middle");
-                };
-                let bisector = add(
-                    mul(first, libm::cos(0.5 * angle)),
-                    mul(across, libm::sin(0.5 * angle)),
-                );
-                let surface = match strip.spine {
-                    Spine::Line { origin, dir } => {
-                        let axis = exact_vector(dir)?;
-                        Surface::Cylinder(Cylinder {
-                            origin: exact_point(origin)?,
-                            ref_dir: perpendicular(&axis, mul(bisector, -1.0))?,
-                            axis: real_vector(axis),
-                            radius_sq: scratch.radius_sq.clone(),
-                        })
-                    }
-                    Spine::Circle {
-                        centre: hub,
-                        axis,
-                        radius: major,
-                        ..
-                    } => {
-                        let exact_axis = exact_vector(axis)?;
-                        Surface::Torus(Torus {
-                            center: exact_point(hub)?,
-                            ref_dir: perpendicular(&exact_axis, sub(hub, centre))?,
-                            axis: real_vector(exact_axis),
-                            major: Real::from_rational(rational(major)?),
-                            minor: Real::from_rational((*radius).clone()),
-                        })
-                    }
-                };
-                let sense = if strip.convex {
-                    Sense::Same
-                } else {
-                    Sense::Reversed
-                };
-                (surface, sense)
+        let Some((centre, first, across, angle)) = strip.section(middle) else {
+            return Ok(None);
+        };
+        let bisector = add(
+            mul(first, libm::cos(0.5 * angle)),
+            mul(across, libm::sin(0.5 * angle)),
+        );
+        let surface = match strip.spine {
+            Spine::Line { origin, dir } => {
+                let axis = exact_vector(dir)?;
+                Surface::Cylinder(Cylinder {
+                    origin: exact_point(origin)?,
+                    ref_dir: perpendicular(&axis, mul(bisector, -1.0))?,
+                    axis: real_vector(axis),
+                    radius_sq: scratch.radius_sq.clone(),
+                })
             }
-            Blend::Flat(_) => {
-                let (
-                    Spine::Line { dir, .. },
-                    Profile::Flat {
-                        feet: [first, second],
-                        ..
-                    },
-                    [
-                        Support::Plane { normal: n0, .. },
-                        Support::Plane { normal: n1, .. },
-                    ],
-                ) = (strip.spine, strip.profile, strip.supports)
-                else {
-                    unreachable!("a bevel has a flat profile on two planes and a line spine");
-                };
-                let Some(mut normal) = unit(cross(dir, sub(second, first))) else {
-                    return miss(Part::Support, "a bevel has no plane through its contacts");
-                };
-                if dot(normal, add(n0, n1)) < 0.0 {
-                    normal = mul(normal, -1.0);
-                }
-                let normal = exact_vector(normal)?;
-                let plane = Surface::Plane(Plane {
-                    origin: exact_point(first)?,
-                    ref_dir: perpendicular(&normal, dir)?,
-                    normal: real_vector(normal),
-                });
-                (plane, Sense::Same)
+            Spine::Circle {
+                centre: hub,
+                axis,
+                radius: major,
+                ..
+            } => {
+                let exact_axis = exact_vector(axis)?;
+                Surface::Torus(Torus {
+                    center: exact_point(hub)?,
+                    ref_dir: perpendicular(&exact_axis, sub(hub, centre))?,
+                    axis: real_vector(exact_axis),
+                    major: Real::from_rational(rational(major)?),
+                    minor: Real::from_rational(radius.clone()),
+                })
             }
+        };
+        let sense = if strip.convex {
+            Sense::Same
+        } else {
+            Sense::Reversed
         };
         carriers.push((scratch.model.geom_mut().add_surface(surface), sense));
     }
@@ -2405,32 +1894,17 @@ pub(crate) fn construct(
             scratch.model.geom().curve(definition.curve),
             Curve::Line(_) | Curve::Circle(_)
         ) {
-            if proposed {
-                return miss(
-                    Part::Border,
-                    format!("edge {edge:?} cannot be shortened on its fitted curve"),
-                );
-            }
             let Some([(first, _), (second, _)]) = fan.faces.get(edge).map(Vec::as_slice) else {
-                return miss(
-                    Part::Border,
-                    format!("edge {edge:?}, which a strip ends on, is neither a line nor a circle"),
-                );
+                return Ok(None);
             };
             let (Some(a), Some(b)) = (
                 Support::read(model, *first, dec)?,
                 Support::read(model, *second, dec)?,
             ) else {
-                return miss(
-                    Part::Border,
-                    format!("edge {edge:?}, which a strip ends on, is neither a line nor a circle"),
-                );
+                return Ok(None);
             };
             let (Some(start), Some(end)) = (definition.start, definition.end) else {
-                return miss(
-                    Part::Border,
-                    format!("edge {edge:?}, which a strip ends on, is neither a line nor a circle"),
-                );
+                return Ok(None);
             };
             let position = |vertex: VertexId| {
                 placed
@@ -2440,10 +1914,7 @@ pub(crate) fn construct(
             };
             let (true, Some(from), Some(to)) = (straight(&[a, b]), position(start), position(end))
             else {
-                return miss(
-                    Part::Border,
-                    format!("edge {edge:?}, which a strip ends on, is neither a line nor a circle"),
-                );
+                return Ok(None);
             };
             definition.curve = scratch.model.geom_mut().add_curve(Curve::Line(Line {
                 origin: exact_point(from)?,
@@ -2468,7 +1939,7 @@ pub(crate) fn construct(
         let mut loops = Vec::with_capacity(face.loops.len());
         for boundary in &face.loops {
             let Loop::Coedges(uses) = model.loop_(*boundary).clone() else {
-                return miss(Part::Support, "a face boundary is not a loop of edges");
+                return Ok(None);
             };
             // (new edge, sense, the old vertex this use ends at)
             let mut mapped = Vec::with_capacity(uses.len());
@@ -2569,10 +2040,7 @@ pub(crate) fn construct(
             },
             vec![Origin {
                 step: step.clone(),
-                role: match strip.profile {
-                    Profile::Round => Role::Blend { edge },
-                    Profile::Flat { .. } => Role::Bevel { edge },
-                },
+                role: Role::Blend { edge },
             }],
         );
         made.push(new);
@@ -2597,35 +2065,11 @@ pub(crate) fn construct(
             "the native strip network is not a closed body: {faults:?}"
         )));
     }
-    let (sides, convex, closing_points, rails) = if proposed {
-        let sides = strips.iter().map(|strip| strip.faces).collect();
-        let convex = strips.iter().map(|strip| strip.convex).collect();
-        let mut closing_points = vec![[Vec::new(), Vec::new()]; strips.len()];
-        for found in &junctions {
-            for (strip, end) in found.ends {
-                closing_points[strip][end].extend([found.common, found.on_third]);
-            }
-        }
-        for found in &open_ends {
-            closing_points[found.end.0][found.end.1].extend(found.cut.points());
-        }
-        let rails = (0..strips.len())
-            .map(|index| [0, 1].map(|side| [0, 1].map(|end| rail_ends[&(index, side, end)].1)))
-            .collect();
-        (sides, convex, closing_points, rails)
-    } else {
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
-    };
-    Ok(Ok(Network {
+    Ok(Some(Network {
         model: scratch_model,
         body: rounded,
         kept,
         strips: made,
-        sides,
-        rails,
-        convex,
-        closings: closing_points,
-        replaced: if proposed { replaced } else { BTreeMap::new() },
     }))
 }
 
@@ -2660,32 +2104,6 @@ mod tests {
                 && (norm(slope) - 1.5 * std::f64::consts::PI).abs() < 1e-9
         );
         assert!(reads.get() < 100_000, "{}", reads.get());
-    }
-
-    #[test]
-    fn a_nearby_parallel_wall_does_not_prove_a_tangent_junction() {
-        let wall = |height: &str| {
-            Surface::Plane(Plane {
-                origin: Point3::new(
-                    Rational::parse(height).unwrap().into(),
-                    Real::zero(),
-                    Real::zero(),
-                ),
-                normal: Vector3::new(Real::one(), Real::zero(), Real::zero()),
-                ref_dir: Vector3::new(Real::zero(), Real::one(), Real::zero()),
-            })
-        };
-        let cylinder = Surface::Cylinder(Cylinder {
-            origin: Point3::origin(),
-            axis: Vector3::new(Real::zero(), Real::zero(), Real::one()),
-            radius_sq: Real::one(),
-            ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
-        });
-        assert_eq!(tangent_walls(&wall("1"), &cylinder, true), Some(true));
-        assert_eq!(
-            tangent_walls(&wall("1.0000000001"), &cylinder, true),
-            Some(false)
-        );
     }
 
     #[test]

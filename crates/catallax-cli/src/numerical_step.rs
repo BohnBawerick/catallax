@@ -3,8 +3,8 @@
 use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
-    BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
-    NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict,
+    BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, StandIn,
+    TolerantEvaluation, fitted_verdict,
 };
 use catallax_import::tolerant::edit::{Published, write_fitted_as};
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
@@ -37,7 +37,6 @@ enum Route {
     /// on tolerant geometry may still build the step. Its answer replaces
     /// the verdict; a refusal of its own restores it.
     Fitted,
-    Hole,
 }
 
 /// Refusals that leave the step to the retained evaluator.
@@ -58,7 +57,7 @@ const SWEEP_REFUSALS: [&str; 3] = [
 /// still answer, and the evaluator must be able to publish the selected
 /// result. A request that evaluation answered, or refused for a reason of
 /// its own, never reaches a numerical evaluator.
-fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Option<Route> {
+fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal) -> Option<Route> {
     if SWEEP_REFUSALS.contains(&refusal.code) {
         return Some(Route::Sweep);
     }
@@ -80,11 +79,7 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
     {
         return Some(Route::Fitted);
     }
-    (plain
-        && *step == recipe.result
-        && !crate::import_recipe::uses_files(recipe)
-        && catallax_features::numerical_hole_eligible(recipe, refusal))
-    .then_some(Route::Hole)
+    None
 }
 
 /// The steps of a recipe that only the retained evaluator builds.
@@ -117,7 +112,7 @@ pub(crate) fn build_recipe<T>(
     };
     let response = match &original {
         BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
-            route(recipe, step, refusal, export_tolerance.is_none())
+            route(recipe, step, refusal)
                 .and_then(|route| follow(route, step, recipe, files, out, export_tolerance, dec))
         }
         _ => None,
@@ -126,28 +121,6 @@ pub(crate) fn build_recipe<T>(
         Some(response) => RecipeBuild::Numerical(response),
         None => RecipeBuild::Standard(Err(original)),
     }
-}
-
-/// The sweep evaluator's answer to a loft cut whose exact prefix stopped
-/// for want of it. Any other answer of the preflight stands.
-pub(crate) fn after_loft_preflight(
-    recipe: &Recipe,
-    files: &ImportFiles<'_>,
-    preflight: &Value,
-    out: &Path,
-    dec: &mut Decider,
-) -> Option<io::Result<Value>> {
-    let refusal = &preflight["refusal"];
-    let code = SWEEP_REFUSALS
-        .into_iter()
-        .find(|code| refusal["code"] == *code)?;
-    if refusal["stage"] != "source-build" || current_operation_work().exhausted {
-        return None;
-    }
-    let step = StepId::new(refusal["step"].as_str()?).ok()?;
-    let refusal = Refusal::new(code, refusal["detail"].as_str().unwrap_or_default());
-    let opened = route(recipe, &step, &refusal, true)?;
-    follow(opened, &step, recipe, files, out, None, dec)
 }
 
 /// The response of the evaluator `route` chose after the exact evaluation
@@ -193,42 +166,20 @@ fn follow(
                 && step == stopped
                 && !catallax_features::result_ancestry(recipe).contains(stopped)
             {
-                return Ok(None);
+                return None;
             }
-            Ok(Some(publish_recipe(
-                built,
-                recipe,
-                out,
-                export_tolerance,
-                dec,
-            )))
+            Some(publish_recipe(built, recipe, out, export_tolerance, dec))
         }),
         Route::Fitted => attempt(|| {
             let built = retained(dec);
-            Ok(answered(publish_recipe(
-                built,
-                recipe,
-                out,
-                export_tolerance,
-                dec,
-            )))
-        }),
-        Route::Hole => attempt(|| {
-            let options = NumericalOptions::default();
-            let tolerance = options.tolerance_mm.clone();
-            let built = match catallax_features::retry_numerical_hole(recipe, options, dec) {
-                Ok(built) => built,
-                Err(HoleRetryEnd::Declined) => return Err(Declined),
-                Err(HoleRetryEnd::Refused) => return Ok(None),
-            };
-            Ok(answered(publish(
-                Admitted::hole(built),
-                [recipe.result.as_str(), &recipe.name],
-                &tolerance,
-                out,
-                dec,
-                Publication::New,
-            )))
+            // A body that was built and is not within the tolerance asked for
+            // is refused for that, and not for what the exact builders lack.
+            let made = matches!(built, Ok(Fitted::Tolerant(_)));
+            let response = publish_recipe(built, recipe, out, export_tolerance, dec);
+            if made {
+                return Some(response);
+            }
+            answered(response)
         }),
     }
 }
@@ -241,26 +192,18 @@ enum Fitted {
     Tolerant(Arc<TolerantEvaluation>),
 }
 
-/// The evaluator never took the request. The exact verdict stands, also
-/// where the attempt spent the allowance before the evaluator could tell.
-struct Declined;
-
 /// Runs a numerical evaluator that may leave the exact verdict standing.
-/// `None` from `run` restores that verdict and returns the charges, and so
-/// does `Declined`. A manifest is the response. A spent allowance is the
-/// budget refusal, unless the evaluator declined.
-fn attempt(
-    run: impl FnOnce() -> Result<Option<io::Result<Value>>, Declined>,
-) -> Option<io::Result<Value>> {
+/// `None` from `run` restores that verdict and returns the charges. A manifest
+/// is the response. A spent allowance is the budget refusal.
+fn attempt(run: impl FnOnce() -> Option<io::Result<Value>>) -> Option<io::Result<Value>> {
     catallax_numbers::refund_on_refusal(|| match run() {
-        Err(Declined) => Err(()),
-        Ok(Some(Err(error))) => Ok(Err(error)),
-        Ok(_) if current_operation_work().exhausted => Ok(Ok(refused(
+        Some(Err(error)) => Ok(Err(error)),
+        _ if current_operation_work().exhausted => Ok(Ok(refused(
             "numbers.operation-budget",
             "operation work allowance exhausted",
         ))),
-        Ok(Some(Ok(manifest))) => Ok(Ok(manifest)),
-        Ok(None) => Err(()),
+        Some(Ok(manifest)) => Ok(Ok(manifest)),
+        None => Err(()),
     })
     .ok()
 }
@@ -541,7 +484,7 @@ fn deliver(out: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// The file of a fitted body ([`write_fitted_as`]), checked before it is given out.
-pub(crate) fn fitted_file(
+fn fitted_file(
     body: &numerical::NumericalBody,
     name: &str,
     within: Option<&Rational>,
@@ -648,7 +591,7 @@ fn written(model: &catallax_topology::Model, body: catallax_topology::BodyId) ->
 }
 
 /// Rule T1's floor in the frame of an exact body's vertices.
-pub(crate) fn exact_floor(
+fn exact_floor(
     model: &catallax_topology::Model,
     bodies: impl IntoIterator<Item = catallax_topology::BodyId>,
     dec: &mut Decider,
@@ -739,7 +682,7 @@ pub(crate) fn embedded_exact(
 }
 
 /// Gives out the file of an exact body's fitted form, and says what it is.
-pub(crate) fn publish_embedded(
+fn publish_embedded(
     body: &numerical::NumericalBody,
     file: &Published,
     out: &Path,
@@ -799,16 +742,6 @@ impl Admitted {
             sweep_checks: Value::Null,
             bounds: deformation.or(offset),
         })
-    }
-
-    fn hole(built: NumericalHoleBuilt) -> Self {
-        let assembly = built.work_stages()[1];
-        Self {
-            body: built.into_hole().into_body(),
-            recipe_work: current_operation_work().used - assembly,
-            sweep_checks: Value::Null,
-            bounds: None,
-        }
     }
 }
 
@@ -936,7 +869,7 @@ fn publish_explicit_recipe(
         // stands and no replay starts.
         if let Err(BuildError::Geometry { step, refusal }) = &prepared
             && !current_operation_work().exhausted
-            && let Some(Route::Retained) = route(recipe, step, refusal, false)
+            && let Some(Route::Retained) = route(recipe, step, refusal)
             && !catallax_features::general_sweep::exact_stops_before(recipe, step)
             && let Some(response) = follow(
                 Route::Retained,
@@ -952,37 +885,14 @@ fn publish_explicit_recipe(
         }
         return publish_swept(prepared, recipe, tolerance, out, dec, Publication::Legacy);
     }
-    use catallax_features::HoleEvaluation;
     let built = match build_recipe(recipe, files, dec, out, Some(tolerance), |dec| {
-        if files.is_empty() {
-            catallax_features::evaluate_with_numerical_hole(
-                recipe,
-                NumericalOptions {
-                    tolerance_mm: tolerance.clone(),
-                    vertex_tolerance_mm: None,
-                },
-                dec,
-            )
-        } else {
-            catallax_features::evaluate_with_files(recipe, files, dec)
-                .map(|built| HoleEvaluation::Standard(Box::new(built)))
-        }
+        catallax_features::evaluate_with_files(recipe, files, dec)
     }) {
-        RecipeBuild::Standard(Ok(HoleEvaluation::Standard(built))) => built,
-        RecipeBuild::Standard(Ok(HoleEvaluation::Numerical(built))) => {
-            return publish(
-                Admitted::hole(*built),
-                [recipe.result.as_str(), &recipe.name],
-                tolerance,
-                out,
-                dec,
-                Publication::Legacy,
-            );
-        }
+        RecipeBuild::Standard(Ok(built)) => built,
         RecipeBuild::Standard(Err(error)) => return Ok(build_refusal(error)),
         RecipeBuild::Numerical(response) => return response,
     };
-    match admit_exact(recipe, *built, tolerance, dec) {
+    match admit_exact(recipe, built, tolerance, dec) {
         Ok(admitted) => publish(
             admitted,
             [recipe.result.as_str(), &recipe.name],

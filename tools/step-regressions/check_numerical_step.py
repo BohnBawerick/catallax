@@ -50,8 +50,9 @@ def raw_solid(path):
 
 
 def volume(shape):
+    # Without an accuracy OpenCASCADE is off by 0.78 mm3 on a part of 318,000 mm3 with splines.
     props = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, props)
+    BRepGProp.VolumeProperties_s(shape, props, 1e-9, False)
     return props.Mass()
 
 

@@ -220,13 +220,11 @@ impl numerical_fillet::Context {
     /// reads no such part, or has no construction here.
     pub(super) fn tolerant_step(
         &mut self,
-        recipe: &Recipe,
         step: &Step,
         inputs: &step::Inputs<'_>,
         model: &Model,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let bodies = inputs.bodies;
         if let Operation::ImportStep {
             file,
             source_solid,
@@ -247,28 +245,9 @@ impl numerical_fillet::Context {
             .iter()
             .any(|(id, _)| self.edits.contains_key(*id));
         // A body with tolerances from the numerical checks is such a solid
-        // too, whatever step made it: a form, a bend, a fitted corner. Only
-        // what follows a numerical fillet has older constructions of its own, and
-        // none of them is a wall or an offset.
+        // too, whatever step made it: a form, a bend, a round, a fitted corner.
         let reads_held = step.op.inputs().iter().any(|(id, _)| self.has(id));
-        let older = match &step.op {
-            Operation::Boolean { kind, target, tool } => {
-                // It unites one lump at a time.
-                let row = bodies
-                    .get(tool)
-                    .is_some_and(|tool| model.body(tool.body).lumps.len() > 1);
-                *kind != BooleanKind::Intersect
-                    && !(row && *kind == BooleanKind::Union)
-                    && !self.has(tool)
-                    && !self.has_fitted_corner(target)
-                    && self.continues_fillet(target, recipe)
-            }
-            Operation::Fillet { body, .. } | Operation::Chamfer { body, .. } => {
-                self.continues_fillet(body, recipe)
-            }
-            _ => false,
-        };
-        if !reads_edited && (!reads_held || older) {
+        if !reads_edited && !reads_held {
             return Ok(false);
         }
         self.edited_step(step, inputs, model, dec)
@@ -337,33 +316,35 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    /// Whether a step that the construction within a tolerance has works on a
-    /// body that came from a file the caller has opened, by way of any steps.
-    pub(super) fn goes_on_from_file(&self, step: &Step, recipe: &Recipe) -> bool {
+    /// Whether a step that the exact construction refuses goes on within a
+    /// stated tolerance. A cut and a hole do on any body; the other steps do on
+    /// one that came from a file the caller has opened, by way of any steps.
+    pub(super) fn goes_on(&self, step: &Step, recipe: &Recipe) -> bool {
         if let Operation::ImportStep { file, .. } = &step.op {
             return self.opened.contains_key(&file.sha256);
         }
         let inputs = step.op.inputs();
-        if self.opened.is_empty()
-            || inputs.iter().any(|(id, _)| self.edits.contains_key(*id))
-            || !matches!(
-                step.op,
-                Operation::Boolean { .. }
-                    | Operation::Hole { .. }
-                    | Operation::Fillet { .. }
-                    | Operation::Chamfer { .. }
-                    | Operation::Pattern { .. }
-                    | Operation::Mirror { .. }
-                    | Operation::Shell { .. }
-                    | Operation::Offset { .. }
-                    | Operation::Draft { .. }
-                    | Operation::Split { .. }
-                    | Operation::ExtrudeTo { .. }
-            )
-        {
+        if inputs.iter().any(|(id, _)| self.edits.contains_key(*id)) {
             return false;
         }
-        let mut wanted: Vec<&StepId> = step.op.inputs().iter().map(|(id, _)| *id).collect();
+        match step.op {
+            // The envelope of a field is not the body it stands for.
+            Operation::Boolean { .. } | Operation::Hole { .. } => {
+                return !StandIn::read_by_result(recipe);
+            }
+            Operation::Fillet { .. }
+            | Operation::Chamfer { .. }
+            | Operation::Pattern { .. }
+            | Operation::Mirror { .. }
+            | Operation::Shell { .. }
+            | Operation::Offset { .. }
+            | Operation::Draft { .. }
+            | Operation::Split { .. }
+            | Operation::ExtrudeTo { .. }
+                if !self.opened.is_empty() => {}
+            _ => return false,
+        }
+        let mut wanted: Vec<&StepId> = inputs.iter().map(|(id, _)| *id).collect();
         for earlier in recipe.steps.iter().rev() {
             if !wanted.contains(&&earlier.id) {
                 continue;
@@ -512,12 +493,11 @@ impl numerical_fillet::Context {
                 other_distance,
             } => {
                 let solid = self.solid_of(body, bodies, model, dec)?;
-                let first = distance.value().to_f64_nearest();
-                let second = other_distance
-                    .as_ref()
-                    .map_or(first, |d| d.value().to_f64_nearest());
-                let size = edit::Blend::Bevel([first, second]);
-                solid.blend(edges, size, other_distance.is_some(), &step.id, dec)?
+                let other = other_distance.as_ref().unwrap_or(distance);
+                let size = [distance, other].map(|d| d.value().to_f64_nearest());
+                // Which face takes which distance is a question of two that differ.
+                let ordered = distance.value() != other.value();
+                solid.blend(edges, edit::Blend::Bevel(size), ordered, &step.id, dec)?
             }
             Operation::Pattern { body, layout } => {
                 crate::pattern_placement(layout, 0, angles, dec)?;
@@ -583,6 +563,14 @@ impl numerical_fillet::Context {
                 } else {
                     copy
                 }
+            }
+            Operation::Twist { body, .. } | Operation::Bend { body, .. }
+                if self.has_edited(body) =>
+            {
+                let map = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
+                let bounds =
+                    crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
+                crate::deform::warped(&self.edits[body].solid, &map, &bounds, dec)?
             }
             Operation::Split {
                 target,

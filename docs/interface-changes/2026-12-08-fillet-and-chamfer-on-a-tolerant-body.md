@@ -1,8 +1,10 @@
 ## 2026-12-08: Fillets and chamfers after a numerical fillet
 
+Superseded on 31 December 2026: [one cut and one hole](2026-12-31-one-cut-and-one-hole.md). The text below is as it was written.
+
 Pieces: 7 (features), the application build through `evaluate_incremental_outcome`
 
-Change: A `fillet` or `chamfer` step on a body with tolerant entities returns `EvaluationOutcome::Numerical` where its construction builds. Before, it refused `features.tolerant-input`. See the recipe reference for the supported edges of a [fillet](../RECIPE.md#45-fillet) and a [chamfer](../RECIPE.md#46-chamfer), and the [implementation](../../crates/catallax-features/src/boolean_tolerant/blend.rs) for the rule and the refusal codes.
+Change: A `fillet` or `chamfer` step on a body with tolerant entities returns `EvaluationOutcome::Numerical` where its construction builds. Before, it refused `features.tolerant-input`. See the recipe reference for the supported edges of a [fillet](../RECIPE.md#45-fillet) and a [chamfer](../RECIPE.md#46-chamfer), and the implementation of that time for the rule and the refusal codes.
 
 Why: [Roadmap addition P3, slice 2](../../ROADMAP.md#phase-6-additions-5-dec-2026) adds kernel support for a second rolling-ball fillet and a chamfer after a rolling-ball fillet.
 

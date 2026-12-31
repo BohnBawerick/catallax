@@ -1379,6 +1379,47 @@ fn a_slit_ring_shows_its_walls_after_a_cut_at_the_slit() {
     }
 }
 
+/// Through the hollow side of a ring run lines that lie in its surface, and points along one
+/// are nearly in one line. No triangle between such points stands on its edge.
+#[test]
+fn no_triangle_of_a_cut_ring_stands_on_its_edge() {
+    let ring = part(include_bytes!(
+        "../../catallax-import/tests/fixtures/rings/ring.step"
+    ));
+    let steps = [
+        cube(["-22", "-5.5", "-4.05"], ["22", "11", "8.1"]),
+        boolean("cut", "subtract", "part", "tool"),
+    ];
+    let result = ring.tolerant("a cut ring", &steps);
+    let dec = &mut Decider::default();
+    let solid = result.opened().solid(0, dec).unwrap();
+    let options = catallax_mesh::PreviewOptions {
+        chord_tolerance: Rational::parse("0.0051").unwrap(),
+        ..Default::default()
+    };
+    let mesh = catallax_mesh::preview_body(&solid.model, solid.body, &options, dec).unwrap();
+    let mut beside = std::collections::HashMap::<_, Vec<[f64; 3]>>::new();
+    for triangle in &mesh.triangles {
+        let corners = triangle.vertices;
+        let [a, b, c] = corners.map(|i| mesh.positions[i]);
+        let [u, v]: [[f64; 3]; 2] = [b, c].map(|end| std::array::from_fn(|i| end[i] - a[i]));
+        let out: [f64; 3] = std::array::from_fn(|i| {
+            let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+            u[j] * v[k] - u[k] * v[j]
+        });
+        for i in 0..3 {
+            let [from, to] = [corners[i], corners[(i + 1) % 3]];
+            let side = (triangle.face.clone(), from.min(to), from.max(to));
+            beside.entry(side).or_default().push(out);
+        }
+    }
+    let folded = beside.values().filter(|sides| match sides[..] {
+        [a, b] => (0..3).map(|i| a[i] * b[i]).sum::<f64>() < 0.0,
+        _ => false,
+    });
+    assert_eq!(folded.count(), 0);
+}
+
 /// A tilted part of splines, drilled beside its spline walls: a result has the paths of its
 /// edges on its faces, and every face still reads without them.
 #[test]

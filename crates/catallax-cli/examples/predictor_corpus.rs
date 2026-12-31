@@ -8,7 +8,9 @@
 //! exact builders and then the fitted construction, exports the result, and
 //! writes one line for each row and thread count. `check` reads those lines
 //! and tests the done-when lines.
-use catallax_app::preview::{display_description, numerical_display_description};
+use catallax_app::preview::{
+    display_description, model_display_description, numerical_display_description,
+};
 use catallax_app::{
     DEFAULT_BUILD_WORK, EvaluatedApplicationOutcome, TARGET_BUILD_WORK,
     build_incremental_with_files_without_display,
@@ -248,6 +250,18 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
             });
             json!({"preview": preview})
         }
+        EvaluatedApplicationOutcome::Model(body) => {
+            let preview = record_mesh(|| {
+                catallax_mesh::preview_body(
+                    body.model(),
+                    body.body(),
+                    &options,
+                    &mut Decider::default(),
+                )
+                .map_err(|error| error.to_string())
+            });
+            json!({"preview": preview})
+        }
     }
 }
 
@@ -364,6 +378,7 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
         _ if work.exhausted => ("refused", Some("numbers.operation-budget".to_owned())),
         Ok(EvaluatedApplicationOutcome::Exact(_)) => ("exact", None),
         Ok(EvaluatedApplicationOutcome::Numerical(_)) => ("fitted", None),
+        Ok(EvaluatedApplicationOutcome::Model(_)) => ("fitted", None),
         Ok(EvaluatedApplicationOutcome::Tolerant(_)) => ("tolerant", None),
         Err(catallax_app::Error::Build(catallax_features::BuildError::Geometry {
             refusal,
@@ -436,6 +451,18 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
                     bytes,
                 )
             }
+            Ok(EvaluatedApplicationOutcome::Model(body)) => {
+                let started = Instant::now();
+                let (step, work) =
+                    with_operation_budget(max_work, || body.publish(&mut Decider::default()));
+                let bytes = step.as_ref().map_or(&[][..], |step| &step.bytes);
+                exported(
+                    work,
+                    started,
+                    step.as_ref().err().map(|refusal| refusal.code),
+                    bytes,
+                )
+            }
             Err(_) => Value::Null,
         }
     };
@@ -470,6 +497,9 @@ fn describe_outcome(outcome: &EvaluatedApplicationOutcome) -> Value {
         }
         EvaluatedApplicationOutcome::Numerical(body) => {
             record(|| numerical_display_description(body, &options))
+        }
+        EvaluatedApplicationOutcome::Model(body) => {
+            record(|| model_display_description(body, &options))
         }
     }
 }

@@ -65,6 +65,12 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
                 let edges = model.edges_of_body(body).into_iter();
                 edges.map(EdgeProofKey::Model).collect()
             }
+            EvaluatedApplicationOutcome::Model(body) => body
+                .model()
+                .edges_of_body(body.body())
+                .into_iter()
+                .map(EdgeProofKey::Model)
+                .collect(),
         };
         assert!(!expected.is_empty());
         let exact = matches!(part, EvaluatedApplicationOutcome::Exact(_));

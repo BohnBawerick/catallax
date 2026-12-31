@@ -601,6 +601,9 @@ pub fn build_with_opened_without_display(
             catallax_features::EvaluationOutcome::Tolerant(body) => {
                 Ok(EvaluatedApplicationOutcome::Tolerant(body))
             }
+            catallax_features::EvaluationOutcome::Model(body) => {
+                Ok(EvaluatedApplicationOutcome::Model(body))
+            }
         }
     })
 }

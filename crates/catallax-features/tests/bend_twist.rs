@@ -4,16 +4,13 @@
 //!
 //! Set `CATALLAX_DEFORM_PROOF` to a directory to keep the STEP files for the
 //! raw OpenCASCADE check in `tools/step-regressions/test_bend_twist.py`.
-use catallax_features::{
-    BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
-};
-use catallax_import::tolerant::edit::write_fitted;
-use catallax_numbers::{
-    Ball, Decider, NumericalCheck, OperationWork, Rational, with_operation_budget,
-};
+use catallax_features::model_body::ModelBody;
+use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
+use catallax_numbers::{Ball, Decider, OperationWork, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{Curve, Surface};
-use catallax_topology::numerical::{CopyRule, NumericalBody, audit_derived_copies};
+use catallax_topology::numerical::{CopyRule, CopyTag, audit_traces};
+use catallax_topology::{Edge, EdgeId, FaceId, Loop, Model, Sense, VertexId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -57,63 +54,105 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
     })
 }
 
-/// The edge uses whose record is the bound of a derived copy: a gap bound
-/// the warp proved, not a measurement.
-fn proved_edge_uses(body: &NumericalBody) -> usize {
-    body.evidence()
-        .checks()
-        .iter()
-        .filter(|check| {
-            matches!(check, NumericalCheck::Samples { name, .. } if name.ends_with("derived-bound"))
+fn faces(body: &ModelBody) -> Vec<FaceId> {
+    body.model().faces_of_body(body.body())
+}
+
+fn edges(body: &ModelBody) -> Vec<EdgeId> {
+    body.model().edges_of_body(body.body())
+}
+
+fn surface(body: &ModelBody, face: FaceId) -> &Surface {
+    body.model().geom().surface(body.model().face(face).surface)
+}
+
+fn curve(body: &ModelBody, edge: EdgeId) -> &Curve {
+    body.model().geom().curve(body.model().edge(edge).curve)
+}
+
+/// Every use of an edge on a face of the body, with the edge.
+fn uses(body: &ModelBody) -> Vec<(catallax_topology::CoedgeId, EdgeId)> {
+    let model = body.model();
+    let loops = faces(body)
+        .into_iter()
+        .flat_map(|face| model.face(face).loops.clone());
+    loops
+        .flat_map(|boundary| match model.loop_(boundary) {
+            Loop::Coedges(coedges) => coedges.clone(),
+            Loop::Vertex(_) => panic!("a warped box has no point boundary"),
+        })
+        .map(|coedge| (coedge, model.coedge(coedge).edge))
+        .collect()
+}
+
+/// The edge uses whose copy is derived: its bound is one the warp proved, not
+/// a measurement.
+fn proved_edge_uses(body: &ModelBody) -> usize {
+    uses(body)
+        .into_iter()
+        .filter(|(coedge, _)| {
+            let trace = body.model().trace(*coedge);
+            trace.is_some_and(|trace| matches!(trace.tag, CopyTag::Derived { .. }))
         })
         .count()
 }
 
-/// The numerical result of a build, with the work of the build.
-fn numerical(recipe: &Recipe) -> (Arc<NumericalFilletEvaluation>, OperationWork) {
+/// The widest tolerance an edge or a vertex of the body stores, in millimetres.
+fn largest_mm(body: &ModelBody) -> Rational {
+    let model: &Model = body.model();
+    let edges = edges(body).into_iter();
+    let vertices = model.vertices_of_body(body.body()).into_iter();
+    edges
+        .filter_map(|edge| model.edge(edge).tolerance.as_ref())
+        .chain(vertices.filter_map(|vertex| model.vertex(vertex).tolerance.as_ref()))
+        .map(|tolerance| tolerance.mm().clone())
+        .max()
+        .unwrap_or_else(Rational::zero)
+}
+
+/// The fitted result of a build, with the work of the build.
+fn fitted(recipe: &Recipe) -> (Arc<ModelBody>, OperationWork) {
     let (outcome, work) = build(recipe);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
-        panic!("bend and twist build only as numerical geometry");
+    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
+        panic!("bend and twist build only as a body with tolerances");
     };
     (result, work)
 }
 
 /// The admitted body, its STEP bytes, and the work of the build.
-fn built(recipe: &Recipe) -> (NumericalBody, Vec<u8>, OperationWork) {
-    let (result, work) = numerical(recipe);
+fn built(recipe: &Recipe) -> (Arc<ModelBody>, Vec<u8>, OperationWork) {
+    let (body, work) = fitted(recipe);
     // The refit of every face and edge is proved within half of rule T2's
     // 1e-6 mm target, and every edge use stores a proved gap bound.
-    let bounds = result.deform_bounds().expect("a warp states its bounds");
+    let bounds = body.deform_bounds().expect("a warp states its bounds");
     let half_target = Rational::from_f64_exact(5e-7).unwrap();
-    for face in &result.body().definition().faces {
-        assert!(bounds.faces[&face.key] <= half_target, "face {}", face.key);
+    assert_eq!(bounds.faces.len(), faces(&body).len());
+    assert_eq!(bounds.edges.len(), edges(&body).len());
+    for face in faces(&body) {
+        let bound = body.face_bound(face).expect("every face has a bound");
+        assert!(*bound <= half_target, "face {face:?}");
     }
-    for edge in &result.body().definition().edges {
-        assert!(bounds.edges[&edge.key] <= half_target, "edge {}", edge.key);
+    for edge in edges(&body) {
+        let bound = body.edge_bound(edge).expect("every edge has a bound");
+        assert!(*bound <= half_target, "edge {edge:?}");
     }
     assert_eq!(
-        proved_edge_uses(result.body()),
-        result
-            .body()
-            .definition()
-            .faces
-            .iter()
-            .flat_map(|face| &face.loops)
-            .map(Vec::len)
-            .sum::<usize>(),
+        proved_edge_uses(&body),
+        uses(&body).len(),
         "every edge use states a proved bound"
     );
     // The kernel's own gap search, which shares nothing with the proof,
     // finds no use outside its stated bound.
-    let audit = audit_derived_copies(result.body(), &mut Decider::default()).unwrap();
-    assert_eq!(audit.len(), proved_edge_uses(result.body()));
+    let audit = audit_traces(body.model(), body.body(), &mut Decider::default()).unwrap();
+    assert_eq!(audit.len(), proved_edge_uses(&body));
     for row in &audit {
         assert_eq!(row.rule, CopyRule::WarpRefit);
         assert!(row.holds(), "{row:?}");
     }
     // The faces keep the stock's names: a warp makes no faces of its own.
-    for origins in result.face_origins().values() {
+    for face in faces(&body) {
+        let origins = body.model().face_origins(face);
         assert!(
             origins
                 .iter()
@@ -122,17 +161,15 @@ fn built(recipe: &Recipe) -> (NumericalBody, Vec<u8>, OperationWork) {
         );
         assert!(!origins.is_empty());
     }
-    let body = result.body().clone();
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(&body, None, &mut Decider::default())
-    });
+    let (step, export) =
+        with_operation_budget(100_000_000, || body.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     let step = step.unwrap();
     println!(
         "{}: build {work:?}, export {export:?}, largest tolerance {} mm, cap {} mm",
         recipe.result,
-        body.tolerances().largest_mm().to_f64_nearest(),
-        body.tolerances().cap_mm.to_f64_nearest(),
+        largest_mm(&body).to_f64_nearest(),
+        body.tolerance_mm().to_f64_nearest(),
     );
     (body, step.bytes, work)
 }
@@ -143,16 +180,22 @@ fn keep(name: &str, bytes: &[u8]) {
     }
 }
 
-fn positions(body: &NumericalBody) -> Vec<[f64; 3]> {
-    body.definition()
-        .vertices
-        .iter()
-        .map(|v| v.position.each_ref().map(Rational::to_f64_nearest))
-        .collect()
+fn place(body: &ModelBody, vertex: VertexId) -> [f64; 3] {
+    let model = body.model();
+    let point = model.geom().position(model.vertex(vertex).point);
+    [&point.x, &point.y, &point.z].map(|value: &Real| {
+        let exact = value.as_rational().or_else(|| value.plain_rational());
+        exact.expect("a warped corner is rational").to_f64_nearest()
+    })
+}
+
+fn positions(body: &ModelBody) -> Vec<[f64; 3]> {
+    let vertices = body.model().vertices_of_body(body.body());
+    vertices.into_iter().map(|v| place(body, v)).collect()
 }
 
 /// Every expected corner is a vertex of the body, within `within` mm.
-fn corners_match(body: &NumericalBody, expected: &[[f64; 3]], within: f64) {
+fn corners_match(body: &ModelBody, expected: &[[f64; 3]], within: f64) {
     let actual = positions(body);
     assert_eq!(actual.len(), expected.len());
     for e in expected {
@@ -186,10 +229,10 @@ fn bend(p: [f64; 3]) -> [f64; 3] {
 fn a_twisted_bar_builds_saves_reopens_edits_and_exports() {
     let recipe = twisted_bar("90");
     let (body, step, work) = built(&recipe);
-    assert_eq!(body.definition().faces.len(), 6);
-    assert_eq!(body.definition().edges.len(), 12);
+    assert_eq!(faces(&body).len(), 6);
+    assert_eq!(edges(&body).len(), 12);
     assert!(work.used <= 20_000_000, "{work:?}");
-    let cap = body.tolerances().cap_mm.to_f64_nearest();
+    let cap = body.tolerance_mm().to_f64_nearest();
     let bar = block_corners([-5.0, -5.0, 0.0], [10.0, 10.0, 100.0]);
     corners_match(
         &body,
@@ -223,9 +266,9 @@ fn a_twisted_bar_builds_saves_reopens_edits_and_exports() {
 fn a_bent_plate_builds_saves_reopens_and_exports() {
     let recipe = bent_plate("20", ["0", "1", "0"]);
     let (body, step, work) = built(&recipe);
-    assert_eq!(body.definition().faces.len(), 6);
+    assert_eq!(faces(&body).len(), 6);
     assert!(work.used <= 20_000_000, "{work:?}");
-    let cap = body.tolerances().cap_mm.to_f64_nearest();
+    let cap = body.tolerance_mm().to_f64_nearest();
     let plate = block_corners([-15.0, 19.0, 0.0], [30.0, 2.0, 20.0]);
     corners_match(
         &body,
@@ -344,35 +387,43 @@ fn every_refitted_face_of_a_gently_bent_box_stays_within_its_enclosed_bound() {
             "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
             "toward": ["0", "1", "0"], "radius": "400"}),
     );
-    let (result, _) = numerical(&recipe);
-    let bounds = result
-        .deform_bounds()
-        .expect("a bend states what its refit proved");
-    let definition = result.body().definition();
+    let (result, _) = fitted(&recipe);
+    let model = result.model();
     let dec = Decider::default();
     // Where each vertex was before the bend.
-    let corners: Vec<[f64; 3]> = positions(result.body())
+    let corners: std::collections::BTreeMap<VertexId, [f64; 3]> = model
+        .vertices_of_body(result.body())
         .into_iter()
-        .map(|q| unbend(q, RADIUS))
+        .map(|vertex| (vertex, unbend(place(&result, vertex), RADIUS)))
         .collect();
-    assert_eq!(definition.faces.len(), 6);
-    for face in &definition.faces {
-        let bound = bounds.faces[&face.key].to_f64_nearest();
-        assert!(bound > 0.0 && bound <= 5e-7, "face {}: {bound:e}", face.key);
+    let ends = |edge: &Edge| [edge.start.unwrap(), edge.end.unwrap()];
+    assert_eq!(faces(&result).len(), 6);
+    for face in faces(&result) {
+        let bound = result.face_bound(face).unwrap().to_f64_nearest();
+        assert!(bound > 0.0 && bound <= 5e-7, "face {face:?}: {bound:e}");
         // The source plane through the face's corners: the chart is affine,
         // so three corners fix it.
-        let [outer] = face.loops.as_slice() else {
+        let [boundary] = model.face(face).loops.as_slice() else {
             panic!("a box face has one boundary");
         };
+        let Loop::Coedges(outer) = model.loop_(*boundary) else {
+            panic!("a box face has edges");
+        };
+        // Where a use starts: in the face's chart, and before the bend.
         let corner = |index: usize| {
-            let trim = &outer[index];
-            let edge = &definition.edges[trim.edge];
-            let vertex =
-                edge.vertices[usize::from(trim.sense == catallax_topology::Sense::Reversed)];
-            (
-                trim.uv[0].each_ref().map(Rational::to_f64_nearest),
-                corners[vertex],
-            )
+            let coedge = model.coedge(outer[index]);
+            let edge = model.edge(coedge.edge);
+            let range = model.edge_range(coedge.edge).unwrap();
+            let along = coedge.sense == Sense::Same;
+            let at = &range[usize::from(along != (edge.sense == Sense::Same))];
+            let Some(catallax_topology::TracePath::Curve(copy)) =
+                model.trace(outer[index]).map(|trace| &trace.path)
+            else {
+                panic!("a warped use has a copy of its own");
+            };
+            let uv = copy.evaluate(&Ball::from_rational(at, 128), &dec).unwrap();
+            let uv = middle(&uv);
+            ([uv[0], uv[1]], corners[&ends(edge)[usize::from(!along)]])
         };
         let (uv0, p0) = corner(0);
         let (uv1, p1) = corner(1);
@@ -382,7 +433,7 @@ fn every_refitted_face_of_a_gently_bent_box_stays_within_its_enclosed_bound() {
             [uv3[0] - uv0[0], uv3[1] - uv0[1]],
         );
         let det = a[0] * b[1] - a[1] * b[0];
-        assert!(det.abs() > 1.0, "face {}: corners in line", face.key);
+        assert!(det.abs() > 1.0, "face {face:?}: corners in line");
         let source = |uv: [f64; 2]| -> [f64; 3] {
             let (du, dv) = (uv[0] - uv0[0], uv[1] - uv0[1]);
             let s = (du * b[1] - dv * b[0]) / det;
@@ -401,36 +452,37 @@ fn every_refitted_face_of_a_gently_bent_box_stays_within_its_enclosed_bound() {
                     uv0[1] + t * (uv2[1] - uv0[1]),
                 ];
                 let fitted = middle(
-                    &face
-                        .surface
+                    &surface(&result, face)
                         .evaluate(&ball(uv[0]), &ball(uv[1]), &dec)
                         .unwrap(),
                 );
                 worst = worst.max(distance(fitted, bend_at(source(uv), RADIUS)));
             }
         }
-        println!(
-            "face {}: bound {bound:e} mm, largest sampled error {worst:e} mm",
-            face.key
-        );
+        println!("face {face:?}: bound {bound:e} mm, largest sampled error {worst:e} mm");
         assert!(
             worst <= bound + JUDGE,
-            "face {}: {worst:e} over {bound:e}",
-            face.key
+            "face {face:?}: {worst:e} over {bound:e}"
         );
     }
-    assert_eq!(definition.edges.len(), 12);
-    for edge in &definition.edges {
-        let bound = bounds.edges[&edge.key].to_f64_nearest();
-        assert!(bound > 0.0 && bound <= 5e-7, "edge {}: {bound:e}", edge.key);
-        let [t0, t1] = edge.parameters.each_ref().map(Rational::to_f64_nearest);
-        let [p0, p1] = edge.vertices.map(|vertex| corners[vertex]);
+    assert_eq!(edges(&result).len(), 12);
+    for id in edges(&result) {
+        let bound = result.edge_bound(id).unwrap().to_f64_nearest();
+        assert!(bound > 0.0 && bound <= 5e-7, "edge {id:?}: {bound:e}");
+        let edge = model.edge(id);
+        let range = model.edge_range(id).unwrap().each_ref();
+        let [low, high] = range.map(Rational::to_f64_nearest);
+        let [t0, t1] = if edge.sense == Sense::Same {
+            [low, high]
+        } else {
+            [high, low]
+        };
+        let [p0, p1] = ends(edge).map(|vertex| corners[&vertex]);
         let mut worst = 0.0_f64;
         for i in 0..=200 {
             let share = (i as f64 / 200.0).powf(1.3);
             let fitted = middle(
-                &edge
-                    .curve
+                &curve(&result, id)
                     .evaluate(&ball(t0 + share * (t1 - t0)), &dec)
                     .unwrap()
                     .expect("a spline evaluates"),
@@ -440,8 +492,7 @@ fn every_refitted_face_of_a_gently_bent_box_stays_within_its_enclosed_bound() {
         }
         assert!(
             worst <= bound + JUDGE,
-            "edge {}: {worst:e} over {bound:e}",
-            edge.key
+            "edge {id:?}: {worst:e} over {bound:e}"
         );
     }
 }
@@ -462,18 +513,16 @@ fn twisted_rod(angle: &str) -> Recipe {
 #[test]
 fn a_twisted_rod_builds_with_proved_bounds_and_exports() {
     let (body, step, _) = built(&twisted_rod("15"));
-    assert_eq!(body.definition().faces.len(), 3);
+    assert_eq!(faces(&body).len(), 3);
     assert!(
-        body.definition()
-            .faces
-            .iter()
-            .all(|face| matches!(face.surface, Surface::BSpline(_)))
+        faces(&body)
+            .into_iter()
+            .all(|face| matches!(surface(&body, face), Surface::BSpline(_)))
     );
     assert!(
-        body.definition()
-            .edges
-            .iter()
-            .all(|edge| matches!(edge.curve, Curve::BSpline(_)))
+        edges(&body)
+            .into_iter()
+            .all(|edge| matches!(curve(&body, edge), Curve::BSpline(_)))
     );
     keep("twisted-rod.step", &step);
 }
@@ -499,7 +548,7 @@ fn a_drilled_plate_bends_with_proved_bounds_and_exports() {
     )
     .unwrap();
     let (body, step, _) = built(&drilled);
-    assert_eq!(body.definition().faces.len(), 7);
+    assert_eq!(faces(&body).len(), 7);
     keep("bent-drilled.step", &step);
 }
 
@@ -516,8 +565,8 @@ fn a_twisted_bar_bends() {
     text["result"] = json!("bent");
     let recipe = Recipe::parse(&text.to_string()).unwrap();
     let (body, step, _) = built(&recipe);
-    assert_eq!(body.definition().faces.len(), 6);
-    assert_eq!(body.definition().edges.len(), 12);
+    assert_eq!(faces(&body).len(), 6);
+    assert_eq!(edges(&body).len(), 12);
     keep("twisted-bent.step", &step);
 }
 
@@ -541,14 +590,14 @@ fn a_prism_under_a_bezier_arch_twists_and_bends() {
         "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
         "angle": "30", "length": "4"}),
     ));
-    assert_eq!(twisted.definition().faces.len(), 4);
+    assert_eq!(faces(&twisted).len(), 4);
     keep("twisted-arch.step", &step);
     let (bent, step, _) = built(&warped(
         json!({"id": "result", "op": "bend", "body": "stock",
         "axis": {"point": ["0", "-20", "0"], "direction": ["0", "0", "1"]},
         "toward": ["0", "1", "0"], "radius": "22"}),
     ));
-    assert_eq!(bent.definition().faces.len(), 4);
+    assert_eq!(faces(&bent).len(), 4);
     keep("bent-arch.step", &step);
 }
 
@@ -558,22 +607,20 @@ fn measured(name: &str, recipe: &Recipe) {
     let (outcome, work) = with_operation_budget(2_000_000_000, || {
         evaluate_incremental_outcome(recipe, None, &Default::default(), &mut Decider::default())
     });
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
-        panic!("bend and twist build only as numerical geometry");
+    let EvaluationOutcome::Model(body) = outcome.unwrap() else {
+        panic!("bend and twist build only as a body with tolerances");
     };
-    let body = result.body();
-    let (step, export) = with_operation_budget(2_000_000_000, || {
-        write_fitted(body, None, &mut Decider::default())
-    });
+    let (step, export) =
+        with_operation_budget(2_000_000_000, || body.publish(&mut Decider::default()));
     step.unwrap();
     println!(
         "{name}: {} faces, build work {}, export work {}, largest tolerance {:e} mm",
-        body.definition().faces.len(),
+        faces(&body).len(),
         work.used,
         export.used,
-        body.tolerances().largest_mm().to_f64_nearest(),
+        largest_mm(&body).to_f64_nearest(),
     );
-    assert!(body.tolerances().largest_mm() <= body.tolerances().cap_mm);
+    assert!(largest_mm(&body) <= *body.tolerance_mm());
 }
 
 /// A full turn of a cylinder wall under a sixty degree twist: about 12,800
@@ -618,4 +665,26 @@ fn a_filleted_pocket_twists_outside_the_allowance() {
         "filleted pocket twisted",
         &Recipe::parse(&text.to_string()).unwrap(),
     );
+}
+
+/// A thin wall is bent or twisted as long as its two sides are farther apart
+/// than their tolerances, and refused as in every fitted body where not.
+#[test]
+fn a_thin_plate_twists_until_its_sides_touch() {
+    let twisted = |thick: &str| {
+        recipe(
+            json!({"id": "plate", "op": "block", "size": ["100", "100", thick],
+                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}),
+            json!({"id": "twisted", "op": "twist", "body": "plate",
+                "axis": {"point": ["50", "50", "0"], "direction": ["1", "0", "0"]},
+                "angle": "10", "length": "100"}),
+        )
+    };
+    let (body, _) = fitted(&twisted("0.00001"));
+    assert_eq!(faces(&body).len(), 6);
+    let (outcome, work) = build(&twisted("0.0000004"));
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("a geometric refusal: {work:?}");
+    };
+    assert_eq!(refusal.code, "numerical.tolerance-pair", "{refusal:?}");
 }

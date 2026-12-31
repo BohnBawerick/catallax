@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::model_body::{self, Apart, HeldModel};
+use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{Loop, Number, Point3 as RecipePoint, Pose as RecipePose};
 use catallax_shapes::{
@@ -9,10 +11,10 @@ use catallax_shapes::{
     Surface, Vector3,
 };
 use catallax_topology::{
-    Sense,
+    BodyId, Model, Sense,
     numerical::{
-        self, NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions,
-        NumericalTrim, NumericalVertex,
+        self, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions, NumericalTrim,
+        NumericalVertex, tolerance::BodyFrame,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -171,7 +173,7 @@ pub struct SweepChecks {
 #[derive(Clone, Debug)]
 pub struct Swept {
     recipe: SweepRecipe,
-    body: NumericalBody,
+    held: HeldModel,
     checks: SweepChecks,
 }
 
@@ -180,30 +182,31 @@ impl Swept {
     pub fn recipe(&self) -> &SweepRecipe {
         &self.recipe
     }
-    /// Numerically admitted B-rep and its admission evidence.
-    pub fn body(&self) -> &NumericalBody {
-        &self.body
+    /// The model that holds the body.
+    pub fn model(&self) -> &Model {
+        &self.held.model
+    }
+    /// The body.
+    pub fn body(&self) -> BodyId {
+        self.held.body
+    }
+    /// The tolerance the body was checked within, in millimetres.
+    pub fn tolerance_mm(&self) -> &Rational {
+        &self.held.options.tolerance_mm
+    }
+    /// The STEP file of the body, written as every solid within a tolerance
+    /// is, and opened from the written bytes.
+    pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
+        EditSolid::of_model(&self.held.model, self.held.body, dec)?.publish(dec)
     }
     /// Pointwise fitting diagnostics, separate from admission checks.
     pub fn checks(&self) -> &SweepChecks {
         &self.checks
     }
-    /// Moves the admitted body to a numerical consumer without copying its tables.
-    pub fn into_body(self) -> NumericalBody {
-        self.body
-    }
 
-    /// Rebuilds transactionally. Previous admission evidence remains historical.
+    /// Rebuilds from a changed recipe. This result stays as it was on refusal.
     pub fn edit(&self, recipe: SweepRecipe, dec: &mut Decider) -> Result<Self, Refusal> {
-        guarded(|| {
-            let (definition, checks, _) = definition(&recipe, dec)?;
-            let body = self.body.rebuild(definition, options(&recipe), dec)?;
-            Ok(Self {
-                recipe,
-                body,
-                checks,
-            })
-        })
+        build(&recipe, dec)
     }
 }
 
@@ -702,10 +705,23 @@ fn cubic(p: &[V; 4], t: f64) -> V {
 pub fn build(recipe: &SweepRecipe, dec: &mut Decider) -> Result<Swept, Refusal> {
     guarded(|| {
         let (definition, checks, _) = definition(recipe, dec)?;
-        let body = numerical::build(definition, options(recipe), dec)?;
+        let positions: Vec<_> = definition
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position.clone())
+            .collect();
+        let floor = BodyFrame::of_points(&positions).floor_mm();
+        let shells = model_body::one_shell(&definition);
+        let held = model_body::build(&definition, &[], &shells, &BTreeMap::new())?.admit(
+            &definition,
+            floor,
+            options(recipe),
+            Apart::Carried,
+            dec,
+        )?;
         Ok(Swept {
             recipe: recipe.clone(),
-            body,
+            held,
             checks,
         })
     })

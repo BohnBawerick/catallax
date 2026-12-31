@@ -42,6 +42,7 @@ pub(super) fn build(
     let evaluation = match outcome {
         Some(EvaluationOutcome::Numerical(evaluation)) => Some(Fitted::Numerical(evaluation)),
         Some(EvaluationOutcome::Tolerant(evaluation)) => Some(Fitted::Tolerant(evaluation)),
+        Some(EvaluationOutcome::Model(_)) => return None,
         Some(EvaluationOutcome::Exact(_)) => return None,
         None => None,
     };

@@ -1266,7 +1266,7 @@ fn off_the_corner(face: &mut Face) {
         return;
     };
     let [low, high] = *range;
-    let way = |t: f64| unit(spline.jet(t)[1]);
+    let way = |t: f64| unit(spline.at(t).1);
     let closed = dist(spline.at(low).0, spline.at(high).0) <= 1e-9;
     let (Some(from), Some(to)) = (way(low), way(high)) else {
         return;

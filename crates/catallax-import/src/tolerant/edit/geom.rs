@@ -892,13 +892,14 @@ struct Cell {
 }
 
 /// The pieces of a patch that a search for a foot goes through, and whether
-/// the patch closes on itself in each direction. Read once.
+/// the patch closes on itself in each direction, and its size. Read once.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Samples {
     net: std::sync::OnceLock<std::sync::Arc<Net>>,
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
     poles: std::sync::OnceLock<Vec<V>>,
+    size: std::sync::OnceLock<f64>,
     held: Arc<Mutex<Readings>>,
 }
 
@@ -2222,13 +2223,13 @@ impl Surface {
     /// A length typical of a spline surface.
     pub fn scale(&self) -> f64 {
         match self {
-            Self::Patch(p) => {
+            Self::Patch(p) => *p.samples.size.get_or_init(|| {
                 let mut bounds = Bounds::EMPTY;
                 for q in p.controls.iter().flatten() {
                     bounds.take(*q);
                 }
                 bounds.size()
-            }
+            }),
             _ => 1.0,
         }
     }

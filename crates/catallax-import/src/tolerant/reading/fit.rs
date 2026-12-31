@@ -253,6 +253,19 @@ fn edge(
         })
         .collect();
     meter.charge(dec)?;
+    // An edge from a corner to itself closes, unless its curve's ends are farther apart
+    // than the widest tolerance that a corner takes: then only the corner's name says
+    // that they meet. What rounding alone may part them is no gap, however far from the
+    // origin.
+    let [first, last] = [points[0].1, points[STATIONS].1];
+    let apart = norm(subtract(first.point_mm, last.point_mm));
+    let rounded = first.uncertainty_mm + last.uncertainty_mm;
+    if closed && apart > body.options.maximum_mm.to_f64_nearest() + rounded {
+        return Err(invalid(
+            "import.tolerant-broken-topology",
+            format!("{}: its curve ends away from the one corner", edge.name),
+        ));
+    }
     Ok(Edge { curve, points })
 }
 

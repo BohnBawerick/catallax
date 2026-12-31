@@ -1857,9 +1857,17 @@ pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), 
 #[cfg(test)]
 fn stored(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
     let paths = vec![None; solid.faces.len()];
+    let mut as_is = solid.clone();
+    // The one solid has a cone from its tip up.
+    for i in 0..as_is.faces.len() {
+        if matches!(*as_is.faces[i].surface, Surface::Cone { slope, .. } if slope < 0.0) {
+            as_is.faces[i].surface = std::sync::Arc::new(surface_written(&as_is, i));
+        }
+    }
     let drawn = Drawn {
-        solid: solid.clone(),
+        solid: as_is,
         paths,
+        kept: true,
     };
     let mut model = Model::new();
     let added = super::model::add(&mut model, &drawn, dec)?;
@@ -1980,6 +1988,7 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     Ok(Drawn {
         solid,
         paths: found,
+        kept: false,
     })
 }
 
@@ -2236,7 +2245,7 @@ mod tests {
         .unwrap();
         for solid in [rod([0.0; 3], 4.0, 10.0), tube, crossed] {
             let (model, id) = stored(&solid, dec).unwrap();
-            let back = super::super::taken::taken(&model, id, &|_| Vec::new(), dec).unwrap();
+            let back = super::super::taken::loaded(&model, id, dec).unwrap();
             let counts = |s: &Solid| (s.faces.len(), s.edges.len(), s.vertices.len());
             assert_eq!(counts(&back), counts(&solid));
             let loops = |s: &Solid| -> Vec<Vec<usize>> {
@@ -2245,20 +2254,14 @@ mod tests {
                     .collect()
             };
             assert_eq!(loops(&back), loops(&solid));
-            // No corner moves. A measured corner or edge gets a tenth of room each time it
-            // is read: between the steps of a recipe that would add up, and must stop
-            // before the model is where a body is kept.
+            // No corner moves, and nothing is looser than it was.
             for (a, b) in solid.vertices.iter().zip(&back.vertices) {
-                let most = (1.1 * a.tol).max(2e-7) * (1.0 + 1e-9);
+                let most = a.tol.max(1e-9) * (1.0 + 1e-9);
                 assert!(dist(a.p, b.p) <= 1e-12 && b.tol <= most, "{a:?} {b:?}");
             }
             for (a, b) in solid.edges.iter().zip(&back.edges) {
-                assert!(
-                    b.tol <= (1.1 * a.tol).max(2e-7) * (1.0 + 1e-9),
-                    "{:e} {:e}",
-                    a.tol,
-                    b.tol
-                );
+                let most = a.tol.max(1e-9) * (1.0 + 1e-9);
+                assert!(b.tol <= most, "{:e} {:e}", a.tol, b.tol);
             }
         }
     }

@@ -809,6 +809,18 @@ pub(super) fn taken_within(
     Ok(solid)
 }
 
+/// A body as it was stored: nothing is measured again.
+#[cfg(test)]
+pub(super) fn loaded(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Solid, Refusal> {
+    let origin = |face| model.face_origins(face).to_vec();
+    let mut read = as_marked(model, body, &origin, dec)?;
+    read.solid
+        .check_closed()
+        .map_err(|why| unread(format!("the stored body is not closed: {why}")))?;
+    told(&mut read.solid, model, body);
+    Ok(read.solid)
+}
+
 /// Takes what the model tells of a body beside its shape.
 fn told(solid: &mut Solid, model: &Model, body: BodyId) {
     let Some(facts) = model.body_facts(body) else {

@@ -27,6 +27,9 @@ const LEAST: f64 = 1e-9;
 /// surface, for the faces that have paths.
 pub(super) struct Drawn {
     pub solid: Solid,
+    /// The solid is kept as it is, to be read back: every tolerance is stored as it
+    /// stands. A file's tolerances are measured, and hold what healing moved.
+    pub kept: bool,
     pub paths: Vec<Option<Vec<Vec<Trace>>>>,
 }
 
@@ -46,7 +49,7 @@ pub(super) struct Added {
 /// face's holds how far healing moved its corners too.
 pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result<Added, Refusal> {
     let solid = &drawn.solid;
-    let reach = Reach::of(solid, dec)?;
+    let reach = Reach::of(solid, drawn.kept, dec)?;
     let mut vertices: Vec<Option<VertexId>> = vec![None; solid.vertices.len()];
     let used = (solid.faces.iter()).flat_map(|face| {
         let ends = (face.loops.iter().flatten()).flat_map(|u| solid.edges[u.edge].ends);
@@ -133,7 +136,11 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
         for &v in face.points.iter().filter(|_| !face.loops.is_empty()) {
             loops.push(model.add_loop(Loop::Vertex(vertices[v].expect("a used vertex"))));
         }
-        let off = face.tol.max(face.moved);
+        let off = if drawn.kept {
+            face.tol
+        } else {
+            face.tol.max(face.moved)
+        };
         let stored = Face {
             surface,
             sense: sense(face.same),
@@ -191,9 +198,12 @@ struct Reach {
 }
 
 impl Reach {
-    fn of(solid: &Solid, dec: &mut Decider) -> Result<Self, Refusal> {
+    fn of(solid: &Solid, kept: bool, dec: &mut Decider) -> Result<Self, Refusal> {
         let mut vertices: Vec<f64> = solid.vertices.iter().map(|v| v.tol.max(LEAST)).collect();
         let mut edges: Vec<f64> = solid.edges.iter().map(|e| e.tol.max(LEAST)).collect();
+        if kept {
+            return Ok(Self { vertices, edges });
+        }
         for face in &solid.faces {
             let own = face.tol.max(face.moved);
             for &v in &face.points {

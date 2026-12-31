@@ -61,35 +61,23 @@ pub enum EvaluationOutcome {
     Model(Arc<crate::model_body::ModelBody>),
 }
 
-/// Immutable authored controls, numerical geometry and canonical face origins.
+/// A fitted result while later steps of the recipe may still read it: its
+/// authored controls, admitted geometry and canonical face origins.
 #[derive(Clone, Debug)]
-pub struct NumericalFilletEvaluation {
+pub(crate) struct NumericalFilletEvaluation {
     recipe: Arc<Recipe>,
     body: Admission,
     origins: BTreeMap<String, Vec<Origin>>,
     provenance: Option<Arc<Provenance>>,
 }
 impl NumericalFilletEvaluation {
-    /// Numerical geometry, native trims, declared tolerance and edit history.
-    pub fn body(&self) -> &Admission {
+    /// The admitted geometry, native trims and declared tolerance.
+    pub(crate) fn body(&self) -> &Admission {
         &self.body
-    }
-    /// Authored controls retained for replay and parameter edits.
-    pub fn recipe(&self) -> &Recipe {
-        &self.recipe
-    }
-    /// Canonical origins keyed by the numerical definition's stable face keys.
-    pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
-        &self.origins
-    }
-    /// Stored rolling construction, including its numerical spine and rails.
-    /// The fit's sampled error is not a certificate for a section.
-    pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
-        self.provenance.as_ref()?.strip(face)
     }
     /// The result as one body of the model: the admitted body as the model
     /// holds it, with its checks and rolled strips. Nothing is measured again.
-    pub fn into_model(self) -> ModelBody {
+    pub(crate) fn into_model(self) -> ModelBody {
         let admitted = &self.body;
         let held = HeldModel::adopted(
             admitted.solid(),
@@ -99,10 +87,6 @@ impl NumericalFilletEvaluation {
             &self.origins,
         );
         ModelBody::new(self.recipe, held).proved(self.body, self.provenance)
-    }
-    /// Consumes the result into its admitted geometry, authored controls and origins.
-    pub fn into_parts(self) -> (Admission, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
-        (self.body, self.recipe, self.origins)
     }
 }
 

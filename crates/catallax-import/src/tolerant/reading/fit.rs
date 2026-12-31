@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational};
 
-use super::{Error, Stage, TolerantBody, invalid};
+use super::{Draft, Error, Stage, invalid};
 use crate::Surface;
 use crate::geometry_source::{AngleUnit, Topology, rules};
-use crate::tolerant::TolerantFace;
+use crate::tolerant::draft::DraftFace;
 use crate::tolerant::filled::holds;
 use crate::tolerant::gaps::{EdgeGap, Gap};
 use crate::tolerant::native::{NativeSample, sample_station, turn};
@@ -75,13 +75,13 @@ struct Tolerances {
 
 impl Tolerances {
     /// The tolerances the body came with, and nowhere less than the file records.
-    fn of(body: &TolerantBody, recorded: Option<&Rational>) -> Result<Self, Error> {
+    fn of(body: &Draft, recorded: Option<&Rational>) -> Result<Self, Error> {
         let recorded = recorded.map(|recorded| (recorded.clone(), recorded.to_f64_nearest()));
         let floor = recorded.as_ref().map_or(0.0, |(_, floor)| *floor);
         let start = |own: &Rational| Width(own.to_f64_nearest().max(floor));
         let points = vertex_points(body)?;
         let mut vertices: Vec<_> = (body.vertices.iter())
-            .map(|vertex| start(vertex.tolerance_mm()))
+            .map(|vertex| start(&vertex.tolerance_mm))
             .collect();
         for (width, sample) in vertices.iter_mut().zip(&points) {
             width.cover(sample.uncertainty_mm)?;
@@ -90,7 +90,7 @@ impl Tolerances {
             points,
             vertices,
             edges: (body.edges.iter())
-                .map(|edge| start(edge.tolerance_mm()))
+                .map(|edge| start(&edge.tolerance_mm))
                 .collect(),
             active: active_edges(body),
             faces: Width(floor),
@@ -100,7 +100,7 @@ impl Tolerances {
 
     /// What a face starts with, which every gap on it is counted on top of: nothing
     /// where the file records a tolerance, as that holds all of it.
-    fn face(&self, body: &TolerantBody) -> Width {
+    fn face(&self, body: &Draft) -> Width {
         Width(match self.recorded {
             Some(_) => 0.0,
             None => body.options.initial_mm.to_f64_nearest(),
@@ -108,7 +108,7 @@ impl Tolerances {
     }
 
     /// An edge or vertex is at least as loose as the faces it bounds.
-    fn raise(&mut self, face: &TolerantFace, Width(width): Width) {
+    fn raise(&mut self, face: &DraftFace, Width(width): Width) {
         self.faces.0 = self.faces.0.max(width);
         for boundary in &face.loops {
             if let Some(vertex) = boundary.vertex {
@@ -121,7 +121,7 @@ impl Tolerances {
     }
 
     /// Gives what was measured to the body.
-    fn commit(mut self, body: &mut TolerantBody) -> Result<(), Error> {
+    fn commit(mut self, body: &mut Draft) -> Result<(), Error> {
         let mut attained = self.faces.0;
         let recorded = self.recorded;
         // What the file records stays as it is written there.
@@ -155,7 +155,7 @@ impl Tolerances {
 }
 
 /// The edges some face of the body uses.
-pub(in super::super) fn active_edges(body: &TolerantBody) -> Vec<bool> {
+pub(in super::super) fn active_edges(body: &Draft) -> Vec<bool> {
     let mut active = vec![false; body.edges.len()];
     let faces = body.shells.iter().flat_map(|shell| &shell.faces);
     for usage in faces
@@ -167,7 +167,7 @@ pub(in super::super) fn active_edges(body: &TolerantBody) -> Vec<bool> {
     active
 }
 
-fn vertex_points(body: &TolerantBody) -> Result<Vec<NativeSample>, Error> {
+fn vertex_points(body: &Draft) -> Result<Vec<NativeSample>, Error> {
     (body.vertices.iter())
         .map(|vertex| point(&vertex.source.point))
         .collect()
@@ -227,7 +227,7 @@ fn sample((point_mm, uncertainty_mm): ([f64; 3], f64)) -> NativeSample {
 
 fn edge(
     reader: &mut PlainReader<'_>,
-    body: &TolerantBody,
+    body: &Draft,
     index: usize,
     vertices: &[NativeSample],
     meter: &mut Meter,
@@ -265,7 +265,7 @@ fn edge(
 /// The surface entity of a face, where the file has one.
 fn surface_entity(
     reader: &PlainReader<'_>,
-    face: &TolerantFace,
+    face: &DraftFace,
     dec: &mut Decider,
 ) -> Result<Option<u64>, Error> {
     let Some(entity) = id(&face.name) else {
@@ -280,7 +280,7 @@ fn surface_entity(
 /// The face's surface, by its source entity or as the plane of a polygon.
 fn surface_of(
     reader: &mut PlainReader<'_>,
-    face: &TolerantFace,
+    face: &DraftFace,
     entity: Option<u64>,
     dec: &mut Decider,
 ) -> Result<Option<Arc<PlainSurface>>, Error> {
@@ -444,7 +444,7 @@ fn take_sides(surface: &PlainSurface, traces: &mut [Trace], edges: &[usize], met
 /// wider than that is a tolerance of its own.
 pub(super) fn check_body(
     context: &mut Context<'_>,
-    body: &mut TolerantBody,
+    body: &mut Draft,
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<(bool, Vec<EdgeGap>), Error> {
@@ -652,7 +652,7 @@ fn closes_alone(
 /// Tells whether every shell closes, and refuses edges and corners no solid or sheet can have. Every
 /// edge of a solid is used twice, in opposite directions. A body its source
 /// declares no solid may have edges used once, its boundary.
-fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<bool, Error> {
+fn manifold(body: &Draft, dec: &mut Decider) -> Result<bool, Error> {
     let mut closed = true;
     for shell in &body.shells {
         let mut uses = vec![Vec::new(); body.edges.len()];

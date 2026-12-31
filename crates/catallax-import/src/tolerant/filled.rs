@@ -23,9 +23,10 @@ use catallax_topology::{
     Model, Sense, Shell, ShellId, Tolerance, Vertex, VertexId, follow_loop, widest_gap,
 };
 
+use super::Error;
+use super::draft::{Draft, DraftEdge, DraftFace, DraftUse};
 use super::plain::PlainReader;
 use super::stored::{Shapes, first_turn, whole};
-use super::{Error, ToleranceEntity, TolerantBody, TolerantUse};
 use crate::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology, rules};
 
 /// A file's body in the model.
@@ -181,7 +182,7 @@ pub(super) fn fill(
     source: &ParsedStep,
     length_mm: &Rational,
     angles: &AngleUnit,
-    body: &TolerantBody,
+    body: &Draft,
     asked: Asked<'_>,
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
@@ -194,7 +195,7 @@ pub(super) fn fill_from(
     reader: &mut PlainReader<'_>,
     length_mm: &Rational,
     angles: &AngleUnit,
-    body: &TolerantBody,
+    body: &Draft,
     asked: Asked<'_>,
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
@@ -220,7 +221,7 @@ pub(super) fn fill_from(
             let own = healed.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));
             if asked.as_opened {
-                let opened = edge.tolerance_mm();
+                let opened = &edge.tolerance_mm;
                 let held = if asked.stated == Some(opened) {
                     &mut span.stated
                 } else {
@@ -316,24 +317,19 @@ pub(super) fn fill_from(
     build(model, body, &corners, spans, sides, asked, dec)
 }
 
-/// How far healing took each edge and corner from the file's own: whether it is an edge,
-/// and its name.
-pub(super) fn healed(body: &TolerantBody) -> BTreeMap<(bool, &str), f64> {
-    let mut far = BTreeMap::new();
-    for change in &body.changes {
-        let key = match &change.entity {
-            ToleranceEntity::Edge(name) => (true, name.as_str()),
-            ToleranceEntity::Vertex(name) => (false, name.as_str()),
-        };
-        let mm = Rational::parse(&change.after_mm).map_or(0.0, |mm| mm.to_f64_nearest());
-        let most: &mut f64 = far.entry(key).or_default();
-        *most = most.max(mm);
-    }
-    far
+/// The tolerance that repair needed of each edge and corner: whether it is an edge, and
+/// its name.
+pub(super) fn healed(body: &Draft) -> BTreeMap<(bool, &str), f64> {
+    let edges = (body.edges.iter()).map(|e| ((true, e.name.as_str()), &e.healed_mm));
+    let corners = (body.vertices.iter()).map(|v| ((false, v.source.name.as_str()), &v.healed_mm));
+    let needed = edges.chain(corners).filter(|(_, mm)| !mm.is_zero());
+    needed
+        .map(|(part, mm)| (part, mm.to_f64_nearest()))
+        .collect()
 }
 
 /// The edges of a loop the way the face goes round them.
-fn steps(uses: &[TolerantUse], orientation: bool, spans: &[Option<Span>]) -> Vec<Step> {
+fn steps(uses: &[DraftUse], orientation: bool, spans: &[Option<Span>]) -> Vec<Step> {
     let mut steps: Vec<Step> = uses
         .iter()
         .filter(|step| spans[step.edge].is_some())
@@ -355,7 +351,7 @@ fn span(
     model: &mut Model,
     source: &ParsedStep,
     shapes: &mut Shapes<'_, '_>,
-    (body, edge): (&TolerantBody, &super::TolerantEdge),
+    (body, edge): (&Draft, &DraftEdge),
     corners: &[V],
     dec: &mut Decider,
 ) -> Result<Span, Error> {
@@ -531,7 +527,7 @@ fn uses_point(model: &Model, span: &Span, dec: &mut Decider) -> Result<V, Error>
 
 fn build(
     mut model: Model,
-    body: &TolerantBody,
+    body: &Draft,
     corners: &[V],
     spans: Vec<Option<Span>>,
     sides: Vec<Side>,
@@ -583,7 +579,7 @@ fn build(
         let own = healed.get(&(false, source.name.as_str()));
         let mut mm = mm.max(own.copied().unwrap_or(0.0));
         if asked.as_opened {
-            mm = mm.max(body.vertices[index].tolerance_mm().to_f64_nearest());
+            mm = mm.max(body.vertices[index].tolerance_mm.to_f64_nearest());
         }
         let [x, y, z] = source.point.clone();
         let point = PointDef::Explicit(Point3::new(x.into(), y.into(), z.into()));
@@ -629,8 +625,8 @@ fn build(
         .iter()
         .map(|own: &Vec<usize>| own.iter().map(|&i| shells[i]).collect())
         .collect();
-    let moved = |face: &super::TolerantFace| {
-        let ends = |step: &TolerantUse| source.edges[step.edge].vertices;
+    let moved = |face: &DraftFace| {
+        let ends = |step: &DraftUse| source.edges[step.edge].vertices;
         let corners = (face.loops.iter())
             .flat_map(|ring| ring.edges.iter().flat_map(ends).chain(ring.vertex));
         let moved = corners.map(|corner| source.vertices[corner].moved_mm.to_f64_nearest());
@@ -671,7 +667,7 @@ fn told(name: &str, mm: f64, places: u32, stated: Option<&Rational>) -> Result<T
 /// Adds the shells of a body with their faces, as the file marks them.
 fn faces_of(
     model: &mut Model,
-    body: &TolerantBody,
+    body: &Draft,
     vertices: &[Option<VertexId>],
     edges: &[Option<EdgeId>],
     sides: &[Side],

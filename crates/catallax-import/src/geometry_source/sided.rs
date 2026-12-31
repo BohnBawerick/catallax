@@ -42,7 +42,7 @@ pub struct UnsureSide {
 
 impl UnsureSide {
     /// The same of the face of a body that it was found of.
-    pub(crate) fn of(body: &tolerant::TolerantBody, own: edit::sides::Unsure) -> Self {
+    pub(crate) fn of(body: &tolerant::draft::Draft, own: edit::sides::Unsure) -> Self {
         Self {
             face: face_name(body, own.face),
             reason: own.why,
@@ -59,8 +59,8 @@ impl UnsureSide {
 }
 
 /// The source entity name of a face of a body, by its place among all of them.
-pub(crate) fn face_name(body: &tolerant::TolerantBody, place: usize) -> String {
-    let mut faces = body.shells().iter().flat_map(|shell| &shell.faces);
+pub(crate) fn face_name(body: &tolerant::draft::Draft, place: usize) -> String {
+    let mut faces = body.shells.iter().flat_map(|shell| &shell.faces);
     faces
         .nth(place)
         .map_or_else(String::new, |face| face.name.clone())
@@ -129,7 +129,7 @@ impl Marks {
 }
 
 /// A body with what its faces say of their marks, where they can say anything.
-type Looked = (tolerant::TolerantBody, Option<edit::sides::Sides>);
+type Looked = (tolerant::draft::Draft, Option<edit::sides::Sides>);
 
 /// The work that looking at the solids of one file may take: a fortieth of what a request
 /// has by default. It is a number and no share of what is left, so that reading a file
@@ -309,7 +309,7 @@ impl ParsedStep {
             if sides.straight {
                 marks.straight.insert(id);
             }
-            let faces = body.shells().iter().flat_map(|shell| &shell.faces);
+            let faces = body.shells.iter().flat_map(|shell| &shell.faces);
             for (face, turn) in faces.zip(sides.turns) {
                 dec.charge_work(1)
                     .map_err(|_| ImportRefusal::ResourceLimit)?;
@@ -389,7 +389,7 @@ impl ParsedStep {
             let definition = self
                 .body_definition(id, solid, scale, true, dec)
                 .map_err(|failure| failure.error)?;
-            let body = tolerant::TolerantBody::decoded(definition, &Default::default(), dec)?;
+            let body = tolerant::draft::Draft::decoded(definition, &Default::default(), dec)?;
             if !solid && !body.closes() {
                 return Ok(Some((body, None)));
             }

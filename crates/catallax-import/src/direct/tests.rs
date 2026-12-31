@@ -1,6 +1,6 @@
 use super::*;
 use crate::tolerant::edit::write_fitted;
-use crate::tolerant::{healing::HealingChange, opened};
+use crate::tolerant::{Change, opened};
 use catallax_recipe::StepId;
 
 use crate::fixtures::{BoxFixture, box_step, r};
@@ -98,8 +98,15 @@ fn nonzero_sew_is_canonical_for_a_tighter_second_edit() {
                 &mut Decider::default(),
             )
             .unwrap();
-        assert!(first.admission().unwrap().healing().report().changes.iter().any(|change| matches!(change,
-            HealingChange::VerticesJoined { distance_upper_mm, .. } if r(distance_upper_mm) > r("0"))));
+        assert!(
+            first
+                .admission()
+                .unwrap()
+                .changes()
+                .iter()
+                .any(|change| matches!(change,
+            Change::VerticesJoined { distance_upper_mm, .. } if r(distance_upper_mm) > r("0")))
+        );
         assert!(first.history()[0].modified_faces.contains(&left));
         let retained_left = first
             .faces()

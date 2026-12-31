@@ -13,7 +13,7 @@ use crate::tolerant::reading::Written;
 /// its u/v curve by more than the recorded tolerance are refused.
 pub(in super::super) fn check_written_body(
     context: &mut Context<'_>,
-    body: &mut TolerantBody,
+    body: &mut Draft,
     written: &Written,
     recorded_mm: &Rational,
     dec: &mut Decider,

@@ -34,7 +34,7 @@ fn point(value: &Vec3) -> Result<[f64; 3], Error> {
 
 fn sample_edge(
     reader: &mut PlainReader<'_>,
-    body: &TolerantBody,
+    body: &Draft,
     edge_index: usize,
     dec: &mut Decider,
 ) -> Result<Samples, Error> {
@@ -138,102 +138,92 @@ fn plainly_apart(a: &crate::Vec3, b: &crate::Vec3, cap: f64) -> bool {
 }
 
 pub(super) fn sew(
-    body_index: usize,
-    body: &mut TolerantBody,
+    body: &mut Draft,
     reader: &mut PlainReader<'_>,
     plan: &mut Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
     let mut samples = BTreeMap::<usize, Samples>::new();
     let join_shells = !body.declared_solid;
-    sewing::sew_with(
-        body_index,
-        body,
-        plan,
-        dec,
-        true,
-        join_shells,
-        |body, a, b, dec| {
-            let cap = body.options.maximum_mm.to_f64_nearest();
-            let cap_squared =
-                arithmetic(&body.options.maximum_mm, &body.options.maximum_mm, '*', dec)?;
-            let left = &body.edges[a];
-            let right = &body.edges[b];
-            let mut result = None;
-            for reversed in [false, true] {
-                let mut gaps = [Rational::zero(), Rational::zero()];
-                let mut endpoints_fit = true;
-                for endpoint in 0..2 {
-                    let other = if reversed { 1 - endpoint } else { endpoint };
-                    let from = &body.vertices[left.vertices[endpoint]].source.point;
-                    let to = &body.vertices[right.vertices[other]].source.point;
-                    dec.charge_work(1)?;
-                    if plainly_apart(from, to, cap) {
-                        endpoints_fit = false;
-                        break;
-                    }
-                    gaps[endpoint] = distance_squared(from, to, dec)?;
-                    if compare(&gaps[endpoint], &cap_squared, dec)?.is_gt() {
-                        endpoints_fit = false;
-                        break;
-                    }
+    sewing::sew_with(body, plan, dec, true, join_shells, |body, a, b, dec| {
+        let cap = body.options.maximum_mm.to_f64_nearest();
+        let cap_squared = arithmetic(&body.options.maximum_mm, &body.options.maximum_mm, '*', dec)?;
+        let left = &body.edges[a];
+        let right = &body.edges[b];
+        let mut result = None;
+        for reversed in [false, true] {
+            let mut gaps = [Rational::zero(), Rational::zero()];
+            let mut endpoints_fit = true;
+            for endpoint in 0..2 {
+                let other = if reversed { 1 - endpoint } else { endpoint };
+                let from = &body.vertices[left.vertices[endpoint]].source.point;
+                let to = &body.vertices[right.vertices[other]].source.point;
+                dec.charge_work(1)?;
+                if plainly_apart(from, to, cap) {
+                    endpoints_fit = false;
+                    break;
                 }
-                if !endpoints_fit {
-                    continue;
+                gaps[endpoint] = distance_squared(from, to, dec)?;
+                if compare(&gaps[endpoint], &cap_squared, dec)?.is_gt() {
+                    endpoints_fit = false;
+                    break;
                 }
-                for edge in [a, b] {
-                    if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(edge) {
-                        entry.insert(sample_edge(reader, body, edge, dec)?);
-                    }
-                }
-                let first = &samples[&a];
-                let second = &samples[&b];
-                let mut maximum: f64 = 0.0;
-                for station in 0..=STATIONS {
-                    dec.charge_work(1)?;
-                    let other = if reversed {
-                        STATIONS - station
-                    } else {
-                        station
-                    };
-                    let residual = distance(&first[station].point_mm, &second[other].point_mm);
-                    maximum = maximum.max(
-                        residual
-                            + first[station].uncertainty_mm
-                            + second[other].uncertainty_mm
-                            + 16.0 * f64::EPSILON * residual.max(1.0),
-                    );
-                }
-                let maximum = Rational::from_f64_exact(maximum).ok_or_else(|| {
-                    failure(
-                        "import.native-sampling-range",
-                        "nonfinite native sew residual",
-                    )
-                })?;
-                if compare(&maximum, &body.options.maximum_mm, dec)?.is_gt() {
-                    continue;
-                }
-                if result.is_some() {
-                    return Ok(None);
-                }
-                result = Some(sewing::Match {
-                    other: b,
-                    reversed,
-                    gaps,
-                    check: "17-finite-native-curve-sample-correspondence",
-                    maximum_sample_mm: Some(maximum),
-                });
             }
-            Ok(result)
-        },
-    )?;
+            if !endpoints_fit {
+                continue;
+            }
+            for edge in [a, b] {
+                if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(edge) {
+                    entry.insert(sample_edge(reader, body, edge, dec)?);
+                }
+            }
+            let first = &samples[&a];
+            let second = &samples[&b];
+            let mut maximum: f64 = 0.0;
+            for station in 0..=STATIONS {
+                dec.charge_work(1)?;
+                let other = if reversed {
+                    STATIONS - station
+                } else {
+                    station
+                };
+                let residual = distance(&first[station].point_mm, &second[other].point_mm);
+                maximum = maximum.max(
+                    residual
+                        + first[station].uncertainty_mm
+                        + second[other].uncertainty_mm
+                        + 16.0 * f64::EPSILON * residual.max(1.0),
+                );
+            }
+            let maximum = Rational::from_f64_exact(maximum).ok_or_else(|| {
+                failure(
+                    "import.native-sampling-range",
+                    "nonfinite native sew residual",
+                )
+            })?;
+            if compare(&maximum, &body.options.maximum_mm, dec)?.is_gt() {
+                continue;
+            }
+            if result.is_some() {
+                return Ok(None);
+            }
+            result = Some(sewing::Match {
+                other: b,
+                reversed,
+                gaps,
+                check: "17-finite-native-curve-sample-correspondence",
+                maximum_sample_mm: Some(maximum),
+            });
+        }
+        Ok(result)
+    })?;
     if join_shells {
         merge_shells(body, plan, dec)?;
     }
     Ok(())
 }
 
-fn merge_shells(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
+fn merge_shells(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
     fn root(parents: &[usize], mut value: usize) -> usize {
         while parents[value] != value {
             value = parents[value];
@@ -258,7 +248,7 @@ fn merge_shells(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> 
     {
         return Ok(());
     }
-    let mut combined = BTreeMap::<usize, (super::super::TolerantShell, Vec<String>)>::new();
+    let mut combined = BTreeMap::<usize, (DraftShell, Vec<String>)>::new();
     for (index, shell) in std::mem::take(&mut body.shells).into_iter().enumerate() {
         dec.charge_work(shell.faces.len() as u64 + 1)?;
         let parent = root(&parents, index);
@@ -275,7 +265,7 @@ fn merge_shells(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> 
     }
     for (_, (shell, names)) in combined {
         if names.len() > 1 {
-            plan.changes.push(HealingChange::ShellsSewn {
+            plan.changes.push(Change::ShellsSewn {
                 body: body.name.clone(),
                 source_shells: names,
                 retained_shell: shell.name.clone(),

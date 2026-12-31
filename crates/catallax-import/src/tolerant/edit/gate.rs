@@ -578,7 +578,7 @@ impl Flat {
 /// beyond what the file states, moves no point of the face that a person or a
 /// machine would tell, and is taken.
 fn copies(
-    body: &crate::tolerant::TolerantBody,
+    body: &crate::tolerant::draft::Draft,
     parsed: &ParsedStep,
     carriers: &mut PlainReader<'_>,
     stated: f64,
@@ -595,7 +595,7 @@ fn copies(
     // and the copies with the surface each is on.
     type Level = (EntityId, bool, Vec<(EntityId, EntityId)>);
     let mut levels: BTreeMap<EntityId, Vec<Level>> = BTreeMap::new();
-    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
             continue;
         };
@@ -610,8 +610,8 @@ fn copies(
             continue;
         };
         for usage in face.loops.iter().flat_map(|boundary| &boundary.edges) {
-            let e = &body.edges()[usage.edge];
-            let (Some(id), false) = (entity(&e.name), e.degenerate) else {
+            let e = &body.edges[usage.edge];
+            let Some(id) = entity(&e.name) else {
                 continue;
             };
             if let std::collections::btree_map::Entry::Vacant(slot) = levels.entry(id) {
@@ -671,7 +671,7 @@ fn copies(
             };
             // The stretch of the curve between the edge's two corners.
             let ends = e.vertices.map(|v| {
-                let p = body.vertices()[v]
+                let p = body.vertices[v]
                     .source
                     .point
                     .each_ref()
@@ -956,7 +956,7 @@ const ONE_POINT: f64 = 1e-9;
 /// point, by the edges' own curves in space: a reader has the corner as wide.
 fn corner_width(
     vertex: usize,
-    body: &crate::tolerant::TolerantBody,
+    body: &crate::tolerant::draft::Draft,
     parsed: &ParsedStep,
     carriers: &mut PlainReader<'_>,
     meter: &mut Meter,
@@ -964,14 +964,14 @@ fn corner_width(
 ) -> Result<f64, Refusal> {
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
-    let p = body.vertices()[vertex]
+    let p = body.vertices[vertex]
         .source
         .point
         .each_ref()
         .map(Rational::to_f64_nearest);
     let mut wide = 0.0f64;
-    for e in body.edges() {
-        if e.degenerate || !e.vertices.contains(&vertex) {
+    for e in &body.edges {
+        if !e.vertices.contains(&vertex) {
             continue;
         }
         let Some(edge) = entity(&e.name) else {
@@ -1034,7 +1034,7 @@ const READINGS: usize = 13;
 /// curves must be what is inside by the edges: the points returned are asked
 /// of the body read from the edges.
 fn outlines(
-    body: &crate::tolerant::TolerantBody,
+    body: &crate::tolerant::draft::Draft,
     parsed: &ParsedStep,
     carriers: &mut PlainReader<'_>,
     stated: f64,
@@ -1048,7 +1048,7 @@ fn outlines(
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 1e-3;
     let mut meter = Meter::default();
-    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
             continue;
         };
@@ -1095,9 +1095,9 @@ fn outlines(
         let mut whole = true;
         // Whether a use as the file lists it goes its edge's curve's way,
         // counting a boundary and a face that are turned round.
-        let ahead = |boundary: &crate::tolerant::TolerantLoop,
-                     listed: &crate::tolerant::TolerantUse| {
-            let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
+        let ahead = |boundary: &crate::tolerant::draft::DraftLoop,
+                     listed: &crate::tolerant::draft::DraftUse| {
+            let along = listed.forward == body.edges[listed.edge].curve_same_sense;
             (along == boundary.orientation) == face.same_sense
         };
         // Whether the last listed use of each edge goes the edge's way, and how
@@ -1106,7 +1106,7 @@ fn outlines(
         let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
-                let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
+                let along = listed.forward == body.edges[listed.edge].curve_same_sense;
                 closing.insert(listed.edge, along == boundary.orientation);
                 *used.entry(listed.edge).or_default() += 1;
             }
@@ -1125,14 +1125,11 @@ fn outlines(
                 } else {
                     count - 1 - n
                 }];
-                let usage = crate::tolerant::TolerantUse {
+                let usage = crate::tolerant::draft::DraftUse {
                     edge: listed.edge,
                     forward: listed.forward == boundary.orientation,
                 };
-                let e = &body.edges()[usage.edge];
-                if e.degenerate {
-                    continue;
-                }
+                let e = &body.edges[usage.edge];
                 let mut found: Vec<EntityId> = Vec::new();
                 let mut space = None;
                 if let Some(edge) = entity(&e.name)
@@ -1236,7 +1233,7 @@ fn outlines(
                 };
                 dec.charge_work(2)?;
                 let corners = e.vertices.map(|v| {
-                    body.vertices()[v]
+                    body.vertices[v]
                         .source
                         .point
                         .each_ref()
@@ -2005,7 +2002,7 @@ fn read_bodies(
         for v in &mut solid.vertices {
             v.tol = 0.0;
         }
-        let mut gaps: Vec<EdgeGap> = (body.edges().iter())
+        let mut gaps: Vec<EdgeGap> = (body.edges.iter())
             .map(|edge| EdgeGap::unmeasured(&edge.name))
             .collect();
         let mut tell = |edge: usize, face: Option<usize>, gap| {
@@ -2017,7 +2014,7 @@ fn read_bodies(
         };
         solid.measure_told(&|_| true, &mut tell, dec)?;
         // A body whose faces are all copied from the one before is as it was.
-        let names = body.shells().iter().flat_map(|shell| &shell.faces);
+        let names = body.shells.iter().flat_map(|shell| &shell.faces);
         let mut ids = names.map(|face| entity(&face.name));
         let known = ids.all(|id| id.is_some_and(|id| carried.contains(&id)));
         if !solid.sheet && !known {

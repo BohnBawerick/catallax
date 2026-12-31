@@ -1349,7 +1349,7 @@ impl<'a> PlainReader<'a> {
     /// The curve an edge of a body lies on.
     pub(super) fn curve_of(
         &mut self,
-        edge: &super::TolerantEdge,
+        edge: &super::draft::DraftEdge,
         dec: &mut Decider,
     ) -> Result<Option<Arc<PlainCurve>>, Error> {
         match edge.source_curve(self.source, dec)? {

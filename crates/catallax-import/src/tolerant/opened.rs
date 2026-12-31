@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::reading::{self, FileSource, Found, Part, Reading, Stage};
-use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, healing};
+use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
 use crate::geometry_source::{ParsedStep, UnsureSide, face_name};
 use crate::{ImportRefusal, StepFile};
 
@@ -82,7 +82,7 @@ pub struct BodyOutcome {
     checked_refusal: Option<Error>,
     first_blocker: Option<Stage>,
     proof_left: bool,
-    changes: Vec<healing::HealingChange>,
+    changes: Vec<Change>,
     /// What the reader found of the body, where it could read it.
     found: Option<Arc<Found>>,
     repaired_faces: Option<Arc<[crate::Face]>>,
@@ -147,7 +147,7 @@ impl BodyOutcome {
     /// What the reader changed in how the file's faces meet, so that they make a
     /// solid or a sheet: edges sewn, a hollow told apart, a face left out. An
     /// application must tell its user of a face that was left out.
-    pub fn changes(&self) -> &[healing::HealingChange] {
+    pub fn changes(&self) -> &[Change] {
         &self.changes
     }
     /// How far fitting this body's surfaces to each other moved each face, for an
@@ -180,7 +180,7 @@ impl BodyOutcome {
     /// Whether the reader does not take the body as the file wrote it: it may have joined,
     /// split, moved or turned round something, and it takes closed shells for a solid
     /// whatever the file declares. What goes on from the body goes on from the reader's.
-    fn otherwise(&self, declared: &TolerantBody) -> bool {
+    fn otherwise(&self, declared: &Declaration) -> bool {
         let closed = self.found.as_ref().is_some_and(|found| found.closed);
         !self.changes.is_empty() || closed && !declared.declared_solid
     }
@@ -296,8 +296,8 @@ impl OpenedStep {
             asked: Default::default(),
         }
     }
-    /// Immutable original body definitions, before any repair.
-    pub fn source(&self) -> &TolerantFile {
+    /// The bodies as the file declares them, before any repair.
+    pub fn source(&self) -> &DeclaredFile {
         &self.file.declared
     }
     /// Original geometry, units and occurrence graph.
@@ -318,7 +318,7 @@ impl OpenedStep {
         self.parsed_source().unsure_side(id)
     }
     /// What the faces of a body say of their marks that closes only once it is sewn.
-    fn sewn(&self, index: usize) -> Option<&healing::Sided> {
+    fn sewn(&self, index: usize) -> Option<&repair::Sided> {
         self.found(index)?.sided.as_ref()
     }
     /// Takes a body for surfaces where nothing says for sure what is material.
@@ -438,8 +438,8 @@ impl OpenedStep {
     pub(crate) fn repaired_faces(&self, index: usize) -> Option<&Arc<[crate::Face]>> {
         self.bodies.get(index)?.repaired_faces()
     }
-    /// Save immutable source identity and the existing versioned controls.
-    /// Reopen reruns admission/healing; no healed-body codec is introduced.
+    /// What to save to open the file again: which file, and how it was read. [`reopen`]
+    /// reads the bodies anew.
     pub fn saved_controls(&self) -> super::ToleranceRecord {
         super::ToleranceRecord {
             pose: self.parsed_source().pose().cloned(),
@@ -489,8 +489,8 @@ impl OpenedStep {
             let part = self.file.read_one(index, dec)?;
             self.file.fill(&part.draft, asked, dec)?
         } else {
-            let declared = declared.materialize(dec)?;
-            self.file.fill(&declared, asked, dec)?
+            let draft = declared.draft(&self.source().options, dec)?;
+            self.file.fill(&draft, asked, dec)?
         };
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
@@ -751,7 +751,7 @@ impl Unproved {
 }
 
 /// The source entity that declares a body.
-fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
+fn entity_of(body: &Declaration) -> Option<crate::geometry_source::EntityId> {
     body.name.strip_prefix('#')?.parse().ok()
 }
 
@@ -785,8 +785,8 @@ fn sure(
     let built = match changed {
         Some(part) => &part.draft,
         None => {
-            written = body.materialize(dec)?;
-            written.as_ref()
+            written = body.draft(&file.declared.options, dec)?;
+            &written
         }
     };
     let scale = &file.declared.mm_per_unit;
@@ -849,7 +849,7 @@ fn build_defined(
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
     let moved = outcome.changes.iter().filter_map(|change| match change {
-        healing::HealingChange::CornerPlaced {
+        Change::CornerPlaced {
             distance_upper_mm, ..
         } => Rational::parse(distance_upper_mm).ok(),
         _ => None,
@@ -882,7 +882,7 @@ fn build_defined(
     sure(file, index, changed, dec)?;
     let definition: StepFile = match changed {
         Some(part) => file.exact_definition(part, dec)?,
-        None => declared.one_body(index, dec)?.definition(dec)?,
+        None => declared.exact_definition(index, dec)?,
     };
     let mut model = Model::new();
     let built = crate::build::build_file_until(&mut model, &definition, Some(step), dec.deadline());
@@ -921,15 +921,8 @@ pub fn reopen(
     guarded(|| {
         let before = current_operation_work().used;
         super::charge_record(controls, dec)?;
-        if controls.format != "catallax-import-tolerances/1" {
+        if controls.format != super::RECORD_FORMAT {
             return Err(super::invalid("unsupported tolerance record format"));
-        }
-        if controls.bodies.iter().any(|body| !body.changes.is_empty()) {
-            return Err(catallax_numbers::Refusal::new(
-                "import.opened-controls",
-                "saved source controls must precede healing",
-            )
-            .into());
         }
         let parse = |text: &str| {
             let value = Rational::parse(text)
@@ -1126,9 +1119,12 @@ mod tests {
             assert!(parsed.sides_unread(id));
             let angles = parsed.retained_body(id, &mm_per_unit).angles().unwrap();
             let options = ToleranceOptions::default();
-            let retained = parsed.retained_body(id, &mm_per_unit);
-            let body = TolerantBody::retained(&format!("#{id}"), true, retained, &options);
-            let source = TolerantFile {
+            let body = Declaration {
+                name: format!("#{id}"),
+                declared_solid: true,
+                source: parsed.retained_body(id, &mm_per_unit),
+            };
+            let source = DeclaredFile {
                 source_sha256: String::new(),
                 mm_per_unit,
                 options,
@@ -1184,7 +1180,7 @@ mod tests {
         assert!(!opened.bodies()[0].proof_left());
         let changes = opened.bodies()[0].changes();
         let moved = changes.iter().find_map(|change| match change {
-            healing::HealingChange::CornerPlaced {
+            Change::CornerPlaced {
                 distance_upper_mm, ..
             } => Some(Rational::parse(distance_upper_mm).unwrap()),
             _ => None,

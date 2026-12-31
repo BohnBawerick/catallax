@@ -291,11 +291,6 @@ impl ParsedStep {
         Ok((out, representations))
     }
 
-    /// Existing exact-source recognition over the same parsed graph.
-    pub fn certified_view(&self, dec: &Decider) -> Result<crate::StepFile, ImportRefusal> {
-        crate::recognize::read_graph(&self.graph, dec)
-    }
-
     /// Source representation items and their context reference.
     pub fn representation(&self, id: EntityId) -> Result<Representation, ImportRefusal> {
         let e = self.entity(id)?;

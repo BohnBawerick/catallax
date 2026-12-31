@@ -23,7 +23,7 @@ const MEANT: f64 = 0.01;
 
 /// Puts the loose seams of a body right.
 pub(crate) fn settle_loose_seams(
-    body: &mut TolerantBody,
+    body: &mut Draft,
     reader: &mut PlainReader<'_>,
     dec: &mut Decider,
 ) -> Result<(), Error> {
@@ -72,7 +72,7 @@ pub(crate) fn settle_loose_seams(
                     None => None,
                 };
                 let Some(surface) = surface else { continue };
-                let at = |body: &TolerantBody, vertex: usize| -> [f64; 3] {
+                let at = |body: &Draft, vertex: usize| -> [f64; 3] {
                     let point = &body.vertices[vertex].source.point;
                     point.each_ref().map(Rational::to_f64_nearest)
                 };
@@ -144,7 +144,7 @@ fn exact(place: [f64; 3]) -> Option<Vec3> {
     Some([x?, y?, z?])
 }
 
-fn uses(body: &TolerantBody) -> impl Iterator<Item = &TolerantUse> {
+fn uses(body: &Draft) -> impl Iterator<Item = &DraftUse> {
     let faces = body.shells.iter().flat_map(|shell| &shell.faces);
     faces.flat_map(|face| face.loops.iter().flat_map(|bound| &bound.edges))
 }

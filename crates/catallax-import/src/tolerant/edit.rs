@@ -882,18 +882,18 @@ pub fn weigh_opened(
 /// is asked, as the reader puts them: an arc that goes round once too often makes right
 /// marks look wrong.
 pub(crate) fn sides_of(
-    body: &super::TolerantBody,
+    body: &super::draft::Draft,
     parsed: &crate::geometry_source::ParsedStep,
     mm_per_unit: &Rational,
     angles: &crate::geometry_source::AngleUnit,
     dec: &mut Decider,
 ) -> Result<Option<sides::Sides>, super::Error> {
-    let untangled = super::healing::untangled(body, parsed, mm_per_unit, dec)?;
+    let untangled = super::repair::untangled(body, parsed, mm_per_unit, dec)?;
     let body = untangled.as_ref().unwrap_or(body);
     let found = sides_as_drawn(body, parsed, mm_per_unit, angles, dec)?;
     if found.as_ref().is_some_and(|sides| sides.unsure.is_some()) {
         let mut straight = body.clone();
-        if super::healing::straighten(&mut straight, dec)?
+        if super::repair::straighten(&mut straight, dec)?
             && let Some(sides) = sides_as_drawn(&straight, parsed, mm_per_unit, angles, dec)?
             && sides.unsure.is_none()
         {
@@ -907,7 +907,7 @@ pub(crate) fn sides_of(
 }
 
 fn sides_as_drawn(
-    body: &super::TolerantBody,
+    body: &super::draft::Draft,
     parsed: &crate::geometry_source::ParsedStep,
     mm_per_unit: &Rational,
     angles: &crate::geometry_source::AngleUnit,

@@ -1,15 +1,23 @@
-//! Native face definitions enter the existing import sewer without STEP I/O.
+//! Sews faces that were made here, as those of a file are sewn.
 
 use super::*;
 use crate::tolerant::ToleranceOptions;
 use catallax_numbers::Sign;
+
+/// Faces after sewing.
+pub(crate) struct Sewn {
+    pub draft: Draft,
+    pub changes: Vec<Change>,
+    /// What keeps them from being one closed solid.
+    pub issues: Vec<Issue>,
+}
 
 pub(crate) fn sew(
     name: &str,
     faces: &[crate::Face],
     options: ToleranceOptions,
     dec: &mut Decider,
-) -> Result<HealedFile, Error> {
+) -> Result<Sewn, Error> {
     if name.is_empty() || faces.is_empty() {
         return Err(failure(
             "surface.sew-input",
@@ -60,20 +68,20 @@ pub(crate) fn sew(
             }
         }
     }
-    // A diagnostic identity for these immutable in-memory definitions, not a
-    // STEP digest or a persistence codec accepted by tolerant::reopen.
-    let fingerprint = {
-        let encoding = format!("catallax.constructed-surfaces/1\n{name:?}\n{faces:?}");
-        dec.charge_work(encoding.len() as u64)?;
-        crate::sha256_hex(encoding.as_bytes())
-    };
-    let mut body = TolerantBody::new(name, false, &options);
-    body.shell(name, false, faces, dec)?;
-    let source = TolerantFile {
-        source_sha256: fingerprint,
-        mm_per_unit: Rational::one(),
-        options,
-        bodies: vec![body],
-    };
-    heal(&source, dec)
+    let mut source = Draft::new(name, false, &options);
+    source.shell(name, false, faces, dec)?;
+    let mut draft = source.clone();
+    let mut plan = Plan::default();
+    sewing::sew(&mut draft, &mut plan, dec)?;
+    wire::fix(&source, &mut draft, &mut plan, None, dec)?;
+    checks::faces(&mut draft, &mut plan, dec)?;
+    checks::shells(&mut draft, &mut plan, dec)?;
+    checks::solid(&draft, &mut plan, dec)?;
+    checks::source_geometry(&source, &draft, &plan, dec)?;
+    dec.check_deadline()?;
+    Ok(Sewn {
+        draft,
+        changes: plan.changes,
+        issues: plan.issues,
+    })
 }

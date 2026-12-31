@@ -11,10 +11,11 @@ use serde::Serialize;
 use crate::geometry_source::{AngleUnit, ParsedStep};
 use crate::{ImportRefusal, StepFile};
 
+use super::draft::Draft;
 use super::filled::{Asked, Filled, fill, healed};
 use super::gaps::EdgeGap;
 use super::plain::{Held, PlainReader};
-use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, healing};
+use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
 
 mod fit;
 
@@ -22,7 +23,7 @@ mod fit;
 #[derive(Clone, Debug)]
 pub(crate) struct FileSource {
     pub parsed: Arc<ParsedStep>,
-    pub declared: Arc<TolerantFile>,
+    pub declared: Arc<DeclaredFile>,
     /// What the file measures its angles in.
     pub angles: AngleUnit,
 }
@@ -38,7 +39,7 @@ pub(crate) struct Found {
     pub gaps: Option<Vec<EdgeGap>>,
     /// Of a body that closes only once it is sewn, what its faces say of their marks. All
     /// that was wrong is turned. `None` where that is known of the file's own body.
-    pub sided: Option<healing::Sided>,
+    pub sided: Option<repair::Sided>,
     /// The largest tolerance of an edge or a corner.
     pub widest_mm: Rational,
     /// How far a corner was moved at most.
@@ -61,13 +62,13 @@ impl Found {
 /// A body as the reader has it, until it is in the model.
 #[derive(Debug)]
 pub(crate) struct Part {
-    pub draft: TolerantBody,
+    pub draft: Draft,
     /// Where the file declares it.
     pub index: usize,
     /// How many edges its faces use.
     pub edges: usize,
     /// What the reader changed of the file's own body.
-    pub changes: Vec<healing::HealingChange>,
+    pub changes: Vec<Change>,
     pub found: Arc<Found>,
 }
 
@@ -138,7 +139,7 @@ impl FileSource {
     /// A body as the one solid model.
     pub(super) fn fill(
         &self,
-        draft: &TolerantBody,
+        draft: &Draft,
         asked: Asked<'_>,
         dec: &mut Decider,
     ) -> Result<Filled, Error> {
@@ -148,8 +149,7 @@ impl FileSource {
 
     /// The faces of a body as it was read, with the file's own geometry.
     pub fn definition(&self, part: &Part, dec: &mut Decider) -> Result<StepFile, Error> {
-        self.declared
-            .definition_of(std::slice::from_ref(&part.draft), dec)
+        part.draft.definition(&self.declared.mm_per_unit, dec)
     }
 
     /// [`Self::definition`] for the exact build: with every curve and surface as the shape
@@ -303,19 +303,18 @@ pub(crate) fn prepare_placed(
     let (scale, declarations, contexts) = parsed.native_inventory(dec)?;
     let parsed = Arc::new(parsed.placed(pose, &scale, dec)?);
     let angles = source_angles(&contexts)?;
-    let mut declared = TolerantFile {
+    let mut declared = DeclaredFile {
         source_sha256: expected_sha256.into(),
         mm_per_unit: scale,
-        options: options.clone(),
+        options,
         bodies: Vec::with_capacity(declarations.len()),
     };
     for declaration in declarations {
-        declared.bodies.push(TolerantBody::retained(
-            &format!("#{}", declaration.entity),
-            declaration.kind == crate::geometry_source::ModelDeclarationKind::Solid,
-            parsed.retained_body(declaration.entity, &declared.mm_per_unit),
-            &options,
-        ));
+        declared.bodies.push(Declaration {
+            name: format!("#{}", declaration.entity),
+            declared_solid: declaration.kind == crate::geometry_source::ModelDeclarationKind::Solid,
+            source: parsed.retained_body(declaration.entity, &declared.mm_per_unit),
+        });
     }
     Ok(FileSource {
         parsed,
@@ -437,11 +436,9 @@ pub(crate) fn read(
 
 /// How many faces a body's shells list, without reading them. A body that says
 /// nothing of it counts as the largest.
-fn face_count(body: &super::TolerantBody) -> usize {
+fn face_count(body: &Declaration) -> usize {
     use crate::geometry_source::Topology;
-    let Some(root) = body.declaration() else {
-        return body.shells.iter().map(|shell| shell.faces.len()).sum();
-    };
+    let root = body.declaration();
     let parsed = root.source();
     let dec = &mut Decider::default();
     let mut waiting = vec![root.entity()];
@@ -509,13 +506,14 @@ fn read_bodies(
             });
         }
         let mut candidate = || {
-            let healing::NativeTopologyRepair {
+            let repair::Repair {
                 candidate: mut body,
                 changes,
                 sided,
-            } = healing::repair_native_topology(
+            } = repair::repair_native_topology(
                 &declared.bodies[index],
-                healing::NativeSource {
+                &declared.options,
+                repair::NativeSource {
                     parsed,
                     scale,
                     angles,
@@ -527,8 +525,8 @@ fn read_bodies(
             // The record is of the file's own edges, as they are.
             let recorded = recorded.as_ref().filter(|_| changes.is_empty());
             if recorded.is_none() {
-                healing::slits::settle_loose_seams(&mut body, &mut fits.reader, dec)?;
-                healing::poles::settle_corners(&mut body, &mut fits.reader, dec)?;
+                repair::slits::settle_loose_seams(&mut body, &mut fits.reader, dec)?;
+                repair::poles::settle_corners(&mut body, &mut fits.reader, dec)?;
             }
             let (closed, gaps) = match (written, recorded) {
                 (Some(_), None) => {

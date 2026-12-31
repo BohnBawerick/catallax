@@ -1,23 +1,17 @@
-//! The retained numerical fit, drawn face by face within the chord target.
-use std::{cell::RefCell, collections::BTreeSet};
+//! A body's description drawn face by face within the chord target.
+use std::cell::RefCell;
 
-use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
-use catallax_shapes::Curve;
-use catallax_topology::{BodyKind, numerical::NumericalBody};
+use catallax_numbers::{Decider, Refusal};
 
 use super::{
     imported::{Node, SurfaceSamples, push},
-    looking_out,
     places::Places,
-    region::{Limits, Region, bends, control, draw, draw_other, failure},
+    region::{Limits, Region, bends, draw, draw_other, failure},
     shell::settle,
     sides::Shared,
     turning::{Closure, Corners, Turning, closes, note_edge},
 };
-use crate::float::{
-    DisplayDescription, DisplayEdgeUse, DisplayOptions, describe_readable_numerical,
-    evaluate::Projector,
-};
+use crate::float::{DisplayDescription, DisplayEdgeUse, evaluate::Projector};
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];

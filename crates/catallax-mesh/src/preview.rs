@@ -7,7 +7,7 @@ use std::{
 };
 
 use catallax_import::tolerant::Filled;
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Rational, Refusal};
 use catallax_topology::{EdgeId, FaceId};
 
 use crate::{Mesh, MeshOptions, Triangle};

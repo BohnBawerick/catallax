@@ -324,15 +324,15 @@ pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<Hel
         tolerance_mm: tolerance::own_fitted(&floor, None).cap_mm,
         vertex_tolerance_mm: None,
     };
-    let shell = (0..faces.len()).collect();
     let definition = NumericalDefinition {
         name: step.to_string(),
         vertices,
         edges,
         faces,
     };
-    let built = model_body::build(&definition, &native, &vec![vec![shell]], &origins)?;
-    let held = built.admit(&definition, floor, options, Apart::Proved, None, dec)?;
+    let shells = model_body::one_shell(&definition);
+    let built = model_body::build(&definition, &native, &shells, &origins)?;
+    let held = built.admit(&definition, floor, options, Apart::Proved, dec)?;
     // A wall that thin may be one that a file cannot say. Such a form is
     // refused here, and not when it is saved.
     if thin_walled(&drawn(&cage, &layout)) {

@@ -7,14 +7,12 @@
 //! Set `CATALLAX_SPLINE_SHELL_PROOF` to a directory to keep the STEP files for
 //! the raw OpenCASCADE check in
 //! `tools/step-regressions/test_spline_prism_shell.py`.
-use catallax_features::{
-    BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate,
-    evaluate_incremental_outcome,
-};
-use catallax_import::tolerant::edit::write_fitted;
+use catallax_features::model_body::ModelBody;
+use catallax_features::{BuildError, EvaluationOutcome, evaluate, evaluate_incremental_outcome};
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{SplineSupport, Surface};
+use catallax_topology::FaceId;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -49,14 +47,23 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
     })
 }
 
-fn numerical(recipe: &Recipe) -> Arc<NumericalFilletEvaluation> {
+fn fitted_walls(recipe: &Recipe) -> Arc<ModelBody> {
     let (outcome, work) = build(recipe);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
-        panic!("a spline prism shell builds only as numerical geometry");
+    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
+        panic!("a spline prism shell builds only within a tolerance");
     };
     println!("{}: build {work:?}", recipe.name);
     result
+}
+
+fn faces(body: &ModelBody) -> Vec<FaceId> {
+    body.model().faces_of_body(body.body())
+}
+
+fn inner(body: &ModelBody, face: FaceId) -> bool {
+    let origins = body.model().face_origins(face);
+    origins.iter().any(|o| matches!(o.role, Role::Inner { .. }))
 }
 
 fn arch_at(s: f64) -> [f64; 2] {
@@ -105,31 +112,25 @@ fn ball(value: f64) -> Ball {
 /// bound, which is within rule T2's 1e-6 mm target. On a grid of each
 /// fitted wall, the distance to the arch, found independently, is the
 /// thickness within that bound.
-fn check(
-    name: &str,
-    result: &NumericalFilletEvaluation,
-    faces: usize,
-    fitted: usize,
-    thickness: f64,
-) {
-    let body = result.body();
-    assert_eq!(body.definition().faces.len(), faces, "{name}");
-    let bounds = result
+fn check(name: &str, body: &ModelBody, count: usize, fitted: usize, thickness: f64) {
+    assert_eq!(faces(body).len(), count, "{name}");
+    let model = body.model();
+    let bounds = body
         .offset_bounds()
         .expect("a fitted shell states its bounds");
     let target = Rational::from_f64_exact(1e-6).unwrap();
     let mut curved = 0;
-    for face in &body.definition().faces {
-        let origins = &result.face_origins()[&face.key];
-        assert!(!origins.is_empty());
-        if let Some(bound) = bounds.faces.get(&face.key) {
-            assert!(*bound <= target, "{name}: {} bound {bound}", face.key);
+    for face in faces(body) {
+        assert!(!model.face_origins(face).is_empty());
+        if let Some(bound) = body.face_bound(face) {
+            assert!(*bound <= target, "{name}: {face:?} bound {bound}");
         }
-        let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &face.surface else {
+        let surface = model.geom().surface(model.face(face).surface);
+        let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface else {
             continue;
         };
         // A kept side lies on the arch; a fitted wall is the thickness from it.
-        let (expected, bound) = match bounds.faces.get(&face.key) {
+        let (expected, bound) = match body.face_bound(face) {
             Some(bound) => {
                 curved += 1;
                 (thickness, bound.to_f64_nearest())
@@ -157,15 +158,13 @@ fn check(
         }
     }
     assert_eq!(curved, fitted, "{name}");
-    let body = body.clone();
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(&body, None, &mut Decider::default())
-    });
+    let (step, export) =
+        with_operation_budget(100_000_000, || body.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     let step = step.unwrap();
     println!(
-        "{name}: export {export:?}, largest tolerance {} mm, largest wall bound {} mm",
-        body.tolerances().largest_mm().to_f64_nearest(),
+        "{name}: export {export:?}, tolerance {} mm, largest wall bound {} mm",
+        body.tolerance_mm().to_f64_nearest(),
         bounds
             .faces
             .values()
@@ -184,34 +183,26 @@ fn check(
 
 #[test]
 fn an_arch_prism_shell_open_at_its_end_keeps_fitted_inner_walls() {
-    let result = numerical(&shell(&["end"], "1/2"));
+    let result = fitted_walls(&shell(&["end"], "1/2"));
     // Outside: arch, base, start cap and the rim at the end. Inside: the
     // fitted arch wall, the base wall and the floor.
     check("arch-shell-open-end", &result, 7, 1, 0.5);
-    let inner = result
-        .face_origins()
-        .values()
-        .filter(|origins| origins.iter().any(|o| matches!(o.role, Role::Inner { .. })))
-        .count();
-    assert_eq!(inner, 3);
+    let walls = faces(&result).into_iter();
+    assert_eq!(walls.filter(|face| inner(&result, *face)).count(), 3);
 }
 
 #[test]
 fn an_arch_prism_open_at_both_caps_shells_to_a_tube() {
-    let result = numerical(&shell(&["start", "end"], "1/2"));
+    let result = fitted_walls(&shell(&["start", "end"], "1/2"));
     check("arch-shell-open-caps", &result, 6, 1, 0.5);
 }
 
 #[test]
 fn an_arch_prism_insets_with_a_fitted_arch() {
-    let result = numerical(&inset("-1/2"));
+    let result = fitted_walls(&inset("-1/2"));
     check("arch-inset", &result, 4, 1, 0.5);
     // An offset keeps the names of the faces it moves.
-    assert!(result.face_origins().values().all(|origins| {
-        origins
-            .iter()
-            .all(|o| !matches!(o.role, Role::Inner { .. }))
-    }));
+    assert!(faces(&result).into_iter().all(|face| !inner(&result, face)));
 }
 
 #[test]

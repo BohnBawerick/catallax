@@ -58,7 +58,7 @@ fn nonconvex() -> Refusal {
 /// What the fit of a spline prism's cavity proved: for each fitted wall, by
 /// stable face key, an upper bound in millimetres on its distance from the
 /// exact inward offset of its side at the same parameters.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, catallax_numbers::Transfer)]
 pub struct OffsetBounds {
     /// By stable face key.
     pub faces: BTreeMap<String, Rational>,

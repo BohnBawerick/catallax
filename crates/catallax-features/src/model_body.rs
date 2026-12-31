@@ -1,6 +1,7 @@
 //! Fitted bodies held as one body of the model: how a maker's faces become
 //! one, what the recipe answers with, and what a later warp reads back.
 
+use crate::OffsetBounds;
 use crate::deform::DeformBounds;
 use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
@@ -25,6 +26,7 @@ pub struct ModelBody {
     body: BodyId,
     tolerance_mm: Rational,
     deformation: Option<Arc<DeformBounds>>,
+    offset: Option<Arc<OffsetBounds>>,
     face_keys: BTreeMap<FaceId, String>,
     edge_keys: BTreeMap<EdgeId, String>,
 }
@@ -37,6 +39,7 @@ impl ModelBody {
             body: held.body,
             tolerance_mm: held.options.tolerance_mm,
             deformation: held.deformation,
+            offset: held.offset,
             face_keys: held.face_keys,
             edge_keys: held.edge_keys,
         }
@@ -71,9 +74,21 @@ impl ModelBody {
         self.deformation.as_deref()
     }
 
-    /// The bound [`Self::deform_bounds`] states for a face.
+    /// What the fit proved, where the body is a shell or an inward offset
+    /// with fitted walls: for every fitted wall, an upper bound on its
+    /// distance from the exact offset of its side at the same parameters.
+    pub fn offset_bounds(&self) -> Option<&OffsetBounds> {
+        self.offset.as_deref()
+    }
+
+    /// The bound [`Self::deform_bounds`] or [`Self::offset_bounds`] states for
+    /// a face.
     pub fn face_bound(&self, face: FaceId) -> Option<&Rational> {
-        self.deform_bounds()?.faces.get(self.face_keys.get(&face)?)
+        let key = self.face_keys.get(&face)?;
+        let warped = self
+            .deform_bounds()
+            .and_then(|bounds| bounds.faces.get(key));
+        warped.or_else(|| self.offset_bounds()?.faces.get(key))
     }
 
     /// The bound [`Self::deform_bounds`] states for an edge.
@@ -109,7 +124,10 @@ pub(crate) struct HeldModel {
     face_keys: BTreeMap<FaceId, String>,
     /// Each use by its face, loop and place in the loop. A warp reads them.
     places: BTreeMap<(FaceId, usize, usize), Use>,
-    deformation: Option<Arc<DeformBounds>>,
+    /// What a warp proved, where it made the body.
+    pub(crate) deformation: Option<Arc<DeformBounds>>,
+    /// What the fit of its walls proved, where the body was hollowed or inset.
+    pub(crate) offset: Option<Arc<OffsetBounds>>,
 }
 
 /// The two places a use starts and ends at, the way its loop goes, and its tag.
@@ -117,6 +135,11 @@ type Use = ([[Rational; 2]; 2], CopyTag);
 
 /// The faces of each shell of each lump, by their place among a maker's faces.
 pub(crate) type Lumps = Vec<Vec<Vec<usize>>>;
+
+/// Every face of a definition in one shell of one lump.
+pub(crate) fn one_shell(definition: &NumericalDefinition) -> Lumps {
+    vec![vec![(0..definition.faces.len()).collect()]]
+}
 
 /// A maker's faces as a body of a new model, before anything is measured.
 pub(crate) struct Built {
@@ -277,7 +300,6 @@ impl Built {
         floor_mm: Rational,
         options: NumericalOptions,
         apart: Apart,
-        deformation: Option<Arc<DeformBounds>>,
         dec: &mut Decider,
     ) -> Result<HeldModel, Refusal> {
         let cap = &options.tolerance_mm;
@@ -327,7 +349,8 @@ impl Built {
             vertex_keys,
             edge_keys,
             face_keys,
-            deformation,
+            deformation: None,
+            offset: None,
         })
     }
 }

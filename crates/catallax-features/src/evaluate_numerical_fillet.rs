@@ -69,7 +69,6 @@ pub struct NumericalFilletEvaluation {
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
     provenance: Option<Arc<Provenance>>,
-    offset: Option<Arc<crate::OffsetBounds>>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -88,12 +87,6 @@ impl NumericalFilletEvaluation {
     /// The fit's sampled error is not a certificate for a section.
     pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
         self.provenance.as_ref()?.strip(face)
-    }
-    /// What the fit proved, where this body is a shell or an inward offset
-    /// of a convex spline prism: for every fitted wall, an upper bound on its
-    /// distance from the exact offset of its side at the same parameters.
-    pub fn offset_bounds(&self) -> Option<&crate::OffsetBounds> {
-        self.offset.as_deref()
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
     pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
@@ -273,7 +266,6 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 provenance: None,
-                offset: None,
             }),
         );
         Ok(())
@@ -313,7 +305,6 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 provenance: None,
-                offset: None,
             }),
         );
         Ok(())
@@ -453,7 +444,6 @@ impl Context {
                     body,
                     origins,
                     provenance: Some(Arc::new(provenance)),
-                    offset: None,
                 });
             }
 
@@ -507,7 +497,6 @@ impl Context {
                     body,
                     origins,
                     provenance: None,
-                    offset: None,
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
@@ -749,7 +738,6 @@ impl Context {
                 body,
                 origins,
                 provenance: Some(Arc::new(provenance)),
-                offset: None,
             })
         })()
         .map_err(|refusal: Refusal| {
@@ -980,19 +968,10 @@ impl Context {
                     );
                 }
             }
-            let body = catallax_topology::numerical::build_with_native_trims(
-                definition,
-                trims,
-                NumericalOptions {
-                    tolerance_mm: fitted.cap_mm.clone(),
-                    vertex_tolerance_mm: None,
-                },
-                dec,
-            )?;
-            Ok(Some((built, body)))
+            Ok(Some((built, definition, trims, eps, fitted.cap_mm)))
         })()
         .map_err(|refusal: Refusal| both_refusals(exact_refusal.clone(), refusal))?;
-        let Some((built, body)) = built else {
+        let Some((built, definition, trims, eps, cap)) = built else {
             return Err(exact_refusal);
         };
         let named: BTreeMap<_, _> = built
@@ -1003,7 +982,7 @@ impl Context {
             .collect();
         let mut origins = BTreeMap::new();
         let mut bounds = crate::OffsetBounds::default();
-        for face in &body.definition().faces {
+        for face in &definition.faces {
             let found = named.get(&face.key).ok_or_else(|| {
                 Refusal::new(
                     "features.numerical-shell-name",
@@ -1015,17 +994,8 @@ impl Context {
             }
             origins.insert(face.key.clone(), found.clone());
         }
-        self.bodies.insert(
-            step.clone(),
-            Arc::new(NumericalFilletEvaluation {
-                recipe: Arc::new(recipe.clone()),
-                body,
-                origins,
-                provenance: None,
-                offset: Some(Arc::new(bounds)),
-            }),
-        );
-        Ok(())
+        self.admit_offset(&definition, &trims, &origins, bounds, eps, cap, step, dec)
+            .map_err(|refusal| both_refusals(exact_refusal, refusal))
     }
 
     /// Builds the fitted shell of a solid of revolution with spline
@@ -1070,33 +1040,55 @@ impl Context {
                 catallax_topology::Sense::Reversed,
                 dec,
             )?;
-            let body = catallax_topology::numerical::build(
-                definition,
-                NumericalOptions {
-                    tolerance_mm: fitted.cap_mm.clone(),
-                    vertex_tolerance_mm: None,
-                },
-                dec,
-            )?;
-            Ok(Some((built, body)))
+            Ok(Some((built, definition, eps, fitted.cap_mm)))
         })()
         .map_err(|refusal: Refusal| both_refusals(exact_refusal.clone(), refusal))?;
-        let Some((built, body)) = built else {
+        let Some((built, definition, eps, cap)) = built else {
             return Err(exact_refusal);
         };
         let bounds = crate::OffsetBounds {
             faces: built.bounds,
         };
-        self.bodies.insert(
-            step.clone(),
-            Arc::new(NumericalFilletEvaluation {
-                recipe: Arc::new(recipe.clone()),
-                body,
-                origins: built.origins,
-                provenance: None,
-                offset: Some(Arc::new(bounds)),
-            }),
-        );
+        self.admit_offset(
+            &definition,
+            &[],
+            &built.origins,
+            bounds,
+            eps,
+            cap,
+            step,
+            dec,
+        )
+        .map_err(|refusal| both_refusals(exact_refusal, refusal))
+    }
+
+    /// Admits a hollowed or inset body with fitted walls and stores it under
+    /// `step`, with the bounds its fit proved.
+    #[allow(clippy::too_many_arguments)]
+    fn admit_offset(
+        &mut self,
+        definition: &catallax_topology::numerical::NumericalDefinition,
+        trims: &[catallax_topology::numerical::NumericalNativeTrim],
+        origins: &BTreeMap<String, Vec<Origin>>,
+        bounds: crate::OffsetBounds,
+        eps: Rational,
+        cap: Rational,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let built = model_body::build(
+            definition,
+            trims,
+            &model_body::one_shell(definition),
+            origins,
+        )?;
+        let options = NumericalOptions {
+            tolerance_mm: cap,
+            vertex_tolerance_mm: None,
+        };
+        let mut held = built.admit(definition, eps, options, Apart::Carried, dec)?;
+        held.offset = Some(Arc::new(bounds));
+        self.held.insert(step.clone(), Arc::new(held));
         Ok(())
     }
 
@@ -1173,14 +1165,8 @@ impl Context {
         )?;
         // The warp is one to one over the source. Its fits are proved, and not
         // that faces nearer than they are accurate stay apart.
-        let held = built.admit(
-            &warped.definition,
-            eps,
-            cap,
-            Apart::Carried,
-            Some(Arc::new(warped.bounds)),
-            dec,
-        )?;
+        let mut held = built.admit(&warped.definition, eps, cap, Apart::Carried, dec)?;
+        held.deformation = Some(Arc::new(warped.bounds));
         self.held.insert(step.clone(), Arc::new(held));
         Ok(())
     }

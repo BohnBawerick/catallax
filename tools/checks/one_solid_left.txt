@@ -1,3 +1,30 @@
+# NumericalDefinition (31 December 2026): no body stores it. It is the list a maker
+# writes and the view an Admission reads back. It goes before the release. What is
+# left is counted again after the coming pieces, and then decided. Who writes it
+# today (paths under crates/), and the piece that takes each:
+#
+# The one cut:
+#   loft cut: catallax-boolean/src/numerical.rs, numerical/partition.rs, numerical/checks.rs
+#   cuts after a round: catallax-features/src/boolean_tolerant.rs, boolean_tolerant/operand.rs
+# The one hole:
+#   catallax-features/src/hole/assembly.rs, hole/cap_ring.rs, hole/cylinder_wall.rs
+# Rounds:
+#   catallax-features/src/fillet_numerical.rs, fillet_rolling_body.rs
+#   edit a copy without naming the type: fillet_native.rs, fillet_rolling_corner_body.rs,
+#   fillet_rolling_ring.rs, fillet_rolling_vertex_body.rs, boolean_tolerant/blend.rs
+#   the copy of an exact body they start from: numerical_embedding.rs, numerical_embedding/seams.rs
+# Shell:
+#   turned hollows: catallax-features/src/revolution_body.rs
+# Draft writes none.
+# No coming piece takes these yet:
+#   forms: catallax-features/src/form.rs
+#   sweeps and lofts: general_sweep.rs, general_sweep/guided_loft.rs, general_sweep/recipe.rs
+#   bends and twists: deform.rs
+#   edits of flat-faced fitted parts (catallax-numerical-recipe/1): numerical.rs
+#   surfaces sewn from a file: catallax-import/src/numerical/analytic.rs, analytic/toroids.rs
+#   the public build_numerical: catallax-app/src/lib.rs
+# Go with the last maker: catallax-features/src/model_body.rs (the builder) and
+# catallax-topology/src/numerical (the admission reads it).
 NumericalDefinition catallax-app/src/lib.rs
 NumericalDefinition catallax-app/tests/numerical_cases/mod.rs
 NumericalDefinition catallax-boolean/src/numerical.rs

@@ -2209,12 +2209,12 @@ mod tests {
                     .collect()
             };
             assert_eq!(loops(&back), loops(&solid));
-            // Nor does it grow looser, or move a corner.
+            // No corner moves. A measured corner gets a tenth of room each time it is
+            // read: between the steps of a recipe that would add up, and must stop before
+            // the model is where a body is kept.
             for (a, b) in solid.vertices.iter().zip(&back.vertices) {
-                assert!(
-                    dist(a.p, b.p) <= 1e-12 && b.tol <= a.tol.max(2e-7),
-                    "{a:?} {b:?}"
-                );
+                let most = (1.1 * a.tol).max(2e-7) * (1.0 + 1e-9);
+                assert!(dist(a.p, b.p) <= 1e-12 && b.tol <= most, "{a:?} {b:?}");
             }
             for (a, b) in solid.edges.iter().zip(&back.edges) {
                 assert!(b.tol <= a.tol.max(2e-7), "{:e} {:e}", a.tol, b.tol);

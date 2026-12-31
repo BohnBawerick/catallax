@@ -1816,6 +1816,21 @@ pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), 
     Ok((model, added.body))
 }
 
+/// The solid as a body of the one solid with the faces and edges it has: nothing is cut or
+/// joined for a file. What an edit takes is what it gets back.
+#[cfg(test)]
+fn stored(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
+    let paths = vec![None; solid.faces.len()];
+    let drawn = Drawn {
+        solid: solid.clone(),
+        paths,
+    };
+    let mut model = Model::new();
+    let added = super::model::add(&mut model, &drawn, dec)?;
+    tell(&mut model, &added, solid)?;
+    Ok((model, added.body))
+}
+
 /// Stores on the model what the solid holds beside its shape.
 fn tell(model: &mut Model, added: &super::model::Added, solid: &Solid) -> Result<(), Refusal> {
     let exact = |x: f64| {
@@ -2147,6 +2162,40 @@ mod tests {
             .iter()
             .filter(|face| face.moved.total_cmp(&0.003).is_eq());
         assert_eq!(moved.count(), 1);
+    }
+
+    /// Stored as it is, a body keeps its faces, edges and corners.
+    #[test]
+    fn a_stored_body_is_the_same_body() {
+        let dec = &mut Decider::default();
+        let band = |radius: f64, long: f64| crate::tolerant::edit::drill::DrillBand {
+            depth: [0.0, long],
+            radius: [radius, radius],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let rod = |at: V, radius: f64, long: f64| {
+            crate::tolerant::edit::drill::solid(at, [0.0, 0.0, 1.0], &[band(radius, long)]).unwrap()
+        };
+        let tube = crate::tolerant::edit::boolean::boolean(
+            &rod([0.0; 3], 8.0, 10.0),
+            &rod([0.0, 0.0, -5.0], 3.0, 20.0),
+            crate::tolerant::edit::boolean::Kind::Subtract,
+            dec,
+        )
+        .unwrap();
+        for solid in [rod([0.0; 3], 4.0, 10.0), tube] {
+            let (model, id) = stored(&solid, dec).unwrap();
+            let back = super::super::taken::taken(&model, id, &|_| Vec::new(), dec).unwrap();
+            let counts = |s: &Solid| (s.faces.len(), s.edges.len(), s.vertices.len());
+            assert_eq!(counts(&back), counts(&solid));
+            let loops = |s: &Solid| -> Vec<Vec<usize>> {
+                (s.faces.iter())
+                    .map(|face| face.loops.iter().map(Vec::len).collect())
+                    .collect()
+            };
+            assert_eq!(loops(&back), loops(&solid));
+        }
     }
 
     /// A whole circle has its corner at its own start in the file, and keeps the way it

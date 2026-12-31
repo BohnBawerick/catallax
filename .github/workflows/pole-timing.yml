@@ -1,0 +1,111 @@
+name: pole timing
+
+on:
+  push:
+    branches:
+      - scratch/cx-lost-files-fix-timing
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pole-timing
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: main
+            sha: d929117af
+          - name: head
+            sha: 0011ce9ac0
+          - name: landing
+            sha: 9074465fc7ed53c97c2751b215204a13806b6660
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: Check out head and build guard_probe
+        run: |
+          git checkout -f --detach "${{ matrix.sha }}"
+          cargo build --locked --release -p catallax-features --example guard_probe
+      - name: Measure pole-ncone_t60_b0_cap five times
+        run: |
+          python3 - <<'PY'
+          import json, os, statistics, subprocess, tempfile
+          part = os.path.abspath('tools/guard/parts/pole-ncone_t60_b0_cap.step')
+          rows = [json.loads(l) for l in open('tools/guard/list/pole-ncone_t60_b0_cap.jsonl') if l.strip()]
+          steps = {r['step']: r.get('do') for r in rows}
+          chord = next(r['chord'] for r in rows if 'chord' in r)
+          binary = os.path.abspath('target/release/examples/guard_probe')
+
+          def one(step_map):
+              with tempfile.TemporaryDirectory() as saves:
+                  job = {'file': part, 'chord': chord, 'steps': step_map, 'saves': saves}
+                  with tempfile.NamedTemporaryFile('w', suffix='.json') as handle, tempfile.TemporaryFile() as out:
+                      json.dump(job, handle)
+                      handle.flush()
+                      proc = subprocess.Popen([binary, handle.name], stdout=out, stderr=subprocess.DEVNULL,
+                                              env={**os.environ, 'CATALLAX_THREADS': '1'})
+                      _, status, usage = os.wait4(proc.pid, 0)
+                      out.seek(0)
+                      raw = out.read().decode(errors='replace')
+              found = {}
+              for line in raw.splitlines():
+                  try:
+                      d = json.loads(line)
+                  except ValueError:
+                      continue
+                  if 'step' in d:
+                      found[d['step']] = d['answer']
+              return usage.ru_utime + usage.ru_stime, found, os.waitstatus_to_exitcode(status)
+
+          def med(xs):
+              return round(statistics.median(xs), 3)
+
+          full = []
+          for _ in range(5):
+              cpu, found, code = one(steps)
+              full.append((cpu, found, code))
+          print('HEAD {{ matrix.name }} FULL_CPU', [round(x[0], 3) for x in full],
+                'MEDIAN', med([x[0] for x in full]), flush=True)
+          for step in steps:
+              works = [full[i][1].get(step, {}).get('work') for i in range(5)]
+              kinds = [full[i][1].get(step, {}).get('is') for i in range(5)]
+              codes = [full[i][1].get(step, {}).get('code') for i in range(5)]
+              print('HEAD {{ matrix.name }} FULL_STEP', step, 'work', works,
+                    'is', kinds[0], 'code', codes[0], flush=True)
+          open_cpu = []
+          per = {step: [] for step in steps}
+          for repeat in range(5):
+              for step, do in steps.items():
+                  cpu, found, code = one({step: do})
+                  per[step].append((cpu, found.get(step, {}).get('work'),
+                                    found.get(step, {}).get('is'),
+                                    found.get(step, {}).get('code')))
+          base = med([x[0] for x in per['open']])
+          print('HEAD {{ matrix.name }} OPEN_CPU_MEDIAN', base, flush=True)
+          for step in steps:
+              cpus = [x[0] for x in per[step]]
+              works = [x[1] for x in per[step]]
+              net = [c - base for c in cpus]
+              print('HEAD {{ matrix.name }} STEP', step,
+                    'cpu', [round(x, 3) for x in cpus],
+                    'median', med(cpus), 'net_median', med(net),
+                    'work', works,
+                    'is', per[step][0][2], 'code', per[step][0][3], flush=True)
+          PY

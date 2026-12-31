@@ -213,15 +213,13 @@ pub(super) fn thicken(
         return Err(flat("no face was chosen"));
     }
     // Each chosen face makes a solid of its own.
-    let mut body = 0;
     let mut first = 0;
-    for &i in &chosen {
+    for (body, &i) in chosen.iter().enumerate() {
         let walls: usize = source.faces[i].loops.iter().map(Vec::len).sum();
         for face in &mut out.faces[first..first + 2 + walls] {
             face.body = body;
         }
         first += 2 + walls;
-        body += 1;
     }
     out.name.clone_from(&source.name);
     out.check_closed()

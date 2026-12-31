@@ -11,7 +11,7 @@
 //! they also check that the reread bytes match. The OpenCASCADE regression
 //! reads those files and checks their solids and volumes.
 use catallax_features::{
-    BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+    BuildError, EvaluationOutcome, ModelBody, evaluate_incremental_outcome, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
@@ -142,8 +142,8 @@ fn assert_new_edge_gap_is_covered(body: &Admission, step: &str) {
 }
 
 /// The rounded pocket, built once for every test, and the work it used.
-fn rounded() -> &'static (Arc<NumericalFilletEvaluation>, u64) {
-    static ROUNDED: OnceLock<(Arc<NumericalFilletEvaluation>, u64)> = OnceLock::new();
+fn rounded() -> &'static (Arc<ModelBody>, u64) {
+    static ROUNDED: OnceLock<(Arc<ModelBody>, u64)> = OnceLock::new();
     ROUNDED.get_or_init(|| {
         let (fillet, work) = build(&rounded_pocket(Vec::new()));
         let EvaluationOutcome::Model(rounded) = fillet.unwrap() else {
@@ -176,7 +176,7 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
 /// under its key with its origins, `made` new faces that the last step
 /// names, no tolerance over the source's cap or grown on an edge kept whole,
 /// a proof behind every tolerance an edge stores, and valid STEP seam syntax.
-fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEvaluation> {
+fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<ModelBody> {
     let last = steps.last().unwrap()["id"].as_str().unwrap().to_owned();
     let (rounded, fillet_work) = rounded();
     let (outcome, work) = build(&rounded_pocket(steps));
@@ -264,7 +264,7 @@ enum EditSite {
     Outer,
 }
 
-fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]) {
+fn assert_untouched_faces(edited: &ModelBody, sites: &[EditSite]) {
     let source = &rounded().0;
     let before = source.body().definition();
     let after = edited.admission().unwrap().definition();
@@ -345,7 +345,7 @@ fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]
 }
 
 /// The faces of `edited` that `step` made, with the role each has.
-fn made<'a>(edited: &'a NumericalFilletEvaluation, step: &str) -> Vec<(&'a str, &'a Role)> {
+fn made<'a>(edited: &'a ModelBody, step: &str) -> Vec<(&'a str, &'a Role)> {
     edited
         .face_origins()
         .iter()
@@ -386,7 +386,7 @@ fn chamfer(id: &str, body: &str, distances: &[&str], edges: Vec<Value>) -> Value
 
 /// The surface of the one face `step` made, and the corners of that face.
 fn one_made<'a>(
-    edited: &'a NumericalFilletEvaluation,
+    edited: &'a ModelBody,
     step: &str,
 ) -> (&'a Role, &'a catallax_shapes::Surface, Vec<[f64; 3]>) {
     let [(key, role)] = made(edited, step)[..] else {
@@ -505,7 +505,7 @@ fn a_chamfer_builds() {
     assert!(has_corner(&corners, -49.335, 27.5), "{corners:?}");
 }
 
-fn oblique_end(name: &str, edit: Value) -> Arc<NumericalFilletEvaluation> {
+fn oblique_end(name: &str, edit: Value) -> Arc<ModelBody> {
     edited(
         name,
         vec![

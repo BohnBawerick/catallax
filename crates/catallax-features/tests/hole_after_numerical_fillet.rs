@@ -11,8 +11,8 @@
 mod drawing;
 
 use catallax_features::{
-    BuildError, EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation,
-    evaluate_incremental_outcome,
+    BuildError, EvaluationOutcome, ModelBody, TolerantEvaluation, evaluate_incremental_outcome,
+    model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, OperationWork, with_operation_budget};
@@ -71,7 +71,7 @@ fn lengthwise(depth: Value) -> Value {
         "diameter": "6", "depth": depth, "tip": "flat"})
 }
 
-fn rounded() -> Arc<NumericalFilletEvaluation> {
+fn rounded() -> Arc<ModelBody> {
     match build(&rounded_pocket(Vec::new())).0 {
         Ok(EvaluationOutcome::Model(rounded)) => rounded,
         other => panic!("the rim fillet is built by the rolling ball: {other:?}"),

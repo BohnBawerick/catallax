@@ -12,7 +12,7 @@
 //! test_tolerant_boolean.py` runs this test with an export directory and
 //! reads each file with OpenCASCADE.
 use catallax_features::{
-    BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+    BuildError, EvaluationOutcome, ModelBody, evaluate_incremental_outcome, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::edit::write_fitted;
@@ -109,8 +109,8 @@ fn step(name: &str, body: &Admission) -> usize {
 }
 
 /// The rounded pocket, built once for every test, and the work it used.
-fn rounded() -> &'static (Arc<NumericalFilletEvaluation>, u64) {
-    static ROUNDED: OnceLock<(Arc<NumericalFilletEvaluation>, u64)> = OnceLock::new();
+fn rounded() -> &'static (Arc<ModelBody>, u64) {
+    static ROUNDED: OnceLock<(Arc<ModelBody>, u64)> = OnceLock::new();
     ROUNDED.get_or_init(|| {
         let (fillet, work) = build(&rounded_pocket(Vec::new()));
         let EvaluationOutcome::Model(rounded) = fillet.unwrap() else {
@@ -151,7 +151,7 @@ fn block(id: &str, corner: [&str; 3], size: [&str; 3]) -> Value {
 /// sides, fails here. `expected` is the
 /// number of faces of each copy.
 fn assert_pattern_origins(
-    edited: &NumericalFilletEvaluation,
+    edited: &ModelBody,
     seed: &str,
     pattern: &str,
     expected: &[usize],
@@ -228,12 +228,7 @@ fn boolean(id: &str, kind: &str, tool: &str) -> Value {
 /// keys with their origins, `made` faces from `tool` and `parts` further
 /// parts of source faces the tool cut in two, no tolerance over the source's
 /// cap or grown on an edge kept whole, and a STEP file that checks.
-fn edited(
-    name: &str,
-    steps: Vec<Value>,
-    tool: &str,
-    [made, parts]: [usize; 2],
-) -> Arc<NumericalFilletEvaluation> {
+fn edited(name: &str, steps: Vec<Value>, tool: &str, [made, parts]: [usize; 2]) -> Arc<ModelBody> {
     let (rounded, fillet_work) = rounded();
     let (outcome, work) = build(&rounded_pocket(steps));
     let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
@@ -531,7 +526,8 @@ fn a_cut_whose_outline_crosses_no_edge_builds() {
     // The torus has the outline as a hole, and the tool's face inside it is
     // the new face.
     let holed = cut
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .faces
         .iter()
@@ -709,7 +705,8 @@ fn successful_no_ops_publish_the_proved_bounds() {
             if bound > floor {
                 assert_eq!(
                     result
-                        .body()
+                        .admission()
+                        .unwrap()
                         .stored_tolerance(EntityKind::Edge, key)
                         .unwrap()
                         .mm(),
@@ -889,7 +886,8 @@ fn a_later_boss_keeps_the_slot_certificates() {
         panic!("the slot stays numerical")
     };
     let certified: Vec<_> = slot
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .edges
         .iter()
@@ -1196,7 +1194,8 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
             rim.key
         );
         for old in uncut
-            .body()
+            .admission()
+            .unwrap()
             .native_trims()
             .iter()
             .filter(|trim| trim.edge == rim.key)

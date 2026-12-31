@@ -463,7 +463,7 @@ impl Part {
                 &[Body {
                     view: BodyView::Certified {
                         model: done.model(),
-                        body: done.admission().unwrap(),
+                        body: done.body(),
                     },
                     solid: true,
                     of: None,

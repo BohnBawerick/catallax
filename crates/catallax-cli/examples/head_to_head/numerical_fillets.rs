@@ -3,14 +3,14 @@
 //! numerical body, or one with a stated tolerance after a hole or a tool, never
 //! an exact checkpoint.
 use super::*;
-use catallax_features::{EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation};
+use catallax_features::{EvaluationOutcome, ModelBody, TolerantEvaluation, model_body::ModelBody};
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_recipe::Origin;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(super) enum Fitted {
-    Numerical(Arc<NumericalFilletEvaluation>),
+    Numerical(Arc<ModelBody>),
     Tolerant(Arc<TolerantEvaluation>),
 }
 

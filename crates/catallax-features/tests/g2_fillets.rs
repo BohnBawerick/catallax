@@ -9,8 +9,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use catallax_boolean::{Containment, classify_point};
 use catallax_features::{
-    BuildError, Built, EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation,
-    evaluate_incremental_outcome,
+    BuildError, Built, EvaluationOutcome, ModelBody, TolerantEvaluation,
+    evaluate_incremental_outcome, model_body::ModelBody,
 };
 use catallax_import::sha256_hex;
 use catallax_measure::Accuracy;
@@ -450,12 +450,7 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
 
 /// The fitted outcome of a G2 fillet the exact builders refuse, and its one
 /// blend face's carrier.
-fn fitted(
-    recipe: &Recipe,
-) -> (
-    std::sync::Arc<catallax_features::NumericalFilletEvaluation>,
-    usize,
-) {
+fn fitted(recipe: &Recipe) -> (std::sync::Arc<catallax_features::ModelBody>, usize) {
     let (outcome, work) = build(recipe);
     println!("{}: build work {work:?}", recipe.name);
     assert!(!work.exhausted, "{work:?}");
@@ -463,7 +458,8 @@ fn fitted(
         panic!("a G2 fillet on a curved face is fitted");
     };
     let blends: Vec<_> = result
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .faces
         .iter()
@@ -519,7 +515,7 @@ fn distance_to(points: &[[f64; 2]], p: [f64; 2]) -> f64 {
 /// Samples of the blend face's carrier and of its boundary curves, in world
 /// coordinates. The carrier's samples include its runs past the trims.
 fn carrier_and_boundary(
-    result: &catallax_features::NumericalFilletEvaluation,
+    result: &catallax_features::ModelBody,
     blend: usize,
 ) -> (Vec<[f64; 3]>, Vec<Vec<[f64; 3]>>) {
     let face = &result.admission().unwrap().definition().faces[blend];
@@ -774,7 +770,8 @@ fn a_rods_two_rims_round_in_one_step() {
         panic!("a G2 fillet round a rod's rims is fitted");
     };
     let blends = result
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .faces
         .iter()
@@ -815,7 +812,8 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
         match (builds, outcome) {
             (true, Ok(EvaluationOutcome::Model(result))) => assert!(
                 result
-                    .body()
+                    .admission()
+                    .unwrap()
                     .definition()
                     .vertices
                     .iter()
@@ -904,7 +902,8 @@ fn a_block_edge_running_into_a_cylinder_wall_is_fitted() {
     // The wall's seam ends at a vertex of its own in the middle of the rim's
     // long arc, at (-10, 0, 0).
     let cuts: Vec<_> = result
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .vertices
         .iter()
@@ -1023,7 +1022,8 @@ fn a_bar_edge_running_tangent_into_a_peg_is_fitted() {
     let recipe = parse(&peg()).unwrap();
     let (result, blend) = fitted(&recipe);
     let cuts = result
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .vertices
         .iter()
@@ -1312,7 +1312,7 @@ fn rolling_rounds_at_a_box_corner_close_on_a_curvature_patch() {
     );
 }
 
-fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletEvaluation> {
+fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<ModelBody> {
     let recipe = parse(&doc).unwrap();
     let (outcome, work) = build(&recipe);
     println!(
@@ -2091,7 +2091,8 @@ fn scalar_tangent_end_refuses_on_a_strip_without_a_corner_run() {
 fn square_within_solver_residue() {
     let result = exported_case(bar_corner(false, true, false), "g2-residue", 1);
     let corner = result
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .faces
         .iter()

@@ -668,7 +668,7 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
     let cut_origins = cut.face_origins().clone();
     assert_eq!(body.topology_faults(), Vec::new());
     for (key, origins) in round.face_origins() {
-        assert_eq!(cut.face_origins().get(key), Some(origins), "{key}");
+        assert_eq!(cut.face_origins().get(key), Some(&origins), "{key}");
     }
     let made: Vec<&String> = cut
         .face_origins()
@@ -723,7 +723,7 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
         panic!("a cut of a body with tolerant entities stays one");
     };
     assert_eq!(again_work.used, work.used);
-    assert_eq!(again.face_origins(), &cut_origins);
+    assert_eq!(again.face_origins(), cut_origins);
     let bytes = write_fitted(again.admission().unwrap(), None, &mut Decider::default()).unwrap();
     assert!(bytes.bytes == written, "four workers wrote another file");
 }
@@ -1098,7 +1098,7 @@ fn the_rails_of_a_numerical_fillet_are_rows_of_its_blend_face() {
         let (rounded, work) =
             with_operation_budget(100_000_000, || round_the_smooth_loft(&radius).0.unwrap());
         assert!(!work.exhausted, "{work:?}");
-        let body = rounded.admission().unwrap();
+        let body = rounded.body();
         let definition = body.definition();
         let tagged: Vec<_> = definition
             .faces
@@ -1196,8 +1196,7 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
                 let Curve::BSpline(curve) = &edge.curve else {
                     panic!("cap cut must retain its native spline");
                 };
-                let vertex =
-                    &rounded.admission().unwrap().definition().vertices[edge.vertices[0]].position;
+                let vertex = &rounded.body().definition().vertices[edge.vertices[0]].position;
                 let height = if vertex[2].abs() < (&vertex[2] - &q("2")).abs() {
                     q("0")
                 } else {
@@ -1244,10 +1243,7 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
     match edited {
         Ok(edited) => {
             assert!(!work.exhausted, "{work:?}");
-            assert_eq!(
-                names(rounded.admission().unwrap()),
-                names(edited.admission().unwrap())
-            );
+            assert_eq!(names(rounded.body()), names(edited.body()));
             println!(
                 "numerical smooth-loft radius edit keeps names: {} work",
                 work.used
@@ -1265,7 +1261,7 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
     }
     if let Some(path) = std::env::var_os("CATALLAX_M11_STEP_OUT") {
         let (artifact, work) = with_operation_budget(100_000_000, || {
-            write_fitted(rounded.admission().unwrap(), None, &mut Decider::default())
+            write_fitted(rounded.body(), None, &mut Decider::default())
         });
         assert!(!work.exhausted, "{work:?}");
         std::fs::write(path, &artifact.unwrap().bytes).unwrap();

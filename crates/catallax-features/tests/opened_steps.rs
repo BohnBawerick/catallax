@@ -1,6 +1,5 @@
 //! Steps on parts opened from files: exact ones, one of splines, one with fitted rounds
 //! and one whose numbers are rounded. Each result is held to a volume known beforehand.
-#[allow(dead_code)]
 mod edits;
 
 use catallax_features::{

@@ -14,7 +14,7 @@ use super::geom::{
     dot, mul, norm, sub, unit,
 };
 use super::model::{Added, Drawn};
-use super::solid::{Read, Solid, Use, refuse};
+use super::solid::{Face, Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
 
 /// How the path of a use goes on from a pole, where the parameter that goes
@@ -1254,6 +1254,36 @@ pub(crate) fn lumps(
 /// The solid with its edges and boundaries as a file has them, and the face that
 /// each of its faces is, or is a part of. A cone's face that goes up to the tip gets a
 /// seam only where `tips` says so.
+/// A face that is all of a surface turned from a closed profile gets its seams from the
+/// writer, one of them round the axis through the start of the profile. Where the profile
+/// has a corner there the surface has no direction to be cut by, so it starts in the
+/// middle of its first piece instead.
+fn off_the_corner(face: &mut Face) {
+    let Surface::Revolution { curve, f, range } = &*face.surface else {
+        return;
+    };
+    let Curve::Spline(spline) = &**curve else {
+        return;
+    };
+    let [low, high] = *range;
+    let way = |t: f64| unit(spline.jet(t)[1]);
+    let closed = dist(spline.at(low).0, spline.at(high).0) <= 1e-9;
+    let (Some(from), Some(to)) = (way(low), way(high)) else {
+        return;
+    };
+    if !closed || dot(from, to) >= 1.0 - 1e-9 {
+        return;
+    }
+    let breaks = spline.breaks(*range);
+    let start = 0.5 * (breaks[0] + breaks[1]);
+    let profile = Curve::Spline(spline.rolled(start));
+    face.surface = std::sync::Arc::new(Surface::Revolution {
+        curve: Profile::from(profile),
+        f: *f,
+        range: [start, start + (high - low)],
+    });
+}
+
 pub(crate) fn ready(
     solid: &Solid,
     tips: bool,
@@ -1275,6 +1305,12 @@ pub(crate) fn ready(
         );
         if smooth && !face.loops.is_empty() {
             face.points.clear();
+        }
+        if face.loops.is_empty() {
+            off_the_corner(face);
+        }
+        if face.loops.is_empty() {
+            off_the_corner(face);
         }
     }
     // A reader that works in the parameters of a surface is given every

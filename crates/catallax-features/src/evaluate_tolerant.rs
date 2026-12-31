@@ -154,7 +154,18 @@ impl numerical_fillet::Context {
         dec: &mut Decider,
     ) -> Result<Arc<EditSolid>, Refusal> {
         if let Some(found) = self.edits.get(id) {
-            return found.solid.solid(dec);
+            // A part as it was opened is one of the model too, from the first step that
+            // reads it.
+            if let Kept::Fresh(solid) = &found.solid {
+                let body = Arc::new(solid.store(dec)?);
+                let source = found.source.clone();
+                let held = Edited {
+                    solid: Kept::Stored(body),
+                    source,
+                };
+                self.edits.insert(id.clone(), held);
+            }
+            return self.edits[id].solid.solid(dec);
         }
         if let Some(source) = self.bodies.get(id) {
             let origins = |face: &str| source.face_origins().get(face).cloned().unwrap_or_default();

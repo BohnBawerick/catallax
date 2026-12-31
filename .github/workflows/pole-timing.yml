@@ -24,10 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: main
-            sha: d929117af
-          - name: fixed
-            sha: 914866f723ffbc3f662dfe057c6c52d6c943e39a
+          - name: base
+            sha: 7043468cf7bca8489ae6b0c8e128c5e47b410cfd
+          - name: landingbase
+            sha: d538c04dd3a85ab48f49a6b2c275481b1ed62af2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,7 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check out head and build guard_probe
         run: |
-          git fetch --no-tags origin scratch/cx-lost-files-fix-merged main
+          git fetch --no-tags origin scratch/cx-lost-files-fix-merged scratch/cx-land-2 main
           git checkout -f --detach "${{ matrix.sha }}"
           cargo build --locked --release -p catallax-features --example guard_probe
       - name: Measure pole-ncone_t60_b0_cap five times

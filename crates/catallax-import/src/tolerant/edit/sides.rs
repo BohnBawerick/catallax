@@ -195,7 +195,6 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     };
     if torn {
         eprintln!("DBG torn face={face} same={} thin={}", own.same, thin);
-        return Some(flat());
     }
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {

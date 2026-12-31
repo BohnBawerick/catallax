@@ -1048,6 +1048,7 @@ impl Chart {
                 continue;
             }
             let mut best: Option<(f64, Vec<(usize, bool)>)> = None;
+            let mut raw: Option<(f64, Vec<(usize, bool)>)> = None;
             let mut torn = 0;
             for k in 0..64 {
                 let to = self.spot(strands[s][k % strands[s].len()].0, k);
@@ -1096,6 +1097,10 @@ impl Chart {
                 if !found.1.iter().any(|(strand, _)| *strand == s) {
                     continue;
                 }
+                let clear = found.0;
+                if raw.as_ref().is_none_or(|best| clear > best.0) {
+                    raw = Some(found.clone());
+                }
                 // Two edges that run beside each other cross by a hair here and there,
                 // and a path through such a place finds the face on the left of one
                 // and on the right of the other. It says nothing of the rest.
@@ -1111,7 +1116,6 @@ impl Chart {
                     }
                     continue;
                 }
-                let clear = found.0;
                 if best.as_ref().is_none_or(|best| clear > best.0) {
                     best = Some(found);
                 }
@@ -1119,7 +1123,8 @@ impl Chart {
                     break;
                 }
             }
-            for (strand, left) in best?.1 {
+            let use_best = if torn > 0 { raw.or(best)? } else { best? };
+            for (strand, left) in use_best.1 {
                 told[strand] = Some(left);
             }
             contradicted |= torn > 0;

@@ -6,8 +6,9 @@
 //! raw OpenCASCADE check in `tools/step-regressions/test_bend_twist.py`.
 use catallax_features::model_body::ModelBody;
 use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, Real, with_operation_budget};
-use catallax_recipe::Recipe;
+use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{Curve, Surface};
 use catallax_topology::numerical::{CopyRule, CopyTag, audit_traces};
 use catallax_topology::{Edge, EdgeId, FaceId, Loop, Model, Sense, VertexId};

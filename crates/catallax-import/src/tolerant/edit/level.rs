@@ -990,7 +990,9 @@ impl Level<'_> {
                 Join::Smooth
             } else if high * wall <= JOINED {
                 Join::Cross
-            } else if low * wall > JOINED {
+            } else if low * wall >= -JOINED {
+                // A band between the two that may come to nothing at an end, as where
+                // an edge runs out into a smooth face.
                 Join::Part(high)
             } else {
                 return Err(refuse(
@@ -1103,13 +1105,22 @@ impl Level<'_> {
         };
         let lives = |f: usize| !matches!(fates[f], Fate::None);
         // Corners of faces that stay together round a vertex are one.
+        // Faces that part have one corner too where their normals are one there, as
+        // where an edge runs out into a smooth face: the band between them ends in a
+        // point.
         for (edge, e) in solid.edges.iter().enumerate() {
-            if build.joins[edge] != Join::Smooth {
+            let parts = matches!(build.joins[edge], Join::Part(_));
+            if build.joins[edge] != Join::Smooth && !parts {
                 continue;
             }
             let (a, b) = (self.read.users[edge][0].0, self.read.users[edge][1].0);
             if lives(a) && lives(b) {
-                for v in e.ends {
+                let level = |v: &usize| {
+                    let p = solid.vertices[*v].p;
+                    let [n, m] = [a, b].map(|f| outward(&solid.faces[f], p));
+                    norm(cross(n, m)) * self.by.abs() <= JOINED && dot(n, m) > 0.0
+                };
+                for v in e.ends.into_iter().filter(|v| !parts || level(v)) {
                     let (x, y) = (
                         root(&mut build.group, (a, v)),
                         root(&mut build.group, (b, v)),
@@ -2285,14 +2296,19 @@ impl Build<'_> {
                 let last = usize::from(ways[0]);
                 let ends = runs.each_ref().map(|run| run.1);
                 let mut arc = |k: usize, back: bool| {
+                    // The band comes to a point there, and no arc is between its sides.
+                    if ends[0][k] == ends[1][k] {
+                        return Ok(None);
+                    }
                     // A cut between two parts of one pipe has no corner.
                     let own = (0..2).find(|end| e.range[*end].total_cmp(&range[k]).is_eq());
                     let v = own.map_or(usize::MAX, |end| e.ends[end]);
                     self.arc((v, range[k]), &section, ends.map(|own| own[k]), share, back)
+                        .map(Some)
                 };
                 let (on, back) = (arc(last, false)?, arc(1 - last, true)?);
                 let [(near, _), (other, _)] = runs;
-                let row = near.into_iter().chain([on]).chain(other).chain([back]);
+                let row = near.into_iter().chain(on).chain(other).chain(back);
                 (vec![row.collect()], Vec::new())
             };
             let own = self.push_face(Arc::new(surface), same, loops, points, names.clone(), a);

@@ -952,7 +952,7 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
         );
     };
     check_geometry(&rounded, &radius);
-    let names = |body: &catallax_topology::numerical::NumericalBody| {
+    let names = |body: &catallax_topology::numerical::Admission| {
         (
             body.definition()
                 .faces

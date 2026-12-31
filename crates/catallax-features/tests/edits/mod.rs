@@ -2,7 +2,7 @@
 //! judge that reads the result of a Boolean along lines.
 #![allow(dead_code)]
 use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
-use catallax_import::tolerant::edit::{BooleanKind, EditSolid, write_fitted};
+use catallax_import::tolerant::edit::{BooleanKind, EditSolid};
 use catallax_numbers::{Decider, OperationWork, with_operation_budget};
 use catallax_recipe::{Origin, Recipe, StepId};
 use serde_json::{Value, json};
@@ -112,14 +112,6 @@ pub fn part(name: &str, recipe: &Recipe) -> Part {
 pub fn read(name: &str, outcome: EvaluationOutcome) -> Part {
     let dec = &mut Decider::default();
     match outcome {
-        EvaluationOutcome::Numerical(built) => {
-            let origins = |key: &str| built.face_origins()[key].clone();
-            Part {
-                solid: EditSolid::of_numerical(built.body(), &origins, dec).unwrap(),
-                step: write_fitted(built.body(), None, dec).unwrap().bytes,
-                origins: built.face_origins().values().cloned().collect(),
-            }
-        }
         EvaluationOutcome::Tolerant(built) => {
             let step = StepId::new("read").unwrap();
             Part {

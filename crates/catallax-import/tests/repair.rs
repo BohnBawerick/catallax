@@ -3,7 +3,7 @@
 mod common;
 
 use catallax_import::{
-    ImportRefusal, read_step, sha256_hex,
+    ImportRefusal, StepFile, read_step, sha256_hex,
     tolerant::{
         Change, Error, Stage, ToleranceOptions, ToleranceRecord,
         opened::{OpenedStep, Tier, open_step, reopen},

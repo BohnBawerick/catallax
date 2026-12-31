@@ -84,16 +84,13 @@ fn oriented_inner_shells_are_retained_and_not_silently_discarded() {
     );
     let opened = open(&source);
     assert_eq!(opened.bodies().len(), 1);
-    let source_body = opened.source().bodies()[0]
-        .materialize(&mut Decider::default())
-        .unwrap();
-    assert_eq!(source_body.shells().len(), 2);
-    let shells = source_body.shells();
-    assert_ne!(shells[0].faces[0].same_sense, shells[1].faces[0].same_sense);
     // The definition is what the file declares, and grants no material.
     let definition = opened.source().definition(&mut Decider::default()).unwrap();
-    let shells: Vec<_> = definition.solids[0].shells().map(<[_]>::len).collect();
-    assert_eq!(shells, [1, 1]);
+    let shells: Vec<_> = definition.solids[0].shells().collect();
+    let [[outer], [inner]] = shells[..] else {
+        panic!("two shells of one face each");
+    };
+    assert_ne!(outer.same_sense, inner.same_sense);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
 }
 #[test]
@@ -109,14 +106,9 @@ fn complex_face_and_edge_inheritance_preserve_the_source_inventory() {
         );
     let opened = open(&source);
     assert_eq!(opened.bodies().len(), 1);
-    assert_eq!(
-        opened.source().bodies()[0]
-            .materialize(&mut Decider::default())
-            .unwrap()
-            .edges()
-            .len(),
-        4
-    );
+    let definition = opened.source().definition(&mut Decider::default()).unwrap();
+    let (_, face) = definition.named_faces().next().unwrap();
+    assert_eq!(face.loops[0].edges.len(), 4);
     assert!(opened.exact(0).is_some());
 }
 
@@ -126,14 +118,10 @@ fn bare_edge_endpoints_do_not_invent_a_straight_curve() {
     let opened = open(&source);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
     assert!(opened.bodies()[0].is_loose());
-    let source_body = opened.source().bodies()[0]
-        .materialize(&mut Decider::default())
-        .unwrap();
-    let edge = source_body
-        .edges()
-        .iter()
-        .find(|e| e.name == "#20")
-        .unwrap();
+    let definition = opened.source().definition(&mut Decider::default()).unwrap();
+    let (_, face) = definition.named_faces().next().unwrap();
+    let mut edges = face.loops[0].edges.iter();
+    let edge = edges.find(|e| e.edge == "#20").unwrap();
     let catallax_import::Curve::Retained(reference) = &edge.curve else {
         panic!("a bare edge must retain an unresolved source reference");
     };

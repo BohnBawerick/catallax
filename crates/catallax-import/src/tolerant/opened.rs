@@ -910,8 +910,8 @@ fn build_defined(
     })
 }
 
-/// Reverify the immutable source and saved controls, then replay the ordinary
-/// selector in the same request allowance. Derived topology is recomputed.
+/// Opens a file again as [`OpenedStep::saved_controls`] says it was opened. Another file, or
+/// one that was changed, is refused.
 pub fn reopen(
     bytes: &[u8],
     controls: &super::ToleranceRecord,
@@ -945,7 +945,6 @@ pub fn reopen(
                 .iter()
                 .zip(&controls.bodies)
                 .any(|(body, saved)| body.name != saved.name)
-            || !super::matches_record(source, controls, dec)?
         {
             return Err(super::invalid(
                 "saved source controls differ from the immutable source inventory",

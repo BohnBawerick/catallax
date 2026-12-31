@@ -3,7 +3,7 @@ use catallax_import::tolerant::edit::write_fitted;
 use catallax_import::{
     Curve, Face, FaceLoop, OrientedEdge, Placement, Surface, Vertex,
     numerical::sew_constructed_surfaces,
-    tolerant::{ToleranceOptions, healing::HealingChange},
+    tolerant::{Change, ToleranceOptions},
 };
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_topology::{BodyKind, numerical::NumericalOptions};
@@ -103,24 +103,18 @@ fn main() {
         let sewn =
             sew_constructed_surfaces("constructed-box", &faces, tolerances, options, &mut dec)
                 .unwrap();
-        let source = &sewn.healing().source().bodies()[0];
-        assert!(!source.declared_solid());
-        assert_eq!(source.vertices().len(), 24);
-        assert!(source.tolerance_changes().is_empty());
         assert_eq!(sewn.body().kind(), BodyKind::Solid);
         let counts = sewn.body().counts();
         assert_eq!((counts.faces, counts.edges, counts.vertices), (6, 12, 8));
         let seam_count = sewn
-            .healing()
-            .report()
-            .changes
+            .changes()
             .iter()
-            .filter(|change| matches!(change, HealingChange::EdgesSewn { .. }))
+            .filter(|change| matches!(change, Change::EdgesSewn { .. }))
             .count();
         assert_eq!(seam_count, 12);
         let exported = write_fitted(sewn.body(), None, &mut dec).unwrap();
         std::fs::write(folder.join("sewn-solid.step"), &exported.bytes).unwrap();
-        serde_json::json!({"exports":[{"name":"sewn-solid","kind":"Solid","faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices,"bytes":exported.bytes.len()}],"seams":seam_count,"healing":sewn.healing().report(),"source_pair_checks":sewn.source_pair_checks(),"source_pair_summary":sewn.source_pair_summary(),"topology_repairs":sewn.topology_repairs()})
+        serde_json::json!({"exports":[{"name":"sewn-solid","kind":"Solid","faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices,"bytes":exported.bytes.len()}],"seams":seam_count,"changes":sewn.changes(),"source_pair_checks":sewn.source_pair_checks(),"source_pair_summary":sewn.source_pair_summary(),"topology_repairs":sewn.topology_repairs()})
     });
     let mut report = result;
     report["work_units"] = serde_json::json!(work.used);

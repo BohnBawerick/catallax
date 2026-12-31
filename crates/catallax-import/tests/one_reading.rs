@@ -9,7 +9,7 @@ use catallax_import::{
     direct::DirectSolid,
     sha256_hex,
     tolerant::{
-        healing::HealingChange,
+        Change,
         opened::{OpenedStep, Tier, open_step},
     },
 };
@@ -118,7 +118,7 @@ fn a_sheet_with_gaps_opens_and_is_written_as_a_sheet() {
 fn left_out(file: &OpenedStep) -> Vec<(&str, &str)> {
     let changes = file.bodies()[0].changes().iter();
     let faces = changes.filter_map(|change| match change {
-        HealingChange::FacesLeftOut { faces, .. } => Some(faces),
+        Change::FacesLeftOut { faces, .. } => Some(faces),
         _ => None,
     });
     faces

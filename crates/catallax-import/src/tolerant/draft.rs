@@ -281,7 +281,7 @@ impl Draft {
         for face in faces {
             dec.charge_work(1)?;
             if let Surface::BSpline(spline) = &face.surface {
-                let knots: usize = spline.geometry.knots().iter().map(Vec::len).sum();
+                let knots: usize = (spline.geometry.knots().iter()).map(|own| own.len()).sum();
                 dec.charge_work((knots + 4 * spline.geometry.controls().len()) as u64)?;
             }
             let mut loops = Vec::new();

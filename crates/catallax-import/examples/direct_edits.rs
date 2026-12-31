@@ -35,8 +35,10 @@ fn main() {
     if args[3] == "inspect" {
         let (result, work) = with_operation_budget(100_000_000, || {
             let mut dec = Decider::default();
-            let source = tolerant::read_step(&bytes, &args[1], Default::default(), &mut dec)?;
-            source.definition(&mut dec)
+            let step = StepId::new("direct-edit-census").unwrap();
+            let opened =
+                tolerant::opened::open_step(&bytes, &args[1], &step, Default::default(), &mut dec)?;
+            opened.source().definition(&mut dec)
         });
         match result {
             Ok(file) => save(

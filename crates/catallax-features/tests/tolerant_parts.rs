@@ -12,10 +12,9 @@ use catallax_features::{
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
 use catallax_import::direct::{DirectSolid, Edit};
-use catallax_import::tolerant::Filled;
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened, write_opened};
-use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
+use catallax_import::tolerant::{Change, Filled};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use catallax_topology::{BodyId, Model};
@@ -6221,7 +6220,7 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
     // One corner is where the file has its three flats start.
     let placed: Vec<f64> = (part.opened.bodies()[0].changes().iter())
         .map(|change| match change {
-            HealingChange::CornerPlaced {
+            Change::CornerPlaced {
                 distance_upper_mm, ..
             } => Rational::parse(distance_upper_mm).unwrap().to_f64_nearest(),
             other => panic!("{other:?}"),

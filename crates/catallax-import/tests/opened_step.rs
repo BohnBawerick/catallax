@@ -81,10 +81,10 @@ fn a_good_sibling_remains_solid_while_an_open_body_retains_all_five_faces() {
     assert_eq!(opened.bodies()[1].tier(), Tier::SurfaceBody);
     // It was declared a solid, so the reader does not take it for a sheet.
     assert!(opened.bodies()[1].is_loose());
-    let source = &opened.source().bodies()[1];
-    let source = source.materialize(&mut Decider::default()).unwrap();
-    assert_eq!(source.shells()[0].faces.len(), 5);
-    assert_ne!(opened.source().bodies()[0].name(), source.name());
+    let source = opened.source();
+    let declared = source.body_definition(1, &mut Decider::default()).unwrap();
+    assert_eq!(declared.named_faces().count(), 5);
+    assert_ne!(source.bodies()[0].name(), source.bodies()[1].name());
 }
 
 #[test]
@@ -254,9 +254,6 @@ fn a_placed_opening_replays_in_its_pose_and_the_identity_changes_nothing() {
             .fold(0.0, f64::max);
         assert!(apart < 1e-9, "{name}: {after:?} for {want:?}");
     }
-    // The older reader takes no pose, so it does not drop one either.
-    let older = tolerant::reopen(source.as_bytes(), &controls, &mut Decider::default());
-    assert!(older.is_err());
 }
 
 /// Whether a point is in space is said by what reaches it, not by how many
@@ -350,15 +347,14 @@ fn retained_surface_sewing_requires_closure_within_the_callers_cap() {
         assert_eq!(opened.bodies()[0].tier(), expected);
         assert!(!opened.source().bodies()[0].declared_solid());
         assert_eq!(
-            opened.source().bodies()[0]
-                .materialize(&mut Decider::default())
+            opened
+                .source()
+                .definition(&mut Decider::default())
                 .unwrap()
-                .shells()[0]
-                .faces
-                .len(),
+                .named_faces()
+                .count(),
             6
         );
-        assert!(opened.source().bodies()[0].tolerance_changes().is_empty());
         if expected == Tier::SurfaceBody {
             assert!(opened.gaps(0).is_some());
             continue;

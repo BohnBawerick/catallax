@@ -210,7 +210,7 @@ fn inherited_line_gap_is_bounded_and_reconstructed_before_step_export() {
         // The corner is off its flats, and opening puts it where they meet.
         assert!(opened.bodies()[0].changes().iter().any(|change| matches!(
             change,
-            catallax_import::tolerant::healing::HealingChange::CornerPlaced { .. }
+            catallax_import::tolerant::Change::CornerPlaced { .. }
         )));
         let before =
             DirectSolid::from_opened(std::sync::Arc::new(opened), 0, &mut Decider::default())

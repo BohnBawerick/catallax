@@ -76,7 +76,7 @@ pub(crate) fn sew(
     wire::fix(&source, &mut draft, &mut plan, None, dec)?;
     checks::faces(&mut draft, &mut plan, dec)?;
     checks::shells(&mut draft, &mut plan, dec)?;
-    checks::solid(&draft, &mut plan, dec)?;
+    checks::solid(&mut draft, &mut plan, dec)?;
     checks::source_geometry(&source, &draft, &plan, dec)?;
     dec.check_deadline()?;
     Ok(Sewn {

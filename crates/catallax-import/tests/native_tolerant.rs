@@ -164,10 +164,8 @@ fn declared_closed_spline_directions_do_not_cap_an_edgeless_open_tube() {
     ] {
         let opened = open(&source);
         assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-        let source = opened.source().bodies()[0]
-            .materialize(&mut Decider::default())
-            .unwrap();
-        assert_eq!(source.shells()[0].faces.len(), 1);
+        let definition = opened.source().definition(&mut Decider::default()).unwrap();
+        assert_eq!(definition.named_faces().count(), 1);
         assert!(
             matches!(opened.bodies()[0].refusal(), Some(tolerant::Error::Numerical(error)) if error.code == "import.tolerant-broken-topology")
         );
@@ -195,11 +193,10 @@ fn sewing_does_not_match_bowed_spline_edges_by_endpoints_alone() {
 #91=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#90))REPRESENTATION_CONTEXT('',''));ENDSEC;END-ISO-10303-21;";
     let opened = open(source);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-    let source = opened.source().bodies()[0]
-        .materialize(&mut Decider::default())
-        .unwrap();
-    assert_eq!(source.shells()[0].faces.len(), 2);
-    assert_eq!(source.edges().len(), 4);
+    let definition = opened.source().definition(&mut Decider::default()).unwrap();
+    let faces = definition.named_faces().map(|(_, face)| face);
+    let edges: Vec<_> = faces.map(|face| face.loops[0].edges.len()).collect();
+    assert_eq!(edges, [2, 2]);
 }
 
 #[test]

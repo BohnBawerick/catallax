@@ -386,9 +386,7 @@ impl ParsedStep {
         dec: &mut Decider,
     ) -> Result<Option<Looked>, tolerant::Error> {
         let read = (|| {
-            let definition = self
-                .body_definition(id, solid, scale, true, dec)
-                .map_err(|failure| failure.error)?;
+            let definition = self.body_definition(id, solid, scale, true, dec)?;
             let body = tolerant::draft::Draft::decoded(definition, &Default::default(), dec)?;
             if !solid && !body.closes() {
                 return Ok(Some((body, None)));

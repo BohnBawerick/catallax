@@ -8,6 +8,7 @@ use catallax_import::{Surface, read_step, sha256_hex};
 use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
+use catallax_topology::Tolerance;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &[u8] = include_bytes!("../../catallax-import/tests/fixtures/spline-roof.step");
@@ -188,9 +189,10 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
 
 #[test]
 fn a_line_that_misses_its_corners_says_by_how_much() {
-    // #111 is above the roof, so the line runs beside the corners it should
-    // join. The box is drawn closed through the corners, and the edge carries
-    // the whole distance to its own line.
+    // #111 is above the roof, so the line runs beside the corners it should join, 1.25
+    // over the roof and 0.5 beside the wall. The box is drawn closed through the corners.
+    // The edge says how far its line is from its faces, and each corner how far it is
+    // from the line.
     let source = std::str::from_utf8(SOURCE)
         .unwrap()
         .replace("#21=LINE('',#1,#20);", "#21=LINE('',#111,#20);");
@@ -199,12 +201,18 @@ fn a_line_that_misses_its_corners_says_by_how_much() {
     let solid = opened.solid(0, &mut dec).unwrap();
     let edge = solid.edges.iter().find(|(name, _)| name == "#22").unwrap();
     let edge = solid.model.edge(edge.1.unwrap());
-    let stated = edge.tolerance.as_ref().unwrap().mm().to_f64_nearest();
-    let missed = 0.5f64.hypot(1.25);
-    assert!(
-        (missed..missed + 1e-6).contains(&stated),
-        "{stated} for {missed}"
-    );
+    let says = |stated: &Option<Tolerance>, missed: f64| {
+        let stated = stated.as_ref().unwrap().mm().to_f64_nearest();
+        assert!(
+            (missed..missed + 1e-6).contains(&stated),
+            "{stated} for {missed}"
+        );
+    };
+    says(&edge.tolerance, 1.25);
+    for corner in [edge.start, edge.end] {
+        let corner = solid.model.vertex(corner.unwrap());
+        says(&corner.tolerance, 0.5f64.hypot(1.25));
+    }
     let drawn = drawing::of_opened(&opened, 0, &PreviewOptions::default(), &mut dec).unwrap();
     assert!(drawn.omitted.is_empty());
 }

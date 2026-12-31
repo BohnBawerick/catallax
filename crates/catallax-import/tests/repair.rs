@@ -172,18 +172,18 @@ fn circle_edges_with_the_same_ends_are_sewn_only_where_they_are_the_same_arc() {
 
 #[test]
 fn a_face_a_little_off_the_others_is_sewn_to_them() {
-    for shift in [["0.001", "0", "0"], ["0", "0", "0.001"]] {
+    // Moved along its own normal, the face still meets the others in lines the file has.
+    // Moved within itself, it leaves corners that lie on none of them.
+    for (shift, tier) in [
+        (["0.001", "0", "0"], Tier::RepairedSolid),
+        (["0", "0", "0.001"], Tier::TolerantSolid),
+    ] {
         let text = box_step(shifted(shift));
         let file = open(&text);
         assert_eq!(sewn(&file, 0).len(), 4, "{shift:?}");
         assert_eq!(joined(&file), 4, "{shift:?}");
         let body = &file.bodies()[0];
-        assert_eq!(
-            body.tier(),
-            Tier::RepairedSolid,
-            "{:?}",
-            body.checked_refusal()
-        );
+        assert_eq!(body.tier(), tier, "{shift:?}");
         assert!(body.approximate());
         assert_eq!(shape(&file, 0), BOX);
         // The file is as it was written, and what is saved is one box again.

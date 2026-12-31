@@ -583,8 +583,8 @@ impl Filled {
                 };
                 for (corner, t) in [edge.start, edge.end].into_iter().zip(ends) {
                     let Some(corner) = corner else { continue };
-                    let at = old.geom().point(old.vertex(corner).point);
-                    let far = length(sub(curve.point(t), at.to_f64_nearest(dec)?));
+                    let at = old.geom().approx_point(old.vertex(corner).point);
+                    let far = length(sub(curve.point(t), at));
                     let (most, places) = corners.entry(corner).or_default();
                     *most = most.max(apart + far);
                     *places += 1;

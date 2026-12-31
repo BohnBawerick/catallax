@@ -1,12 +1,12 @@
 //! Continuous distance bounds for the fitted sweep comparison.
 
 use crate::Options;
-use catallax_features::{BuildError, general_sweep, numerical_embedding};
+use catallax_features::{BuildError, general_sweep};
 use catallax_field::fitted_motion::{Chart, Motion, SectionBox};
 use catallax_numbers::{Decider, Interval as I, OperationSpan, Rational, Real, Refusal};
 use catallax_recipe::{Operation, Origin, Recipe, Role};
 use catallax_shapes::{BSplineSurface, Surface};
-use catallax_topology::numerical::{self, NumericalOptions};
+use catallax_topology::numerical::NumericalOptions;
 use std::collections::BTreeMap;
 
 type Vec3 = [I; 3];
@@ -111,21 +111,8 @@ pub fn check_fitted_sweep(
     let (_, authored) = general_sweep::authored_definition(recipe, step, &modelling.tolerance_mm)?;
     let candidate =
         general_sweep::prepare_recipe(recipe, modelling.clone(), dec).map_err(build_error)?;
-    let (_, (model, body)) = candidate.admit(
-        |model, body, options, dec| {
-            let (definition, trims) = numerical_embedding::definition_from_exact_model(
-                &model,
-                body,
-                recipe.name.clone(),
-                &options.tolerance_mm,
-                dec,
-            )?;
-            let admitted =
-                numerical::build_with_native_trims(definition, trims, options.clone(), dec)?;
-            Ok((admitted, (model, body)))
-        },
-        dec,
-    )?;
+    // Only an admitted sweep is compared.
+    let (_, (model, body)) = candidate.admit(dec)?;
 
     let span = OperationSpan::begin("field", &recipe.result, "authored-sweep", dec);
     let source = Motion::new(&authored, dec);

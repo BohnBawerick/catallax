@@ -150,6 +150,36 @@ The volumes are those of an earlier version of the weigher that summed these fiv
 
 A test beside the weigher keeps a cube whose edges weave over the borders of its sides. With 5e-8 mm it ran out of 20 million units, and it takes 153,000 now.
 
+### Careless files
+
+An app that asked this weigher in place of its own drawing lost the weight of parts that it had before. In 1,527 public files from the ABC set, none of them used for the weigher so far, solids were refused that OpenCASCADE and the drawing agree on. Each file is careless in one way, and each way had its own cause.
+
+| What the file does | What went wrong | What is done now |
+| --- | --- | --- |
+| It writes a whole ring or a ball as one face round a single point or seam | the face was not known to be all of its surface, so it had no side | a point on such a face says which part of it is meant |
+| Its curves miss their corners, or cross near them by less than their tolerance | the path round a face had a gap, or crossed itself, and no side could be told | the gap is closed by a chord. A crossing nearer than the tolerance tells nothing |
+| Its surface closes, but does not say so | one parameter was followed over the joint as if the surface ended there | there is one definition of which parameter closes, for every reader |
+| An axis or a plane is written from a point kilometres away | the sums started at that point and lost their digits | the sums start at the face |
+| An edge goes over the end of its surface, or its nearest place jumps between two sheets | a strip as wide as the face was left | each stretch of an edge is held to where it does end. What that corrects counts as error |
+| A slit between a face and its edge is wider than the check allowed | "the faces do not close" | they have to close as well as their area is known. What is open counts in the error of the volume |
+| Its knots lie closer than the digits it writes | the same knot stood more often than the degree allows, and the spline was refused | the two sides are joined, and half of what they were apart counts as error. More than 0.01 mm apart it is a tear and still refused |
+| The body is the engine's own, with a band that a ball left along a slanted rim or a loop | the stored sense of such a band says nothing of its parameters, and the weigher took it for the outward side | the loops tell, and the faces must still close |
+| An offset surface comes to a point | no cubic follows it there, so the whole body was refused | only what lies round the face is fitted |
+
+A rim is known no better than its edges are loose. So it is summed to a hundredth of that, and a stretch of an edge that is a tenth as long as the edge is loose is halved no more. This is most of the saved time. The rest: knots of like spacing are taken four at a time, a spline is read a whole line at a time, its size is worked out once, and the nearest place on a face is looked for within the tolerance of the edge.
+
+| Part, in [`fixtures/careless`](../../crates/catallax-import/tests/fixtures/careless) | By formula, mm³ | Before | Now |
+| --- | ---: | --- | ---: |
+| Ring of one face | 72π = 226.194671 | refused | 226.194671 |
+| Frustum on a line that starts 20 km away | 76π/3 = 79.587014 | refused | 79.587014 |
+| Rod with a horn, a ring whose tube touches its axis | 128π(4/3 − π/4) = 220.337805 | refused | 220.337805 |
+| Half a ring that meets itself in a point | 64π² = 631.654682 | 631.654682 | 631.654682 |
+| Frame with a slit of 5e-6 mm | 13.875023 | refused | 13.875023 |
+| Slab with a groove, and a point that says which part of its ring the face is | 191.507415 | refused | 191.507415 |
+| The same without the point: only the marks tell a groove from a bead | - | refused | refused |
+
+In the 1,527 files are about 5,850 solids. The 1,455 files of one part that both have a volume for agree with the older engine within 1e-4. Three more differ, `00004453`, `00004456` and `00004679`: OpenCASCADE gives 6,247.4618 mm³ and 11,692.5775 mm³ for them, as we do.
+
 ### Proofs
 
 Whole mass properties of rounds on a spline wall, on one GitHub runner, before and after. The volume alone was never slow: 1.2 to 9.8 million units, unchanged.

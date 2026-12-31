@@ -125,6 +125,40 @@ impl Model {
         body: BodyId,
         dec: &mut Decider,
     ) -> Result<ToleranceCheck, Refusal> {
+        self.check_tolerances_between(body, false, true, dec)
+    }
+
+    /// [`Self::check_tolerances`] for a body whose maker has proved that no
+    /// face runs into another. No pair of faces is searched for a place where
+    /// they cross, which is done in floating point and on long flat faces
+    /// takes minutes. Every other rule is applied.
+    pub(crate) fn check_tolerances_faces_apart(
+        &mut self,
+        body: BodyId,
+        dec: &mut Decider,
+    ) -> Result<ToleranceCheck, Refusal> {
+        self.check_tolerances_between(body, true, true, dec)
+    }
+
+    /// [`Self::check_tolerances`] for a sound solid carried through a map that
+    /// is one to one over it, which keeps what is inside it. No line is drawn
+    /// through it: on a face far narrower than it is long a line can miss
+    /// where it leaves, and refuse a solid that is sound.
+    pub(crate) fn check_tolerances_carried(
+        &mut self,
+        body: BodyId,
+        dec: &mut Decider,
+    ) -> Result<ToleranceCheck, Refusal> {
+        self.check_tolerances_between(body, false, false, dec)
+    }
+
+    fn check_tolerances_between(
+        &mut self,
+        body: BodyId,
+        faces_apart: bool,
+        lines: bool,
+        dec: &mut Decider,
+    ) -> Result<ToleranceCheck, Refusal> {
         let mut out = ToleranceCheck {
             faults: self.check(body),
             unread: Vec::new(),
@@ -134,13 +168,17 @@ impl Model {
             out.unread = read.unread.clone();
             read.fit(&mut out.faults, dec)?;
             let parts = read.parts(dec)?;
-            read.zones(&parts, &mut out.faults, dec)?;
+            read.zones(&parts, faces_apart, &mut out.faults, dec)?;
             if self.body(body).kind == BodyKind::Solid {
-                read.shells(&mut out.faults, dec)?;
+                // What the sums of a volume lose, as a share of the size cubed.
+                // A form's faces are proved apart and the right way out, so
+                // a wire thinner than the common share keeps its inside.
+                let lost = if faces_apart { 1e-15 } else { 1e-12 };
+                read.shells(lost, &mut out.faults, dec)?;
                 // A line sees nothing of a face without a reading, and would
                 // blame the others. And what is wrong already is wrong along
                 // lines too.
-                if out.passed() {
+                if lines && out.passed() {
                     read.turns(&parts, &mut out, dec)?;
                 }
             }
@@ -489,7 +527,12 @@ impl<'a> Read<'a> {
         Ok(Some((measure, band)))
     }
 
-    fn shells(&self, faults: &mut Vec<TopologyFault>, dec: &mut Decider) -> Result<(), Refusal> {
+    fn shells(
+        &self,
+        lost: f64,
+        faults: &mut Vec<TopologyFault>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
         let reach = self
             .points
             .values()
@@ -507,7 +550,7 @@ impl<'a> Read<'a> {
                 };
                 let volume = if place == 0 { volume } else { -volume };
                 // What the tolerances take up, and what the sums lose.
-                let band = band.max(1e-12 * reach.powi(3));
+                let band = band.max(lost * reach.powi(3));
                 // Written so that a volume that is no number fails too.
                 if volume.abs() > band {
                     if volume < 0.0 {
@@ -601,6 +644,7 @@ impl<'a> Read<'a> {
     fn zones(
         &self,
         parts: &Parts<'_>,
+        faces_apart: bool,
         faults: &mut Vec<TopologyFault>,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
@@ -620,6 +664,9 @@ impl<'a> Read<'a> {
             }
             let (one, two) = (&entities[a], &entities[b]);
             let faces = matches!((&one.what, &two.what), (What::Face(..), What::Face(..)));
+            if faces && faces_apart {
+                return;
+            }
             if !faces && one.tolerance + two.tolerance <= 0.0 || one.touches(two) {
                 return;
             }

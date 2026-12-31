@@ -580,13 +580,18 @@ fn build(
             context.blend(body, edges, &edit, false, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
-        // And so do a bend and a twist: the body's own definition is refitted.
+        // And so do a bend and a twist: the body's own definition is refitted,
+        // and a form's is read from the model.
         if let Operation::Twist { body, .. } | Operation::Bend { body, .. } = &step.op
             && context.has(body)
         {
             let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
             let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-            context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
+            if context.held.contains_key(body) {
+                context.deform_held(body, &warp, &bounds, &step.id, dec)?;
+            } else {
+                context.deform_numerical(body, &warp, &bounds, &step.id, dec)?;
+            }
             return Ok(Value::Numerical);
         }
         context.exact_inputs(step)?;

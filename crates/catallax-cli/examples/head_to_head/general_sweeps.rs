@@ -1,7 +1,6 @@
 //! Ordinary helical recipes use numerical application results, never exact checkpoints.
 use super::*;
 use catallax_app::numerical_sweeps::SweepBody;
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::Rational;
 use catallax_topology::numerical::NumericalOptions;
 use std::collections::BTreeSet;
@@ -59,13 +58,11 @@ fn consumers(body: Option<&SweepBody>, out: &Path, limit: u64) -> io::Result<Val
                 .collect::<Vec<_>>()
         );
     }
-    let (artifact, mut export) = observe(limit, || {
-        write_fitted(body.body(), None, &mut Decider::default())
-    });
+    let (artifact, mut export) = observe(limit, || body.body().publish(&mut Decider::default()));
     export["proof"] = json!("numerical");
     export["exact"] = json!(false);
     export["expected_faces"] = json!(body.body().counts().faces);
-    export["tolerance_mm"] = json!(body.body().options().tolerance_mm.to_string());
+    export["tolerance_mm"] = json!(body.body().tolerance_mm().to_string());
     if let Some(artifact) = artifact {
         let path = out.join("answer.step");
         fs::write(&path, &artifact.bytes)?;

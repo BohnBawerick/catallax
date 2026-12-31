@@ -864,6 +864,7 @@ pub(crate) struct Samples {
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
     poles: std::sync::OnceLock<Vec<V>>,
+    size: std::sync::OnceLock<f64>,
     held: Arc<Mutex<Readings>>,
 }
 
@@ -1809,6 +1810,34 @@ impl Surface {
             _ => [Some(TAU), None],
         }
     }
+    /// Whether both ends of a turned profile are at a place on the axis.
+    pub fn ends_meet(&self, p: V, near: f64) -> bool {
+        let Self::Revolution { curve, f, range } = self else {
+            return false;
+        };
+        let end = |v: f64| on_axis(curve, f, v) && dist(curve.point(v), p) <= near;
+        range.iter().all(|v| end(*v))
+    }
+    /// What each parameter comes back to its start after: the period where it has one,
+    /// and all of a spline that ends where it starts.
+    pub fn turns(&self) -> [Option<f64>; 2] {
+        match self {
+            Self::Patch(patch) => {
+                let (closed, d) = (patch.closed(), patch.domain());
+                std::array::from_fn(|i| closed[i].then(|| d[i][1] - d[i][0]))
+            }
+            Self::Revolution { curve, f, range } => {
+                let [round, along] = self.periods();
+                let whole = || {
+                    let [from, to] = range.map(|v| curve.point(v));
+                    let closes = range[1] > range[0] && dist(from, to) < 1e-6;
+                    (closes && !on_axis(curve, f, range[0])).then(|| range[1] - range[0])
+                };
+                [round, along.or_else(whole)]
+            }
+            _ => self.periods(),
+        }
+    }
     /// The same surface with nothing of its parameters singular near some
     /// points. A ball has no axis of its own, so its poles can stand anywhere.
     pub fn away_from(&self, points: &[V]) -> Self {
@@ -1890,6 +1919,19 @@ impl Surface {
                 let Jet { p, d: [du, dv], .. } = round.jet(&f.own(), uv);
                 (p, du, dv)
             }
+        }
+    }
+    /// [`Self::jet`] at some places along a line, where the parameter `across` changes
+    /// and the other is `at`.
+    pub fn jets(&self, across: usize, at: f64, places: &[f64], each: &mut dyn FnMut(Jet)) {
+        if let Self::Patch(patch) = self {
+            let places = places.iter().copied();
+            return patch.net().jets_along(across, at, places, each);
+        }
+        for place in places {
+            let mut uv = [at; 2];
+            uv[across] = *place;
+            each(self.jet(uv));
         }
     }
     /// The point with its first and second derivatives.
@@ -2173,13 +2215,14 @@ impl Surface {
     /// A length typical of a spline surface.
     pub fn scale(&self) -> f64 {
         match self {
-            Self::Patch(p) => {
+            // Every nearest point asks for it.
+            Self::Patch(p) => *p.samples.size.get_or_init(|| {
                 let mut bounds = Bounds::EMPTY;
                 for q in p.controls.iter().flatten() {
                     bounds.take(*q);
                 }
                 bounds.size()
-            }
+            }),
             _ => 1.0,
         }
     }

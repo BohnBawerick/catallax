@@ -268,6 +268,16 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
             }
         }
         // Its surfaces are read from its file and are none of these carriers.
+        Ok(EvaluationOutcome::Model(result)) => {
+            eprintln!("Corpus {id}: model");
+            let model = result.model();
+            for face in model.faces_of_body(result.body()) {
+                visit(
+                    model.geom().surface(model.face(face).surface),
+                    &format!("{face:?}"),
+                );
+            }
+        }
         Ok(EvaluationOutcome::Tolerant(_)) => eprintln!("Corpus {id}: tolerant"),
         Err(reason) => {
             let reason = reason.to_string();

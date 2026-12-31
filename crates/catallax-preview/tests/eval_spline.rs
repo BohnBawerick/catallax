@@ -441,6 +441,18 @@ fn add_corpus(batch: &mut Batch) {
                     add_face(batch, id, index, &face.surface);
                 }
             }
+            EvaluationOutcome::Model(built) => {
+                fitted += 1;
+                let model = built.model();
+                for (index, face) in model.faces_of_body(built.body()).into_iter().enumerate() {
+                    add_face(
+                        batch,
+                        id,
+                        index,
+                        model.geom().surface(model.face(face).surface),
+                    );
+                }
+            }
         }
     }
     eprintln!("Display corpus: {exact} exact, {fitted} fitted, {tolerant} tolerant");

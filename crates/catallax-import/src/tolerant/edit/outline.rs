@@ -100,20 +100,17 @@ impl Shape {
                 poles: Vec::new(),
             },
             Surface::Revolution { curve, f, range } => Self {
-                periods: surface.periods(),
+                periods: surface.turns(),
                 poles: range
                     .iter()
                     .filter(|v| on_axis(curve, f, **v))
                     .map(|v| (surface.point([0.0, *v]), 1, *v))
                     .collect(),
             },
-            Surface::Patch(patch) => {
-                let (closed, d) = (patch.closed(), patch.domain());
-                Self {
-                    periods: std::array::from_fn(|i| closed[i].then(|| d[i][1] - d[i][0])),
-                    poles: collapsed(patch),
-                }
-            }
+            Surface::Patch(patch) => Self {
+                periods: surface.turns(),
+                poles: collapsed(patch),
+            },
         }
     }
 

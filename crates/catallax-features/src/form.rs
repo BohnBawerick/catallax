@@ -6,12 +6,12 @@
 //! - [`form_solid`] gives the checked solid, as the recipe step `form` does
 //!   (RECIPE.md section 4.28).
 
-use crate::{
-    BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation,
-    evaluate_incremental_outcome,
-};
+use crate::model_body::{self, Apart, HeldModel, ModelBody};
+use crate::{BuildError, EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_recipe::{Cage, Operation, Origin, Recipe, Role, Step, StepId};
+use catallax_shapes::binary64::vector::{cross, dot, length, sub};
 use catallax_shapes::form::{
     CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, named,
 };
@@ -21,9 +21,8 @@ use catallax_shapes::{
 };
 use catallax_topology::Sense;
 use catallax_topology::numerical::{
-    CopyRule, CopySource, CopyTag, NumericalBody, NumericalDefinition, NumericalEdge,
-    NumericalFace, NumericalNativeTrim, NumericalOptions, NumericalTrim, NumericalVertex,
-    build_with_sampled_carriers, tolerance,
+    CopyRule, CopySource, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace,
+    NumericalNativeTrim, NumericalOptions, NumericalTrim, NumericalVertex, tolerance,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -183,17 +182,15 @@ fn proved(face: &ExactFace, dec: &mut Decider) -> Result<RationalAtlas, Refusal>
 }
 
 /// The solid of a cage, checked as every body that is not exact is, with the
-/// origins of each face by its key.
+/// origins of each face.
 ///
 /// The faces are the splines [`FormLayout::exact`] gives, with rational
-/// control points. An edge is the boundary of one of its two faces, which the
-/// other has exactly too: both come from the same points of the refined cage,
-/// where one of them may only be cut into more pieces. So no gap is measured.
-pub(crate) fn admit(
-    cage: &Cage,
-    step: &StepId,
-    dec: &mut Decider,
-) -> Result<(NumericalBody, BTreeMap<String, Vec<Origin>>), Refusal> {
+/// control points. An edge is the boundary of one of its two faces. Each copy
+/// is derived, with a bound of zero. The faces are proved not to run into one
+/// another, so
+/// [`measured_proved_body`](catallax_topology::numerical::measured_proved_body)
+/// only applies the tolerance rules and checks the topology.
+pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<HeldModel, Refusal> {
     let cage = form_cage(cage)?;
     let layout = FormLayout::new(&cage);
     if let Some(fault) = crossing(&cage, &layout, dec)? {
@@ -323,29 +320,67 @@ pub(crate) fn admit(
     }
     let positions: Vec<[Rational; 3]> = vertices.iter().map(|v| v.position.clone()).collect();
     let floor = tolerance::BodyFrame::of_points(&positions).floor_mm();
-    let body = build_with_sampled_carriers(
-        NumericalDefinition {
-            name: step.to_string(),
-            vertices,
-            edges,
-            faces,
-        },
-        native,
-        keys.into_iter().collect(),
-        NumericalOptions {
-            tolerance_mm: tolerance::own_fitted(&floor, None).cap_mm,
-            vertex_tolerance_mm: None,
-        },
-        dec,
-    )?;
-    Ok((body, origins))
+    let options = NumericalOptions {
+        tolerance_mm: tolerance::own_fitted(&floor, None).cap_mm,
+        vertex_tolerance_mm: None,
+    };
+    let definition = NumericalDefinition {
+        name: step.to_string(),
+        vertices,
+        edges,
+        faces,
+    };
+    let shells = model_body::one_shell(&definition);
+    let built = model_body::build(&definition, &native, &shells, &origins)?;
+    let held = built.admit(&definition, floor, options, Apart::Proved, dec)?;
+    // A wall that thin may be one that a file cannot say. Such a form is
+    // refused here, and not when it is saved.
+    if thin_walled(&drawn(&cage, &layout)) {
+        EditSolid::of_model(&held.model, held.body, dec)?.publish(dec)?;
+    }
+    Ok(held)
+}
+
+/// The mean wall of a form, as a share of the diagonal of its box, under which
+/// its file is written and opened before the form is kept. A dome 100 mm wide
+/// with a wall of 0.0002 mm was already one that did not open.
+const THIN_WALL: f64 = 1e-5;
+
+/// Whether the form's mean wall, twice its volume over its area, is under
+/// [`THIN_WALL`].
+fn thin_walled(surface: &FormSurface) -> bool {
+    const STEPS: usize = 8;
+    let grids: Vec<Vec<[f64; 3]>> = surface
+        .faces
+        .iter()
+        .map(|face| face.grid(STEPS).into_iter().map(|(p, _)| p).collect())
+        .collect();
+    let [mut low, mut high] = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for p in grids.iter().flatten() {
+        low = std::array::from_fn(|i| low[i].min(p[i]));
+        high = std::array::from_fn(|i| high[i].max(p[i]));
+    }
+    // From the middle, so that a far origin costs no digits.
+    let middle: [f64; 3] = std::array::from_fn(|i| 0.5 * (low[i] + high[i]));
+    let (mut six_volumes, mut two_areas) = (0.0, 0.0);
+    for grid in &grids {
+        for i in 0..STEPS {
+            for j in 0..STEPS {
+                let at = |i: usize, j: usize| sub(grid[i * (STEPS + 1) + j], middle);
+                let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                for [a, b, c] in [[a, b, c], [a, c, d]] {
+                    six_volumes += dot(a, cross(b, c));
+                    two_areas += length(cross(sub(b, a), sub(c, a)));
+                }
+            }
+        }
+    }
+    let wall = 2.0 * (six_volumes.abs() / 6.0) / (two_areas / 2.0);
+    wall < THIN_WALL * length(sub(high, low))
 }
 
 /// The checked solid of a cage: the result of a recipe with this one step.
-pub fn form_solid(
-    cage: &Cage,
-    dec: &mut Decider,
-) -> Result<Arc<NumericalFilletEvaluation>, BuildError> {
+pub fn form_solid(cage: &Cage, dec: &mut Decider) -> Result<Arc<ModelBody>, BuildError> {
     let id = StepId::new("form").expect("a plain step name");
     let recipe = Recipe {
         format: catallax_recipe::FORMAT_V6.into(),
@@ -359,7 +394,8 @@ pub fn form_solid(
         materials: Vec::new(),
     };
     match evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)? {
-        EvaluationOutcome::Numerical(form) => Ok(form),
+        EvaluationOutcome::Model(form) => Ok(form),
+        EvaluationOutcome::Numerical(_) => unreachable!("a form is a body of the model"),
         EvaluationOutcome::Exact(_) => unreachable!("a form is admitted within a tolerance"),
         EvaluationOutcome::Tolerant(_) => unreachable!("nothing was cut from the form"),
     }

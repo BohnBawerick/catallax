@@ -3,10 +3,11 @@
 use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
-    BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
-    NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict,
+    BuildError, DeformBounds, EvaluationOutcome, HoleRetryEnd, ImportFiles,
+    NumericalFilletEvaluation, NumericalHoleBuilt, OffsetBounds, StandIn, TolerantEvaluation,
+    fitted_verdict, model_body::ModelBody,
 };
-use catallax_import::tolerant::edit::{Published, write_fitted};
+use catallax_import::tolerant::edit::{EditSolid, Published, write_fitted};
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
 use catallax_recipe::{Operation, Recipe, StepId};
 use catallax_topology::numerical::{self, NumericalOptions};
@@ -169,6 +170,7 @@ fn follow(
                 // A hole or a tool against a fitted body leaves one that
                 // states a tolerance.
                 EvaluationOutcome::Tolerant(body) => Fitted::Tolerant(body),
+                EvaluationOutcome::Model(body) => Fitted::Model(body),
                 EvaluationOutcome::Exact(_) => {
                     unreachable!("the exact evaluation refused this recipe")
                 }
@@ -239,6 +241,8 @@ enum Fitted {
     Numerical(Arc<NumericalFilletEvaluation>),
     /// The body was written as STEP, opened from it, and states a tolerance.
     Tolerant(Arc<TolerantEvaluation>),
+    /// A form stored as one body of the model.
+    Model(Arc<ModelBody>),
 }
 
 /// The evaluator never took the request. The exact verdict stands, also
@@ -380,25 +384,24 @@ fn publish_sweep_definition(
         Ok(swept) => swept,
         Err(error) => return Ok(refused(error.code, error.detail)),
     };
-    let checks = serde_json::to_value(swept.checks()).expect("finite sweep checks");
-    let admitted = Admitted {
-        body: swept.into_body(),
-        recipe_work: current_operation_work().used,
-        sweep_checks: checks,
-        bounds: None,
+    let solid = Writable {
+        model: swept.model(),
+        body: swept.body(),
+        tolerance_mm: swept.tolerance_mm(),
+        offset: None,
+        deformation: None,
     };
-    let publication = if export_tolerance.is_some() {
-        Publication::Legacy
-    } else {
-        Publication::New
-    };
-    publish(
-        admitted,
+    publish_solid(
+        &solid,
         &definition.name,
-        tolerance,
+        export_tolerance,
+        Some(SweepStages {
+            fitting: serde_json::to_value(swept.checks()).expect("finite sweep checks"),
+            recipe_work: current_operation_work().used,
+            states_admission: export_tolerance.is_none(),
+        }),
         out,
         &mut dec,
-        publication,
     )
 }
 
@@ -424,7 +427,6 @@ fn publish_saved_recipe(
         body,
         recipe_work: current_operation_work().used,
         sweep_checks: Value::Null,
-        bounds: None,
     };
     publish(
         admitted,
@@ -457,6 +459,9 @@ fn publish_recipe(
                 Ok((bytes, counts)) => publish_tolerant(&built, bytes, counts, out),
                 Err(error) => preflight(error, dec),
             };
+        }
+        Ok(Fitted::Model(built)) => {
+            return publish_model(&built, recipe, out, export_tolerance, dec);
         }
         Err(error) => return Ok(build_refusal(error)),
     };
@@ -561,6 +566,157 @@ fn deliver(out: &Path, bytes: &[u8]) -> io::Result<()> {
     Err(error)
 }
 
+/// Each key with its bound, as a manifest states them.
+fn upper_mm(
+    bounds: &std::collections::BTreeMap<String, Rational>,
+) -> serde_json::Map<String, Value> {
+    bounds
+        .iter()
+        .map(|(key, value)| (key.clone(), json!(value.to_string())))
+        .collect()
+}
+
+/// One body of the model that a maker admitted, with what its manifest states.
+struct Writable<'a> {
+    model: &'a catallax_topology::Model,
+    body: catallax_topology::BodyId,
+    tolerance_mm: &'a Rational,
+    offset: Option<&'a OffsetBounds>,
+    deformation: Option<&'a DeformBounds>,
+}
+
+impl<'a> Writable<'a> {
+    fn of(built: &'a ModelBody) -> Self {
+        Self {
+            model: built.model(),
+            body: built.body(),
+            tolerance_mm: built.tolerance_mm(),
+            offset: built.offset_bounds(),
+            deformation: built.deform_bounds(),
+        }
+    }
+}
+
+/// What the manifest of a sweep states besides.
+struct SweepStages {
+    fitting: Value,
+    recipe_work: u64,
+    states_admission: bool,
+}
+
+/// The file of a form, or of a bend or twist, checked before it is given out.
+fn publish_model(
+    built: &ModelBody,
+    recipe: &Recipe,
+    out: &Path,
+    export_tolerance: Option<&Rational>,
+    dec: &mut Decider,
+) -> io::Result<Value> {
+    let solid = Writable::of(built);
+    let largest = widest_tolerance(solid.model, solid.body);
+    let preflight = if StandIn::read_by_result(built.recipe()) {
+        Err(stand_in_refusal())
+    } else {
+        export_tolerance.map_or(Ok(()), |tolerance| within_tolerance(&largest, tolerance))
+    };
+    if let Err(error) = preflight {
+        let span = OperationSpan::begin("brep", &recipe.result, "numerical-step-preflight", dec);
+        span.finish(dec, Some(&error), None);
+        return Ok(refused(error.code, error.detail));
+    }
+    publish_solid(
+        &solid,
+        recipe.result.as_str(),
+        export_tolerance,
+        None,
+        out,
+        dec,
+    )
+}
+
+/// The file of a body of the model, checked before it is given out.
+fn publish_solid(
+    solid: &Writable<'_>,
+    result: &str,
+    export_tolerance: Option<&Rational>,
+    sweep: Option<SweepStages>,
+    out: &Path,
+    dec: &mut Decider,
+) -> io::Result<Value> {
+    let largest = widest_tolerance(solid.model, solid.body);
+    // What the body was checked within, which the request caps and never loosens.
+    let tolerance = export_tolerance
+        .filter(|wrapper| *wrapper < solid.tolerance_mm)
+        .unwrap_or(solid.tolerance_mm)
+        .to_string();
+    let admitted_work = current_operation_work().used;
+    let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
+    let file = EditSolid::of_model(solid.model, solid.body, dec)
+        .and_then(|edit| edit.publish(dec))
+        .and_then(|file| {
+            catallax_step::check_seams(&file.bytes)?;
+            Ok(file)
+        });
+    span.finish(dec, file.as_ref().err(), None);
+    let file = match file {
+        Ok(file) => file,
+        Err(error) => return Ok(refused(error.code, error.detail)),
+    };
+    deliver(out, &file.bytes)?;
+    let counts = solid.model.counts(solid.body);
+    let declared = solid.tolerance_mm.to_string();
+    let recipe_work = sweep
+        .as_ref()
+        .map_or(admitted_work, |sweep| sweep.recipe_work);
+    let states_admission = sweep.as_ref().is_none_or(|sweep| sweep.states_admission);
+    let fitting = sweep.map_or(Value::Null, |sweep| sweep.fitting);
+    let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
+        "category":"approximate","marks":[],"refusal":null,
+        "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,
+            "edges":counts.edges,"vertices":counts.vertices},
+        "numerical":{"source":{"tolerance_mm":declared,"checks":[{
+            "kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
+            "largest_mm":largest.to_string()}],"repairs":[]},
+            "written":written_summary(&file),
+            "sweep_fitting":fitting,
+            "complete_body_bound":"unestablished"},
+        "step":{"file":"answer.step","category":"approximate","seams":"required",
+            "sha256":format!("{:x}",Sha256::digest(&file.bytes)),"bytes":file.bytes.len(),
+            "checks":FILE_CHECKS,"tolerance_mm":tolerance,
+            "complete_body_bound":"unestablished"},
+        "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
+            "step_and_reread":current_operation_work().used-admitted_work}
+    });
+    if states_admission {
+        manifest["numerical"]["admission"] = json!({
+            "verdict": "admitted",
+            "largest_entity_tolerance_mm": largest.to_string()
+        });
+    }
+    if let Some(bounds) = solid.offset {
+        manifest["numerical"]["offset"] = json!({"scope":"fitted-wall-to-exact-offset",
+            "reference":"inward-offset-of-input-side", "face_upper_mm":upper_mm(&bounds.faces)});
+    }
+    if let Some(bounds) = solid.deformation {
+        manifest["numerical"]["deformation"] = json!({"scope":"refit-to-warped-source",
+            "reference":"warped-input-geometry", "face_upper_mm":upper_mm(&bounds.faces),
+            "edge_upper_mm":upper_mm(&bounds.edges)});
+    }
+    Ok(manifest)
+}
+
+/// The widest tolerance stored on a body, or zero where every entity is exact.
+fn widest_tolerance(model: &catallax_topology::Model, body: catallax_topology::BodyId) -> Rational {
+    let edges = model.edges_of_body(body).into_iter();
+    let vertices = model.vertices_of_body(body).into_iter();
+    edges
+        .filter_map(|edge| model.edge(edge).tolerance.as_ref())
+        .chain(vertices.filter_map(|vertex| model.vertex(vertex).tolerance.as_ref()))
+        .map(|tolerance| tolerance.mm().clone())
+        .max()
+        .unwrap_or_else(Rational::zero)
+}
+
 /// The file of a fitted body ([`write_fitted`]), checked before it is given out.
 pub(crate) fn fitted_file(
     body: &numerical::NumericalBody,
@@ -603,7 +759,6 @@ fn publish(
         body,
         recipe_work,
         sweep_checks,
-        bounds,
     } = admitted;
     let admitted_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
@@ -634,9 +789,6 @@ fn publish(
             "verdict": "admitted",
             "largest_entity_tolerance_mm": body.tolerances().largest_mm().to_string()
         });
-    }
-    if let Some((key, bounds)) = bounds {
-        manifest["numerical"][key] = bounds;
     }
     Ok(manifest)
 }
@@ -779,8 +931,6 @@ struct Admitted {
     body: numerical::NumericalBody,
     recipe_work: u64,
     sweep_checks: Value,
-    /// What a refit proved, under the manifest key it is written to.
-    bounds: Option<(&'static str, Value)>,
 }
 
 impl Admitted {
@@ -794,29 +944,11 @@ impl Admitted {
         if let Some(tolerance) = export_tolerance {
             check_entity_tolerance(built.body(), tolerance)?;
         }
-        let upper_mm = |bounds: &std::collections::BTreeMap<String, Rational>| {
-            bounds
-                .iter()
-                .map(|(key, value)| (key.clone(), json!(value.to_string())))
-                .collect::<serde_json::Map<_, _>>()
-        };
-        let deformation = built.deform_bounds().map(|bounds| {
-            (
-                "deformation",
-                json!({"scope":"refit-to-warped-source", "reference":"warped-input-geometry",
-                "face_upper_mm":upper_mm(&bounds.faces), "edge_upper_mm":upper_mm(&bounds.edges)}),
-            )
-        });
-        let offset = built.offset_bounds().map(|bounds| {
-            ("offset", json!({"scope":"fitted-wall-to-exact-offset", "reference":"inward-offset-of-input-side",
-                "face_upper_mm":upper_mm(&bounds.faces)}))
-        });
         let (body, _, _) = Arc::unwrap_or_clone(built).into_parts();
         Ok(Self {
             body,
             recipe_work: current_operation_work().used,
             sweep_checks: Value::Null,
-            bounds: deformation.or(offset),
         })
     }
 
@@ -826,7 +958,6 @@ impl Admitted {
             body: built.into_hole().into_body(),
             recipe_work: current_operation_work().used - assembly,
             sweep_checks: Value::Null,
-            bounds: None,
         }
     }
 }
@@ -887,54 +1018,39 @@ fn publish_swept(
     let admitted = prepared
         .map_err(build_refusal)
         .and_then(|candidate| admit_sweep(recipe, candidate, dec));
-    match admitted {
-        Ok(admitted) => publish(
-            admitted,
-            recipe.result.as_str(),
-            tolerance,
-            out,
-            dec,
-            publication,
-        ),
-        Err(manifest) => Ok(manifest),
-    }
+    let (built, recipe_work) = match admitted {
+        Ok(admitted) => admitted,
+        Err(manifest) => return Ok(manifest),
+    };
+    publish_solid(
+        &Writable::of(&built.body),
+        recipe.result.as_str(),
+        Some(tolerance),
+        Some(SweepStages {
+            fitting: serde_json::to_value(built.checks).expect("finite sweep checks"),
+            recipe_work,
+            states_admission: matches!(publication, Publication::New),
+        }),
+        out,
+        dec,
+    )
 }
 
+/// The admitted body of a prepared sweep, with the work its recipe took.
 fn admit_sweep(
     recipe: &Recipe,
     candidate: catallax_features::general_sweep::RecipeCandidate,
     dec: &mut Decider,
-) -> Result<Admitted, Value> {
+) -> Result<(catallax_features::general_sweep::RecipeSwept, u64), Value> {
     if StandIn::read_by_result(recipe) {
         let error = stand_in_refusal();
         return Err(refused(error.code, error.detail));
     }
     let recipe_work = current_operation_work().used;
-    let built = candidate
-        .admit(
-            |model, body, options, dec| {
-                let (definition, trims) =
-                    catallax_features::numerical_embedding::definition_from_exact_model(
-                        &model,
-                        body,
-                        recipe.name.clone(),
-                        &options.tolerance_mm,
-                        dec,
-                    )?;
-                let body =
-                    numerical::build_with_native_trims(definition, trims, options.clone(), dec)?;
-                Ok((body, ()))
-            },
-            dec,
-        )
-        .map_err(|error| refused(error.code, error.detail))?
-        .0;
-    Ok(Admitted {
-        body: built.body,
-        recipe_work,
-        sweep_checks: serde_json::to_value(built.checks).expect("finite sweep checks"),
-        bounds: None,
-    })
+    let (built, _) = candidate
+        .admit(dec)
+        .map_err(|error| refused(error.code, error.detail))?;
+    Ok((built, recipe_work))
 }
 
 fn publish_explicit_recipe(
@@ -1047,7 +1163,6 @@ fn admit_exact(
         body,
         recipe_work,
         sweep_checks: Value::Null,
-        bounds: None,
     })
 }
 

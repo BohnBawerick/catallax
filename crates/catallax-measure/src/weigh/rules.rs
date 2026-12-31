@@ -96,6 +96,9 @@ impl Nodes {
     }
 }
 
+/// The most points of Gauss in one stretch.
+pub(super) const MOST: usize = 12;
+
 /// How finely a face is summed.
 pub(super) struct Rule {
     /// Points of Gauss across a stretch.
@@ -113,6 +116,7 @@ pub(super) fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
         [
+            (5, 8, 0),
             (8, 11, 0),
             (12, 16, 0),
             (12, 16, 1),

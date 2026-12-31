@@ -141,6 +141,9 @@ fn unread() -> Refusal {
     )
 }
 
+/// How often each of the sums over the controls is derived by either parameter.
+const ORDERS: [[usize; 2]; 6] = [[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]];
+
 impl Net {
     /// A net from its parts. `None` where a knot vector is none ([`Axis::new`]),
     /// the controls do not fill it, or a weight is not above zero.
@@ -254,7 +257,70 @@ impl Net {
     /// The sums over the controls with derivatives to an order below `O`, and
     /// the quotient by the weight ("The NURBS Book", algorithm A4.4).
     fn sum<const O: usize>(&self, uv: Uv, knot: Knot) -> Jet {
-        let sums = self.sums::<O>(uv, knot);
+        Self::over_weight::<O>(&self.sums::<O>(uv, knot))
+    }
+    /// The points with their first and second derivatives at some places along a line of
+    /// parameters, where `across` is the one that changes and `at` the value of the
+    /// other. Each is what [`Self::jet`] gives but for rounding. What the fixed value
+    /// makes of the controls is worked out once for each span, so a place costs about a
+    /// third.
+    pub fn jets_along(
+        &self,
+        across: usize,
+        at: f64,
+        places: impl Iterator<Item = f64>,
+        mut each: impl FnMut(Jet),
+    ) {
+        let along = 1 - across;
+        let axes = [self.axis(0), self.axis(1)];
+        let domain = self.domain();
+        let at = at.max(domain[along][0]).min(domain[along][1]);
+        let fixed_span = axes[along].span(at, Knot::Starts);
+        let fixed: [Row; 3] = axes[along].rows(fixed_span, at);
+        // From one control to the next, the fixed way and the other.
+        let step = if along == 0 {
+            [self.count[1], 1]
+        } else {
+            [1, self.count[1]]
+        };
+        let mut span = usize::MAX;
+        let mut columns: Vec<[[f64; 4]; 3]> = Vec::with_capacity(self.degree[across] + 1);
+        for t in places {
+            let t = t.max(domain[across][0]).min(domain[across][1]);
+            let own = axes[across].span(t, Knot::Starts);
+            if own != span {
+                span = own;
+                columns.clear();
+                let first = (fixed_span - self.degree[along]) * step[0]
+                    + (span - self.degree[across]) * step[1];
+                columns.extend((0..=self.degree[across]).map(|j| {
+                    let mut column = [[0.0; 4]; 3];
+                    for i in 0..=self.degree[along] {
+                        let control = &self.controls[first + i * step[0] + j * step[1]];
+                        for (sum, share) in column.iter_mut().zip(&fixed) {
+                            for x in 0..4 {
+                                sum[x] += share[i] * control[x];
+                            }
+                        }
+                    }
+                    column
+                }));
+            }
+            let shares: [Row; 3] = axes[across].rows(span, t);
+            let mut sums = [[0.0; 4]; 6];
+            for (sum, orders) in sums.iter_mut().zip(ORDERS) {
+                let shares = &shares[orders[across]];
+                for (share, column) in shares.iter().zip(&columns) {
+                    for x in 0..4 {
+                        sum[x] += share * column[orders[along]][x];
+                    }
+                }
+            }
+            each(Self::over_weight::<3>(&sums));
+        }
+    }
+    /// The quotient of the sums by the weight.
+    fn over_weight<const O: usize>(sums: &[[f64; 4]; 6]) -> Jet {
         let w = sums[0][3];
         let p: V = std::array::from_fn(|x| sums[0][x] / w);
         let mut out = Jet {

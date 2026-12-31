@@ -127,3 +127,44 @@ fn malformed_knots_weights_and_outside_extraction_refuse() {
     assert!(curve.extracted([&q("-0.1"), &q("1")], &dec).is_err());
     assert!(curve.extracted([&q("1"), &q("1")], &dec).is_err());
 }
+
+/// A polyline and a sheet over it whose knot at 1 stands once too often, where the two
+/// sides miss each other by 0.0002.
+#[test]
+fn knots_that_lost_their_digits_are_joined() {
+    let dec = Decider::default();
+    let knots = ["0", "0", "1", "1", "2", "2"].map(q).to_vec();
+    let points = vec![
+        p("0", "0", "0"),
+        p("1", "0", "0"),
+        p("1", "0.0002", "0"),
+        p("2", "0", "0"),
+    ];
+    let ones = |n: usize| vec![q("1"); n];
+    let curve = RationalSplineCurve::new(1, knots.clone(), points.clone(), ones(4), &dec).unwrap();
+    let (torn, off) = curve.clone().healed(1e-4, &dec).unwrap();
+    assert!(torn == curve && off <= 0.0);
+    let (healed, off) = curve.healed(1e-3, &dec).unwrap();
+    assert_eq!(healed.knots(), ["0", "0", "1", "2", "2"].map(q));
+    let expected = [p("0", "0", "0"), p("1", "0.0001", "0"), p("2", "0", "0")];
+    assert_eq!(healed.controls(), expected);
+    assert!((1e-4..1.0001e-4).contains(&off), "{off}");
+
+    let up = |z: &'static str| {
+        points
+            .iter()
+            .map(move |[x, y, _]| [x.clone(), y.clone(), q(z)])
+    };
+    let sheet = RationalSplineSurface::new(
+        [1, 1],
+        [["0", "0", "1", "1"].map(q).to_vec(), knots],
+        [2, 4],
+        up("0").chain(up("5")).collect(),
+        ones(8),
+        &dec,
+    );
+    let (healed, off) = sheet.unwrap().healed(1e-3, &dec).unwrap();
+    assert_eq!(healed.control_count(), [2, 3]);
+    assert_eq!(healed.controls()[4], p("1", "0.0001", "5"));
+    assert!((1e-4..1.0001e-4).contains(&off), "{off}");
+}

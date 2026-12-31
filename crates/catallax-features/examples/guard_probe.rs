@@ -453,6 +453,19 @@ impl Part {
                 &self.chord,
                 keep,
             ),
+            Ok(EvaluationOutcome::Model(done)) => result(
+                &[Body {
+                    view: BodyView::Certified {
+                        model: done.model(),
+                        body: done.body(),
+                    },
+                    solid: true,
+                    of: None,
+                }],
+                None,
+                &self.chord,
+                keep,
+            ),
             Ok(EvaluationOutcome::Tolerant(done)) => result(
                 &bodies(done.opened()),
                 done.step_bytes().map(<[u8]>::to_vec),

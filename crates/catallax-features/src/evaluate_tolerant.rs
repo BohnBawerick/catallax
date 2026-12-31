@@ -140,6 +140,9 @@ impl numerical_fillet::Context {
             let origins = |face: &str| source.face_origins().get(face).cloned().unwrap_or_default();
             return EditSolid::of_numerical(source.body(), &origins, dec).map(Arc::new);
         }
+        if let Some(held) = self.held.get(id) {
+            return EditSolid::of_model(&held.model, held.body, dec).map(Arc::new);
+        }
         EditSolid::of_model(model, bodies[id].body, dec).map(Arc::new)
     }
 

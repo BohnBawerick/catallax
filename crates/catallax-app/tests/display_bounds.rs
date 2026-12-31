@@ -1130,6 +1130,10 @@ fn checked_corpus_faces_stay_within_their_reported_bounds() {
                 eprintln!("{case}: numerical outcome has no per-face exact display bound");
                 continue;
             }
+            Ok(EvaluatedApplicationOutcome::Model(_)) => {
+                eprintln!("{case}: a form has no per-face exact display bound");
+                continue;
+            }
             Err(err) => {
                 eprintln!("{case}: build refused: {err}");
                 continue;

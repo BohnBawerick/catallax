@@ -1,7 +1,6 @@
 //! Application measurement and numerical STEP of a multi-turn round-wire sweep.
 
 use catallax_app::{NumericalOptions, numerical_sweeps};
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::{Accuracy, Enclosure};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::Recipe;
@@ -148,7 +147,7 @@ fn measure_and_export(turns: u32, pitch_mm: u32, work_target: u64) {
 
     let (file, export_work) = with_operation_budget(APP_WORK, || {
         let dec = &mut Decider::default();
-        let file = write_fitted(body.body(), None, dec)?;
+        let file = body.body().publish(dec)?;
         if let Some(path) = std::env::var_os("CATALLAX_SPRING_STEP") {
             write_step_dump(&path, turns, pitch_mm, &file.bytes);
         }
@@ -159,12 +158,11 @@ fn measure_and_export(turns: u32, pitch_mm: u32, work_target: u64) {
     let text = std::str::from_utf8(&file.bytes).unwrap();
     assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
     let (min_z, max_z) = step_vertex_z_bounds(text);
-    let mut source_z = body
-        .body()
-        .definition()
-        .vertices
-        .iter()
-        .map(|vertex| vertex.position[2].to_f64_nearest());
+    let model = body.body().model();
+    let mut source_z = model
+        .vertices_of_body(body.body().body())
+        .into_iter()
+        .map(|vertex| model.geom().position(model.vertex(vertex).point).z.to_f64());
     let first = source_z.next().expect("spring source has vertices");
     let (source_min_z, source_max_z) =
         source_z.fold((first, first), |(min, max), z| (min.min(z), max.max(z)));

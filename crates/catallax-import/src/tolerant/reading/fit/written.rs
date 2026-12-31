@@ -17,9 +17,9 @@ pub(in super::super) fn check_written_body(
     written: &Written,
     recorded_mm: &Rational,
     dec: &mut Decider,
-) -> Result<Counts, Error> {
+) -> Result<bool, Error> {
     context.stage = Stage::ManifoldIncidence;
-    let counts = manifold(body, dec)?;
+    let closed = manifold(body, dec)?;
     context.stage = Stage::CurveFit;
     let mut meter = Meter::default();
     let vertices = vertex_points(body)?;
@@ -100,7 +100,7 @@ pub(in super::super) fn check_written_body(
     }
     body.options.maximum_mm = body.options.maximum_mm.clone().max(recorded_mm.clone());
     body.maximum_attained_mm = recorded_mm;
-    Ok(counts)
+    Ok(closed)
 }
 
 fn refused(detail: &str) -> Error {

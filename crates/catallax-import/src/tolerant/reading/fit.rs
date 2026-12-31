@@ -155,7 +155,7 @@ impl Tolerances {
 }
 
 /// The edges some face of the body uses.
-fn active_edges(body: &TolerantBody) -> Vec<bool> {
+pub(in super::super) fn active_edges(body: &TolerantBody) -> Vec<bool> {
     let mut active = vec![false; body.edges.len()];
     let faces = body.shells.iter().flat_map(|shell| &shell.faces);
     for usage in faces
@@ -447,9 +447,9 @@ pub(super) fn check_body(
     body: &mut TolerantBody,
     recorded: Option<&Rational>,
     dec: &mut Decider,
-) -> Result<(Counts, Vec<EdgeGap>), Error> {
+) -> Result<(bool, Vec<EdgeGap>), Error> {
     context.stage = Stage::ManifoldIncidence;
-    let counts = manifold(body, dec)?;
+    let closed = manifold(body, dec)?;
     context.stage = Stage::CurveFit;
     let mut meter = Meter::default();
     let mut tolerances = Tolerances::of(body, recorded)?;
@@ -565,7 +565,7 @@ pub(super) fn check_body(
     }
     context.stage = Stage::ToleranceGrowth;
     tolerances.commit(body)?;
-    Ok((counts, gaps))
+    Ok((closed, gaps))
 }
 
 /// Whether a face without edges is closed by its surface alone, over all the surface
@@ -649,29 +649,18 @@ fn closes_alone(
     Ok(())
 }
 
-/// Counts a body, and refuses edges and corners no solid or sheet can have. Every
+/// Tells whether every shell closes, and refuses edges and corners no solid or sheet can have. Every
 /// edge of a solid is used twice, in opposite directions. A body its source
 /// declares no solid may have edges used once, its boundary.
-fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<Counts, Error> {
+fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<bool, Error> {
     let mut closed = true;
-    let mut active_edges = vec![false; body.edges.len()];
-    let mut active_vertices = vec![false; body.vertices.len()];
-    let mut face_count = 0;
     for shell in &body.shells {
         let mut uses = vec![Vec::new(); body.edges.len()];
         for (face_index, face) in shell.faces.iter().enumerate() {
-            face_count += 1;
             for boundary in &face.loops {
-                if let Some(vertex) = boundary.vertex {
-                    active_vertices[vertex] = true;
-                }
                 for usage in &boundary.edges {
                     dec.charge_work(1)?;
-                    active_edges[usage.edge] = true;
                     uses[usage.edge].push((face_index, usage.forward == boundary.orientation));
-                    for vertex in body.edges[usage.edge].vertices {
-                        active_vertices[vertex] = true;
-                    }
                 }
             }
         }
@@ -753,11 +742,5 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<Counts, Error> {
             }
         }
     }
-    Ok(Counts {
-        faces: face_count,
-        edges: active_edges.into_iter().filter(|active| *active).count(),
-        vertices: active_vertices.into_iter().filter(|active| *active).count(),
-        shells: body.shells.len(),
-        closed,
-    })
+    Ok(closed)
 }

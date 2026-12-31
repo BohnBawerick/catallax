@@ -53,7 +53,7 @@ use crate::mesh::bvh::Bvh;
 use crate::tolerant::gaps::EdgeGap;
 use crate::tolerant::opened::OpenedStep;
 use crate::tolerant::plain::{Held, Meter, PlainReader, PlainSurface};
-use crate::tolerant::reading::{self, FileSource, Part};
+use crate::tolerant::reading::{self, FileSource};
 
 fn failed(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.gate", detail)
@@ -1954,7 +1954,7 @@ type Reread = (Solid, Vec<EntityId>, Vec<Probe>, Vec<Vec<EdgeGap>>);
 /// entities and measured, with the entity of each face in the order read.
 fn read_bodies(
     file: &FileSource,
-    parts: &[Part],
+    parts: &[reading::Part],
     mut held: Held,
     stated: f64,
     carried: &BTreeSet<EntityId>,

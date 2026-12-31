@@ -436,7 +436,7 @@ pub(crate) fn read(
 }
 
 /// How many faces a body's shells list, without reading them. A body that says
-/// nothing of it counts as the largest.
+/// nothing of it closed as the largest.
 fn face_count(body: &super::TolerantBody) -> usize {
     use crate::geometry_source::Topology;
     let Some(root) = body.declaration() else {
@@ -530,7 +530,7 @@ fn read_bodies(
                 healing::slits::settle_loose_seams(&mut body, &mut fits.reader, dec)?;
                 healing::poles::settle_corners(&mut body, &mut fits.reader, dec)?;
             }
-            let (counts, gaps) = match (written, recorded) {
+            let (closed, gaps) = match (written, recorded) {
                 (Some(_), None) => {
                     return Err(invalid(
                         "import.tolerant-broken-topology",
@@ -538,12 +538,12 @@ fn read_bodies(
                     ));
                 }
                 (Some(written), Some(recorded)) => {
-                    let counts =
+                    let closed =
                         fit::check_written_body(&mut fits, &mut body, written, recorded, dec)?;
-                    (counts, None)
+                    (closed, None)
                 }
                 (None, recorded) => {
-                    let (counts, mut gaps) = fit::check_body(&mut fits, &mut body, recorded, dec)?;
+                    let (closed, mut gaps) = fit::check_body(&mut fits, &mut body, recorded, dec)?;
                     // A corner that was moved to its flats has no gap from them any
                     // more. The file has it that far off.
                     for (gap, edge) in gaps.iter_mut().zip(&body.edges) {
@@ -556,7 +556,7 @@ fn read_bodies(
                             }
                         }
                     }
-                    (counts, Some(gaps))
+                    (closed, Some(gaps))
                 }
             };
             // The file does not say which corners were moved before it was written, so
@@ -575,10 +575,13 @@ fn read_bodies(
             let healed = healed(&body).into_iter();
             Ok(Part {
                 index,
-                edges: counts.edges,
+                edges: fit::active_edges(&body)
+                    .iter()
+                    .filter(|active| **active)
+                    .count(),
                 changes,
                 found: Found {
-                    closed: counts.closed,
+                    closed: closed,
                     gaps,
                     sided,
                     widest_mm: body.maximum_attained_mm.clone(),

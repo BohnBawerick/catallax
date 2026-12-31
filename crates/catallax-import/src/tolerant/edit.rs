@@ -59,6 +59,7 @@ mod start;
 mod strip;
 mod swept;
 mod taken;
+mod thicken;
 mod turned;
 mod upto;
 mod wedge;
@@ -582,6 +583,25 @@ impl EditSolid {
         }
         .solid(dec)?;
         solid.name.clone_from(&self.solid.name);
+        let kept = gate::written(&solid, dec)?;
+        Ok(Self {
+            solid,
+            kept: Some(std::sync::Arc::new(kept)),
+            copies: None,
+        })
+    }
+
+    /// The solid of a thickness on some flat faces, along their outward normals where
+    /// `front` and into the body otherwise (RECIPE.md section 4.12).
+    pub fn thicken(
+        &self,
+        faces: &[FaceRef],
+        thickness: f64,
+        front: bool,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let solid = thicken::thicken(&self.solid, faces, thickness, front, step, dec)?;
         let kept = gate::written(&solid, dec)?;
         Ok(Self {
             solid,

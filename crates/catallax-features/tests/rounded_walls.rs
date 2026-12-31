@@ -17,8 +17,10 @@ use std::sync::Arc;
 /// A 20 x 16 x 6 mm block with a 6 mm bore, one corner 0.003 mm off its faces.
 const LOOSE: &[u8] = include_bytes!("fixtures/bored-block.step");
 
-/// The volume and area of a recipe's answer, built within the application's allowance.
-fn weighed(steps: &[Value]) -> (f64, f64) {
+type Built = Result<EvaluationOutcome, catallax_features::BuildError>;
+
+/// A recipe built within the application's allowance, its imports taken as opened.
+fn built(steps: &[Value]) -> (Built, catallax_numbers::OperationWork) {
     let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "walls",
         "steps": steps, "result": steps.last().unwrap()["id"]});
     let recipe = Recipe::parse(&recipe.to_string()).unwrap();
@@ -28,10 +30,13 @@ fn weighed(steps: &[Value]) -> (f64, f64) {
     let opened = Arc::new(open_step(LOOSE, &sha, &step, Default::default(), dec).unwrap());
     let files = ImportFiles::from([(sha.clone(), LOOSE)]);
     let opened = OpenedFiles::from([(sha, opened)]);
-    let (result, work) = with_operation_budget(100_000_000, || {
+    with_operation_budget(100_000_000, || {
         evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
-    });
-    let outcome = result.unwrap_or_else(|error| panic!("{error:?}, {work:?}"));
+    })
+}
+
+/// The volume and area of an answer.
+fn weight(outcome: EvaluationOutcome) -> (f64, f64) {
     let dec = &mut Decider::default();
     let weight = match outcome {
         EvaluationOutcome::Exact(checkpoint) => {
@@ -48,6 +53,11 @@ fn weighed(steps: &[Value]) -> (f64, f64) {
         EvaluationOutcome::Tolerant(built) => weigh_opened(built.opened(), 0, 1e-9, dec).unwrap().0,
     };
     (weight.volume.value, weight.area.value)
+}
+
+fn weighed(steps: &[Value]) -> (f64, f64) {
+    let (result, work) = built(steps);
+    weight(result.unwrap_or_else(|error| panic!("{error:?}, {work:?}")))
 }
 
 fn then(part: &[Value], step: Value) -> Vec<Value> {
@@ -187,6 +197,46 @@ fn a_pocket_with_a_rounded_rim_is_hollowed_and_shrunk() {
     let (_, area) = weighed(&part);
     let wall = 0.5 * area;
     near("walls", hollowed(&part, "1/2"), wall, 0.02 * wall);
+}
+
+/// A flat face of a part opened with a loose corner is thickened to either side: the bore
+/// goes through the plate.
+#[test]
+fn a_flat_face_of_an_opened_part_is_thickened() {
+    let part = json!({"id": "part", "op": "import_step",
+        "file": {"name": "part.step", "sha256": sha256_hex(LOOSE)},
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}});
+    let dec = &mut Decider::default();
+    let step = StepId::new("part").unwrap();
+    let opened = open_step(LOOSE, &sha256_hex(LOOSE), &step, Default::default(), dec).unwrap();
+    // The face of the top: the one with a bore through it that is highest.
+    let solid = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+    let keys: Vec<Value> = solid
+        .origins()
+        .flatten()
+        .filter_map(|origin| serde_json::to_value(origin).ok())
+        .collect();
+    let mut volumes = Vec::new();
+    for origin in keys {
+        for side in ["front", "back"] {
+            let steps = [
+                part.clone(),
+                json!({"id": "plate", "op": "thicken", "body": "part",
+                    "faces": [{"face": origin}], "thickness": "2", "side": side}),
+            ];
+            let (result, _) = built(&steps);
+            if let Ok(outcome) = result {
+                volumes.push(weight(outcome).0);
+            }
+        }
+    }
+    // Six flat faces, each to both sides: the two with the bore hold 2 mm of 20 x 16 less
+    // the bore, the others 2 mm of their rectangles. The wall of the bore is not flat.
+    let plate = 2.0 * (320.0 - 9.0 * PI);
+    for (area, count) in [(plate, 4), (2.0 * 120.0, 4), (2.0 * 96.0, 4)] {
+        let found = volumes.iter().filter(|v| (**v - area).abs() <= 0.1).count();
+        assert_eq!(found, count, "{area}: {volumes:?}");
+    }
 }
 
 #[test]

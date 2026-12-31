@@ -296,6 +296,7 @@ impl numerical_fillet::Context {
             | Operation::Pattern { .. }
             | Operation::Mirror { .. }
             | Operation::Draft { .. }
+            | Operation::Thicken { .. }
             | Operation::Split { .. }
             | Operation::ExtrudeTo { .. }
                 if !self.opened.is_empty() => {}
@@ -455,6 +456,17 @@ impl numerical_fillet::Context {
                 // Which face takes which distance is a question of two that differ.
                 let ordered = distance.value() != other.value();
                 solid.blend(edges, edit::Blend::Bevel(size), ordered, &step.id, dec)?
+            }
+            Operation::Thicken {
+                body,
+                faces,
+                thickness,
+                side,
+            } => {
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                let front = *side == catallax_recipe::ThickenSide::Front;
+                let thickness = thickness.value().to_f64_nearest();
+                solid.thicken(faces, thickness, front, &step.id, dec)?
             }
             Operation::Pattern { body, layout } => {
                 crate::pattern_placement(layout, 0, angles, dec)?;

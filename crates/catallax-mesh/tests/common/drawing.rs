@@ -1,9 +1,12 @@
 //! A body of an opened STEP file, drawn with the names its file has for faces and edges.
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{OpenedStep, open_step_placed};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_body};
+use catallax_mesh::{
+    PreviewEdge, PreviewFace, PreviewMesh, PreviewOmission, PreviewOptions, Triangle, preview_body,
+};
 use catallax_numbers::{Decider, Refusal, with_operation_budget};
 use catallax_recipe::{Pose, StepId};
+use catallax_topology::{BodyId, Model};
 
 pub type Named = PreviewMesh<String, String>;
 

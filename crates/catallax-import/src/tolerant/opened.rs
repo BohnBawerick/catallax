@@ -590,7 +590,7 @@ fn open_prepared(
         bodies[part.index].read(part);
     }
     let before = current_operation_work().used;
-    let more = || {
+    let mut more = || {
         // A file whose solids cannot be written any more is of no use, and writing them
         // costs less than reading them did. It costs least now, with the reading at hand.
         optional_work_leaving(reading_work, || {

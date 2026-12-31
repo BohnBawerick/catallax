@@ -10,7 +10,7 @@ use catallax_recipe::{Origin, Recipe};
 use catallax_shapes::{Point3, PointDef};
 use catallax_topology::numerical::tolerance::BodyFrame;
 use catallax_topology::numerical::{
-    CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
+    Admission, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
     NumericalOptions, NumericalTrim, NumericalVertex,
 };
 use catallax_topology::{
@@ -31,8 +31,8 @@ pub struct ModelBody {
     offset: Option<Arc<OffsetBounds>>,
     face_keys: BTreeMap<FaceId, String>,
     edge_keys: BTreeMap<EdgeId, String>,
-    /// The checks of an admission that proved the body edge by edge.
-    evidence: Option<Arc<NumericalEvidence>>,
+    /// The admission that proved the body edge by edge, with its records.
+    admission: Option<Arc<Admission>>,
     /// The rolled strips, where the body has any. Not handed between threads.
     #[transfer(skip)]
     strips: Option<Arc<Provenance>>,
@@ -49,28 +49,29 @@ impl ModelBody {
             offset: held.offset,
             face_keys: held.face_keys,
             edge_keys: held.edge_keys,
-            evidence: None,
+            admission: None,
             strips: None,
         }
     }
 
-    /// The same body with the checks of an admission that proved it edge by
-    /// edge, and its rolled strips.
-    pub(crate) fn proved(
-        self,
-        evidence: NumericalEvidence,
-        strips: Option<Arc<Provenance>>,
-    ) -> Self {
+    /// The same body with the admission that proved it edge by edge, and its
+    /// rolled strips.
+    pub(crate) fn proved(self, admission: Admission, strips: Option<Arc<Provenance>>) -> Self {
         Self {
-            evidence: Some(Arc::new(evidence)),
+            admission: Some(Arc::new(admission)),
             strips,
             ..self
         }
     }
 
+    /// The admission that proved the body edge by edge, where one did.
+    pub fn admission(&self) -> Option<&Admission> {
+        self.admission.as_deref()
+    }
+
     /// The checks of the admission, where it proved the body edge by edge.
     pub fn evidence(&self) -> Option<&NumericalEvidence> {
-        self.evidence.as_deref()
+        self.admission.as_deref().map(Admission::evidence)
     }
 
     /// The key a maker gave a face.

@@ -167,9 +167,6 @@ fn follow(
     let retained = |dec: &mut Decider| {
         catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(|outcome| {
             match outcome {
-                EvaluationOutcome::Numerical(built) => {
-                    Fitted::Model(Arc::new(Arc::unwrap_or_clone(built).into_model()))
-                }
                 // A hole or a tool against a fitted body leaves one that
                 // states a tolerance.
                 EvaluationOutcome::Tolerant(body) => Fitted::Tolerant(body),

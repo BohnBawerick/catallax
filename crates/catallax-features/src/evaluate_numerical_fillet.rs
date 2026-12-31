@@ -53,12 +53,11 @@ fn near_small_features(
 pub enum EvaluationOutcome {
     /// Every retained body and continuation state remains on the exact path.
     Exact(EvaluationCheckpoint),
-    /// Scoped numerical checks, never an exact continuation checkpoint.
-    Numerical(Arc<NumericalFilletEvaluation>),
     /// A recipe on an imported part that is not exact, built within the
     /// part's stored tolerances. It always states a tolerance.
     Tolerant(Arc<TolerantEvaluation>),
-    /// A form, or a bend or a twist, stored as one body of the model.
+    /// A fitted body, stored as one body of the model. It states a tolerance
+    /// and is never an exact continuation checkpoint.
     Model(Arc<crate::model_body::ModelBody>),
 }
 
@@ -99,7 +98,7 @@ impl NumericalFilletEvaluation {
             admitted.options().clone(),
             &self.origins,
         );
-        ModelBody::new(self.recipe, held).proved(admitted.evidence().clone(), self.provenance)
+        ModelBody::new(self.recipe, held).proved(self.body, self.provenance)
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
     pub fn into_parts(self) -> (Admission, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
@@ -1900,7 +1899,8 @@ pub fn evaluate_outcome_with_opened(
         return Ok(EvaluationOutcome::Tolerant(Arc::new(result)));
     }
     if let Some(result) = context.bodies.remove(&recipe.result) {
-        return Ok(EvaluationOutcome::Numerical(result));
+        let body = Arc::unwrap_or_clone(result).into_model();
+        return Ok(EvaluationOutcome::Model(Arc::new(body)));
     }
     if let Some(result) = context.held.remove(&recipe.result) {
         let body = ModelBody::new(Arc::new(recipe.clone()), Arc::unwrap_or_clone(result));

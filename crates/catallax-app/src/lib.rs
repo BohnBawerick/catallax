@@ -592,10 +592,6 @@ pub fn build_with_opened_without_display(
                     EvaluatedApplicationBody { checkpoint, names },
                 ))
             }
-            catallax_features::EvaluationOutcome::Numerical(body) => {
-                let body = Arc::unwrap_or_clone(body).into_model();
-                Ok(EvaluatedApplicationOutcome::Model(Arc::new(body)))
-            }
             catallax_features::EvaluationOutcome::Tolerant(body) => {
                 Ok(EvaluatedApplicationOutcome::Tolerant(body))
             }

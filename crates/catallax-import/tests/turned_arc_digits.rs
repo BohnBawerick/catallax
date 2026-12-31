@@ -106,3 +106,32 @@ fn a_spindle_with_short_directions_weighs_what_its_formula_says() {
         );
     }
 }
+
+/// The two slotted spindles that were still false once the axis was allowed to pass
+/// the profile by up to a corner: one of six digits, opened and mirrored, and one of
+/// five digits whose mirrored file was false. The volumes are those of the clean
+/// bodies, from a quadrature over their profile and slot, not from the kernel.
+#[test]
+fn slotted_spindles_with_a_few_digits_weigh_right() {
+    for (name, bytes, expected) in [
+        (
+            "8n3, 5 digits",
+            &include_bytes!("fixtures/slotted-spindle-8n3-5-digits.step")[..],
+            1481.8502,
+        ),
+        (
+            "113n10, 6 digits",
+            &include_bytes!("fixtures/slotted-spindle-113n10-6-digits.step")[..],
+            10944.3898,
+        ),
+    ] {
+        let dec = &mut Decider::default();
+        let step = StepId::new("part").unwrap();
+        let opened = open_step(bytes, &sha256_hex(bytes), &step, Default::default(), dec).unwrap();
+        let volume = weigh_opened(&opened, 0, 1e-9, dec).unwrap().0.volume;
+        assert!(
+            (volume.value - expected).abs() < 0.01 && volume.error < 1.0,
+            "{name}: {volume:?} for {expected}"
+        );
+    }
+}

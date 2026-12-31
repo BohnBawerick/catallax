@@ -322,6 +322,7 @@ impl RawRevolution {
         ImportRefusal::Unsupported {
             entity: format!("D{}", self.entity),
             type_name: format!("IGES 120 form {} (SURFACE OF REVOLUTION {why})", self.form),
+            refusal: None,
         }
     }
 
@@ -632,6 +633,7 @@ impl Sweep {
                 self.start.to_decimal_bounds(17).0,
                 self.terminate.to_decimal_bounds(17).0
             ),
+            refusal: None,
         }
     }
 

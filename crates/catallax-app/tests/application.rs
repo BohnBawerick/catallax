@@ -530,7 +530,7 @@ fn shell_created_by_a_vanished_producer_still_reports_the_lost_face() {
         &mut Decider::default(),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("reference.lost-face"), "{error}");
+    assert_eq!(error.code(), "reference.lost-face", "{error}");
 }
 
 #[test]

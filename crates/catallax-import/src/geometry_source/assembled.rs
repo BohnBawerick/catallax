@@ -428,6 +428,7 @@ fn unsupported(id: EntityId, entity: &Entity) -> ImportRefusal {
     ImportRefusal::Unsupported {
         entity: format!("#{id}"),
         type_name: entity.type_name().into(),
+        refusal: None,
     }
 }
 

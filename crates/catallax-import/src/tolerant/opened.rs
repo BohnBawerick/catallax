@@ -823,6 +823,7 @@ fn sure(
     match sides.turns.iter().position(|turn| !turn.is_none()) {
         Some(face) => Err(ImportRefusal::NotSolid {
             detail: format!("face {}: {TURNED}", face_name(built, face)),
+            refusal: None,
         }
         .into()),
         None => Ok(()),
@@ -1106,7 +1107,7 @@ mod tests {
         let (answer, tier) = proved(&wrong);
         assert_ne!(tier, Tier::ValidSolid);
         assert!(
-            matches!(&answer, Err(Error::Source(ImportRefusal::NotSolid { detail }))
+            matches!(&answer, Err(Error::Source(ImportRefusal::NotSolid { detail, .. }))
                 if detail.contains("the wrong way round")),
             "{answer:?}"
         );

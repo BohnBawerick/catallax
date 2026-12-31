@@ -374,7 +374,14 @@ fn multi_face_and_side_selections_of_nonconvex_bodies_still_refuse() {
         .unwrap();
         let brep = evaluate(&recipe, &mut Decider::default()).err().unwrap();
         let field = Plan::compile(&recipe).err().unwrap();
-        assert!(brep.to_string().contains("distance."), "{brep}");
+        assert!(
+            matches!(
+                &brep,
+                catallax_features::BuildError::Geometry { refusal, .. }
+                    if refusal.code.starts_with("distance.")
+            ),
+            "{brep}"
+        );
         assert!(field.code.starts_with("distance."), "{field:?}");
     }
 }

@@ -125,7 +125,7 @@ fn a_face_off_by_any_amount_is_not_solid_and_nothing_is_moved() {
     let mut b = BoxFixture::new(["10", "10", "10"]);
     b.shift = Some((1, [r("0.004"), r("0"), r("0")]));
     let refusal = import(&box_step(b), None).unwrap_err();
-    let ImportRefusal::NotSolid { detail } = refusal else {
+    let ImportRefusal::NotSolid { detail, .. } = refusal else {
         panic!("expected not_solid, got {refusal:?}");
     };
     assert!(detail.contains("#"), "{detail}");
@@ -336,7 +336,7 @@ fn a_geometry_context_that_assigns_degrees_reads_cone_angles_in_degrees() {
     )
     .unwrap_err();
     assert!(
-        matches!(&refusal, ImportRefusal::NotSolid { detail } if detail.contains("#411")),
+        matches!(&refusal, ImportRefusal::NotSolid { detail, .. } if detail.contains("#411")),
         "{refusal:?}"
     );
 }
@@ -350,7 +350,7 @@ fn cones_beyond_the_automatic_cap_are_refused_with_their_numbers() {
         import(&text, None).unwrap_err(),
         catallax_import::apply(&mut Model::new(), text.as_bytes(), "part.step", None).unwrap_err(),
     ] {
-        let ImportRefusal::NotSolid { detail } = refusal else {
+        let ImportRefusal::NotSolid { detail, .. } = refusal else {
             panic!("expected not_solid, got {refusal:?}");
         };
         assert!(detail.contains("0.01 mm automatic cap"), "{detail}");
@@ -420,7 +420,7 @@ fn spherical_and_toroidal_faces_off_their_circles_are_refused() {
     let text = edit(&soup.finish(), "SPHERICAL_SURFACE", ",3.0)", ",3.001)");
     let refusal = import(&text, None).unwrap_err();
     assert!(
-        matches!(&refusal, ImportRefusal::NotSolid { detail } if detail.contains("does not lie exactly")),
+        matches!(&refusal, ImportRefusal::NotSolid { detail, .. } if detail.contains("does not lie exactly")),
         "{refusal:?}"
     );
     // A torus whose circles miss it is refused too, though the self-intersection
@@ -438,7 +438,7 @@ fn vertex_loops_off_the_surface_or_beside_other_bounds_are_refused() {
     let text = edit(&soup.finish(), "CARTESIAN_POINT", "-2.0)", "-2.001)");
     let refusal = import(&text, None).unwrap_err();
     assert!(
-        matches!(&refusal, ImportRefusal::NotSolid { detail } if detail.contains("vertex loop")),
+        matches!(&refusal, ImportRefusal::NotSolid { detail, .. } if detail.contains("vertex loop")),
         "{refusal:?}"
     );
     // The hemisphere's spherical face is written first; give it a second bound,

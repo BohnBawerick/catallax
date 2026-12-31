@@ -48,11 +48,20 @@ pub enum ConversionError {
         detail: String,
     },
 }
+impl ConversionError {
+    /// Stable code for programs, without parsing the explanation.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid { .. } => "soliddraft.invalid",
+            Self::NotYet { code, .. } => code,
+        }
+    }
+}
 impl fmt::Display for ConversionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid { step, detail } => write!(f, "soliddraft.invalid at {step:?}: {detail}"),
-            Self::NotYet { step, code, detail } => write!(f, "{code} at {step}: {detail}"),
+            Self::Invalid { step, detail } => write!(f, "invalid draft at {step:?}: {detail}"),
+            Self::NotYet { step, detail, .. } => write!(f, "not yet at {step}: {detail}"),
         }
     }
 }

@@ -209,6 +209,7 @@ pub fn read_step_assembly(
                     return Err(ImportRefusal::Unsupported {
                         entity: format!("#{item}"),
                         type_name: entity.type_name().into(),
+                        refusal: None,
                     });
                 }
             }

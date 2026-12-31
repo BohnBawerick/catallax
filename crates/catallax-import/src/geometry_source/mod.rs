@@ -598,6 +598,7 @@ impl RetainedGeometry {
                 "#{}: import.geometry-mapping-required: retained source carrier has no admitted native mapping",
                 self.entity
             ),
+            refusal: None,
         }
     }
 }

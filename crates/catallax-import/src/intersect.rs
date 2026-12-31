@@ -66,6 +66,7 @@ pub(crate) fn planar_incidence_error(face: &Face) -> Option<ImportRefusal> {
                             "vertex {} of edge {} does not lie exactly on face {}",
                             v.name, e.edge, face.name
                         ),
+                        refusal: None,
                     });
                 }
             }

@@ -191,6 +191,7 @@ impl Reader<'_> {
         let refused = |why: &str| ImportRefusal::Unsupported {
             entity: format!("#{id}"),
             type_name: format!("SURFACE_OF_REVOLUTION ({why})"),
+            refusal: None,
         };
         let (origin, axis) = self.axis(reference(args, 2)?)?;
         let arm = sub(&circle.origin, &origin);
@@ -380,6 +381,7 @@ impl Reader<'_> {
         }
         let [boundary_lo, boundary_hi] = boundary.ok_or_else(|| ImportRefusal::NotSolid {
             detail: format!("extrusion #{id} has no finite face boundary"),
+            refusal: None,
         })?;
         // Direction ratios rescale v positively without changing the carrier or its normal.
         let norm_sq = dot(&direction, &direction);

@@ -95,7 +95,7 @@ fn inexact_exchange_cases_keep_named_refusals() {
     // One edge stops 0.01 mm short of its corner.
     assert!(matches!(
         import("3845-iges-trim-pieces-miss-by-a-gap"),
-        Err(ImportRefusal::NotSolid { detail }) if detail.contains("do not meet exactly")
+        Err(ImportRefusal::NotSolid { detail, .. }) if detail.contains("do not meet exactly")
     ));
 }
 

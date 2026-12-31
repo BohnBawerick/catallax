@@ -160,11 +160,25 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         }
         of.push(first..strands.len());
     }
+    // A loop read from another of its edges is the same loop. Starting each strand at its
+    // lowest edge keeps a reading the same when a mirror turns the loop over or a writer
+    // lists it from another edge.
+    for row in &mut strands {
+        if let Some(first) = row
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (edge, _))| *edge)
+            .map(|(k, _)| k)
+        {
+            row.rotate_left(first);
+        }
+    }
     let chart = read.chart(face);
     let loose = |edge: usize| read.solid.edges[edge].tol;
     // Two edges as near each other as they are loose cross here and there, and what a
-    // path tells of the two sides is chance. Only where the loops cannot tell is a face
-    // with no width taken as written; one whose loops do tell keeps their answer.
+    // path tells of the two sides is chance. Where the loops cannot tell, a face with no
+    // width is taken as written; one whose loops do tell keeps their answer. A face whose
+    // path answers contradict each other is read by the clearest path.
     let thin = seams.is_empty() && !chart.open().is_empty() && without_width(read, own);
     let flat = || Region {
         wrong: vec![false; own.loops.len()],
@@ -175,7 +189,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         return thin.then(flat);
     };
     if torn {
-        return Some(flat());
+        return thin.then(flat);
     }
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {

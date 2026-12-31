@@ -4,7 +4,7 @@ use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_out
 use catallax_import::tolerant::{edit, opened};
 use catallax_measure::weigh::{Measured, WITHIN, Weight, weigh_body, weigh_numerical};
 use catallax_numbers::{Decider, with_operation_budget};
-use catallax_recipe::{FORMAT_V6, Recipe};
+use catallax_recipe::{FORMAT_V6, Recipe, StepId};
 use serde_json::{Value, json};
 use std::f64::consts::PI;
 
@@ -598,6 +598,28 @@ fn a_face_between_an_edge_and_its_double_leaves_the_weight() {
             opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
         let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
         holds("block", found.volume, 2000.0, 1e-3);
+        // A mirror turns every loop. The face written as it stands must stay taken as it
+        // stands in the mirrored copy too, and the saved copy must open and weigh the same.
+        let solid = edit::EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+        let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mirrored = solid.placed(mirror, [0.0, 0.0, 0.0], &Clone::clone);
+        let made = mirrored
+            .publish(dec)
+            .unwrap_or_else(|refusal| panic!("mirror: {}", refusal.code));
+        let (found, _) = edit::weigh_opened(&made.opened, 0, WITHIN, dec).unwrap();
+        holds("mirror", found.volume, 2000.0, 1e-3);
+        let written = catallax_import::sha256_hex(&made.bytes);
+        let next = StepId::new("part").unwrap();
+        let opened = opened::open_step(
+            &made.bytes,
+            &written,
+            &next,
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap_or_else(|error| panic!("mirror reopen: {error:?}"));
+        let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        holds("mirror reopened", found.volume, 2000.0, 1e-3);
     }
 }
 

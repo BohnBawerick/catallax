@@ -234,6 +234,7 @@ impl Path {
         seams: &BTreeSet<usize>,
         told: &[Option<bool>],
         outside: bool,
+        careful: bool,
     ) -> Option<(f64, Vec<(usize, bool)>)> {
         let all = &self.crossings;
         // Where it is known, and whether the path is in the face before and after.
@@ -270,18 +271,28 @@ impl Path {
         let mut inside = sides[1];
         // Two crossings at one place have no order, and neither tells anything.
         for k in from..all.len() {
-            if self.clear[k].min(self.clear[k + 1]) < 1.0 {
+            if (careful && self.clear[k].min(self.clear[k + 1]) < 1.0)
+                || (!careful && self.clear[k] < 1.0)
+            {
                 break;
             }
-            clear = clear.min(self.clear[k]).min(self.clear[k + 1]);
+            clear = clear.min(self.clear[k]);
+            if careful {
+                clear = clear.min(self.clear[k + 1]);
+            }
             take(k, &mut inside, true)?;
         }
         let mut inside = sides[0];
         for k in (0..from.saturating_sub(1)).rev() {
-            if self.clear[k].min(self.clear[k + 1]) < 1.0 {
+            if (careful && self.clear[k].min(self.clear[k + 1]) < 1.0)
+                || (!careful && self.clear[k + 1] < 1.0)
+            {
                 break;
             }
-            clear = clear.min(self.clear[k]).min(self.clear[k + 1]);
+            clear = clear.min(self.clear[k + 1]);
+            if careful {
+                clear = clear.min(self.clear[k]);
+            }
             take(k, &mut inside, false)?;
         }
         Some((clear, out))
@@ -1008,8 +1019,20 @@ impl Chart {
         if strands.is_empty() {
             return Some((Vec::new(), false, false));
         }
-        self.told(|exact| self.parted_by(strands, seams, loose, exact))
-            .or_else(|| self.told(|exact| self.parted_by(strands, seams, &|_| 0.0, exact)))
+        let found = self
+            .told(|exact| self.parted_by(strands, seams, loose, exact, true))
+            .or_else(|| self.told(|exact| self.parted_by(strands, seams, &|_| 0.0, exact, true)));
+        let Some((left, either, torn)) = found else {
+            return None;
+        };
+        if !torn {
+            return Some((left, either, false));
+        }
+        // Where the path answers contradict one another, the clearest path is taken, as
+        // when two edges run beside each other, so that turning the loop over does not
+        // turn the face.
+        self.told(|exact| self.parted_by(strands, seams, &|_| 0.0, exact, false))
+            .or(Some((left, either, torn)))
     }
 
     fn parted_by(
@@ -1018,6 +1041,7 @@ impl Chart {
         seams: &BTreeSet<usize>,
         loose: &dyn Fn(usize) -> f64,
         exact: bool,
+        careful: bool,
     ) -> Option<(Vec<bool>, bool, bool)> {
         let strand_of: BTreeMap<usize, (usize, bool)> = strands
             .iter()
@@ -1089,8 +1113,11 @@ impl Chart {
                     from
                 };
                 let mut path = self.crossings(start, [to[0] + more[0], to[1] + more[1]], exact);
-                path.loosen(loose);
-                let Some(found) = path.parts(&strand_of, seams, &told, !open.is_empty()) else {
+                if careful {
+                    path.loosen(loose);
+                }
+                let Some(found) = path.parts(&strand_of, seams, &told, !open.is_empty(), careful)
+                else {
                     continue;
                 };
                 if !found.1.iter().any(|(strand, _)| *strand == s) {
@@ -1104,7 +1131,7 @@ impl Chart {
                     told[*strand].is_none_or(|told| told == *left)
                         && first.is_none_or(|own| own.1 == *left)
                 };
-                if !found.1.iter().all(same) {
+                if careful && !found.1.iter().all(same) {
                     torn += 1;
                     if torn == TORN {
                         return None;
@@ -1122,7 +1149,7 @@ impl Chart {
             for (strand, left) in best?.1 {
                 told[strand] = Some(left);
             }
-            contradicted |= torn > 0;
+            contradicted |= careful && torn > 0;
         }
         Some((
             told.into_iter().collect::<Option<_>>()?,

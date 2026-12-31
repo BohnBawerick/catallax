@@ -24,26 +24,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: c000
-            sha: c94637f43cb883bab7a9746f273d196fd93d63f8
-          - name: c001
-            sha: b896a29572bb2d397fdaf0114c8d9180604a55af
-          - name: c002
-            sha: d5e4ba92af383ee01538a0576c26fca5bad02d51
-          - name: c008
-            sha: 1cd2593c88277fb3ed4e0357acbcf98f6ee0dede
+          - name: c009
+            sha: d81b25a2cc5cc72db3de00e5ae166eff2e353ed2
+          - name: c010
+            sha: dd7c2c9382de72da3e54ca4c60a9cf78b764aafb
+          - name: c011
+            sha: f9a855ab62bb072530fefd0764b996735e21d94a
+          - name: c012
+            sha: d87bf4beb21eca50b388a150a5c2e567b3af1876
+          - name: c013
+            sha: a401dfa1d4d880961d6d7910a317a6a78b5dfe18
+          - name: c014
+            sha: 9b6ff34d48d806a2fba2bc5c70428dbfa8fd3ce8
+          - name: c015
+            sha: eee386acc8e926b0cb20639376bfb1148a123bb8
           - name: c016
             sha: 12663ccd6dd375d93d471c0416bd621cb5ca7fed
-          - name: c024
-            sha: 05a82f69efa166c8f6976b96051039e3cf205527
-          - name: c032
-            sha: 54fa36085e4ea77f8d82a5575fb91556fdd3fc8a
-          - name: c036
-            sha: c368900f4c4395bcf928ec08df1b34a9af150202
-          - name: c039
-            sha: c24dbd37b79194e9caae56a3c161485badde1b65
-          - name: c040
-            sha: 57a63bbfaf8ff4babda53fa3bfc852b405e55bd6
     steps:
       - uses: actions/checkout@v4
         with:

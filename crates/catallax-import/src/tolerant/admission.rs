@@ -675,7 +675,7 @@ fn read_bodies(
                 work_used: 0,
             });
         }
-        let candidate = || {
+        let mut candidate = || {
             let healing::NativeTopologyRepair {
                 candidate: mut body,
                 changes,

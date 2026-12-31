@@ -21,7 +21,7 @@
 //! Work is counted as a display sample's is: a sixty-fourth of a unit for a
 //! binary64 step. A point is paid for before it is worked out ([`Meter`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{Decider, Rational, operation_work_left};

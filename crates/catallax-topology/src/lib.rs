@@ -33,6 +33,7 @@ mod rolling_junction;
 mod rolling_mitre;
 mod spline_prism;
 mod style;
+mod told;
 mod trace;
 mod transform;
 mod validity;
@@ -62,6 +63,7 @@ pub use rolling_junction::{
 pub use rolling_mitre::RollingMitreBand;
 pub use spline_prism::SplinePrism;
 pub use style::FaceStyle;
+pub use told::BodyFacts;
 pub use trace::{BodyCheck, Trace, TraceForm, TracePath};
 pub use transform::{counterparts, rejoined_body, substituted_body, transformed_body};
 pub use validity::{ShellMeasure, ShellPlace, ToleranceCheck};

@@ -29,7 +29,7 @@ use super::geom::{
     dot, mul, norm, on_axis, sub, unit,
 };
 use super::roots::bisect;
-use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
+use super::solid::{Edge, Face, Name, Solid, Use, Vertex, refuse};
 use super::{fitted, swept};
 use crate::geometry_source::{RingPart, rules};
 
@@ -778,10 +778,13 @@ pub(super) fn taken_named(
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let mut read = as_marked(model, body, origin, dec)?;
     if !sheet {
-        return read.closed(dec);
+        let (mut solid, sources) = read.closed(dec)?;
+        told(&mut solid, model, body);
+        return Ok((solid, sources));
     }
     read.solid.sheet = true;
     read.measure(dec)?;
+    told(&mut read.solid, model, body);
     Ok((read.solid, read.sources))
 }
 
@@ -801,7 +804,27 @@ pub(super) fn taken_within(
     for tol in corners.chain(solid.edges.iter_mut().map(|e| &mut e.tol)) {
         *tol = tol.min(most);
     }
-    Ok(read.closed(dec)?.0)
+    let mut solid = read.closed(dec)?.0;
+    told(&mut solid, model, body);
+    Ok(solid)
+}
+
+/// Takes what the model tells of a body beside its shape.
+fn told(solid: &mut Solid, model: &Model, body: BodyId) {
+    let Some(facts) = model.body_facts(body) else {
+        return;
+    };
+    for p in &facts.touches {
+        let p = [0, 1, 2].map(|i| p[i].to_f64_nearest());
+        if !solid.touches.contains(&p) {
+            solid.touches.push(p);
+        }
+    }
+    solid.unsure.clone_from(&facts.unsure);
+    solid.name = Name {
+        solid: facts.solid_name.clone(),
+        product: facts.product_name.clone(),
+    };
 }
 
 /// Takes the faces of a body that need not close, such as a sheet that a path sweeps.
@@ -1138,8 +1161,7 @@ fn as_marked(
                     origins: origin(*id),
                     tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
                         + if *fit { fitted::FIT } else { 0.0 },
-                    // Healing says this of the file's faces, not of the model's.
-                    moved: 0.0,
+                    moved: model.face_moved(*id).map_or(0.0, Rational::to_f64_nearest),
                     // Its pieces are all of one body: none may run into another.
                     body: 0,
                 });

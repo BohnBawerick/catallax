@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::Jet;
 use catallax_step::{MeasuredStepOptions, MeasuredStepReport, write_measured_step};
-use catallax_topology::{BodyId, Loop, Model};
+use catallax_topology::{BodyFacts, BodyId, Loop, Model};
 
 use super::boolean::JOIN;
 use super::geom::{
@@ -1810,8 +1810,36 @@ pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result
 pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
     let (solid, _) = ready(&longest_first(solid), true, dec)?;
     let mut model = Model::new();
-    let added = super::model::add(&mut model, &drawn(solid, dec)?, dec)?;
+    let drawn = drawn(solid, dec)?;
+    let added = super::model::add(&mut model, &drawn, dec)?;
+    tell(&mut model, &added, &drawn.solid)?;
     Ok((model, added.body))
+}
+
+/// Stores on the model what the solid holds beside its shape.
+fn tell(model: &mut Model, added: &super::model::Added, solid: &Solid) -> Result<(), Refusal> {
+    let exact = |x: f64| {
+        Rational::from_f64_exact(x)
+            .ok_or_else(|| Refusal::new("tolerant.geometry", "a number of the solid has no value"))
+    };
+    let touches = (solid.touches.iter())
+        .map(|[x, y, z]| Ok([exact(*x)?, exact(*y)?, exact(*z)?]))
+        .collect::<Result<_, Refusal>>()?;
+    model.set_body_facts(
+        added.body,
+        BodyFacts {
+            touches,
+            unsure: solid.unsure.clone(),
+            solid_name: solid.name.solid.clone(),
+            product_name: solid.name.product.clone(),
+        },
+    );
+    for (id, face) in added.faces.iter().zip(&solid.faces) {
+        if face.moved > 0.0 {
+            model.set_face_moved(*id, exact(face.moved)?);
+        }
+    }
+    Ok(())
 }
 
 /// The solid with the first direction of each ellipse along its longer half. The one
@@ -2088,6 +2116,35 @@ pub(super) fn is_round(surface: &Surface) -> bool {
 mod tests {
     use super::super::solid::{Edge, Face, Vertex};
     use super::*;
+
+    /// The one solid holds all that the edit solid holds beside its shape: a body that
+    /// goes there and back is the same body.
+    #[test]
+    fn what_is_told_of_a_body_comes_back_from_the_model() {
+        let dec = &mut Decider::default();
+        let band = crate::tolerant::edit::drill::DrillBand {
+            depth: [0.0, 10.0],
+            radius: [4.0, 4.0],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let mut solid =
+            crate::tolerant::edit::drill::solid([0.0; 3], [0.0, 0.0, 1.0], &[band]).unwrap();
+        solid.touches = vec![[4.0, 0.0, 2.5]];
+        solid.unsure = Some("its marks do not agree".to_owned());
+        solid.name = super::super::solid::Name {
+            solid: "pin".to_owned(),
+            product: "pin-17".to_owned(),
+        };
+        solid.faces[0].moved = 0.003;
+        let (model, id) = body(&solid, dec).unwrap();
+        let back = super::super::taken::taken(&model, id, &|_| Vec::new(), dec).unwrap();
+        assert_eq!(back.touches, solid.touches);
+        assert_eq!(back.unsure, solid.unsure);
+        assert_eq!(back.name, solid.name);
+        let moved = back.faces.iter().filter(|face| face.moved == 0.003);
+        assert_eq!(moved.count(), 1);
+    }
 
     /// A whole circle has its corner at its own start in the file, and keeps the way it
     /// goes. An arc, and an ellipse that is no circle, keep their curves.

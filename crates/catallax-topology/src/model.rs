@@ -69,6 +69,9 @@ pub struct Model {
     blend_bases: OrdMap<BodyId, BodyId>,
     // What only an entity with a tolerance has, beside it: see `trace.rs`.
     pub(crate) edge_ranges: OrdMap<EdgeId, std::sync::Arc<[catallax_numbers::Rational; 2]>>,
+    // What is told of a body or a face of one with tolerances: see `told.rs`.
+    pub(crate) body_facts: OrdMap<BodyId, std::sync::Arc<crate::BodyFacts>>,
+    pub(crate) face_moves: OrdMap<FaceId, std::sync::Arc<catallax_numbers::Rational>>,
     pub(crate) traces: OrdMap<CoedgeId, std::sync::Arc<crate::Trace>>,
     pub(crate) body_checks: OrdMap<BodyId, Vec<crate::BodyCheck>>,
     // Where a turned copy came from. It only makes later questions cheaper, so

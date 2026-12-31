@@ -338,7 +338,16 @@ fn approximate_loft_fillet_reaches_the_ordinary_application_result() {
             .iter()
             .all(|face| !model.face_origins(*face).is_empty())
     );
+    // The loft's sharp edges, each with the part of its curve that it is.
     let loft = catallax_features::evaluate(&prefix, &mut Decider::default()).unwrap();
+    let (sharp, _) = catallax_features::numerical_embedding::definition_from_exact_model(
+        &loft.model,
+        loft.result,
+        "sharp loft".to_owned(),
+        &catallax_numbers::Rational::from_ratio(1, 1_000_000).unwrap(),
+        &mut Decider::default(),
+    )
+    .unwrap();
     let catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(atlas)) =
         model.geom().surface(model.face(*band).surface)
     else {
@@ -356,14 +365,14 @@ fn approximate_loft_fillet_reaches_the_ordinary_application_result() {
             .value
             .map(|coordinate| coordinate.mid().to_f64_nearest());
         let mut nearest = f64::INFINITY;
-        for edge in loft.model.edges_of_body(loft.result) {
-            let [from, to] = loft.model.edge_range(edge).unwrap().clone();
+        for edge in &sharp.edges {
             for i in 0..=32 {
-                let t = &from
-                    + &((&to - &from) * catallax_numbers::Rational::from_ratio(i, 32).unwrap());
-                let q = match loft.model.geom().curve(loft.model.edge(edge).curve) {
+                let t = &edge.parameters[0]
+                    + &((&edge.parameters[1] - &edge.parameters[0])
+                        * catallax_numbers::Rational::from_ratio(i, 32).unwrap());
+                let q = match &edge.curve {
                     catallax_shapes::Curve::Line(line) => {
-                        let q = line.origin.plus(&line.dir.scaled(&t.clone().into()));
+                        let q = line.origin.plus(&line.dir.scaled(&t.into()));
                         [&q.x, &q.y, &q.z]
                             .map(|coordinate| dec.enclose_at(coordinate, 128).unwrap())
                     }

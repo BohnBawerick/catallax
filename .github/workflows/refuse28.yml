@@ -25,34 +25,12 @@ jobs:
           python3 - <<'PY'
           p = 'crates/catallax-features/examples/guard_probe.rs'
           s = open(p).read()
-          old = '''            Err(error) => refused(&code(error)),
-        };
-        found["work"] = work.used.into();
-        found
-    }
-}
-
-fn code'''
-          new = '''            Err(error) => match error {
-                catallax_import::numerical::ImportError::Numerical(refusal) => json!({
-                    "is": "refused", "code": refusal.code, "detail": refusal.detail
-                }),
-                _ => refused(&code(error)),
-            },
-        };
-        found["work"] = work.used.into();
-        found
-    }
-}
-
-fn code'''
+          old = '            Err(error) => refused(&code(error)),\n        };\n        found["work"] = work.used.into();\n        found\n    }\n}\n\nfn code'
+          new = '            Err(error) => match error {\n                catallax_import::numerical::ImportError::Numerical(refusal) => json!({\n                    "is": "refused", "code": refusal.code, "detail": refusal.detail\n                }),\n                _ => refused(&code(error)),\n            },\n        };\n        found["work"] = work.used.into();\n        found\n    }\n}\n\nfn code'
           assert old in s
           s = s.replace(old, new)
-          old = '''            "move" => run(|| part.moved(step)),
-            _ => run(|| part.built(name, step.as_array().expect("recipe steps"))),'''
-          new = '''            "move" => run(|| part.moved(step)),
-            name if name.starts_with("move:") => run(|| part.moved(step)),
-            _ => run(|| part.built(name, step.as_array().expect("recipe steps"))),'''
+          old = '            "move" => run(|| part.moved(step)),\n            _ => run(|| part.built(name, step.as_array().expect("recipe steps"))),'
+          new = '            "move" => run(|| part.moved(step)),\n            name if name.starts_with("move:") => run(|| part.moved(step)),\n            _ => run(|| part.built(name, step.as_array().expect("recipe steps"))),'
           assert old in s
           s = s.replace(old, new)
           open(p, 'w').write(s)

@@ -2,12 +2,12 @@
 //! round, then a spring swept the same way and united through the plate.
 
 use catallax_app::{NumericalOptions, numerical_sweeps};
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::{Accuracy, Enclosure, VolumeAreaCentroid};
 use catallax_mesh::MeshOptions;
-use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
+use catallax_numbers::{Decider, OperationWork, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::Surface;
+use catallax_topology::{EdgeId, FaceId, Loop, Sense};
 use serde_json::{Value, json};
 
 const P8: &str = include_str!("../../../tools/checkpoint/phase2/P8-spring-threaded-boss.json");
@@ -83,15 +83,16 @@ fn the_thread_unites_with_its_boss() {
     assert_eq!(counts.faces, 170, "{counts:?}");
     assert_eq!(counts.ring_edges, 0, "{counts:?}");
     let (file, step_work) = with_operation_budget(100_000_000, || {
-        write_fitted(body.body(), None, &mut Decider::default())
+        body.body().publish(&mut Decider::default())
     });
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");
     // Drawing it once measured every triangle again in every round of
     // refinement: 5.4M units, 309,000 triangles and 25 times the time.
     let (drawn, work) = with_operation_budget(400_000, || {
-        catallax_mesh::preview_numerical_body(
-            body.body(),
+        catallax_mesh::preview_body(
+            body.body().model(),
+            body.body().body(),
             &(&MeshOptions::default()).into(),
             &mut Decider::default(),
         )
@@ -117,30 +118,51 @@ fn the_thread_unites_with_its_boss() {
 }
 
 fn assert_spring_junction(body: &numerical_sweeps::SweepBody, cap_z: f64) {
-    let definition = body.body().definition();
-    let vertices = |edge: usize| {
-        definition.edges[edge].vertices.map(|vertex| {
-            definition.vertices[vertex]
-                .position
-                .each_ref()
-                .map(Rational::to_f64_nearest)
+    let (model, solid) = (body.body().model(), body.body().body());
+    let faces = model.faces_of_body(solid);
+    let loops = |face: FaceId| -> Vec<Vec<(EdgeId, Sense)>> {
+        model
+            .face(face)
+            .loops
+            .iter()
+            .filter_map(|loop_| match model.loop_(*loop_) {
+                Loop::Coedges(coedges) => Some(
+                    coedges
+                        .iter()
+                        .map(|coedge| {
+                            let coedge = model.coedge(*coedge);
+                            (coedge.edge, coedge.sense)
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    };
+    let surface = |face: FaceId| model.geom().surface(model.face(face).surface);
+    let vertices = |edge: EdgeId| {
+        let edge = model.edge(edge);
+        [edge.start, edge.end].map(|vertex| {
+            let vertex = vertex.expect("a swept edge has ends");
+            let point = model.geom().position(model.vertex(vertex).point);
+            [&point.x, &point.y, &point.z].map(Real::to_f64)
         })
     };
-    let plate = definition
-        .faces
+    let plate = faces
         .iter()
         .find(|face| {
-            matches!(&face.surface, Surface::Plane(plane)
+            matches!(surface(**face), Surface::Plane(plane)
             if plane.origin.z.rational_ref() == Some(&Rational::from_i64(4))
                 && plane.normal.x.rational_ref().is_some_and(Rational::is_zero)
                 && plane.normal.y.rational_ref().is_some_and(Rational::is_zero))
         })
         .expect("the plate has a top face at z = 4");
-    let mut junctions = plate.loops.iter().skip(1).filter(|loop_| {
+    let plate = loops(*plate);
+    let mut junctions = plate.iter().skip(1).filter(|loop_| {
         !loop_.is_empty()
             && loop_
                 .iter()
-                .flat_map(|trim| vertices(trim.edge))
+                .flat_map(|trim| vertices(trim.0))
                 .all(|[x, y, z]| (z - 4.0).abs() <= 0.01 && (15.99..=18.01).contains(&x.hypot(y)))
     });
     let junction = junctions.next().expect("the spring meets the plate top");
@@ -150,31 +172,28 @@ fn assert_spring_junction(body: &numerical_sweeps::SweepBody, cap_z: f64) {
     );
     for trim in junction {
         assert!(
-            definition.faces.iter().any(|face| {
-                matches!(face.surface, Surface::BSpline(_))
-                    && face
-                        .loops
+            faces.iter().any(|face| {
+                matches!(surface(*face), Surface::BSpline(_))
+                    && loops(*face)
                         .iter()
                         .flatten()
-                        .any(|wall| wall.edge == trim.edge && wall.sense != trim.sense)
+                        .any(|wall| wall.0 == trim.0 && wall.1 != trim.1)
             }),
-            "plate edge {} must be sewn to a spring wall",
-            trim.edge
+            "plate edge {:?} must be sewn to a spring wall",
+            trim.0
         );
     }
 
-    let cap = definition
-        .faces
+    let cap = faces
         .iter()
         .find_map(|face| {
-            if !matches!(&face.surface, Surface::Plane(_)) {
+            if !matches!(surface(*face), Surface::Plane(_)) {
                 return None;
             }
-            let points: Vec<_> = face
-                .loops
+            let points: Vec<_> = loops(*face)
                 .iter()
                 .flatten()
-                .flat_map(|trim| vertices(trim.edge))
+                .flat_map(|trim| vertices(trim.0))
                 .collect();
             (!points.is_empty()
                 && points.iter().all(|&[x, y, z]| {
@@ -208,7 +227,7 @@ fn the_spring_unites_through_the_plate() {
     assert_eq!(counts.ring_edges, 0, "{counts:?}");
     assert_spring_junction(&body, 2.5 + 15.0);
     let (file, step_work) = with_operation_budget(100_000_000, || {
-        write_fitted(body.body(), None, &mut Decider::default())
+        body.body().publish(&mut Decider::default())
     });
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");

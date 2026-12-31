@@ -7,6 +7,7 @@ use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
 use catallax_recipe::{Origin, Recipe};
 use catallax_shapes::{Point3, PointDef};
+use catallax_topology::numerical::tolerance::BodyFrame;
 use catallax_topology::numerical::{
     CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
     NumericalOptions, NumericalTrim, NumericalVertex,
@@ -354,6 +355,41 @@ impl Built {
             offset: None,
         })
     }
+}
+
+/// The body of a model that a maker embedded, as one body of the model within
+/// `options`. `definition` names each face of `body` by its id.
+pub(crate) fn hold(
+    model: &Model,
+    body: BodyId,
+    definition: &NumericalDefinition,
+    native: &[NumericalNativeTrim],
+    origins: &BTreeMap<String, Vec<Origin>>,
+    options: NumericalOptions,
+    dec: &mut Decider,
+) -> Result<HeldModel, Refusal> {
+    let places: BTreeMap<&str, usize> = definition
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(place, face)| (face.key.as_str(), place))
+        .collect();
+    let lumps = lumps_of(model, body, &|face| {
+        places.get(format!("{face:?}").as_str()).copied()
+    })?;
+    let positions: Vec<_> = definition
+        .vertices
+        .iter()
+        .map(|vertex| vertex.position.clone())
+        .collect();
+    let floor = BodyFrame::of_points(&positions).floor_mm();
+    build(definition, native, &lumps, origins)?.admit(
+        definition,
+        floor,
+        options,
+        Apart::Carried,
+        dec,
+    )
 }
 
 /// The source a warp reads: the body as a definition, its copies, its shells

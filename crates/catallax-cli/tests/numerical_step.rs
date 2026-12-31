@@ -326,7 +326,7 @@ fn seamed_threaded_boss_uses_numerical_sweep_admission() {
                 with_operation_budget(100_000_000, || built.edit(&edited, &mut Decider::default()));
             let rebuilt = rebuilt.unwrap();
             assert_eq!(rebuilt.recipe(), &edited);
-            assert_eq!(rebuilt.body().definition().faces.len(), 170);
+            assert_eq!(rebuilt.body().counts().faces, 170);
             let face_origins = |body: &catallax_app::numerical_sweeps::SweepBody| {
                 let mut faces: Vec<_> = body
                     .face_origins()

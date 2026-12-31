@@ -62,7 +62,6 @@ STAYS = {
     ),
     "catallax-features/src/offset_path.rs": ("exact spans of a path", "offset_path"),
     "catallax-features/src/deform/source.rs": ("exact jets of a deformed curve", "de_boor"),
-    "catallax-import/src/tolerant/admission.rs": ("the ends of an edge's copy", "uv"),
     "catallax-import/src/tolerant/edit/geom.rs": (
         "boxes, and a patch carried on past its border",
         "carried cells rolled smooth_way",
@@ -86,7 +85,6 @@ STAYS = {
     "catallax-features/src/fillet_native.rs": ("where two contacts meet", "junction"),
     "catallax-shapes/src/spline_fillet/numerical.rs": ("steps on a rolling centre", "foot_gap"),
     # Steps from a known start on points of the one evaluator.
-    "catallax-import/src/tolerant/admission/fit/crossing.rs": ("two edges", "intersection"),
     "catallax-import/src/tolerant/edit/boolean.rs": ("where three surfaces meet", "meet"),
     "catallax-import/src/tolerant/edit/sheet.rs": ("where two strips meet", "meet"),
     "catallax-import/src/tolerant/edit/write.rs": ("an edge's copy", "trace"),

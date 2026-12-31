@@ -8,6 +8,7 @@ NumericalBody catallax-boolean/src/numerical/loft.rs
 NumericalBody catallax-cli/src/bounded.rs
 NumericalBody catallax-cli/src/numerical_step.rs
 NumericalBody catallax-cli/tests/numerical.rs
+NumericalBody catallax-features/examples/guard_probe.rs
 NumericalBody catallax-features/src/boolean_tolerant.rs
 NumericalBody catallax-features/src/boolean_tolerant/blend.rs
 NumericalBody catallax-features/src/boolean_tolerant/finite.rs

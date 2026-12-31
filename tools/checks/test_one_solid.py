@@ -196,6 +196,7 @@ enum BodyKind {
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--trim"]:
-        LEFT.write_text("".join(f"{line}\n" for line in left() if line in named()))
+        still = named()
+        LEFT.write_text("".join(f"{line}\n" for line in left() if line in still))
     else:
         unittest.main()

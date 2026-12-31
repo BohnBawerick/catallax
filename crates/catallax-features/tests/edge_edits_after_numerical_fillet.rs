@@ -11,7 +11,7 @@
 //! they also check that the reread bytes match. The OpenCASCADE regression
 //! reads those files and checks their solids and volumes.
 use catallax_features::{
-    BuildError, EvaluationOutcome, ModelBody, evaluate_incremental_outcome, model_body::ModelBody,
+    BuildError, EvaluationOutcome, evaluate_incremental_outcome, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
@@ -161,7 +161,8 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
     BOUNDS.get_or_init(|| {
         rounded()
             .0
-            .body()
+            .admission()
+            .unwrap()
             .edge_edit_bounds(&mut Decider::default())
             .unwrap()
             .as_map()
@@ -266,7 +267,7 @@ enum EditSite {
 
 fn assert_untouched_faces(edited: &ModelBody, sites: &[EditSite]) {
     let source = &rounded().0;
-    let before = source.body().definition();
+    let before = source.admission().unwrap().definition();
     let after = edited.admission().unwrap().definition();
     let mut checked = 0;
     for (key, origins) in source.face_origins() {
@@ -322,7 +323,12 @@ fn assert_untouched_faces(edited: &ModelBody, sites: &[EditSite]) {
                 let native_at = |trim: &&catallax_topology::numerical::NumericalNativeTrim| {
                     &trim.face == key && trim.boundary == boundary && trim.use_index == slot
                 };
-                let a = source.body().native_trims().iter().find(native_at);
+                let a = source
+                    .admission()
+                    .unwrap()
+                    .native_trims()
+                    .iter()
+                    .find(native_at);
                 let b = edited
                     .admission()
                     .unwrap()
@@ -431,7 +437,7 @@ fn a_second_fillet_builds() {
         1,
     );
     assert_untouched_faces(&second, &[EditSite::Floor]);
-    assert_new_edge_gap_is_covered(second.body(), "second");
+    assert_new_edge_gap_is_covered(second.admission().unwrap(), "second");
     let (role, surface, corners) = one_made(&second, "second");
     assert!(matches!(role, Role::Blend { .. }), "{role:?}");
     // Two planes: the ball's face is a cylinder, its own definition. Its
@@ -562,7 +568,7 @@ fn a_chamfer_reaches_an_oblique_end_plane() {
     let [(key, _)] = made(&bevel, "bevel")[..] else {
         panic!("expected one bevel face");
     };
-    let definition = bevel.body().definition();
+    let definition = bevel.admission().unwrap().definition();
     let face = definition
         .faces
         .iter()
@@ -640,7 +646,8 @@ fn edits_follow_one_another_and_run_round_a_circle() {
     for (key, role) in made(&foot, "foot") {
         assert!(matches!(role, Role::Blend { .. }), "{key}: {role:?}");
         let face = foot
-            .body()
+            .admission()
+            .unwrap()
             .definition()
             .faces
             .iter()

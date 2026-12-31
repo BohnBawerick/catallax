@@ -9,8 +9,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use catallax_boolean::{Containment, classify_point};
 use catallax_features::{
-    BuildError, Built, EvaluationOutcome, ModelBody, TolerantEvaluation,
-    evaluate_incremental_outcome, model_body::ModelBody,
+    BuildError, Built, EvaluationOutcome, TolerantEvaluation, evaluate_incremental_outcome,
+    model_body::ModelBody,
 };
 use catallax_import::sha256_hex;
 use catallax_measure::Accuracy;

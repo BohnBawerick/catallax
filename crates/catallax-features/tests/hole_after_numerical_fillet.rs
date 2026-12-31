@@ -11,7 +11,7 @@
 mod drawing;
 
 use catallax_features::{
-    BuildError, EvaluationOutcome, ModelBody, TolerantEvaluation, evaluate_incremental_outcome,
+    BuildError, EvaluationOutcome, TolerantEvaluation, evaluate_incremental_outcome,
     model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::write_fitted;

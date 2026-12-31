@@ -12,7 +12,7 @@
 //! test_tolerant_boolean.py` runs this test with an export directory and
 //! reads each file with OpenCASCADE.
 use catallax_features::{
-    BuildError, EvaluationOutcome, ModelBody, evaluate_incremental_outcome, model_body::ModelBody,
+    BuildError, EvaluationOutcome, evaluate_incremental_outcome, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::edit::write_fitted;
@@ -128,7 +128,8 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
     BOUNDS.get_or_init(|| {
         rounded()
             .0
-            .body()
+            .admission()
+            .unwrap()
             .boolean_edge_bounds(&mut Decider::default())
             .unwrap()
             .as_map()
@@ -360,7 +361,8 @@ fn a_cut_across_the_rolled_rim_builds() {
     assert!(
         rounded()
             .0
-            .body()
+            .admission()
+            .unwrap()
             .stored_tolerance(EntityKind::Edge, rail)
             .is_some()
     );
@@ -373,7 +375,8 @@ fn a_cut_across_the_rolled_rim_builds() {
     assert_eq!(pieces.len(), 2);
     let whole = rounded()
         .0
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .edges
         .iter()
@@ -436,16 +439,21 @@ fn a_boss_and_patterns_of_a_cut_build() {
         [3, 0],
     );
     let ruling = round_boss
-        .body()
+        .admission()
+        .unwrap()
         .definition()
         .edges
         .iter()
         .find(|edge| edge.key.ends_with(":seam"))
         .expect("second cylinder ruling");
-    assert!(has_edge_certificate(round_boss.body(), &ruling.key));
+    assert!(has_edge_certificate(
+        round_boss.admission().unwrap(),
+        &ruling.key
+    ));
     assert!(
         round_boss
-            .body()
+            .admission()
+            .unwrap()
             .stored_tolerance(EntityKind::Edge, &ruling.key)
             .is_some()
     );
@@ -697,7 +705,7 @@ fn successful_no_ops_publish_the_proved_bounds() {
         };
         assert_eq!(
             result.admission().unwrap().counts(),
-            rounded().0.body().counts()
+            rounded().0.admission().unwrap().counts()
         );
         assert_eq!(result.face_origins(), rounded().0.face_origins());
         let floor = &result.admission().unwrap().tolerances().floor_mm;
@@ -975,7 +983,7 @@ fn a_flush_tool_clears_a_near_parallel_boundary() {
     );
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 5
+        rounded().0.admission().unwrap().counts().faces + 5
     );
 }
 
@@ -1023,7 +1031,7 @@ fn disjoint_coaxial_cylinders_stay_clear() {
     );
     assert_eq!(
         boss.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 3
+        rounded().0.admission().unwrap().counts().faces + 3
     );
     assert!(
         boss.face_origins()
@@ -1057,11 +1065,11 @@ fn close_concentric_rims_and_walls_are_clear() {
         } else {
             "concentric-cut"
         };
-        step(name, body.body());
+        step(name, body.admission().unwrap());
         assert!(work.used < 25_000_000, "{kind}: {work:?}");
         assert_eq!(
-            body.body().counts().faces,
-            rounded().0.body().counts().faces + 6,
+            body.admission().unwrap().counts().faces,
+            rounded().0.admission().unwrap().counts().faces + 6,
             "{kind}"
         );
     }
@@ -1090,7 +1098,7 @@ fn flush_cut_clears_the_round_boss_rim() {
     };
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 6
+        rounded().0.admission().unwrap().counts().faces + 6
     );
     step("flush-cut-clears-round-boss-rim", cut.admission().unwrap());
 }
@@ -1115,7 +1123,7 @@ fn a_circular_rim_just_clear_of_the_top_cuts() {
     assert!(!work.exhausted);
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 3
+        rounded().0.admission().unwrap().counts().faces + 3
     );
 }
 
@@ -1134,7 +1142,7 @@ fn a_small_closed_circular_section_cuts() {
     };
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 3
+        rounded().0.admission().unwrap().counts().faces + 3
     );
     step("small-closed-circular-section", cut.admission().unwrap());
 }
@@ -1171,7 +1179,7 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
     assert!(!work.exhausted);
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 8
+        rounded().0.admission().unwrap().counts().faces + 8
     );
     for rim in uncut
         .admission()
@@ -1247,7 +1255,7 @@ fn radial_notches_cross_fixed_cylinder_charts() {
     assert!(!work.exhausted);
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 28
+        rounded().0.admission().unwrap().counts().faces + 28
     );
 }
 
@@ -1273,7 +1281,7 @@ fn cutter_crosses_the_boss_rim_at_a_chart_vertex() {
     );
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 7
+        rounded().0.admission().unwrap().counts().faces + 7
     );
     let drill = json!({
         "id":"drill", "op":"cylinder", "radius":"0.249999", "height":"1",
@@ -1357,7 +1365,7 @@ fn a_shallow_cutter_clear_of_the_top_misses() {
     };
     assert_eq!(
         missed.admission().unwrap().counts(),
-        rounded().0.body().counts()
+        rounded().0.admission().unwrap().counts()
     );
     assert_eq!(missed.face_origins(), rounded().0.face_origins());
     step("shallow-cutter-miss", missed.admission().unwrap());
@@ -1463,7 +1471,10 @@ fn a_coaxial_disk_joins_the_boss_wall() {
     // The boss: its top and its wall in two halves, below the disk and
     // above it. The disk: its wall in two halves and its two flat faces,
     // each with the boss's circle as a hole.
-    assert_eq!(body.counts().faces, rounded().0.body().counts().faces + 9);
+    assert_eq!(
+        body.counts().faces,
+        rounded().0.admission().unwrap().counts().faces + 9
+    );
     let holed = body
         .definition()
         .faces
@@ -1498,7 +1509,7 @@ fn a_small_flush_cut_next_to_a_round_rim_has_its_owner() {
     // The boss's three faces, and the cut's four walls and floor.
     assert_eq!(
         cut.admission().unwrap().counts().faces,
-        rounded().0.body().counts().faces + 8
+        rounded().0.admission().unwrap().counts().faces + 8
     );
     step("pin-by-the-rim", cut.admission().unwrap());
 }

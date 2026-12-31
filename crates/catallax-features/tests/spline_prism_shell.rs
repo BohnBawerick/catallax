@@ -218,19 +218,16 @@ fn the_exact_evaluation_keeps_its_refusal() {
 #[test]
 fn shells_the_fit_cannot_build_keep_named_refusals() {
     // The arch's tightest radius of curvature is 3/2, so the offset by 3/2 is not proved
-    // free of folds.
-    for (recipe, numerical) in [(shell(&["end"], "3/2"), "surface-body.offset-may-fold")] {
-        let (outcome, _) = build(&recipe);
-        let Err(BuildError::Geometry { refusal, .. }) = outcome else {
-            panic!("{outcome:?}")
-        };
-        assert_eq!(refusal.code, "distance.unsupported-envelope");
-        assert!(
-            refusal.detail.contains(numerical)
-                || refusal.causes().iter().any(|cause| cause.code == numerical),
-            "{refusal:?}"
-        );
-    }
+    // free of folds, and within a tolerance it is too thick too.
+    let (outcome, _) = build(&shell(&["end"], "3/2"));
+    let Err(BuildError::Geometry { refusal, .. }) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(
+        refusal.detail.contains("not proved free of folds"),
+        "{refusal:?}"
+    );
 }
 
 /// The volume of an answer within a tolerance.

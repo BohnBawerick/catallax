@@ -285,15 +285,16 @@ impl numerical_fillet::Context {
         }
         match step.op {
             // The envelope of a field is not the body it stands for.
-            Operation::Boolean { .. } | Operation::Hole { .. } => {
+            Operation::Boolean { .. }
+            | Operation::Hole { .. }
+            | Operation::Shell { .. }
+            | Operation::Offset { .. } => {
                 return !StandIn::read_by_result(recipe);
             }
             Operation::Fillet { .. }
             | Operation::Chamfer { .. }
             | Operation::Pattern { .. }
             | Operation::Mirror { .. }
-            | Operation::Shell { .. }
-            | Operation::Offset { .. }
             | Operation::Draft { .. }
             | Operation::Split { .. }
             | Operation::ExtrudeTo { .. }

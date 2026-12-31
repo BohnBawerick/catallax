@@ -2090,10 +2090,15 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
         let mut seams: Vec<usize> = Vec::new();
         if plan.ring {
             let turn = Shape::of(&plan.surface).periods[1 - plan.way].expect("a line that closes");
-            let v = corner_at(solid, None, 0.0);
+            // A line along a profile runs from where the profile starts.
+            let from = match &*plan.surface {
+                Surface::Revolution { range, .. } if plan.way == 0 => range[0],
+                _ => 0.0,
+            };
+            let v = corner_at(solid, None, from);
             solid.edges.push(Edge {
                 curve: Arc::clone(&line),
-                range: [0.0, turn],
+                range: [from, from + turn],
                 ends: [v, v],
                 tol: 0.0,
             });

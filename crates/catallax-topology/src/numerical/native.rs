@@ -624,7 +624,7 @@ impl NumericalBody {
     }
     /// Current native parameter curves, bound to stable finite coedge uses.
     pub fn native_trims(&self) -> &[NumericalNativeTrim] {
-        &self.native_trims
+        &self.view().native_trims
     }
     /// Rechecks an edited definition and explicitly replaced native trim bindings.
     ///
@@ -691,15 +691,15 @@ impl NumericalBody {
     ) -> Result<BooleanEdgeBounds<'_>, Refusal> {
         let mut uses = self.proved_uses();
         let mut check = BTreeSet::new();
-        for index in 0..self.definition.edges.len() {
+        for index in 0..self.definition().edges.len() {
             dec.charge_work(1)?;
             if !uses.contains_key(&index) {
                 check.insert(index);
             }
         }
         uses.extend(edge_proof::certified_bounds(
-            &self.definition,
-            &self.native_trims,
+            &self.definition(),
+            &self.native_trims(),
             &check,
             &self.options.tolerance_mm,
             mode,
@@ -708,13 +708,13 @@ impl NumericalBody {
         Ok(BooleanEdgeBounds {
             source: self,
             mode,
-            bounds: by_edge_key(&self.definition, &uses),
+            bounds: by_edge_key(&self.definition(), &uses),
             uses,
         })
     }
 
     fn proved_uses(&self) -> EdgeUseBounds {
-        tolerance::proved_uses(&self.definition, &self.evidence)
+        tolerance::proved_uses(&self.definition(), &self.evidence)
     }
 
     pub(super) fn edge_certificates(
@@ -755,9 +755,9 @@ impl NumericalBody {
             }
             Ok(by_edge)
         };
-        let old_uses = uses(&self.definition, dec)?;
+        let old_uses = uses(&self.definition(), dec)?;
         let new_uses = uses(definition, dec)?;
-        let [old_native, new_native] = [&self.native_trims[..], native_trims].map(|bindings| {
+        let [old_native, new_native] = [&self.native_trims()[..], native_trims].map(|bindings| {
             bindings
                 .iter()
                 .map(|b| ((b.face.as_str(), b.boundary, b.use_index), b))
@@ -777,7 +777,7 @@ impl NumericalBody {
         // lies inside it.
         let piece_of = |index: usize, edge: &NumericalEdge| -> Option<UseBounds> {
             let [lo, hi] = ordered(&edge.parameters);
-            self.definition
+            self.definition()
                 .edges
                 .iter()
                 .enumerate()
@@ -802,7 +802,7 @@ impl NumericalBody {
                             old_uses[old_index]
                                 .iter()
                                 .find_map(|&old_address @ (of, ob, os)| {
-                                    let before = &self.definition.faces[of];
+                                    let before = &self.definition().faces[of];
                                     let old_uv = old_native.get(&(before.key.as_str(), ob, os))?;
                                     (before.surface.same_definition(&f.surface)
                                         && old_uv.curve.same_definition(&uv.curve))
@@ -850,7 +850,7 @@ impl NumericalBody {
                         let trim = &f.loops[boundary][slot];
                         let uv = new_native.get(&(f.key.as_str(), boundary, slot)).copied();
                         old_uses.iter().find_map(|&old_address @ (of, ob, os)| {
-                            let before = &self.definition.faces[of];
+                            let before = &self.definition().faces[of];
                             let previous = &before.loops[ob][os];
                             let old_uv = old_native.get(&(before.key.as_str(), ob, os)).copied();
                             let mut ends = previous.uv.clone();

@@ -46,6 +46,7 @@ pub use native::{
     build_with_sampled_carriers, check_native_trim_geometry, index_native_trim,
 };
 pub use shells::joined_by_edges;
+mod record;
 mod source;
 pub use source::definition_from_model;
 /// Spline faces moved along their normals, one at a time or as a whole skin.
@@ -349,8 +350,10 @@ impl NumericalOptions {
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct NumericalBody {
     sampled_carriers: BTreeSet<String>,
-    native_trims: Vec<NumericalNativeTrim>,
-    definition: NumericalDefinition,
+    record: record::Record,
+    /// The definition and native trims, read back from the model when asked for.
+    #[transfer(skip)]
+    view: std::sync::OnceLock<record::View>,
     options: NumericalOptions,
     model: Model,
     body: BodyId,
@@ -374,7 +377,7 @@ impl NumericalBody {
         options: NumericalOptions,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.rebuild_with_native_trims(definition, self.native_trims.clone(), options, dec)
+        self.rebuild_with_native_trims(definition, self.native_trims().clone(), options, dec)
     }
 
     /// Sets back to [`CopyTag::Independent`] every derived tag of an edit that
@@ -400,7 +403,7 @@ impl NumericalBody {
         definition: &mut NumericalDefinition,
         native_trims: &mut [NumericalNativeTrim],
     ) {
-        let before = &self.definition;
+        let before = &self.definition();
         let changed: Vec<(usize, usize, usize)> = definition
             .faces
             .iter()
@@ -416,7 +419,7 @@ impl NumericalBody {
                     && (same_use(before, definition, *f, *b, *u)
                         .is_none_or(|old| old.tag != trim.tag)
                         || !same_face_copy(
-                            native_at(&self.native_trims, key, *b, *u),
+                            native_at(&self.native_trims(), key, *b, *u),
                             native_at(&*native_trims, key, *b, *u),
                         ))
             })
@@ -428,7 +431,7 @@ impl NumericalBody {
         for binding in native_trims {
             if binding.tag == CopyTag::FittedCylinder {
                 let old = native_at(
-                    &self.native_trims,
+                    &self.native_trims(),
                     &binding.face,
                     binding.boundary,
                     binding.use_index,
@@ -453,7 +456,7 @@ impl NumericalBody {
                             == binding.tag
                 })
                 .is_some()
-                && self.native_trims.iter().any(|old| {
+                && self.native_trims().iter().any(|old| {
                     old.face == binding.face
                         && old.boundary == binding.boundary
                         && old.use_index == binding.use_index
@@ -497,7 +500,8 @@ impl NumericalBody {
         let accounts = match accounts {
             Some(accounts) => accounts,
             None => {
-                own = edge_gap::Accounts::for_definition(&self.definition, gap::Limits::default());
+                own =
+                    edge_gap::Accounts::for_definition(&self.definition(), gap::Limits::default());
                 &mut own
             }
         };
@@ -505,7 +509,7 @@ impl NumericalBody {
             let records = tolerance::use_records(&self.evidence);
             let mut chosen = Vec::new();
             let mut index = 0;
-            for (face_index, face) in self.definition.faces.iter().enumerate() {
+            for (face_index, face) in self.definition().faces.iter().enumerate() {
                 for (boundary, row) in face.loops.iter().enumerate() {
                     for use_index in 0..row.len() {
                         dec.charge_work(1)?;
@@ -522,7 +526,7 @@ impl NumericalBody {
                 Some((native_trims, rows)) => {
                     let mut next = build_inner_kind_on(
                         self.kind(),
-                        self.definition.clone(),
+                        self.definition().clone(),
                         native_trims,
                         self.sampled_carriers.clone(),
                         self.options.clone(),
@@ -557,26 +561,30 @@ impl NumericalBody {
             return Ok(None);
         }
         let index = native::Index::new(
-            &self.definition,
-            &self.native_trims,
+            &self.definition(),
+            &self.native_trims(),
             &self.sampled_carriers,
             dec,
         )?;
-        let mut native_trims = self.native_trims.clone();
+        let mut native_trims = self.native_trims().clone();
         let mut rows = Vec::new();
-        let proved = tolerance::proved_uses(&self.definition, &self.evidence);
+        let proved = tolerance::proved_uses(&self.definition(), &self.evidence);
         let target_mm = target.to_f64_nearest();
         let proof_limit = target.min(&self.options.tolerance_mm);
         for &(address @ (face_index, boundary, use_index), ref before) in chosen {
-            let face = &self.definition.faces[face_index];
+            let face = &self.definition().faces[face_index];
             let trim = &face.loops[boundary][use_index];
-            let edge = &self.definition.edges[trim.edge];
+            let edge = &self.definition().edges[trim.edge];
             if native::elementary_reason(face, edge).is_some() {
                 continue;
             }
             let native = index.get(face_index, boundary, use_index);
-            let mut account =
-                accounts.draw(use_slot(&self.definition, face_index, boundary, use_index))?;
+            let mut account = accounts.draw(use_slot(
+                &self.definition(),
+                face_index,
+                boundary,
+                use_index,
+            ))?;
             let Some(found) =
                 edge_gap::refit_use(face, trim, edge, native, target_mm, &mut account, dec)?
             else {
@@ -676,13 +684,13 @@ impl NumericalBody {
         let mut chosen = Vec::new();
         let mut index = 0;
         let mut target = None;
-        for (face_index, face) in self.definition.faces.iter().enumerate() {
+        for (face_index, face) in self.definition().faces.iter().enumerate() {
             for (boundary, row) in face.loops.iter().enumerate() {
                 for (use_index, trim) in row.iter().enumerate() {
                     dec.charge_work(1)?;
                     let (stored, derived) = &records[index];
                     index += 1;
-                    let key = self.definition.edges[trim.edge].key.as_str();
+                    let key = self.definition().edges[trim.edge].key.as_str();
                     if !derived && grown.contains(key) {
                         chosen.push(((face_index, boundary, use_index), stored.clone()));
                         dec.charge_work(1)?;
@@ -702,13 +710,13 @@ impl NumericalBody {
         // The refits and the admission of the refitted body are one pass
         // over the body, on one allowance for each edge.
         let mut accounts =
-            edge_gap::Accounts::for_definition(&self.definition, gap::Limits::default());
+            edge_gap::Accounts::for_definition(&self.definition(), gap::Limits::default());
         let Some((native_trims, _)) = self.refit_uses(&chosen, &target, &mut accounts, dec)? else {
             return Ok(self);
         };
         let mut next = build_inner_kind_on(
             self.kind(),
-            self.definition.clone(),
+            self.definition().clone(),
             native_trims,
             self.sampled_carriers.clone(),
             self.options.clone(),
@@ -739,7 +747,11 @@ impl NumericalBody {
 
     /// Retained generating data, including the finite parameter trims.
     pub fn definition(&self) -> &NumericalDefinition {
-        &self.definition
+        &self.view().definition
+    }
+
+    fn view(&self) -> &record::View {
+        self.view.get_or_init(|| self.record.read_back(&self.model))
     }
     /// The tolerance used for this result and its continuations.
     pub fn options(&self) -> &NumericalOptions {
@@ -817,12 +829,16 @@ impl NumericalBody {
     pub fn stored_tolerance(&self, kind: tolerance::EntityKind, key: &str) -> Option<&Tolerance> {
         match kind {
             tolerance::EntityKind::Vertex => {
-                let index = self.definition.vertices.iter().position(|v| v.key == key)?;
+                let index = self
+                    .definition()
+                    .vertices
+                    .iter()
+                    .position(|v| v.key == key)?;
                 let vertex = *self.model.vertex_handles().get(index)?;
                 self.model.vertex(vertex).tolerance.as_ref()
             }
             tolerance::EntityKind::Edge => {
-                let index = self.definition.edges.iter().position(|e| e.key == key)?;
+                let index = self.definition().edges.iter().position(|e| e.key == key)?;
                 let edge = *self.model.edge_handles().get(index)?;
                 self.model.edge(edge).tolerance.as_ref()
             }
@@ -839,7 +855,7 @@ impl NumericalBody {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         guarded(|| {
-            let mut definition = self.definition.clone();
+            let mut definition = self.definition().clone();
             let selected = definition
                 .faces
                 .iter_mut()
@@ -851,7 +867,7 @@ impl NumericalBody {
             for trim in selected.loops.iter_mut().flatten() {
                 trim.tag = CopyTag::Independent;
             }
-            let mut native_trims = self.native_trims.clone();
+            let mut native_trims = self.native_trims().clone();
             for binding in native_trims.iter_mut().filter(|b| b.face == face) {
                 binding.tag = CopyTag::Independent;
             }
@@ -868,7 +884,7 @@ impl NumericalBody {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         guarded(|| {
-            let mut definition = self.definition.clone();
+            let mut definition = self.definition().clone();
             let selected = definition
                 .vertices
                 .iter_mut()
@@ -897,7 +913,7 @@ impl NumericalBody {
             let mut next = build_inner_kind_on(
                 self.kind(),
                 definition,
-                self.native_trims.clone(),
+                self.native_trims().clone(),
                 self.sampled_carriers.clone(),
                 self.options.clone(),
                 repairs,
@@ -2152,8 +2168,8 @@ fn build_inner_kind_on(
     dec.check_deadline()?;
     Ok(NumericalBody {
         sampled_carriers,
-        native_trims,
-        definition,
+        record: record::Record::of(&definition, &native_trims),
+        view: std::sync::OnceLock::new(),
         options,
         model,
         body,

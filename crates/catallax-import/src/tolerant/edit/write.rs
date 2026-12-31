@@ -2142,7 +2142,10 @@ mod tests {
         assert_eq!(back.touches, solid.touches);
         assert_eq!(back.unsure, solid.unsure);
         assert_eq!(back.name, solid.name);
-        let moved = back.faces.iter().filter(|face| face.moved == 0.003);
+        let moved = back
+            .faces
+            .iter()
+            .filter(|face| face.moved.total_cmp(&0.003).is_eq());
         assert_eq!(moved.count(), 1);
     }
 

@@ -135,12 +135,11 @@ pub use deform::DeformBounds;
 pub use distance_build::spline_prism::OffsetBounds;
 pub use draft_build::ConsumedFace;
 pub use evaluate::{
-    BuildError, Built, EvaluationCheckpoint, EvaluationOutcome, ImportFiles,
-    NumericalFilletEvaluation, OpenedFiles, StandIn, TolerantEvaluation, evaluate,
-    evaluate_certified, evaluate_incremental, evaluate_incremental_outcome,
-    evaluate_incremental_with_files, evaluate_numerical, evaluate_outcome_with_opened,
-    evaluate_part_with_files, evaluate_with_files, fitted_verdict, replay_numerical,
-    result_ancestry,
+    BuildError, Built, EvaluationCheckpoint, EvaluationOutcome, ImportFiles, OpenedFiles, StandIn,
+    TolerantEvaluation, evaluate, evaluate_certified, evaluate_incremental,
+    evaluate_incremental_outcome, evaluate_incremental_with_files, evaluate_numerical,
+    evaluate_outcome_with_opened, evaluate_part_with_files, evaluate_with_files, fitted_verdict,
+    replay_numerical, result_ancestry,
 };
 pub use extrude::extrude;
 pub use offset_fit::{EllipticOffsetFit, OffsetSpanBound, fit_elliptic_offset};

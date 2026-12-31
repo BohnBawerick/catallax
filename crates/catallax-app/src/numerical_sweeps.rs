@@ -70,7 +70,7 @@ impl SweepBody {
         dec: &mut Decider,
     ) -> Result<catallax_mesh::PreviewMesh, Refusal> {
         crate::measured(|| {
-            catallax_mesh::preview_mesh_body(&self.fitted, self.fitted_body, options, dec)
+            catallax_mesh::preview_body(&self.fitted, self.fitted_body, options, dec)
         })
     }
 

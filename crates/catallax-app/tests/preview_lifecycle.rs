@@ -17,6 +17,21 @@ fn recipe(width: u32) -> Recipe {
     }).to_string()).unwrap().recipe
 }
 
+/// A rod, whose drawing costs less the coarser it is. That of a block does not.
+fn rod() -> Recipe {
+    catallax_app::soliddraft::convert(
+        &json!({
+            "format":"soliddraft-recipe/1", "name":"rod", "steps":[
+                {"id":"profile","op":"profile","plane":"XY","circle":{"center":[0,0],"radius":20}},
+                {"id":"body","op":"extrude","profile":"profile","distance":3}
+            ], "result":"body"
+        })
+        .to_string(),
+    )
+    .unwrap()
+    .recipe
+}
+
 fn start(
     controller: &Controller,
     width: u32,
@@ -262,22 +277,26 @@ fn short_preview_coarsens_but_short_proof_fails_without_borrowing() {
         short.latest().unwrap().status(),
         Status::Failed(_)
     ));
-    let preview_short = Controller::default();
-    let answer = preview_short.begin().preview(
-        &recipe(4),
-        &PreviewOptions::default(),
-        &MeshOptions::default(),
-        WorkAllocation {
-            preview: caps.preview - 1,
-            proof: 19_000_000,
-        },
-        &mut Decider::default(),
-    );
-    assert!(answer.unwrap().is_some());
-    let preview = preview_short.latest().unwrap();
+    let drawn = |preview: u64| {
+        let controller = Controller::default();
+        let answer = controller.begin().preview(
+            &rod(),
+            &PreviewOptions::default(),
+            &MeshOptions::default(),
+            WorkAllocation {
+                preview,
+                proof: 19_000_000,
+            },
+            &mut Decider::default(),
+        );
+        assert!(answer.unwrap().is_some());
+        controller.latest().unwrap()
+    };
+    let whole = drawn(allocation().preview).work().preview.used;
+    let preview = drawn(whole - 1);
     assert!(matches!(preview.status(), Status::Unproved));
     assert!(!preview.preview().brep().unwrap().mesh.triangles.is_empty());
-    assert!(preview.work().preview.used < caps.preview);
+    assert!(preview.work().preview.used < whole);
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! Round parts whose tip a file has put a little beside its axis, weighed as they open.
 //! The stated error holds the volume of the formula.
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
@@ -10,7 +12,7 @@ use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::weigh_opened;
 use catallax_import::tolerant::opened::{BodyView, open_step};
 use catallax_measure::weigh::WITHIN;
-use catallax_mesh::{PreviewOptions, preview_tolerant_body};
+use catallax_mesh::PreviewOptions;
 use catallax_numbers::Decider;
 use catallax_recipe::{Recipe, StepId};
 use serde_json::{Value, json};
@@ -131,7 +133,7 @@ fn edited(source: &[u8], steps: &[Value]) -> Result<[f64; 2], String> {
                 return Err("no approximate body".into());
             };
             let options = PreviewOptions::default();
-            let drawn = preview_tolerant_body(import, body, &options, dec);
+            let drawn = drawing::of_opened(import, body, &options, dec);
             drawn
                 .and_then(|mesh| mesh.closed())
                 .and_then(|()| weigh_opened(done.opened(), 0, WITHIN, dec))

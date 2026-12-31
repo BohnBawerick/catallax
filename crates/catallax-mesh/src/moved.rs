@@ -262,6 +262,5 @@ pub(crate) fn preview(
     if source == body {
         return Ok(None);
     }
-    crate::preview::preview_checked(model, source, options, dec)?
-        .moved(model, source, body, &map, dec)
+    crate::preview_body(model, source, options, dec)?.moved(model, source, body, &map, dec)
 }

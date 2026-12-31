@@ -60,10 +60,10 @@ fn between([a, b]: [Place; 2], c: Place) -> bool {
 }
 
 /// Triangulates the boundaries of a face whose chords cross.
-pub(super) fn untie(
+pub(super) fn untie<F, E>(
     loops: &[Vec<Node>],
     (carrier, grid): (&impl SurfaceSamples, Uv),
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<(Cdt, Untied), Refusal> {
@@ -164,11 +164,11 @@ pub(super) fn untie(
 }
 
 /// Cuts every chord where another meets it. Whether any did.
-fn cut<C: SurfaceSamples>(
+fn cut<C: SurfaceSamples, F, E>(
     paths: &mut [Vec<Node>],
     known: &mut BTreeMap<Place, Node>,
     (place, carrier, grid): (&impl Fn(Uv) -> Place, &C, Uv),
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {

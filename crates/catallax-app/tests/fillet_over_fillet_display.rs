@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, time::Instant};
 
-use catallax_mesh::{Mesh, MeshOptions, PreviewOptions, preview_mesh_body};
+use catallax_mesh::{Mesh, MeshOptions, PreviewOptions, preview_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
@@ -186,7 +186,7 @@ fn assert_viewport_levels(kind: &str, recipe: &Recipe) {
         let display_ms = started.elapsed().as_secs_f64() * 1000.0;
         assert_closed(&case, &body.display.value, &options);
         let (preview, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
-            preview_mesh_body(
+            preview_body(
                 &body.built.model,
                 body.built.result,
                 &PreviewOptions::from(&options),

@@ -29,6 +29,7 @@ pub mod native;
 pub mod opened;
 pub(crate) mod plain;
 mod stored;
+mod tear;
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, StepFile, Surface, Vertex,
     geometry_source::ParsedStep,

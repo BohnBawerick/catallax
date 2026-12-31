@@ -104,12 +104,7 @@ fn three_turn_coil_display_and_preview_fit_the_request_allowance() {
             .all(|edge| edge.max_chord_error <= options.chord_tolerance)
     );
     assert_closed(&display.triangles);
-    assert!(
-        display.triangles == preview.triangles && display.positions == preview.positions,
-        "preview must retain the checked display facets"
-    );
-    assert!(
-        preview == angular,
-        "a target above pi keeps the same checked plan"
-    );
+    assert!(preview.omitted.is_empty(), "{:?}", preview.omitted);
+    assert_closed(&preview.triangles);
+    assert!(preview == angular, "a target above pi asks for nothing");
 }

@@ -1,10 +1,8 @@
 use std::cmp::Ordering;
 
-use catallax_numbers::Rational;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface,
     binary64::{Knot, Net, Strand},
-    spline_tools::{RationalSplineCurve, RationalSplineSurface},
 };
 
 use super::{DisplaySpline, Xyz, evaluate::*};
@@ -33,28 +31,6 @@ pub(super) fn net(s: &BSplineSurface, origin: Xyz) -> Option<DisplaySpline> {
             .iter()
             .all(|w| w.partial_cmp(&weights[0]) == Some(Ordering::Equal)))
         .then_some(weights),
-    })
-}
-
-/// A net as a STEP file writes it, in millimetres.
-pub(crate) fn step_net(s: &RationalSplineSurface) -> Option<DisplaySpline> {
-    let [nu, nv] = s.control_count();
-    let from = |i: usize| s.controls()[i].each_ref().map(Rational::to_f64_nearest);
-    let order = (0..nv).flat_map(|v| (0..nu).map(move |u| u * nv + v));
-    let weights: Vec<f64> = order
-        .clone()
-        .map(|i| positive(s.weights()[i].to_f64_nearest()))
-        .collect::<Option<_>>()?;
-    let [u, v] = s.knots();
-    Some(DisplaySpline {
-        degree: s.degrees(),
-        knots: [
-            knots(u.iter().map(Rational::to_f64_nearest))?,
-            knots(v.iter().map(Rational::to_f64_nearest))?,
-        ],
-        size: [nu, nv],
-        points: order.map(from).collect(),
-        weights: Some(weights),
     })
 }
 
@@ -158,22 +134,6 @@ impl SplineEdge {
             })
             .collect::<Option<_>>()?;
         let knots = knots(curve.knots().iter().map(|k| k.to_f64_nearest()))?;
-        Some(Self(Strand::new(curve.degree(), knots, controls)?))
-    }
-
-    /// A curve as a STEP file writes it, in millimetres.
-    pub(crate) fn step(curve: &RationalSplineCurve) -> Option<Self> {
-        let controls = curve
-            .controls()
-            .iter()
-            .zip(curve.weights())
-            .map(|(p, w)| {
-                let w = positive(w.to_f64_nearest())?;
-                let [x, y, z] = scale(p.each_ref().map(Rational::to_f64_nearest), w);
-                Some([x, y, z, w])
-            })
-            .collect::<Option<_>>()?;
-        let knots = knots(curve.knots().iter().map(Rational::to_f64_nearest))?;
         Some(Self(Strand::new(curve.degree(), knots, controls)?))
     }
 

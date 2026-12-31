@@ -5,6 +5,9 @@
 //! What is saved, drawn and weighed has to be the lines they are. Each part is
 //! turned to no round angle, and cut into two halves of one volume.
 
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_features::{Built, evaluate};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{BodyView, open_step};
@@ -141,7 +144,7 @@ fn check(name: &str, built: &Built, volume: f64) {
             "{name}: {what} holds {got} mm3, not {volume}"
         );
     };
-    let mesh = catallax_mesh::preview_mesh_body(&built.model, built.result, &options, dec);
+    let mesh = catallax_mesh::preview_body(&built.model, built.result, &options, dec);
     near("the drawing", drawn(&mesh.unwrap()));
     let mut file = Vec::new();
     let report = catallax_step::write_step(
@@ -165,13 +168,13 @@ fn check(name: &str, built: &Built, volume: f64) {
         "the opened file",
         match opened.body(0).unwrap() {
             BodyView::Certified { model, body } => {
-                drawn(&catallax_mesh::preview_mesh_body(model, body, &options, dec).unwrap())
+                drawn(&catallax_mesh::preview_body(model, body, &options, dec).unwrap())
             }
             BodyView::Numerical(body) => {
                 drawn(&catallax_mesh::preview_numerical_body(body, &options, dec).unwrap())
             }
             BodyView::Tolerant { import, body } => {
-                drawn(&catallax_mesh::preview_tolerant_body(import, body, &options, dec).unwrap())
+                drawn(&drawing::of_opened(import, body, &options, dec).unwrap())
             }
             BodyView::Surfaces { .. } => panic!("{name}: no solid"),
         },

@@ -8,6 +8,8 @@ use catallax_numbers::{Decider, Refusal};
 use spade::Triangulation;
 
 use super::{
+    breaks::Bridged,
+    chart::SAME_MM,
     crease::Crease,
     cut::{Cut, way_across, way_round},
     imported::{
@@ -36,8 +38,8 @@ pub(super) fn distance(a: P, b: P) -> f64 {
 }
 
 /// A face as its boundary gives it.
-pub(super) struct Region<'a> {
-    pub name: &'a str,
+pub(super) struct Region<'a, F> {
+    pub name: &'a F,
     pub same_sense: bool,
     /// Each boundary in its own direction, which keeps the face on its left,
     /// from a node back to the same mesh point.
@@ -95,7 +97,10 @@ pub(super) fn bends<C: SurfaceSamples>(
     // target. Within three quarters, all of it stays within the whole.
     let target = target * 0.75;
     let carrier = surface.carrier;
-    let ends = [carrier.about(chord[0], dec)?, carrier.about(chord[1], dec)?];
+    let ends = [
+        carrier.position(chord[0], dec)?,
+        carrier.position(chord[1], dec)?,
+    ];
     let periods = surface.closure.periods;
     let strays = |[from, to]: [Uv; 2], dec: &mut Decider| -> Result<Option<Bend>, Refusal> {
         let mut furthest = (target, None);
@@ -111,7 +116,7 @@ pub(super) fn bends<C: SurfaceSamples>(
                     }
                     let mut at = between([from, to], part);
                     at[axis] = place;
-                    let at = carrier.about(at, dec)?;
+                    let at = carrier.position(at, dec)?;
                     let off = off_chord(at, ends);
                     if off > furthest.0 {
                         furthest = (off, Some(Bend::Corner(axis, place)));
@@ -128,7 +133,7 @@ pub(super) fn bends<C: SurfaceSamples>(
         }
         let mut slid = 0.0f64;
         for part in [0.5, 0.25, 0.75, OUT_OF_STEP] {
-            let at = carrier.about(between([from, to], part), dec)?;
+            let at = carrier.position(between([from, to], part), dec)?;
             if off_chord(at, ends) > target {
                 return Ok(Some(Bend::Smooth));
             }
@@ -200,7 +205,7 @@ fn slides<C: SurfaceSamples>(
     let mut along = Vec::with_capacity(PARTS as usize + 1);
     for part in 0..=PARTS {
         let at = between(chord, f64::from(part) / f64::from(PARTS));
-        let at = carrier.about(at, dec)?;
+        let at = carrier.position(at, dec)?;
         let own: P = std::array::from_fn(|i| at[i] - from[i]);
         along.push(dot(own, way) / long);
     }
@@ -228,6 +233,10 @@ pub(super) type Placing<'a> = dyn FnMut(f64, Uv, &mut Decider) -> Result<Option<
 /// All are found at once. The passes of a drawing are few, and how many halvings a
 /// chord takes hangs on how unevenly the parameters run: where they stand still at an
 /// end, each halving only halves what the chord is off.
+///
+/// A point at one place with an end of its chord is none to add. An edge that crosses a
+/// part of the surface where the chart runs on and space does not, comes to both corners
+/// of that part at once.
 pub(super) fn straightened<C: SurfaceSamples>(
     surface: &Turning<'_, C>,
     chord: &Chord,
@@ -252,7 +261,25 @@ pub(super) fn straightened<C: SurfaceSamples>(
     let mut found = Vec::new();
     let mut stack = vec![(chord.range, chord.uv, chord.corners, 0)];
     while let Some(([a, b], ends, corners, depth)) = stack.pop() {
-        let Some(bend) = bends(surface, (ends, corners), target, dec)? else {
+        let bend = bends(surface, (ends, corners), target, dec)?;
+        let lines = breaks_off(surface, ends);
+        let carrier = surface.carrier;
+        let places = [
+            carrier.position(ends[0], dec)?,
+            carrier.position(ends[1], dec)?,
+        ];
+        // A piece over a line where the surface breaks off is off it however short.
+        if !lines.is_empty() && distance(places[0], places[1]) <= target {
+            continue;
+        }
+        let mut line = None;
+        for (axis, place) in lines {
+            if line.is_none() && !on_line(carrier, (ends, places), (axis, place), dec)? {
+                line = Some(Bend::Corner(axis, place));
+            }
+        }
+        // The edge needs a point on such a line however straight it runs.
+        let Some(bend) = bend.or(line) else {
             continue;
         };
         dec.charge_work(1)?;
@@ -264,11 +291,25 @@ pub(super) fn straightened<C: SurfaceSamples>(
             }
             Bend::Smooth => None,
         };
+        let apart = |uv: Uv, dec: &mut Decider| -> Result<bool, Refusal> {
+            let at = carrier.position(uv, dec)?;
+            Ok(places.iter().all(|end| distance(*end, at) > SAME_MM))
+        };
+        let own = match own {
+            Some((at, uv)) if apart(uv, dec)? => Some((at, uv)),
+            _ => None,
+        };
         let (at, uv) = match own {
             Some((at, uv)) => (at, Some(uv)),
             None => (middle, placed(middle, between(ends, 0.5), dec)?),
         };
         if depth == DEEP || !(a.min(b) < at && at < a.max(b)) {
+            continue;
+        }
+        if own.is_none()
+            && let Some(uv) = uv
+            && !apart(uv, dec)?
+        {
             continue;
         }
         found.push(at);
@@ -278,6 +319,45 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }
     }
     Ok(found)
+}
+
+/// The lines that a chord comes to where the surface can break off: for each its axis, and
+/// its place along it on the turn that the chord is on.
+fn breaks_off<C: SurfaceSamples>(
+    surface: &Turning<'_, C>,
+    [from, to]: [Uv; 2],
+) -> Vec<(usize, f64)> {
+    let periods = surface.closure.periods;
+    let mut lines = Vec::new();
+    for axis in 0..2 {
+        let onto = [from[axis].min(to[axis]), from[axis].max(to[axis])];
+        for place in surface.carrier.breaks(axis) {
+            let turned = turns_over([place; 2], onto, periods[axis])
+                .map(|turn| place + by_turns([turn; 2], periods)[axis]);
+            let over = turned.filter(|place| (onto[0]..=onto[1]).contains(place));
+            lines.extend(over.map(|place| (axis, place)));
+        }
+    }
+    lines
+}
+
+/// Whether either end of a chord is on a line where the surface can break off, as the side
+/// that the end is on goes up to it.
+fn on_line<C: SurfaceSamples>(
+    carrier: &C,
+    (ends, places): ([Uv; 2], [P; 2]),
+    (axis, line): (usize, f64),
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let beside = (ends[1][axis] - ends[0][axis]).abs() * libm::ldexp(1.0, -30);
+    for (end, place) in ends.into_iter().zip(places) {
+        let mut at = end;
+        at[axis] = line + beside.copysign(end[axis] - line);
+        if distance(carrier.position(at, dec)?, place) <= SAME_MM {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where an edge comes to a place along one axis of a chart between two of its points
@@ -333,11 +413,11 @@ fn corner_of(
 type Outline = (Vec<Vec<Node>>, bool, bool);
 
 /// Reads a face's outline, or finds the chords where its boundary crosses itself.
-fn outline<C: SurfaceSamples>(
-    region: &Region<'_>,
+fn outline<C: SurfaceSamples, F, E>(
+    region: &Region<'_, F>,
     surface: &Turning<'_, C>,
     sense: bool,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Result<Outline, Vec<[Node; 2]>>, Refusal> {
@@ -536,12 +616,12 @@ fn uncut(boundaries: &[Vec<Node>], periods: [Option<f64>; 2]) -> Option<Vec<Vec<
 /// as the `other`. Where its boundary's chords cross in the chart, `split` is
 /// given them, and says whether it asked for a finer boundary: the face is
 /// then left undrawn, for the pass that has one.
-pub(super) fn draw(
-    region: &Region<'_>,
+pub(super) fn draw<F: Clone, E>(
+    region: &Region<'_, F>,
     carrier: &impl SurfaceSamples,
     (other, shared): (bool, &mut Shared),
     mut split: impl FnMut(&[Vec<Node>], &mut Decider) -> Result<bool, Refusal>,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Option<Drawn>, Refusal> {
@@ -557,9 +637,18 @@ pub(super) fn draw(
         .map(|nodes| nodes.iter().map(|node| node.mesh).collect())
         .collect();
     let told = region.same_sense != other;
+    let periods = region.closure.periods;
+    let bridged = |part: [Uv; 2], dec: &mut Decider| {
+        dec.check_deadline()?;
+        Bridged::new(carrier, (part, periods), chord, dec)
+    };
+    let mut whole = None;
     let (mut loops, sense, choice) = match region.natural {
         // All of the surface, facing either way.
         Some(bounds) => {
+            let ends = [0, 1].map(|end| bounds.map(|range| range[end]));
+            let carrier = whole.insert(bridged(ends, dec)?);
+            let bounds = [0, 1].map(|axis| bounds[axis].map(|at| carrier.moved(axis, at)));
             let ring = domain_loop(carrier, bounds, mesh, options, dec)?;
             (vec![ring], told, surface.closed(dec)?)
         }
@@ -576,18 +665,19 @@ pub(super) fn draw(
         },
     };
     weld(&mut loops);
-    let first = loops
-        .first()
-        .and_then(|nodes| nodes.first())
-        .ok_or_else(|| failure("face has no sampled parameter region"))?;
-    let mut bounds = [first.uv; 2];
-    for node in loops.iter().flatten() {
-        for axis in 0..2 {
-            bounds[0][axis] = bounds[0][axis].min(node.uv[axis]);
-            bounds[1][axis] = bounds[1][axis].max(node.uv[axis]);
+    let mut bounds = bounds_of(&loops)?;
+    let carrier = match whole {
+        Some(carrier) => carrier,
+        None => {
+            let carrier = bridged(bounds, dec)?;
+            for nodes in &mut loops {
+                *nodes = carrier.boundary(nodes, &mesh.positions, dec)?;
+            }
+            bounds = bounds_of(&loops)?;
+            carrier
         }
-    }
-    let even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
+    };
+    let even = Even::new(&carrier, bounds, periods, chord, dec)?;
     for node in loops.iter_mut().flatten() {
         // The triangulation takes no coordinate this close to zero.
         let [u, v] = even.on_crease(even.on_grid(even.stretched(node.uv)));
@@ -640,6 +730,22 @@ pub(super) fn draw(
         choice,
         border,
     }))
+}
+
+/// The lowest and the highest parameters of a face's boundaries.
+fn bounds_of(loops: &[Vec<Node>]) -> Result<[Uv; 2], Refusal> {
+    let first = loops
+        .first()
+        .and_then(|nodes| nodes.first())
+        .ok_or_else(|| failure("face has no sampled parameter region"))?;
+    let mut bounds = [first.uv; 2];
+    for node in loops.iter().flatten() {
+        for axis in 0..2 {
+            bounds[0][axis] = bounds[0][axis].min(node.uv[axis]);
+            bounds[1][axis] = bounds[1][axis].max(node.uv[axis]);
+        }
+    }
+    Ok(bounds)
 }
 
 /// How much of a chart two places of one mesh point can be apart and still be one. A
@@ -715,11 +821,11 @@ fn weld(loops: &mut [Vec<Node>]) {
 }
 
 /// Draws a face as the part of its surface its sense flag does not give.
-pub(super) fn draw_other(
-    region: &Region<'_>,
+pub(super) fn draw_other<F: Clone, E>(
+    region: &Region<'_, F>,
     carrier: &impl SurfaceSamples,
     shared: &mut Shared,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Drawn, Refusal> {
@@ -737,7 +843,7 @@ pub(super) fn draw_other(
 /// own proportions. The stretch is a power of two,
 /// so it rounds nothing.
 struct Even<'a, C> {
-    carrier: &'a C,
+    carrier: &'a Bridged<'a, C>,
     stretch: f64,
     /// A third of a turn along each axis that turns.
     third: Uv,
@@ -751,7 +857,7 @@ struct Even<'a, C> {
 
 impl<C: SurfaceSamples> Even<'_, C> {
     fn new<'a>(
-        carrier: &'a C,
+        carrier: &'a Bridged<'a, C>,
         [low, high]: [Uv; 2],
         periods: [Option<f64>; 2],
         chord: f64,
@@ -771,7 +877,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
                 even.measure((axis, [low[axis], high[axis]]), [low, high], chord, dec)?;
         }
         for axis in 0..2 {
-            let creases = even.turning(axis, [low, high], periods, chord, dec)?;
+            let creases = even.turning(axis, [low, high], chord, dec)?;
             if creases.is_empty() {
                 continue;
             }
@@ -879,25 +985,20 @@ impl<C: SurfaceSamples> Even<'_, C> {
         &self,
         axis: usize,
         [low, high]: [Uv; 2],
-        periods: [Option<f64>; 2],
         chord: f64,
         dec: &mut Decider,
     ) -> Result<Vec<f64>, Refusal> {
         let onto = [low[axis], high[axis]];
-        let mut places = Vec::new();
-        for place in self.carrier.corners(axis) {
-            let turns = turns_over([place; 2], onto, periods[axis]);
-            places.extend(turns.map(|turn| place + by_turns([turn; 2], periods)[axis]));
-        }
+        let mut places = self.carrier.corners(axis);
         dec.charge_traversal(places.len() as u64)?;
         places.retain(|at| onto[0] < *at && *at < onto[1]);
-        places.sort_by(f64::total_cmp);
-        let mut creases = Vec::new();
+        let mut creases: Vec<f64> = self.carrier.ends(axis).collect();
         for at in places {
             if self.turns_at((axis, at), [low, high], chord, dec)? {
                 creases.push(at);
             }
         }
+        creases.sort_by(f64::total_cmp);
         Ok(creases)
     }
     /// Whether the surface turns sharply at a place along one axis. A triangle that
@@ -919,7 +1020,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
             let mut normal = |by: f64| {
                 let mut uv = [at + by; 2];
                 uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
-                optional(self.carrier.glance(uv, dec))
+                optional(self.carrier.normal(uv, dec))
             };
             if let (Some(before), Some(after)) = (normal(-beside)?, normal(beside)?) {
                 let turn = norm(cross(before, after)).atan2(dot(before, after));
@@ -930,11 +1031,15 @@ impl<C: SurfaceSamples> Even<'_, C> {
         }
         Ok(false)
     }
+    /// How near a crease a place is that is on it, along each axis: the grid has some 2^44
+    /// lines, and a search finds about 2^30 of them.
+    fn near(&self) -> Uv {
+        self.grid.map(|grid| grid * f64::from(1 << 14))
+    }
     /// A place that is on a crease but for the digits a search loses is on it.
     fn on_crease(&self, mut uv: Uv) -> Uv {
         for (axis, creases) in self.creases.iter().enumerate() {
-            // The grid has some 2^44 lines, and a search finds about 2^30 of them.
-            let near = self.grid[axis] * f64::from(1 << 14);
+            let near = self.near()[axis];
             let next = creases.partition_point(|at| *at < uv[axis] - near);
             if let Some(at) = creases.get(next).filter(|at| **at <= uv[axis] + near) {
                 uv[axis] = *at;
@@ -1101,7 +1206,7 @@ pub(super) fn control(reason: &Refusal) -> bool {
 }
 
 /// A position, or `None` where the face's own geometry has none.
-pub(super) fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refusal> {
+pub(crate) fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refusal> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(reason) if control(&reason) => Err(reason),
@@ -1111,7 +1216,7 @@ pub(super) fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refus
 
 /// The whole turns that can bring a stretch of one axis over another stretch.
 #[expect(clippy::cast_possible_truncation)]
-fn turns_over([low, high]: [f64; 2], onto: [f64; 2], period: Option<f64>) -> Range<i64> {
+pub(super) fn turns_over([low, high]: [f64; 2], onto: [f64; 2], period: Option<f64>) -> Range<i64> {
     period.map_or(0..1, |period| {
         let first = ((onto[0] - high) / period).ceil() as i64;
         let last = ((onto[1] - low) / period).floor() as i64;
@@ -1361,12 +1466,12 @@ fn turn_to(mut rim: Vec<Node>, (station, turns): (usize, [i64; 2]), frame: &Fram
 /// of the other: a point made on a rim here would be missing from the face
 /// across the edge. A pole is a rim too, all in one point. The points made along
 /// the cut are display samples, not new pickable B-rep edges.
-fn open_band<C: SurfaceSamples>(
+fn open_band<C: SurfaceSamples, F, E>(
     [low, high]: [Vec<Node>; 2],
     holes: &[Vec<Node>],
     frame: &Frame,
     surface: &Turning<'_, C>,
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
@@ -1456,10 +1561,10 @@ fn straight_cut([low, high]: [&[Node]; 2], frame: &Frame) -> Cut {
 /// Where the boundary was cut because it crosses itself, two pieces of it can lie on
 /// one line. Four triangles meet there, two that run the side each way: they cancel,
 /// and only what is left over counts.
-fn covered_once(
+fn covered_once<F, E>(
     (borders, cut): (&[Vec<usize>], bool),
     start: usize,
-    mesh: &PreviewMesh<String, String>,
+    mesh: &PreviewMesh<F, E>,
     dec: &mut Decider,
 ) -> Result<(bool, Vec<[usize; 2]>), Refusal> {
     dec.charge_traversal((mesh.triangles.len() - start) as u64)?;
@@ -1524,10 +1629,10 @@ fn covered_once(
 /// The outline of a face with no boundary of its own, cut open along its
 /// chart's limits. Two limits that are one curve in space share its points,
 /// and a limit that is one point in space is drawn as that point.
-fn domain_loop(
+fn domain_loop<F, E>(
     carrier: &impl SurfaceSamples,
     [[left, right], [low, high]]: [[f64; 2]; 2],
-    mesh: &mut PreviewMesh<String, String>,
+    mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
@@ -1674,10 +1779,10 @@ fn seam_places(
 }
 
 /// [`seam_places`] with a new mesh point at each.
-fn seam_line(
+fn seam_line<F, E>(
     carrier: &impl SurfaceSamples,
     ends: [Uv; 2],
-    body: &mut PreviewMesh<String, String>,
+    body: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
@@ -1698,6 +1803,8 @@ mod tests {
     use crate::Triangle;
     use std::f64::consts::TAU;
 
+    type Drawing = PreviewMesh<u8, ()>;
+
     /// A ring's tube, or a straight one where the ring has no radius.
     struct Tube {
         ring: f64,
@@ -1713,8 +1820,13 @@ mod tests {
                 [radius * u.cos(), radius * u.sin(), v]
             })
         }
-        fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
-            unreachable!("no angle is asked for")
+        fn normal(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+            let [out, up] = if self.ring > 0.0 {
+                [v.cos(), v.sin()]
+            } else {
+                [1.0, 0.0]
+            };
+            Ok([out * u.cos(), out * u.sin(), up])
         }
     }
 
@@ -1725,7 +1837,7 @@ mod tests {
         let carrier = Tube { ring, radius: 4.0 };
         let options = PreviewOptions::default();
         let dec = &mut Decider::default();
-        let mut mesh = PreviewMesh::default();
+        let mut mesh = Drawing::default();
         let mut boundaries = Vec::new();
         let mut rim = |at: &dyn Fn(f64) -> Uv, closed: bool, dec: &mut Decider| {
             let mut nodes: Vec<Node> = (0..64)
@@ -1781,7 +1893,7 @@ mod tests {
         };
         let charts = ([Some(TAU), (ring > 0.0).then_some(TAU)], [None; 2]);
         let region = Region {
-            name: "tube",
+            name: &0,
             same_sense: true,
             boundaries,
             vertex: None,
@@ -1831,7 +1943,9 @@ mod tests {
             }
         }
         let bounds = [[0.0; 2], [1.0; 2]];
-        let even = Even::new(&Flank, bounds, [None; 2], 0.01, &mut Decider::default()).unwrap();
+        let dec = &mut Decider::default();
+        let flank = Bridged::new(&Flank, (bounds, [None; 2]), 0.01, dec).unwrap();
+        let even = Even::new(&flank, bounds, [None; 2], 0.01, dec).unwrap();
         // A chord of 0.01 of sag spans 0.23 of a turn's angle: some 430 of them.
         let chords = 1.0 / even.stretch;
         assert!((256.0..=1024.0).contains(&chords), "{chords}");
@@ -1899,7 +2013,7 @@ mod tests {
         let options = PreviewOptions::default();
         let dec = &mut Decider::default();
         for crossed in [false, true] {
-            let mut mesh = PreviewMesh::default();
+            let mut mesh = Drawing::default();
             let mut rim = |places: Vec<Uv>, dec: &mut Decider| {
                 let mut nodes: Vec<Node> = Vec::new();
                 for &uv in &places[..places.len() - 1] {
@@ -1921,7 +2035,7 @@ mod tests {
             high.reverse();
             let high = rim(high, dec);
             let region = Region {
-                name: "tube",
+                name: &0,
                 same_sense: true,
                 boundaries: vec![low, high],
                 vertex: None,
@@ -1960,7 +2074,7 @@ mod tests {
         };
         let options = PreviewOptions::default();
         let dec = &mut Decider::default();
-        let mut mesh = PreviewMesh::default();
+        let mut mesh = Drawing::default();
         let along = |i: u32| f64::from(i) / 32.0;
         let low = (0..=32).map(|i| [along(i), 0.0]);
         // It comes down to the lower edge, crosses it twice and ends on it.
@@ -1983,7 +2097,7 @@ mod tests {
         }
         nodes.push(nodes[0]);
         let region = Region {
-            name: "strip",
+            name: &0,
             same_sense: true,
             boundaries: vec![nodes],
             vertex: None,
@@ -2068,7 +2182,7 @@ mod tests {
                 [low, high],
                 &loops,
                 (&mut cdt, &mut []),
-                &mut PreviewMesh::default(),
+                &mut Drawing::default(),
                 &PreviewOptions::default(),
                 &mut Decider::default(),
             )
@@ -2088,16 +2202,13 @@ mod tests {
     /// and no other.
     #[test]
     fn sides_run_twice_each_way_cancel_where_the_boundary_was_cut() {
-        let triangle = |vertices| Triangle {
-            vertices,
-            face: String::new(),
-        };
-        let mesh = PreviewMesh {
+        let triangle = |vertices| Triangle { vertices, face: 0 };
+        let mesh = Drawing {
             positions: vec![[0.0; 3]; 6],
             triangles: [[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]]
                 .map(triangle)
                 .into(),
-            ..PreviewMesh::default()
+            ..Drawing::default()
         };
         let borders = [vec![1, 2, 0, 3, 1], vec![1, 4, 0, 5, 1]];
         let dec = &mut Decider::default();

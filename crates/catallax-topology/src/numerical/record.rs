@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::{Loop, Model, TracePath};
+use catallax_numbers::Real;
+use catallax_shapes::BSplineCurve;
 
 /// Names, the range of each edge, and the places and tag of each use. All are
 /// in the order in which the model holds its entities.
@@ -29,7 +31,7 @@ struct Native {
     edge: String,
     /// The curve and its tag, where the model holds no copy of this use: a flat
     /// face has none.
-    own: Option<(Curve, CopyTag)>,
+    own: Option<(BSplineCurve, CopyTag)>,
 }
 
 /// The definition and native trims of a body, as they were admitted.

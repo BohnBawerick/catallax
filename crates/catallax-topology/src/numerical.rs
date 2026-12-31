@@ -377,7 +377,7 @@ impl NumericalBody {
         options: NumericalOptions,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.rebuild_with_native_trims(definition, self.native_trims().clone(), options, dec)
+        self.rebuild_with_native_trims(definition, self.native_trims().to_vec(), options, dec)
     }
 
     /// Sets back to [`CopyTag::Independent`] every derived tag of an edit that
@@ -566,7 +566,7 @@ impl NumericalBody {
             &self.sampled_carriers,
             dec,
         )?;
-        let mut native_trims = self.native_trims().clone();
+        let mut native_trims = self.native_trims().to_vec();
         let mut rows = Vec::new();
         let proved = tolerance::proved_uses(&self.definition(), &self.evidence);
         let target_mm = target.to_f64_nearest();
@@ -867,7 +867,7 @@ impl NumericalBody {
             for trim in selected.loops.iter_mut().flatten() {
                 trim.tag = CopyTag::Independent;
             }
-            let mut native_trims = self.native_trims().clone();
+            let mut native_trims = self.native_trims().to_vec();
             for binding in native_trims.iter_mut().filter(|b| b.face == face) {
                 binding.tag = CopyTag::Independent;
             }
@@ -913,7 +913,7 @@ impl NumericalBody {
             let mut next = build_inner_kind_on(
                 self.kind(),
                 definition,
-                self.native_trims().clone(),
+                self.native_trims().to_vec(),
                 self.sampled_carriers.clone(),
                 self.options.clone(),
                 repairs,

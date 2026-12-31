@@ -765,7 +765,7 @@ impl NumericalBody {
         });
         let handles = self.model.edge_handles();
         let before: BTreeMap<_, _> = self
-            .definition
+            .definition()
             .edges
             .iter()
             .enumerate()

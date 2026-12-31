@@ -532,7 +532,8 @@ impl numerical_fillet::Context {
                 let map = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
                 let bounds =
                     crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-                crate::deform::warped(&self.edits[body].solid.solid(dec)?, &map, &bounds, dec)?
+                let source = self.edits[body].solid.solid(dec)?;
+                crate::deform::warped(&source, &map, &bounds, dec)?
             }
             Operation::Split {
                 target,

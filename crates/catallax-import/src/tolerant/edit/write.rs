@@ -2209,6 +2209,16 @@ mod tests {
                     .collect()
             };
             assert_eq!(loops(&back), loops(&solid));
+            // Nor does it grow looser, or move a corner.
+            for (a, b) in solid.vertices.iter().zip(&back.vertices) {
+                assert!(
+                    dist(a.p, b.p) <= 1e-12 && b.tol <= a.tol.max(2e-7),
+                    "{a:?} {b:?}"
+                );
+            }
+            for (a, b) in solid.edges.iter().zip(&back.edges) {
+                assert!(b.tol <= a.tol.max(2e-7), "{:e} {:e}", a.tol, b.tol);
+            }
         }
     }
 

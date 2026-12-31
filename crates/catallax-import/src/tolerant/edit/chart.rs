@@ -1104,13 +1104,18 @@ impl Chart {
     }
 
     fn interiors_by(&self, mine: &[Side], first: usize) -> Vec<V> {
-        self.told(|exact| Some(self.inside(mine, exact, first)).filter(|found| !found.is_empty()))
-            .unwrap_or_default()
+        let some = |found: Vec<V>| Some(found).filter(|found| !found.is_empty());
+        self.told(|exact| some(self.inside(mine, exact, true, first)))
+            .unwrap_or_else(|| self.inside(mine, true, false, first))
     }
 
     /// The points, so many of them in the order of their room and the others in that
     /// of their paths.
-    fn inside(&self, mine: &[Side], exact: bool, first: usize) -> Vec<V> {
+    ///
+    /// Two boundaries nearer each other than the chords may be off have no order there,
+    /// and what the last of them goes to need not be what is past both. `alone` takes no
+    /// stretch from such a place.
+    fn inside(&self, mine: &[Side], exact: bool, alone: bool, first: usize) -> Vec<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
         let limits = self.limits;
         let n = mine.len();
@@ -1130,8 +1135,15 @@ impl Chart {
                     found.push((room, [a[0] + s * way[0], a[1] + s * way[1]]));
                 }
             };
-            for (pair, clear) in crossings.windows(2).zip(&clear[1..]) {
-                if *clear >= 1.0 && own.contains(&pair[0].to) && own.contains(&pair[1].from) {
+            // Whether the crossing is not at one place with the one before it, which may lie
+            // just before the start of the path, as one may lie just past its end.
+            let ordered = |k: usize| !alone || clear[k] >= 1.0;
+            for (k, pair) in crossings.windows(2).enumerate() {
+                if clear[k + 1] >= 1.0
+                    && (ordered(k) && ordered(k + 2))
+                    && own.contains(&pair[0].to)
+                    && own.contains(&pair[1].from)
+                {
                     consider(pair[0].at, pair[1].at);
                 }
             }
@@ -1139,6 +1151,7 @@ impl Chart {
             if open
                 && let Some(last) = crossings.last()
                 && clear[crossings.len()] >= 1.0
+                && ordered(crossings.len() - 1)
                 && own.contains(&last.to)
             {
                 consider(last.at, whole);
@@ -1346,14 +1359,22 @@ mod tests {
 
     /// A face between two boundaries has points in it with either of them cut
     /// into many pieces and listed first: the flat rings of a tube and its two
-    /// walls.
+    /// walls. A tube's wall may be thinner than the chords of its rims are off.
     #[test]
     fn a_ring_has_points_however_its_boundaries_are_cut() {
+        for radii in [[27.0, 30.0], [2.9999, 3.0]] {
+            for cuts in [2, 80] {
+                ring_has_points(radii, cuts);
+            }
+        }
+    }
+
+    fn ring_has_points([inner, outer]: [f64; 2], most: usize) {
         const CUTS: usize = 80;
         let dec = &mut Decider::default();
         let up = [0.0, 0.0, 1.0];
-        let bore = rod([0.0, 0.0, -5.0], up, 27.0, 20.0);
-        let tube = boolean(&rod([0.0; 3], up, 30.0, 10.0), &bore, Kind::Subtract, dec);
+        let bore = rod([0.0, 0.0, -5.0], up, inner, 20.0);
+        let tube = boolean(&rod([0.0; 3], up, outer, 10.0), &bore, Kind::Subtract, dec);
         let tube = tube.expect("a tube");
         assert_eq!(tube.faces.len(), 4);
         for (face, first) in (0..4).flat_map(|face| [(face, 0), (face, 1)]) {
@@ -1366,7 +1387,7 @@ mod tests {
             let mut mine: Vec<Side> = Vec::new();
             for u in [rims[first], rims[1 - first]] {
                 let e = &tube.edges[u.edge];
-                let cuts = if u == rims[first] { CUTS } else { 1 };
+                let cuts = if u == rims[first] { most } else { 1 };
                 for k in 0..cuts {
                     let at =
                         |k: usize| e.range[0] + (e.range[1] - e.range[0]) * k as f64 / cuts as f64;
@@ -1377,18 +1398,24 @@ mod tests {
             }
             let corners = |piece: usize| {
                 let (edge, k) = (piece / CUTS, piece % CUTS);
-                [k, (k + 1) % CUTS].map(|k| (CUTS * edge + k, 1e-9))
+                [k, (k + 1) % most].map(|k| (CUTS * edge + k, 1e-9))
             };
             let sides = mine.iter().copied().collect();
             let visits = Visits::default();
             let chart = Chart::new(f, pieces.into_iter(), sides, &corners, &visits);
             let found = chart.interiors(&mine);
             assert!(!found.is_empty(), "face {face}, boundary {first} cut");
+            let (thick, flat) = (outer - inner, f.surface.periods()[0].is_none());
             for [x, y, z] in found {
                 let r = x.hypot(y);
+                let within = if flat {
+                    (inner + 0.003 * thick..outer - 0.003 * thick).contains(&r)
+                } else {
+                    (0.01..9.99).contains(&z)
+                };
                 assert!(
-                    (27.01..29.99).contains(&r) || (0.01..9.99).contains(&z),
-                    "face {face}, boundary {first} cut: {r} {z}"
+                    within,
+                    "{inner}, face {face}, boundary {first} cut: {r} {z}"
                 );
             }
         }

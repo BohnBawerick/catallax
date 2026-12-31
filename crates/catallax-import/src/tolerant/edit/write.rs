@@ -1,18 +1,20 @@
-//! Writes a binary64 solid as STEP, with a u/v curve for every edge on a
-//! curved face and the solid's tolerance in the header.
+//! Makes a binary64 solid ready for a file, with a u/v curve for every edge on a curved
+//! face, and writes it as STEP.
 
-use std::collections::{BTreeSet, HashMap};
-use std::fmt::Write as _;
+use std::collections::BTreeSet;
 
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::Jet;
+use catallax_step::{MeasuredStepOptions, MeasuredStepReport, write_measured_step};
+use catallax_topology::{BodyId, Loop, Model};
 
 use super::boolean::JOIN;
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
     dot, mul, norm, sub, unit,
 };
-use super::solid::{Edge, Read, Solid, Use, refuse};
+use super::model::{Added, Drawn};
+use super::solid::{Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
 
 /// How the path of a use goes on from a pole, where the parameter that goes
@@ -46,205 +48,6 @@ impl Written {
     /// Each face written, with the face of the solid that it is or is a part of.
     pub fn whose(&self) -> impl Iterator<Item = (u64, usize)> {
         self.faces.iter().copied().zip(self.sources.iter().copied())
-    }
-}
-
-struct Text {
-    text: String,
-    next: u64,
-    /// The points of splines written so far, by the bits of their numbers.
-    controls: HashMap<Vec<u64>, u64>,
-}
-
-fn number(x: f64) -> String {
-    let s = format!("{:?}", x + 0.0);
-    match s.split_once('e') {
-        Some((mantissa, power)) => {
-            let dot = if mantissa.contains('.') { "" } else { "." };
-            format!("{mantissa}{dot}E{power}")
-        }
-        None => s,
-    }
-}
-
-fn numbers(v: &[f64]) -> String {
-    let all: Vec<String> = v.iter().map(|x| number(*x)).collect();
-    format!("({})", all.join(","))
-}
-
-fn ids(v: &[u64]) -> String {
-    let all: Vec<String> = v.iter().map(|x| format!("#{x}")).collect();
-    format!("({})", all.join(","))
-}
-
-impl Text {
-    fn add(&mut self, body: &str) -> u64 {
-        let id = self.next;
-        self.next += 1;
-        writeln!(self.text, "#{id}={body};").expect("writing to a string");
-        id
-    }
-    fn point(&mut self, p: &[f64]) -> u64 {
-        self.add(&format!("CARTESIAN_POINT('',{})", numbers(p)))
-    }
-    /// A point of a spline, written once: neighbours have the points of the side
-    /// between them in common, and a file is read back by its length.
-    fn control(&mut self, p: &[f64]) -> u64 {
-        let bits: Vec<u64> = p.iter().map(|x| (x + 0.0).to_bits()).collect();
-        if let Some(id) = self.controls.get(&bits) {
-            return *id;
-        }
-        let id = self.point(p);
-        self.controls.insert(bits, id);
-        id
-    }
-    fn direction(&mut self, d: &[f64]) -> u64 {
-        self.add(&format!("DIRECTION('',{})", numbers(d)))
-    }
-    fn placement(&mut self, f: &Frame) -> u64 {
-        let (o, z, x) = (self.point(&f.o), self.direction(&f.z), self.direction(&f.x));
-        self.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
-    }
-    fn line(&mut self, o: &[f64], d: &[f64]) -> u64 {
-        let size = d.iter().map(|x| x * x).sum::<f64>().sqrt();
-        let way: Vec<f64> = d.iter().map(|x| x / size).collect();
-        let (p, w) = (self.point(o), self.direction(&way));
-        let v = self.add(&format!("VECTOR('',#{w},{})", number(size)));
-        self.add(&format!("LINE('',#{p},#{v})"))
-    }
-    fn spline<const D: usize>(&mut self, s: &Spline<D>) -> u64 {
-        let controls: Vec<u64> = s.controls.iter().map(|p| self.control(p)).collect();
-        let (times, knots) = knots(&s.knots);
-        let head = format!("{},{}", s.degree, ids(&controls));
-        let tail = "UNSPECIFIED";
-        match s.weights.as_ref().filter(|w| uneven(w)) {
-            None => self.add(&format!(
-                "B_SPLINE_CURVE_WITH_KNOTS('',{head},.{tail}.,.F.,.F.,{times},{knots},.{tail}.)"
-            )),
-            Some(w) => self.add(&format!(
-                "(BOUNDED_CURVE()B_SPLINE_CURVE({head},.{tail}.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS({times},{knots},.{tail}.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE({})REPRESENTATION_ITEM(''))",
-                numbers(w)
-            )),
-        }
-    }
-    fn curve(&mut self, c: &Curve) -> u64 {
-        match c {
-            Curve::Line { o, d } => self.line(o, d),
-            Curve::Ellipse { f, a, b } => {
-                let p = self.placement(f);
-                match c.radius() {
-                    Some(r) => self.add(&format!("CIRCLE('',#{p},{})", number(r))),
-                    None => self.add(&format!("ELLIPSE('',#{p},{},{})", number(*a), number(*b))),
-                }
-            }
-            Curve::Hyperbola { f, a, b } => {
-                let p = self.placement(f);
-                self.add(&format!("HYPERBOLA('',#{p},{},{})", number(*a), number(*b)))
-            }
-            Curve::Parabola { f, focal } => {
-                let p = self.placement(f);
-                self.add(&format!("PARABOLA('',#{p},{})", number(*focal)))
-            }
-            Curve::Spline(s) => self.spline(s),
-        }
-    }
-    /// The curve of an edge. A spline is written over the edge and no farther: one
-    /// that comes by an end of the edge again lets a reader take that place for the
-    /// end, and nothing else in the file says which is meant.
-    fn edge_curve(&mut self, e: &Edge) -> u64 {
-        if let Curve::Spline(s) = &*e.curve {
-            let ([low, high], [from, to]) = (s.domain(), e.range);
-            let near = 1e-9 * (high - low);
-            if from > low + near || to < high - near {
-                return self.spline(&s.stretch([from.max(low), to.min(high)]));
-            }
-        }
-        self.curve(&e.curve)
-    }
-    fn patch(&mut self, p: &Patch) -> u64 {
-        let rows: Vec<String> = p
-            .controls
-            .iter()
-            .map(|row| {
-                let row: Vec<u64> = row.iter().map(|q| self.control(q)).collect();
-                ids(&row)
-            })
-            .collect();
-        let (mu, ku) = knots(&p.knots[0]);
-        let (mv, kv) = knots(&p.knots[1]);
-        let head = format!(
-            "{},{},({}),.UNSPECIFIED.,.F.,.F.,.F.",
-            p.degree[0],
-            p.degree[1],
-            rows.join(",")
-        );
-        let tail = format!("{mu},{mv},{ku},{kv},.UNSPECIFIED.");
-        match p
-            .weights
-            .as_ref()
-            .filter(|w| uneven(&w.iter().flatten().copied().collect::<Vec<_>>()))
-        {
-            None => self.add(&format!("B_SPLINE_SURFACE_WITH_KNOTS('',{head},{tail})")),
-            Some(w) => {
-                let w: Vec<String> = w.iter().map(|row| numbers(row)).collect();
-                self.add(&format!(
-                    "(BOUNDED_SURFACE()B_SPLINE_SURFACE({head})B_SPLINE_SURFACE_WITH_KNOTS({tail})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
-                    w.join(",")
-                ))
-            }
-        }
-    }
-    fn surface(&mut self, s: &Surface) -> u64 {
-        match s {
-            Surface::Plane(f) => {
-                let p = self.placement(f);
-                self.add(&format!("PLANE('',#{p})"))
-            }
-            Surface::Cylinder { f, r } => {
-                let p = self.placement(f);
-                self.add(&format!("CYLINDRICAL_SURFACE('',#{p},{})", number(*r)))
-            }
-            Surface::Cone { f, r, slope } => {
-                // STEP wants a radius that is not negative and an angle that
-                // opens along the axis.
-                let (f, r, slope) = cone_frame(f, *r, *slope);
-                let p = self.placement(&f);
-                self.add(&format!(
-                    "CONICAL_SURFACE('',#{p},{},{})",
-                    number(r),
-                    number(libm::atan(slope))
-                ))
-            }
-            Surface::Sphere { f, r } => {
-                let p = self.placement(f);
-                self.add(&format!("SPHERICAL_SURFACE('',#{p},{})", number(*r)))
-            }
-            Surface::Torus { f, major, minor } => {
-                let p = self.placement(f);
-                self.add(&format!(
-                    "TOROIDAL_SURFACE('',#{p},{},{})",
-                    number(*major),
-                    number(*minor)
-                ))
-            }
-            Surface::Patch(p) => self.patch(p),
-            Surface::Revolution { curve, f, range } => {
-                let c = self.curve(curve);
-                let range = arc_turn(curve, *range);
-                let c = if curve.period().is_some() || matches!(**curve, Curve::Line { .. }) {
-                    self.add(&format!(
-                        "TRIMMED_CURVE('',#{c},(PARAMETER_VALUE({})),(PARAMETER_VALUE({})),.T.,.PARAMETER.)",
-                        number(range[0]),
-                        number(range[1])
-                    ))
-                } else {
-                    c
-                };
-                let (o, z) = (self.point(&f.o), self.direction(&f.z));
-                let a = self.add(&format!("AXIS1_PLACEMENT('',#{o},#{z})"));
-                self.add(&format!("SURFACE_OF_REVOLUTION('',#{c},#{a})"))
-            }
-        }
     }
 }
 
@@ -282,25 +85,6 @@ fn cone_frame(f: &Frame, r: f64, slope: f64) -> (Frame, f64, f64) {
         ..*f
     };
     cone_frame(&moved, 0.0, slope)
-}
-
-fn uneven(w: &[f64]) -> bool {
-    w.iter().any(|x| (x - w[0]).abs() > 1e-15 * w[0].abs())
-}
-
-fn knots(all: &[f64]) -> (String, String) {
-    let mut values: Vec<f64> = Vec::new();
-    let mut times: Vec<usize> = Vec::new();
-    for &k in all {
-        if values.last().is_some_and(|last| k <= *last) {
-            *times.last_mut().expect("a knot") += 1;
-        } else {
-            values.push(k);
-            times.push(1);
-        }
-    }
-    let times: Vec<String> = times.iter().map(usize::to_string).collect();
-    (format!("({})", times.join(",")), numbers(&values))
 }
 
 /// A curve in a surface's parameters, at the parameters of the edge's curve.
@@ -349,18 +133,6 @@ impl Trace {
         match self {
             Self::Line { o, d } => [o[0] + d[0] * t, o[1] + d[1] * t],
             Self::Fit(s) => s.at(t).0,
-        }
-    }
-    /// The straight path over the range of its edge, with an end at each end of it.
-    /// OpenCASCADE takes some arcs a turn before their range, and has an endless line
-    /// a turn away there; beside a spline it drops one.
-    fn over(&self, [low, high]: [f64; 2]) -> Spline<2> {
-        Spline {
-            degree: 1,
-            knots: vec![low, low, high, high],
-            controls: vec![self.at(low), self.at(high)],
-            weights: None,
-            kept: Default::default(),
         }
     }
 }
@@ -512,14 +284,20 @@ fn past_side(solid: &Solid, uses: &[Use], surface: &Surface) -> f64 {
     past.fold(0.0, f64::max)
 }
 
-/// The surface as it is written: a cone may have been turned over, and a
-/// torus that reaches its own axis is its outer sheet, an arc turned round it.
+/// The surface as it is written: a cone may have been turned over, an arc is on the first
+/// turn of its curve, and a torus that reaches its own axis is its outer sheet, an arc
+/// turned round it.
 fn as_written(s: &Surface) -> Surface {
     match s {
         Surface::Cone { f, r, slope } => {
             let (f, r, slope) = cone_frame(f, *r, *slope);
             Surface::Cone { f, r, slope }
         }
+        Surface::Revolution { curve, f, range } => Surface::Revolution {
+            range: arc_turn(curve, *range),
+            curve: curve.clone(),
+            f: *f,
+        },
         Surface::Torus { f, major, minor } if minor >= major => {
             let half = libm::acos(-major / minor);
             let (s, c) = libm::sincos(half);
@@ -667,6 +445,20 @@ fn trace(
     });
     let inside = |t: f64| t.clamp(a + short[0], b - short[1]);
     let shape = super::outline::Shape::of(surface);
+    // Just before and just after a parameter, each within the piece of the edge's own
+    // curve that is there. One may take less of the parameter than the usual step, and
+    // still run on.
+    let pieces = match &*e.curve {
+        Curve::Spline(s) => s.breaks(e.range),
+        _ => Vec::new(),
+    };
+    let around = |t: f64| -> [f64; 2] {
+        let (step, at) = (1e-9 * span, pieces.partition_point(|k| *k < t));
+        let before = at.checked_sub(1).map(|k| t - pieces[k]);
+        let after = pieces[at..].iter().find(|k| **k > t).map(|k| k - t);
+        let within = |room: Option<f64>| room.map_or(step, |room| step.min(0.25 * room));
+        [t - within(before), t + within(after)]
+    };
     // How fast the place on the face moves along the edge, before and after a
     // parameter. The edge's own curve may turn a corner at a knot. An edge beside
     // its face, as in a file of few digits, is farther from the centre the face
@@ -693,8 +485,8 @@ fn trace(
         });
         let [x, y, z] = all;
         let det = area(all);
-        [-1e-9, 1e-9].map(|side| {
-            let c = e.curve.at((t + side * span).clamp(a, b)).1;
+        around(t).map(|t| {
+            let c = e.curve.at(t.clamp(a, b)).1;
             let (g, h) = (dot(c, du), dot(c, dv));
             if past[0] || past[1] {
                 let one = |stays: bool, g: f64, x: f64| {
@@ -1136,7 +928,6 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
         && surface.periods()[1].is_none()
         && let Some(turn) = curve.period()
     {
-        let range = arc_turn(curve, *range);
         let middle = 0.5 * (range[0] + range[1]);
         for row in traces.iter_mut() {
             let mut own = [f64::INFINITY, f64::NEG_INFINITY];
@@ -1971,14 +1762,176 @@ pub(crate) fn paths(
     Ok(traces)
 }
 
-/// Writes the solid's shells as solids of one part, each void in the solid
-/// round it, or a sheet's as one surface model.
+/// Writes the solid as STEP: as the one solid, with the boundaries, paths and seams that
+/// readers take.
 pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result<Written, Refusal> {
-    let (mut solid, sources) = ready(solid, true, dec)?;
+    let (mut solid, sources) = ready(&longest_first(solid), true, dec)?;
     let longer = patches == Patches::Longer && lengthen(&mut solid, dec)?;
-    let mut written = spelled(&solid, dec)?;
-    (written.sources, written.longer) = (sources, longer);
-    Ok(written)
+    let first = |own: &str, other: &str, last: &str| {
+        let found = [own, other, last].into_iter().find(|name| !name.is_empty());
+        found.unwrap_or_default().to_owned()
+    };
+    // The one name stands in for the other, and a product has to have one.
+    let name = &solid.name;
+    let solid_name = first(&name.solid, &name.product, "");
+    let product_name = first(&name.product, &name.solid, "part");
+    let rounding = rounding(&solid);
+    let options = MeasuredStepOptions {
+        product_name: &product_name,
+        solid_name: &solid_name,
+        tolerance: solid.tolerance() + rounding,
+        rounding,
+        moved: solid.moved(),
+    };
+    let drawn = drawn(solid, dec)?;
+    let mut model = Model::new();
+    let added = super::model::add(&mut model, &drawn, dec)?;
+    let mut bytes = Vec::new();
+    let report = write_measured_step(&model, added.body, &options, dec, &mut bytes)?;
+    let known = known(&model, &drawn, &added, &report);
+    Ok(Written {
+        bytes,
+        faces: added.faces.iter().map(|face| report.faces[face]).collect(),
+        longer,
+        sources,
+        known,
+    })
+}
+
+/// The solid as a body of the one solid, with the boundaries, paths and seams that a file
+/// has.
+pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
+    let (solid, _) = ready(&longest_first(solid), true, dec)?;
+    let mut model = Model::new();
+    let added = super::model::add(&mut model, &drawn(solid, dec)?, dec)?;
+    Ok((model, added.body))
+}
+
+/// The solid with the first direction of each ellipse along its longer half. The one
+/// solid has no other, so the parameters of the rest go on by a quarter turn.
+fn longest_first(solid: &Solid) -> Solid {
+    let turned = |curve: &Curve, [low, high]: [f64; 2]| match curve {
+        Curve::Ellipse { f, a, b } if b > a && curve.radius().is_none() => {
+            let f = Frame {
+                x: f.y,
+                y: mul(f.x, -1.0),
+                ..*f
+            };
+            let quarter = std::f64::consts::FRAC_PI_2;
+            let curve = Curve::Ellipse { f, a: *b, b: *a };
+            Some((curve, [low - quarter, high - quarter]))
+        }
+        _ => None,
+    };
+    let mut solid = solid.clone();
+    for e in &mut solid.edges {
+        if let Some((curve, range)) = turned(&e.curve, e.range) {
+            (e.curve, e.range) = (std::sync::Arc::new(curve), range);
+        }
+    }
+    for face in &mut solid.faces {
+        if let Surface::Revolution { curve, f, range } = &*face.surface
+            && let Some((curve, range)) = turned(curve, *range)
+        {
+            face.surface = std::sync::Arc::new(Surface::Revolution {
+                curve: Profile::from(curve),
+                f: *f,
+                range,
+            });
+        }
+    }
+    solid
+}
+
+/// A solid that is ready with its surfaces and curves as they are written, its boundaries
+/// in the order they are listed in, and the paths of their uses.
+fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
+    for i in 0..solid.faces.len() {
+        solid.faces[i].surface = std::sync::Arc::new(surface_written(&solid, i));
+    }
+    // A spline is written over the edge and no farther: one that comes by an end of the
+    // edge again lets a reader take that place for the end, and nothing else in the file
+    // says which is meant.
+    for e in &mut solid.edges {
+        if let Curve::Spline(s) = &*e.curve {
+            let ([low, high], [from, to]) = (s.domain(), e.range);
+            let near = 1e-9 * (high - low);
+            if from > low + near || to < high - near {
+                let own = s.stretch([from.max(low), to.min(high)]);
+                e.curve = std::sync::Arc::new(Curve::Spline(own));
+            }
+        }
+    }
+    // Shells or boundaries that touch at a corner have one each in the one solid.
+    solid.part_rounds();
+    let read = Read::new(&solid, dec)?;
+    let mut found = Vec::with_capacity(solid.faces.len());
+    let mut rows = Vec::with_capacity(solid.faces.len());
+    for (i, face) in solid.faces.iter().enumerate() {
+        let order = listed(&solid, i, &face.surface);
+        let row = |(k, start): &(usize, usize)| {
+            let mut row = face.loops[*k].clone();
+            row.rotate_left(*start);
+            row
+        };
+        rows.push(order.iter().map(row).collect());
+        found.push(if matches!(*face.surface, Surface::Plane(_)) {
+            None
+        } else {
+            let mut all = paths(&solid, &read, i, &face.surface, FINER, dec)?;
+            let own = order.into_iter().map(|(k, start)| {
+                let mut row = std::mem::take(&mut all[k]);
+                row.rotate_left(start);
+                row.into_iter().map(|(_, path)| path).collect()
+            });
+            Some(own.collect())
+        });
+    }
+    drop(read);
+    for (face, rows) in solid.faces.iter_mut().zip(rows) {
+        face.loops = rows;
+    }
+    Ok(Drawn {
+        solid,
+        paths: found,
+    })
+}
+
+/// What reading the file back would find of its edges and paths.
+fn known(model: &Model, drawn: &Drawn, added: &Added, report: &MeasuredStepReport) -> Known {
+    let mut known = Known::default();
+    for (e, id) in drawn.solid.edges.iter().zip(&added.edges) {
+        let Some(id) = id else { continue };
+        let points = Known::stations(e.range).map(|t| e.curve.point(t));
+        let range = e.range.map(|t| t * e.curve.read_unit());
+        let own = (range, points.collect());
+        known.edges.insert(report.edges[id], own);
+    }
+    for (i, face) in added.faces.iter().enumerate() {
+        let Some(paths) = &drawn.paths[i] else {
+            continue;
+        };
+        // The file has a cone from another height than the solid.
+        let lower = match report.heights.get(face) {
+            Some(height) => (height - &added.ups[i]).to_f64_nearest(),
+            None => 0.0,
+        };
+        for (k, row) in drawn.solid.faces[i].loops.iter().enumerate() {
+            let Loop::Coedges(coedges) = model.loop_(model.face(*face).loops[k]) else {
+                continue;
+            };
+            for ((u, path), coedge) in row.iter().zip(&paths[k]).zip(coedges) {
+                let at = |t| {
+                    let [u, v] = path.at(t);
+                    [u, v - lower]
+                };
+                let stations = Known::stations(drawn.solid.edges[u.edge].range);
+                let own = stations.map(at).collect();
+                known.pcurves.insert(report.pcurves[coedge], own);
+            }
+        }
+    }
+    known
 }
 
 /// How far a corner can lie from where the body has it once its numbers are those of
@@ -1988,262 +1941,8 @@ pub(super) fn rounding(solid: &Solid) -> f64 {
     (far.fold(0.0, |far: f64, x| far.max(x.abs())) * f64::EPSILON).max(1e-12)
 }
 
-/// The text of a solid that is ready to be written. Which faces its own are parts of is not said.
-fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
-    let shells = solid.shells();
-    let outers = if solid.sheet {
-        Vec::new()
-    } else {
-        lumps(solid, &shells, dec)?
-    };
-    let rounding = rounding(solid);
-    let tolerance = solid.tolerance() + rounding;
-    let moved = solid.moved();
-    let note = if moved > 0.0 {
-        format!(",'{}'", crate::recorded::moved_note(moved))
-    } else {
-        String::new()
-    };
-    let mut out = Text {
-        text: format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0};complete_body_bound=unestablished','catallax recorded tolerance;rounding_error_mm={rounding:?};recorded_tolerance_mm={0}'{note}),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
-            format!("{tolerance:?}")
-        ),
-        next: 1,
-        controls: HashMap::new(),
-    };
-    let length = out.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
-    let angle = out.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
-    let steradian = out.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
-    let uncertainty = out.add(&format!(
-        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{length},'distance_accuracy_value','')",
-        number(tolerance.max(moved).max(1e-7))
-    ));
-    let context = out.add(&format!(
-        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{steradian}))REPRESENTATION_CONTEXT('',''))"
-    ));
-    let flat = out.add(
-        "(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('2D SPACE',''))",
-    );
-    let read = Read::new(solid, dec)?;
-    let vertices: Vec<u64> = solid
-        .vertices
-        .iter()
-        .map(|v| {
-            let p = out.point(&v.p);
-            out.add(&format!("VERTEX_POINT('',#{p})"))
-        })
-        .collect();
-    let mut known = Known::default();
-    // The copies of each edge in the parameters of its faces, each with the
-    // way its use goes along the edge.
-    // With each, where it starts and the way from there to its end.
-    let mut curves: Vec<Vec<(bool, u64, [Uv; 2])>> = vec![Vec::new(); solid.edges.len()];
-    let mut surfaces = Vec::with_capacity(solid.faces.len());
-    let shapes: Vec<Surface> = (0..solid.faces.len())
-        .map(|face| surface_written(solid, face))
-        .collect();
-    for (i, face) in solid.faces.iter().enumerate() {
-        let written = &shapes[i];
-        let surface = out.surface(written);
-        surfaces.push(surface);
-        if matches!(written, Surface::Plane(_)) {
-            continue;
-        }
-        let traces = paths(solid, &read, i, written, FINER, dec)?;
-        let uses = face.loops.iter().flatten();
-        for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
-            let curve = match path {
-                Trace::Line { .. } => out.spline(&path.over(solid.edges[*edge].range)),
-                Trace::Fit(s) => out.spline(s),
-            };
-            let shape = out.add(&format!(
-                "DEFINITIONAL_REPRESENTATION('',(#{curve}),#{flat})"
-            ));
-            let own = out.add(&format!("PCURVE('',#{surface},#{shape})"));
-            let chord = match path {
-                Trace::Line { o, d } => [*o, *d],
-                Trace::Fit(s) => match (s.controls.first(), s.controls.last()) {
-                    (Some(a), Some(b)) => [*a, [b[0] - a[0], b[1] - a[1]]],
-                    _ => [[0.0; 2]; 2],
-                },
-            };
-            curves[*edge].push((u.forward, own, chord));
-            let stations = Known::stations(solid.edges[*edge].range);
-            known
-                .pcurves
-                .insert(own, stations.map(|t| path.at(t)).collect());
-        }
-    }
-    let edges: Vec<u64> = solid
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let own = out.edge_curve(e);
-            let curve = match curves[i].len() {
-                0 => own,
-                _ => {
-                    let seam = read.users[i].len() == 2 && read.users[i][0].0 == read.users[i][1].0;
-                    // A seam has two copies in one face, and nothing in the
-                    // file says which use each is for. The copy of the use
-                    // that goes the edge's own way is written first, as
-                    // OpenCASCADE writes them, unless its reader then has
-                    // them the wrong way round: where a seam leans, as one
-                    // of an opened part may, that reader goes by the order
-                    // ("gate::takes_first").
-                    let mut copies = curves[i].clone();
-                    if seam && let [a, b] = copies[..] {
-                        // The use the reader's choice is for: the one that
-                        // goes the seam's way, or against it in a face that
-                        // looks against its surface. Whether the reader has
-                        // that use's copy for it with the two in this order.
-                        let chosen = solid.faces[read.users[i][0].0].same;
-                        let right = |x: &(bool, u64, [Uv; 2]), y: &(bool, u64, [Uv; 2])| {
-                            super::gate::takes_first(x.2[0], x.2[1], y.2[0]) == Some(x.0 == chosen)
-                        };
-                        let ahead_first = if a.0 { [a, b] } else { [b, a] };
-                        let [x, y] = ahead_first;
-                        copies = if right(&x, &y) || !right(&y, &x) {
-                            vec![x, y]
-                        } else {
-                            vec![y, x]
-                        };
-                    }
-                    let copies: Vec<u64> = copies.into_iter().map(|(_, id, _)| id).collect();
-                    out.add(&format!(
-                        "{}('',#{own},{},.CURVE_3D.)",
-                        if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },
-                        ids(&copies)
-                    ))
-                }
-            };
-            let edge = out.add(&format!(
-                "EDGE_CURVE('',#{},#{},#{curve},.T.)",
-                vertices[e.ends[0]], vertices[e.ends[1]]
-            ));
-            let points = Known::stations(e.range).map(|t| e.curve.point(t));
-            let range = e.range.map(|t| t * e.curve.read_unit());
-            known.edges.insert(edge, (range, points.collect()));
-            edge
-        })
-        .collect();
-    let mut faces = Vec::with_capacity(solid.faces.len());
-    for (i, face) in solid.faces.iter().enumerate() {
-        let mut bounds = Vec::new();
-        let outer = outer_loop(solid, i);
-        for (k, row) in listed(solid, i, &shapes[i]) {
-            let uses: Vec<u64> = row
-                .iter()
-                .map(|u| {
-                    out.add(&format!(
-                        "ORIENTED_EDGE('',*,*,#{},.{}.)",
-                        edges[u.edge],
-                        if u.forward { 'T' } else { 'F' }
-                    ))
-                })
-                .collect();
-            let row = out.add(&format!("EDGE_LOOP('',{})", ids(&uses)));
-            let kind = if outer == Some(k) {
-                "FACE_OUTER_BOUND"
-            } else {
-                "FACE_BOUND"
-            };
-            bounds.push(out.add(&format!("{kind}('',#{row},.T.)")));
-        }
-        for p in &face.points {
-            let row = out.add(&format!("VERTEX_LOOP('',#{})", vertices[*p]));
-            bounds.push(out.add(&format!("FACE_BOUND('',#{row},.T.)")));
-        }
-        faces.push(out.add(&format!(
-            "ADVANCED_FACE('',{},#{},.{}.)",
-            ids(&bounds),
-            surfaces[i],
-            if face.same { 'T' } else { 'F' }
-        )));
-    }
-    let shell = |out: &mut Text, i: usize| {
-        let own: Vec<u64> = shells[i].iter().map(|f| faces[*f]).collect();
-        let kind = if solid.sheet && !solid.closes(&shells[i]) {
-            "OPEN_SHELL"
-        } else {
-            "CLOSED_SHELL"
-        };
-        out.add(&format!("{kind}('',{})", ids(&own)))
-    };
-    let [name, product] = names(&solid.name);
-    let mut solids = Vec::new();
-    if solid.sheet {
-        let shells: Vec<u64> = (0..shells.len()).map(|i| shell(&mut out, i)).collect();
-        solids.push(out.add(&format!(
-            "SHELL_BASED_SURFACE_MODEL({name},{})",
-            ids(&shells)
-        )));
-    }
-    for (outer, inner) in &outers {
-        let whole = shell(&mut out, *outer);
-        if inner.is_empty() {
-            solids.push(out.add(&format!("MANIFOLD_SOLID_BREP({name},#{whole})")));
-        } else {
-            let inner: Vec<u64> = inner
-                .iter()
-                .map(|i| {
-                    let s = shell(&mut out, *i);
-                    out.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))
-                })
-                .collect();
-            solids.push(out.add(&format!("BREP_WITH_VOIDS({name},#{whole},{})", ids(&inner))));
-        }
-    }
-    let kind = if solid.sheet {
-        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
-    } else {
-        "ADVANCED_BREP_SHAPE_REPRESENTATION"
-    };
-    let shape = out.add(&format!("{kind}('',{},#{context})", ids(&solids)));
-    let app = out.add("APPLICATION_CONTEXT('managed model based 3d engineering')");
-    out.add(&format!(
-        "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering_mim_lf',2020,#{app})"
-    ));
-    let mechanical = out.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-    let product = out.add(&format!("PRODUCT({product},{product},'',(#{mechanical}))"));
-    let formation = out.add(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-    let design = out.add(&format!(
-        "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
-    ));
-    let part = out.add(&format!(
-        "PRODUCT_DEFINITION('design','',#{formation},#{design})"
-    ));
-    let defined = out.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{part})"));
-    out.add(&format!(
-        "SHAPE_DEFINITION_REPRESENTATION(#{defined},#{shape})"
-    ));
-    out.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-    Ok(Written {
-        bytes: out.text.into_bytes(),
-        faces,
-        longer: false,
-        sources: Vec::new(),
-        known,
-    })
-}
-
-/// The names of a body's solid and of its product as strings of the file. The one stands
-/// in for the other, and a product has to have a name.
-fn names(name: &super::solid::Name) -> [String; 2] {
-    let first = |own: &str, other: &str, last: &str| {
-        let found = [own, other, last].into_iter().find(|text| !text.is_empty());
-        let text = crate::assembly::encode(found.unwrap_or_default());
-        format!("'{}'", text.replace('\'', "''"))
-    };
-    [
-        first(&name.solid, &name.product, ""),
-        first(&name.product, &name.solid, "part"),
-    ]
-}
-
-/// The boundaries of a face in the order they are listed in the file, each
-/// with its place among the face's boundaries.
+/// The boundaries of a face in the order they are listed in the file: the place of each
+/// among the face's boundaries, and that of the use it is listed from.
 ///
 /// A seam is used twice by its face, and the file has two curves for it in
 /// the surface's parameters. OpenCASCADE's reader
@@ -2268,7 +1967,7 @@ fn names(name: &super::solid::Name) -> [String; 2] {
 /// use comes later. Where no start does it for all seams the boundary is
 /// listed as it is, and the judgement of the written file refuses it. `written` is the
 /// surface of the face as the file has it.
-fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, Vec<Use>)> {
+fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, usize)> {
     let face = &solid.faces[at];
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
@@ -2299,7 +1998,7 @@ fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, Vec<Use>)>
         }
     }
     let seams = places(&rows);
-    for (r, (_, row)) in rows.iter_mut().enumerate() {
+    let start = |(r, (k, row)): (usize, &(usize, Vec<Use>))| {
         let own: Vec<[usize; 2]> = seams
             .iter()
             .filter(|[early, late]| early.0 == r && late.0 == r)
@@ -2322,11 +2021,9 @@ fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, Vec<Use>)>
             }
         };
         let start = starts.clone().find(ends_so).or_else(|| starts.next());
-        if let Some(start) = start {
-            row.rotate_left(start);
-        }
-    }
-    rows
+        (*k, start.unwrap_or(0))
+    };
+    rows.iter().enumerate().map(start).collect()
 }
 
 /// How near a pole a point is taken for it, in millimetres.
@@ -2433,6 +2130,74 @@ mod tests {
             let (own, put) = (solid(b, 1.0, span), in_first_turn(&solid(b, 1.0, span)));
             assert_eq!(put.edges[0].range, own.edges[0].range);
             assert_eq!(*put.edges[0].curve, *own.edges[0].curve);
+        }
+    }
+
+    /// The first piece of an edge's own spline may take next to nothing of the parameter
+    /// and still run a tenth of a micrometre and more, as in public part 00000288. The path
+    /// on a face follows it there too.
+    #[test]
+    fn a_path_follows_a_piece_that_takes_next_to_no_parameter() {
+        let (hair, step) = (3e-17, 1.6e-4);
+        let straight = |from: V, to: V| -> [V; 3] {
+            [1.0, 2.0, 3.0].map(|k| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * k / 3.0))
+        };
+        // A bent sheet, whose straight sides run along y.
+        let at = |x: f64, y: f64| [x, y, 0.02 * x * (10.0 - x)];
+        let sheet = Surface::Patch(Patch {
+            degree: [2, 1],
+            knots: [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            controls: vec![
+                vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+                vec![[5.0, 0.0, 1.0], [5.0, 10.0, 1.0]],
+                vec![[10.0, 0.0, 0.0], [10.0, 10.0, 0.0]],
+            ],
+            weights: None,
+            samples: Default::default(),
+        });
+        let (from, near, to) = (at(4.0, 2.0), at(4.0, 2.0 + step), at(4.0, 9.0));
+        let mut controls = vec![from];
+        controls.extend(straight(from, near));
+        controls.extend(straight(near, to));
+        let knots = [[0.0; 4].as_slice(), &[hair; 3], &[0.0147; 4]].concat();
+        let curve = Spline {
+            degree: 3,
+            knots,
+            controls,
+            weights: None,
+            kept: Default::default(),
+        };
+        assert_eq!(curve.breaks([0.0, 0.0147]), [0.0, hair, 0.0147]);
+        let solid = Solid {
+            vertices: [from, to].map(|p| Vertex { p, tol: 1e-7 }).to_vec(),
+            edges: vec![Edge {
+                ends: [0, 1],
+                range: [0.0, 0.0147],
+                tol: 1e-7,
+                curve: std::sync::Arc::new(Curve::Spline(curve)),
+            }],
+            ..Solid::default()
+        };
+        let edge = Use {
+            edge: 0,
+            forward: true,
+        };
+        let dec = &mut Decider::default();
+        let left = [-1.0, 0.0, 0.0];
+        let path = trace(
+            &sheet,
+            &solid,
+            (edge, false, 0.0),
+            None,
+            None,
+            left,
+            1e-7,
+            dec,
+        )
+        .unwrap();
+        for t in [0.0, 0.5 * hair, hair, 1e-12, 1e-6, 0.004, 0.0147] {
+            let off = dist(sheet.point(path.at(t)), solid.edges[0].curve.point(t));
+            assert!(off < 1e-6, "{t:e}: {off:e}");
         }
     }
 
@@ -2569,7 +2334,8 @@ mod tests {
                 assert!(dist(e.curve.point(t), solid.vertices[end].p) < 1e-13);
             }
             let rows = listed(&solid, 0, &surface_written(&solid, 0));
-            let row = &rows[0].1;
+            let mut row = solid.faces[0].loops[0].clone();
+            row.rotate_left(rows[0].1);
             let last = row[2];
             assert_eq!((last.edge, last.forward), (1, same), "{same} {up}");
             assert_eq!(solid.run(last), [1, 0], "{same} {up}");

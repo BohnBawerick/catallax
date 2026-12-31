@@ -189,6 +189,20 @@ impl EditSolid {
         })
     }
 
+    /// Reads a body that was refitted from one within a tolerance, and measures every edge
+    /// and corner of it against its faces.
+    pub fn of_refitted(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
+        let mut read = Self::of_model(model, body, dec)?;
+        read.solid.measure(&|_| true, dec)?;
+        Ok(read)
+    }
+
+    /// The body as one of a model, with its faces' origins: every use on a face that is
+    /// not flat has its path there, and every edge its range.
+    pub fn to_model(&self, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
+        write::body(&self.solid, dec)
+    }
+
     /// The body under another name, for its solid and its product. An empty name leaves
     /// it as it is. The file that it was judged in holds the name it had.
     #[must_use]

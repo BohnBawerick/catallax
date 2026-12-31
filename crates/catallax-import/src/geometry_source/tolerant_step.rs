@@ -82,7 +82,7 @@ impl ParsedStep {
         );
         if let Some(moved) = moved {
             output.push(',');
-            quoted(&mut output, &crate::recorded::moved_note(moved));
+            quoted(&mut output, &catallax_step::moved_note(moved));
         }
         output.push_str("),'2;1');\nFILE_NAME(");
         output.push_str(

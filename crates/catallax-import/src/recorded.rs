@@ -20,16 +20,7 @@
 //! Parasolid trusts the edge and vertex tolerances of an XT file.
 
 use catallax_numbers::{Rational, Sign};
-
-/// The stamp every numerical export begins its description with.
-const STAMP: &str = "catallax numerical approximate";
-
-/// What the record of a numerical export begins with: the second
-/// description string of its header.
-const RECORD: &str = "catallax recorded tolerance";
-
-/// What the string begins with that says how far healing moved a corner.
-const MOVED: &str = "catallax moved corners";
+use catallax_step::{MOVED, RECORD, STAMP};
 
 /// What a header records, in the file's length unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,12 +41,6 @@ impl WrittenTolerance {
         let moved_mm = self.moved.as_ref()? * mm_per_unit;
         (moved_mm.sign() == Sign::Positive).then_some(moved_mm)
     }
-}
-
-/// The header's string for a part of which healing moved a corner so far, in the
-/// file's length unit.
-pub(crate) fn moved_note(moved: f64) -> String {
-    format!("{MOVED};moved_mm={moved:?}")
 }
 
 fn moved_field(note: &str) -> Option<Rational> {
@@ -201,7 +186,7 @@ mod tests {
     #[test]
     fn a_moved_corner_is_read_beside_the_record_and_without_one() {
         let record = "'catallax numerical approximate;source=part','catallax recorded tolerance;rounding_error_mm=0;recorded_tolerance_mm=2e-6'";
-        let note = moved_note(0.003);
+        let note = catallax_step::moved_note(0.003);
         for (description, tolerance) in [
             (format!("{record},'{note}'"), Some(q("2e-6"))),
             (format!("'another writer','{note}'"), None),

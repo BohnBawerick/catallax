@@ -702,6 +702,7 @@ impl ParsedStep {
             graph: Arc::new(placing.graph),
             source: Arc::new(SourceIdentity {
                 pose: Some(pose.clone()),
+                unplaced: None,
                 ..(*self.source).clone()
             }),
         })

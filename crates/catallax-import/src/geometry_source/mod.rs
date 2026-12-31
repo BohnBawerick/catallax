@@ -51,8 +51,19 @@ struct SourceIdentity {
     pose: Option<catallax_recipe::Pose>,
     /// Whether the file places parts in an assembly.
     assembly: bool,
+    /// The file before its assembly was put into its bodies, when it was.
+    unplaced: Option<Arc<Unplaced>>,
     /// What the places of the faces say of their marks.
     marks: sided::Marks,
+}
+
+/// A file whose assembly is not yet in its bodies.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Unplaced {
+    /// With every part at its own origin, and all that places and names it.
+    pub(crate) file: ParsedStep,
+    /// The body of that file each placed body is an occurrence of.
+    pub(crate) bodies: std::collections::BTreeMap<EntityId, EntityId>,
 }
 
 impl ParsedStep {
@@ -121,6 +132,7 @@ impl ParsedStep {
                 written_tolerance,
                 pose: None,
                 assembly: false,
+                unplaced: None,
                 marks: sided::Marks::unread(),
             }),
         }
@@ -135,6 +147,12 @@ impl ParsedStep {
             schema_error: None,
         };
         Self::as_written(document, String::new(), 0, None)
+    }
+
+    /// The file its bodies were placed from, when an assembly placed them and nothing
+    /// has moved them since.
+    pub(crate) fn unplaced(&self) -> Option<&Unplaced> {
+        self.source.unplaced.as_deref()
     }
 
     pub(crate) fn into_graph(self) -> Graph {

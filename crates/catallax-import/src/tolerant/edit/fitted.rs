@@ -17,8 +17,13 @@ pub(crate) fn curve(mut at: Vec<f64>, of: &mut dyn FnMut(f64) -> [V; 2]) -> Opti
     while at.len() <= MOST {
         let nodes: Vec<Node<3>> = at
             .iter()
-            .map(|&t| {
-                let [before, after] = [t - step, t + step].map(|t| of(t.clamp(low, high))[1]);
+            .enumerate()
+            .map(|(k, &t)| {
+                // Within the pieces there, however little of the parameter they take.
+                let beside =
+                    |to: Option<&f64>| to.map_or(0.0, |to| (0.25 * (to - t)).clamp(-step, step));
+                let ways = [at[..k].last(), at.get(k + 1)].map(beside);
+                let [before, after] = ways.map(|way| of(t + way)[1]);
                 Node {
                     t,
                     p: of(t)[0],

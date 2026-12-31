@@ -914,11 +914,21 @@ pub(crate) fn prepare_placed(
         // The pose moves the bodies, and would move a placing link too.
         parsed.assembled(None, true, dec)?
     };
+    prepare_parsed(parsed, options, pose, dec)
+}
+
+/// [`prepare_placed`] of a file that is read, with its assembly in its bodies or none.
+pub(crate) fn prepare_parsed(
+    parsed: ParsedStep,
+    options: ToleranceOptions,
+    pose: &catallax_recipe::Pose,
+    dec: &mut Decider,
+) -> Result<(Arc<ParsedStep>, Arc<TolerantFile>, AngleUnit), Error> {
     let (scale, declarations, contexts) = parsed.native_inventory(dec)?;
     let parsed = Arc::new(parsed.placed(pose, &scale, dec)?);
     let angles = source_angles(&contexts)?;
     let mut source = TolerantFile {
-        source_sha256: expected_sha256.into(),
+        source_sha256: parsed.source_sha256().into(),
         mm_per_unit: scale,
         options: options.clone(),
         bodies: Vec::with_capacity(declarations.len()),

@@ -419,40 +419,6 @@ impl Exporter<'_> {
     fn written_place(&mut self, v: VertexId) -> Result<[Rational; 3], IgesError> {
         self.position(&self.model.geom().position(self.model.vertex(v).point))
     }
-    /// Two boundaries of a face that touch at a corner have a vertex each in the model.
-    /// A reader takes that for boundaries that cross, so the file has one for both.
-    fn share_corners(&mut self, faces: &[FaceId]) -> Result<(), IgesError> {
-        for face in faces {
-            let loops = &self.model.face(*face).loops;
-            let mut corners = BTreeSet::new();
-            for lp in loops {
-                match self.model.loop_(*lp) {
-                    Loop::Vertex(v) => corners.extend([*v]),
-                    Loop::Coedges(uses) => corners.extend(uses.iter().flat_map(|c| {
-                        let edge = self.model.edge(self.model.coedge(*c).edge);
-                        edge.start.into_iter().chain(edge.end)
-                    })),
-                }
-            }
-            let mut at = BTreeMap::new();
-            for v in corners {
-                let first = self.first_of(v);
-                let place = self.written_place(v)?;
-                let other = self.first_of(*at.entry(place).or_insert(first));
-                if other != first {
-                    self.shared.insert(first.max(other), first.min(other));
-                }
-            }
-        }
-        Ok(())
-    }
-    /// The vertex that is written for a corner.
-    fn first_of(&self, mut v: VertexId) -> VertexId {
-        while let Some(&other) = self.shared.get(&v) {
-            v = other;
-        }
-        v
-    }
     fn point(&mut self, p: &Point3) -> Result<usize, IgesError> {
         let p = self.origin(p)?;
         let mut values = lengths(p);
@@ -1074,7 +1040,9 @@ impl Exporter<'_> {
     }
     fn shell(&mut self, id: ShellId) -> Result<usize, IgesError> {
         let faces = self.model.shell(id).faces.clone();
-        self.share_corners(&faces)?;
+        let model = self.model;
+        let shared = model.touching_corners(&faces, |v| self.written_place(v))?;
+        self.shared.extend(shared);
         // The faces on cylinders and cones come first: a seam says where the
         // vertex of a ring it reaches has to be, and where an arc is cut.
         let axial = faces

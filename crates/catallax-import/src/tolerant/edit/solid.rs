@@ -1354,18 +1354,6 @@ impl Solid {
         }
     }
 
-    /// Whether every edge of a shell is used twice by its faces, once each way.
-    pub fn closes(&self, shell: &[usize]) -> bool {
-        let mut uses: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
-        for used in shell
-            .iter()
-            .flat_map(|face| self.faces[*face].loops.iter().flatten())
-        {
-            uses.entry(used.edge).or_default()[usize::from(used.forward)] += 1;
-        }
-        uses.values().all(|uses| *uses == [1, 1])
-    }
-
     /// Every edge is used twice, once each way, and every loop closes.
     pub fn check_closed(&self) -> Result<(), String> {
         let mut uses = vec![[0usize; 2]; self.edges.len()];

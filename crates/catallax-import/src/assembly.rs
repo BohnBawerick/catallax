@@ -19,7 +19,7 @@ mod exchange;
 mod place;
 pub(crate) mod tree;
 
-pub(crate) use exchange::{encode, lists_items};
+pub(crate) use exchange::lists_items;
 pub(crate) use place::Place;
 pub(crate) use tree::Tree;
 

@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
 use catallax_shapes::{
-    BSplineCurve, BSplineSurface, ChartedSurface, Circle, Cone, Curve as Shape, CurveId, Cylinder,
-    Line, Plane, Point3, PointDef, Sphere, Surface as Side, Torus, Vector3,
+    BSplineCurve, BSplineSurface, ChartedCurve, ChartedSurface, Circle, Cone, Curve as Shape,
+    CurveId, Cylinder, Ellipse, Hyperbola, Line, Parabola, Plane, Point3, PointDef,
+    RevolvedSurface, Sphere, Surface as Side, Torus, Vector3,
 };
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, CoedgeId, Edge, EdgeId, Face, FaceId, Loop, LoopEdge, Lump,
@@ -29,15 +30,17 @@ pub(super) struct Drawn {
     pub paths: Vec<Option<Vec<Vec<Trace>>>>,
 }
 
-/// A body in the model, and its faces in the solid's order.
+/// A body in the model, with its faces and its used edges in the solid's order.
 pub(super) struct Added {
     pub body: BodyId,
     pub faces: Vec<FaceId>,
+    pub edges: Vec<Option<EdgeId>>,
+    /// What the second parameter of each face's surface is where the solid's is zero.
+    pub ups: Vec<Rational>,
 }
 
 /// Adds a solid to a model, each number as the shortest decimal that is read as it.
-/// Its curves are lines, circles and splines, and none of its surfaces is a turned
-/// curve.
+/// An ellipse has its first direction along its longer half.
 ///
 /// A tolerance is the stored one, or what is measured here where that is more. A
 /// face's holds how far healing moved its corners too.
@@ -82,6 +85,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
         edges[used.edge] = Some((curve, id));
     }
     let mut faces = Vec::with_capacity(solid.faces.len());
+    let mut ups = Vec::with_capacity(solid.faces.len());
     for (face, paths) in solid.faces.iter().zip(&drawn.paths) {
         let (surface, base) = side(&face.surface, dec)?;
         let flat = matches!(surface, Side::Plane(_));
@@ -92,7 +96,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
             let copies: Vec<Option<Copy>> = match paths {
                 _ if flat => vec![None; row.len()],
                 Some(paths) => (row.iter().zip(&paths[k]))
-                    .map(|(u, path)| copy(path, solid.edges[u.edge].range, base, dec).map(Some))
+                    .map(|(u, path)| copy(path, solid.edges[u.edge].range, &base, dec).map(Some))
                     .collect::<Result<_, _>>()?,
                 None => {
                     let mut steps = Vec::with_capacity(row.len());
@@ -137,6 +141,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
             tolerance: (off > 0.0).then(|| tolerance(off)).transpose()?,
         };
         faces.push(model.add_named_face(stored, face.origins.clone()));
+        ups.push(base);
     }
     let shells = solid.shells();
     let pieces: Vec<Vec<usize>> = if solid.sheet {
@@ -170,7 +175,12 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
         wires: Vec::new(),
         marks: MarkLog::new(),
     });
-    Ok(Added { body, faces })
+    Ok(Added {
+        body,
+        faces,
+        edges: edges.into_iter().map(|e| Some(e?.1)).collect(),
+        ups,
+    })
 }
 
 /// How far each vertex and edge may be off, a vertex at least as far as its edges and
@@ -220,6 +230,11 @@ fn number(x: f64) -> Result<Rational, Refusal> {
         .map_err(|_| refuse("tolerant.number", format!("{x} is no number of a shape")))
 }
 
+fn square(x: f64) -> Result<Real, Refusal> {
+    let x = number(x)?;
+    Ok((&x * &x).into())
+}
+
 fn numbers(all: &[f64]) -> Result<Vec<Rational>, Refusal> {
     all.iter().map(|x| number(*x)).collect()
 }
@@ -265,9 +280,23 @@ fn shape(curve: &Curve, dec: &mut Decider) -> Result<Shape, Refusal> {
         (Curve::Line { o, d }, _) => Shape::Line(Line::new(point(*o)?, vector(exact(*d)?), dec)?),
         (Curve::Ellipse { f, .. }, Some(radius)) => {
             let (o, axis, x) = axes(f)?;
-            let radius = number(radius)?;
-            let square = &radius * &radius;
-            Shape::Circle(Circle::new(place(o), axis, square.into(), x, dec)?)
+            Shape::Circle(Circle::new(place(o), axis, square(radius)?, x, dec)?)
+        }
+        (Curve::Ellipse { f, a, b }, None) => {
+            let (o, axis, x) = axes(f)?;
+            let [a, b] = [square(*a)?, square(*b)?];
+            Shape::Ellipse(Ellipse::new(place(o), axis, x, a, b, dec)?)
+        }
+        (Curve::Hyperbola { f, a, b }, _) => {
+            let (o, axis, x) = axes(f)?;
+            let [a, b] = [square(*a)?, square(*b)?];
+            let own = Hyperbola::new(place(o), axis, x, a, b, dec)?;
+            Shape::Charted(ChartedCurve::Hyperbola(own))
+        }
+        (Curve::Parabola { f, focal }, _) => {
+            let (o, axis, x) = axes(f)?;
+            let own = Parabola::new(place(o), axis, x, number(*focal)?.into(), dec)?;
+            Shape::Charted(ChartedCurve::Parabola(own))
         }
         (Curve::Spline(s), _) => {
             let s = s.clone().ended();
@@ -280,12 +309,11 @@ fn shape(curve: &Curve, dec: &mut Decider) -> Result<Shape, Refusal> {
             let knots = numbers(&s.knots)?;
             Shape::BSpline(BSplineCurve::new(s.degree, knots, controls, weights, dec)?)
         }
-        _ => unreachable!("a conic is a spline here"),
     })
 }
 
 /// A surface, and what its second parameter is where the solid's is zero.
-fn side(surface: &Surface, dec: &mut Decider) -> Result<(Side, f64), Refusal> {
+fn side(surface: &Surface, dec: &mut Decider) -> Result<(Side, Rational), Refusal> {
     let real = |x: f64| number(x).map(Real::from);
     let side = match surface {
         Surface::Plane(f) => {
@@ -303,7 +331,7 @@ fn side(surface: &Surface, dec: &mut Decider) -> Result<(Side, f64), Refusal> {
             let z = exact(f.z)?;
             let tip = std::array::from_fn(|i| &o[i] - &(&z[i] * &up));
             let cone = Cone::new(place(tip), axis, real(*slope)?, x, dec)?;
-            return Ok((Side::Cone(cone), r / slope));
+            return Ok((Side::Cone(cone), up));
         }
         Surface::Sphere { f, r } => {
             let (o, axis, x) = axes(f)?;
@@ -318,9 +346,14 @@ fn side(surface: &Surface, dec: &mut Decider) -> Result<(Side, f64), Refusal> {
             let patch = spline_surface(&patch.clone().ended(), dec)?;
             Side::Charted(ChartedSurface::Spline(Arc::new(patch)))
         }
-        Surface::Revolution { .. } => unreachable!("a turned curve is a patch here"),
+        Surface::Revolution { curve, f, range } => {
+            let (own, axis) = (shape(curve, dec)?, vector(exact(f.z)?));
+            let turned = RevolvedSurface::new(own, point(f.o)?, axis, dec)?;
+            let range = [real(range[0])?, real(range[1])?];
+            Side::Charted(ChartedSurface::Revolved(turned.over(range, dec)?))
+        }
     };
-    Ok((side, 0.0))
+    Ok((side, Rational::zero()))
 }
 
 fn spline_surface(p: &Patch, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
@@ -336,8 +369,14 @@ fn spline_surface(p: &Patch, dec: &mut Decider) -> Result<BSplineSurface, Refusa
 }
 
 /// A path over its edge's range, with `base` more in the second parameter.
-fn copy(path: &Trace, range: [f64; 2], base: f64, dec: &mut Decider) -> Result<Copy, Refusal> {
-    let at = |[u, v]: Uv| -> Result<[Rational; 2], Refusal> { Ok([number(u)?, number(v + base)?]) };
+fn copy(
+    path: &Trace,
+    range: [f64; 2],
+    base: &Rational,
+    dec: &mut Decider,
+) -> Result<Copy, Refusal> {
+    let at =
+        |[u, v]: Uv| -> Result<[Rational; 2], Refusal> { Ok([number(u)?, &number(v)? + base]) };
     let path = match path {
         line @ Trace::Line { .. } => {
             let [low, high] = range.map(|t| line.at(t));

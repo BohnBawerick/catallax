@@ -221,6 +221,10 @@ impl PartialEq for Kept {
     }
 }
 
+/// A curve that moves less than this between two knots, in its own coordinates, has no
+/// piece there.
+const STANDS: f64 = 1e-6;
+
 /// A spline curve with controls of `D` coordinates and a full knot vector.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Spline<const D: usize> {
@@ -421,11 +425,21 @@ impl<const D: usize> Spline<D> {
             1
         }
     }
-    /// The distinct knots inside a range, with its ends.
+    /// The distinct knots inside a range, with its ends. Two that are one but for their
+    /// last digits are one, unless the curve moves between them: a piece may take next to
+    /// nothing of the parameter and still be a piece of the curve.
     pub fn breaks(&self, range: [f64; 2]) -> Vec<f64> {
         let mut out = vec![range[0]];
         for &k in &self.knots {
-            if k > out[out.len() - 1] + 1e-12 * (1.0 + k.abs()) && k < range[1] {
+            let last = out[out.len() - 1];
+            if k <= last || k >= range[1] {
+                continue;
+            }
+            let apart = || {
+                let [p, q] = [last, k].map(|t| self.at(t).0);
+                (0..D).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt() > STANDS
+            };
+            if k > last + 1e-12 * (1.0 + k.abs()) || apart() {
                 out.push(k);
             }
         }

@@ -752,7 +752,26 @@ fn copies(
                                 way += ((uv[i] - last[i]) * dist(q, r) / step).powi(2);
                             }
                         }
-                        if way.sqrt() > 4.0 * dist(q, p) + allow {
+                        let most = 4.0 * dist(q, p) + allow;
+                        // The speed at one end tells the way on a surface whose
+                        // parameter runs evenly. On another it only says where to
+                        // measure the way itself.
+                        let mut along = |last: [f64; 2]| {
+                            let mut from = last;
+                            let mut at = q;
+                            let mut way = 0.0;
+                            for n in 1..=WAY {
+                                let s = f64::from(n) / f64::from(WAY);
+                                for i in (0..2).filter(|i| closes[*i]) {
+                                    from[i] = last[i] + s * (uv[i] - last[i]);
+                                }
+                                let to = surface.point(from, &mut meter);
+                                way += dist(at, to);
+                                at = to;
+                            }
+                            way
+                        };
+                        if way.sqrt() > most && along(last) > most {
                             return Err(failed(format!(
                                 "a boundary of a face is written with a jump in the parameters of its surface near {}",
                                 place(p)
@@ -847,29 +866,6 @@ fn crossing(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
     let (p, q) = (hand(b[0], b[1], a[0]), hand(b[0], b[1], a[1]));
     let (r, s) = (hand(a[0], a[1], b[0]), hand(a[0], a[1], b[1]));
     p * q < 0.0 && r * s < 0.0
-}
-
-/// Which of a seam's two curves in a surface's parameters OpenCASCADE's
-/// reader has for a use that goes the seam's own way in a face and a
-/// boundary that are not turned round: the first as the file lists them, or
-/// the second. It goes by where the first starts, the way from there to its
-/// end, and where the second starts ("ShapeAnalysis_Curve::
-/// SelectForwardSeam"): the one that has the other on its left, told by the
-/// first part of the way where that is not nothing, and by the second part
-/// only then. "None" where the first has no length, which that reader does
-/// not read.
-pub(super) fn takes_first(p: [f64; 2], way: [f64; 2], q: [f64; 2]) -> Option<bool> {
-    if way[0] > 0.0 {
-        Some(p[1] < q[1])
-    } else if way[0] < 0.0 {
-        Some(p[1] >= q[1])
-    } else if way[1] > 0.0 {
-        Some(p[0] > q[0])
-    } else if way[1] < 0.0 {
-        Some(p[0] <= q[0])
-    } else {
-        None
-    }
 }
 
 /// How far from a limit of its surface's parameters a seam's curve there may
@@ -1014,6 +1010,8 @@ fn corner_width(
 /// How many readings are taken of each curve of an outline, both ends
 /// counted.
 const READINGS: usize = 13;
+/// The points between two readings of a copy that measure the way it goes there.
+const WAY: u32 = 8;
 
 /// The second view of a written face: its outline in the parameters of its
 /// surface, from the file's own curves there.
@@ -1209,7 +1207,7 @@ fn outlines(
                                 })
                             });
                             let near = |meter: &mut Meter| place(surface.point(p, meter));
-                            let Some(is_first) = takes_first(p, way, q) else {
+                            let Some(is_first) = catallax_step::takes_first(p, way, q) else {
                                 return Err(failed(format!(
                                     "a seam of a face has no length in the parameters of its surface near {}",
                                     near(&mut meter)
@@ -1480,7 +1478,8 @@ fn outlines(
                         return false;
                     };
                     let n = s.controls.len();
-                    if twice_rows[r][k] || n < 2 {
+                    let straight = s.degree == 1 && n == 2;
+                    if twice_rows[r][k] || straight || n < 2 {
                         return false;
                     }
                     let by = moves[r][k];

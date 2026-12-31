@@ -12,7 +12,7 @@ use catallax_numbers::{
 use catallax_shapes::{Point3, Surface, Vector3, certify_convex_cubic_span};
 use catallax_topology::{BodyId, Model, Sense, SplinePrism};
 
-use crate::document::{BREP, MILLI, PartDocument, Preamble};
+use crate::document::{BREP, MILLI, PROVEN, PartDocument, Preamble};
 use crate::graph::{Field, Graph, Id, boolean, refs, string, text};
 use crate::{StepFaceRegion, StepReport};
 
@@ -888,7 +888,7 @@ fn build_rounded(
         &options.product_name,
         BREP,
         &items,
-        Some(&uncertainty),
+        Some((&uncertainty, PROVEN)),
         MILLI,
         false,
     );

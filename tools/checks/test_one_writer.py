@@ -1,7 +1,7 @@
 """One way to write a solid within a tolerance to STEP, and one to IGES.
 
-crates/catallax-import/src/tolerant/edit/write.rs writes the STEP file, and reads its
-own file again. catallax_iges::write_iges writes the IGES file of every solid. This
+catallax_step::write_measured_step writes the STEP file, and catallax_import reads it
+again. catallax_iges::write_iges writes the IGES file of every solid. This
 check fails when a writer that they replaced comes back, or when other code writes the
 record of such a file for itself.
 """
@@ -12,7 +12,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
-WRITER = "catallax-import/src/tolerant/edit/write.rs"
+WRITER = "catallax-step/src/measured.rs"
 
 GONE = [
     "catallax-iges/src/tolerant.rs",
@@ -31,7 +31,7 @@ NAMES = re.compile(
     r"NativeStepFile|ExportEvidence|export_body|standalone_body|StepGraphKind|source_unit_factors)\b"
 )
 # The first words of the record, as a file says them.
-RECORD = re.compile(r"FILE_DESCRIPTION\(\('catallax numerical")
+RECORD = re.compile(r"\"catallax (numerical approximate|recorded tolerance|moved corners)")
 
 
 def code(path):
@@ -53,7 +53,7 @@ class OneWriter(unittest.TestCase):
             for path in sorted(CRATES.glob("*/**/*.rs"))
             for match in NAMES.finditer(code(path))
         ]
-        self.assertEqual(found, [], "catallax_import::tolerant::edit writes a body as STEP, catallax_iges::write_iges as IGES")
+        self.assertEqual(found, [], "catallax_step::write_measured_step writes a body as STEP, catallax_iges::write_iges as IGES")
 
     def test_only_the_writer_writes_the_record(self):
         found = [place for place, text in sources() if RECORD.search(text)]
@@ -65,7 +65,7 @@ class OneWriter(unittest.TestCase):
         self.assertTrue(NAMES.search("artifact.check_written(&bytes, dec)?;"))
         self.assertTrue(NAMES.search("import.export_body(body, &mut dec)"))
         self.assertFalse(NAMES.search("let written = write_fitted(&body, None, dec)?;"))
-        self.assertTrue(RECORD.search("FILE_DESCRIPTION(('catallax numerical approximate;"))
+        self.assertTrue(RECORD.search('"catallax numerical approximate;source=part"'))
 
 
 if __name__ == "__main__":

@@ -24,10 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: main
-            sha: d929117af
+          - name: base
+            sha: b35dd81a6d8da98e3e6db85ca84cd2186c788d43
           - name: fixed
-            sha: 9f1831e3ffb76a445cfba0278619d9ea11176dd7
+            sha: ff95899bca3fc42867df6fc0446decf7f8d14d50
     steps:
       - uses: actions/checkout@v4
         with:

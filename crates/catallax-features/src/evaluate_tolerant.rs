@@ -81,8 +81,8 @@ pub(super) struct Edited {
 /// How the body of a step is held.
 #[derive(Clone, Debug)]
 enum Kept {
-    /// A part as it was opened and placed: its file holds it.
-    Opened(Arc<EditSolid>),
+    /// A part as it was opened and placed, or the recipe's answer as its step made it.
+    Fresh(Arc<EditSolid>),
     /// The result of an edit, a body of the one solid.
     Stored(Arc<StoredSolid>),
 }
@@ -90,7 +90,7 @@ enum Kept {
 impl Kept {
     fn solid(&self, dec: &mut Decider) -> Result<Arc<EditSolid>, Refusal> {
         match self {
-            Self::Opened(solid) => Ok(Arc::clone(solid)),
+            Self::Fresh(solid) => Ok(Arc::clone(solid)),
             Self::Stored(body) => body.load(dec).map(Arc::new),
         }
     }
@@ -169,12 +169,17 @@ impl numerical_fillet::Context {
         Ok(Arc::new(solid.named(&self.name)))
     }
 
-    fn keep(&mut self, step: &Step, solid: &EditSolid, dec: &mut Decider) -> Result<(), Refusal> {
-        let body = solid.store(dec)?;
+    fn keep(&mut self, step: &Step, solid: EditSolid, dec: &mut Decider) -> Result<(), Refusal> {
+        // Between two steps the body is one of the model. The answer has no next step.
+        let held = if self.answer.as_ref() == Some(&step.id) {
+            Kept::Fresh(Arc::new(solid))
+        } else {
+            Kept::Stored(Arc::new(solid.store(dec)?))
+        };
         self.edits.insert(
             step.id.clone(),
             Edited {
-                solid: Kept::Stored(Arc::new(body)),
+                solid: held,
                 source: None,
             },
         );
@@ -271,7 +276,7 @@ impl numerical_fillet::Context {
         self.edits.insert(
             step.id.clone(),
             Edited {
-                solid: Kept::Opened(Arc::new(solid)),
+                solid: Kept::Fresh(Arc::new(solid)),
                 source: whole.then(|| Arc::clone(opened)),
             },
         );
@@ -615,7 +620,7 @@ impl numerical_fillet::Context {
             }
             _ => return Ok(false),
         };
-        self.keep(step, &built, dec)?;
+        self.keep(step, built, dec)?;
         Ok(true)
     }
 

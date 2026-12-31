@@ -54,6 +54,9 @@ impl Carrier for Skin<'_> {
     fn jet(&self, uv: Uv) -> Jet {
         self.surface.jet(uv)
     }
+    fn jets(&self, across: usize, at: f64, places: &[f64], each: &mut dyn FnMut(Jet)) {
+        self.surface.jets(across, at, places, each);
+    }
     fn foot(&self, p: V, near: Option<Uv>) -> Uv {
         match near {
             Some(near) => self.surface.foot_from(p, near).uv,
@@ -151,6 +154,7 @@ impl Solid {
             out.faces.push(weigh::Face {
                 surface,
                 same: face.same,
+                loops_tell: false,
                 loops: face
                     .loops
                     .iter()

@@ -4,6 +4,9 @@ use super::geom::{Node, Patch, Spline, V, dist};
 
 /// How far a fitted curve or surface may stray, in millimetres.
 pub(crate) const FIT: f64 = 2e-6;
+/// The share of the last fit's error that halving its pieces leaves at most, unless the
+/// surface is torn.
+const TORN: f64 = 0.6;
 /// The most pieces of a fitted curve.
 const MOST: usize = 512;
 
@@ -50,7 +53,8 @@ pub(crate) fn curve(mut at: Vec<f64>, of: &mut dyn FnMut(f64) -> [V; 2]) -> Opti
 
 /// Bicubic pieces through points of a surface, with more of them until they keep
 /// to it. Neighbours share the points of the side between them. `cells` says
-/// where the surface begins, may change its law and ends in each parameter.
+/// where the surface begins, may change its law and ends in each parameter. `None` where
+/// it is torn or bends more than so many pieces can follow.
 pub(crate) fn surface(
     [mut us, mut vs]: [Vec<f64>; 2],
     of: &mut dyn FnMut([f64; 2]) -> V,
@@ -67,6 +71,8 @@ pub(crate) fn surface(
             p[3],
         ]
     };
+    // How far the last fit was off, and how often halving hardly helped.
+    let (mut before, mut stuck) = (f64::INFINITY, 0);
     while us.len() * vs.len() <= 1 << 14 {
         let thirds = |at: &[f64]| -> Vec<f64> {
             let mut out: Vec<f64> = at
@@ -116,6 +122,7 @@ pub(crate) fn surface(
         // Between the points along one parameter, on the points of the
         // other: that parameter's own error.
         let mut split = [vec![false; us.len() - 1], vec![false; vs.len() - 1]];
+        let mut most = 0.0f64;
         for (i, u) in us.windows(2).enumerate() {
             for (j, v) in vs.windows(2).enumerate() {
                 for (a, b) in [
@@ -134,6 +141,7 @@ pub(crate) fn surface(
                     {
                         let gap = dist(fit.at(uv).0, of(uv));
                         split[axis][[i, j][axis]] |= gap.is_nan() || gap > 0.5 * FIT;
+                        most = most.max(gap);
                     }
                 }
             }
@@ -141,6 +149,13 @@ pub(crate) fn surface(
         if split.iter().flatten().all(|split| !split) {
             return Some(fit);
         }
+        // A cubic over half a piece is sixteen times closer, and even at a corner twice.
+        // Where it is neither, the surface is torn and no fit gets there.
+        stuck = if most > TORN * before { stuck + 1 } else { 0 };
+        if stuck == 3 {
+            return None;
+        }
+        before = most;
         for (cells, split) in [&mut us, &mut vs].into_iter().zip(split) {
             let mut more = Vec::with_capacity(cells.len());
             for (pair, split) in cells.windows(2).zip(split) {

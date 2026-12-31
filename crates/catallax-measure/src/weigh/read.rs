@@ -434,6 +434,7 @@ pub(super) fn model(
         out.faces.push(Face {
             surface: Box::new(Arc::clone(surface)),
             same: face.sense == Sense::Same,
+            loops_tell: matches!(geometry.surface(face.surface), Surface::BSpline(_)),
             loops,
             tolerance: off.max(stored),
         });

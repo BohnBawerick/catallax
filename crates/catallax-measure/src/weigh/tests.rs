@@ -74,6 +74,7 @@ fn face(frame: Frame, round: Round, same: bool, rims: &[(usize, bool)]) -> Face<
     Face {
         surface: Box::new(Once::new(frame, round)),
         same,
+        loops_tell: false,
         loops: rims
             .iter()
             .map(|(edge, forward)| {
@@ -595,6 +596,7 @@ fn woven(off: f64, waves: f64) -> Boundary<'static> {
                     along: [axis(j), axis(k)],
                 }),
                 same,
+                loops_tell: false,
                 loops: vec![
                     row.into_iter()
                         .map(|(edge, forward)| Use { edge, forward })

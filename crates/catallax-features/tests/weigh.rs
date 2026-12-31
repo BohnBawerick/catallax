@@ -4,7 +4,7 @@ use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_out
 use catallax_import::tolerant::{edit, opened};
 use catallax_measure::weigh::{Measured, WITHIN, Weight, weigh_body};
 use catallax_numbers::{Decider, with_operation_budget};
-use catallax_recipe::{FORMAT_V6, Recipe};
+use catallax_recipe::{FORMAT_V6, Recipe, StepId};
 use serde_json::{Value, json};
 use std::f64::consts::PI;
 
@@ -465,6 +465,182 @@ fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
     }
 }
 
+/// A file may be careless and leave no doubt all the same. Each of these is one kind that
+/// public files have.
+#[test]
+fn a_careless_file_weighs_what_its_formula_says() {
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../../catallax-import/tests/fixtures/careless/",
+                $name,
+                ".step"
+            ))
+        };
+    }
+    // Half of a tube of 1 mm in a wall of 5 mm, turned about the axis (Pappus).
+    let groove = PI * PI * (5.0 + 4.0 / (3.0 * PI));
+    for (what, text, volume) in [
+        // All the edge there is of it is one vertex, and its profile is a closed spline.
+        (
+            "ring of one face",
+            file!("ring-of-one-face"),
+            Some(72.0 * PI),
+        ),
+        // Its wall is a piece of 4 mm of a cone that the file gives 20 km of.
+        (
+            "frustum on a line of 20 km",
+            file!("frustum-on-a-line-of-20-km"),
+            Some(76.0 / 3.0 * PI),
+        ),
+        // The tube of its ring is as wide as the ring, so it touches its axis in one point,
+        // and the file names that point.
+        (
+            "horn on a rod",
+            file!("horn-on-a-rod"),
+            Some(128.0 * PI * (4.0 / 3.0 - PI / 4.0)),
+        ),
+        // Each end of it is a circle that starts and ends in such a point.
+        (
+            "half a ring that meets itself",
+            file!("half-a-ring-that-meets-itself"),
+            Some(64.0 * PI * PI),
+        ),
+        // The two ends of its slit are 5e-6 mm wide, and two edges of each miss each other
+        // by as much at the corner that they share.
+        (
+            "frame with a slit",
+            file!("frame-with-a-slit"),
+            Some(3.0 * (6.5 * 6.25 - 6.0 * (6.0 - 5e-6) - 4.5 * 5e-6)),
+        ),
+        // The groove is more of its ring than a round would be. Its marks say so, and a
+        // vertex on its own says it again.
+        (
+            "slab with a groove",
+            file!("slab-with-a-groove"),
+            Some(78.0 * PI - groove),
+        ),
+        // The vertex of its pole is 7e-4 mm from the corner of its face, in the next one.
+        (
+            "ball in three",
+            file!("ball-in-three"),
+            Some(500.0 / 3.0 * PI),
+        ),
+        // The marks alone are one witness.
+        (
+            "slab without the vertex",
+            file!("slab-with-a-groove-untold"),
+            None,
+        ),
+    ] {
+        let dec = &mut Decider::default();
+        let sha = catallax_import::sha256_hex(text.as_bytes());
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let first = edit::weigh_opened(&opened, 0, WITHIN, dec);
+        // Asked again it is the same answer.
+        assert_eq!(first, edit::weigh_opened(&opened, 0, WITHIN, dec), "{what}");
+        match (first, volume) {
+            (Ok((found, _)), Some(volume)) => holds(what, found.volume, volume, 1e-5 * volume),
+            (Err(refusal), None) => assert_eq!(refusal.code, "measure.side-not-sure", "{what}"),
+            (found, _) => panic!("{what}: {found:?}"),
+        }
+    }
+}
+
+/// The edges of a ball with a bore are splines with a knot every few millimetres, and the
+/// error that is stated covers what those cost at any accuracy that is asked for. The
+/// volume is the ball less the integral of its height over the bore, worked out apart.
+#[test]
+fn a_weight_states_what_the_knots_of_its_edges_cost() {
+    let text = include_str!("fixtures/bored-ball-of-splines.step");
+    let sha = catallax_import::sha256_hex(text.as_bytes());
+    let step = catallax_recipe::StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    for within in [1e-4, 1e-6, WITHIN] {
+        // A new one each time, as a body that is asked again gives what it gave.
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let found = edit::weigh_opened(&opened, 0, within, dec);
+        let (found, _) = found.unwrap_or_else(|refusal| panic!("{within}: {refusal:?}"));
+        let most = (10.0 * within).max(1e-6) * 9744.4749;
+        holds(&format!("{within}"), found.volume, 9744.47486, most);
+    }
+}
+
+/// The tube of a ring at the end of a rod is as wide as the ring, and the ring is a spline.
+/// All of it that lies on the axis is one point, where the nearest place on it jumps to and
+/// fro. What a jump goes over there is no area. The volume is OpenCASCADE's for the solid
+/// before its faces were written as splines.
+#[test]
+fn a_ring_of_splines_that_touches_its_axis_is_weighed() {
+    let text = include_str!("fixtures/rod-with-a-horn-of-splines.step");
+    let sha = catallax_import::sha256_hex(text.as_bytes());
+    let step = catallax_recipe::StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let opened = opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+    let (found, work) =
+        with_operation_budget(200_000, || edit::weigh_opened(&opened, 0, WITHIN, dec));
+    let (found, _) = found.unwrap_or_else(|refusal| panic!("{refusal:?} {work:?}"));
+    holds("rod with a horn", found.volume, 14_704.014_964, 1e-3);
+}
+
+/// One edge of a block is written twice, straight and with waves of up to 0.002 mm, and a
+/// face lies between the two. They cross again and again, so nothing tells which side of
+/// either the face is on, and neither side is any part of the 20 by 10 by 10 mm.
+#[test]
+fn a_face_between_an_edge_and_its_double_leaves_the_weight() {
+    for text in [
+        include_str!("fixtures/edge-written-twice-4-waves.step"),
+        include_str!("fixtures/edge-written-twice-12-waves.step"),
+    ] {
+        let sha = catallax_import::sha256_hex(text.as_bytes());
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let dec = &mut Decider::default();
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        holds("block", found.volume, 2000.0, 1e-3);
+        // A mirror turns every loop. The face written as it stands must stay taken as it
+        // stands in the mirrored copy too, and the saved copy must open and weigh the same.
+        let solid = edit::EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+        let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mirrored = solid.placed(mirror, [0.0, 0.0, 0.0], &Clone::clone);
+        let made = mirrored
+            .publish(dec)
+            .unwrap_or_else(|refusal| panic!("mirror: {}", refusal.code));
+        let (found, _) = edit::weigh_opened(&made.opened, 0, WITHIN, dec).unwrap();
+        holds("mirror", found.volume, 2000.0, 1e-3);
+        let written = catallax_import::sha256_hex(&made.bytes);
+        let next = StepId::new("part").unwrap();
+        let opened = opened::open_step(
+            &made.bytes,
+            &written,
+            &next,
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap_or_else(|error| panic!("mirror reopen: {error:?}"));
+        let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        holds("mirror reopened", found.volume, 2000.0, 1e-3);
+    }
+}
+
+/// A circle turned about a line across it gives a lemon inside an apple. The one face of
+/// this file is on both, and goes through itself where they meet. What its surface goes
+/// round once and what it goes round twice add up to the volume of no solid.
+#[test]
+fn a_turned_face_on_both_sides_of_its_axis_has_no_weight() {
+    let text = include_str!("fixtures/ring-through-itself.step");
+    let sha = catallax_import::sha256_hex(text.as_bytes());
+    let step = catallax_recipe::StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let opened = opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+    let refusal = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap_err();
+    assert_eq!(refusal.code, "tolerant.geometry", "{refusal:?}");
+}
+
 /// A surface model whose faces close is taken for a solid, so its marks are looked at as
 /// those of one. Where the faces share no edge, that is after they are sewn.
 #[test]
@@ -643,6 +819,61 @@ fn a_hollow_counts_as_one_however_its_file_marks_it() {
         assert_eq!(opened.bodies().len(), 1, "{way}");
         let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
         holds(way, found.volume, 1000.0 - 125.0, 1e-3);
+    }
+}
+
+/// A ball rolled along a rim leaves a band whose stored sense says nothing of its
+/// parameters. The rim of a cylinder cut at a slant, and the loop in which a thinner
+/// cylinder comes out of a thicker one.
+#[test]
+fn a_rolled_rim_weighs_what_is_proved_of_it() {
+    let pose = |turn: [&str; 4], at: [&str; 3]| json!({"rotation": turn, "translation": at});
+    let straight = ["1", "0", "0", "0"];
+    let laid = ["1", "1", "0", "0"];
+    let side =
+        |step: &str, segment: &str| json!({"step": step, "role": {"side": {"segment": segment}}});
+    let round = |between: [Value; 2]| {
+        json!({"id": "round", "op": "fillet", "body": "joined", "radius": "1/2",
+            "edges": [{"between": between}]})
+    };
+    let slanted = [
+        json!({"id": "post", "op": "cylinder", "radius": "5", "height": "16",
+            "pose": pose(straight, ["0", "0", "0"])}),
+        json!({"id": "section", "op": "sketch", "plane": pose(laid, ["0", "-30", "0"]),
+            "loops": [[{"kind": "line", "id": "slant", "to": ["30", "-29/2"]},
+                       {"kind": "line", "id": "right", "to": ["30", "40"]},
+                       {"kind": "line", "id": "top", "to": ["-30", "40"]},
+                       {"kind": "line", "id": "left", "to": ["-30", "61/2"]}]]}),
+        json!({"id": "over", "op": "extrude", "profile": "section",
+            "direction": ["0", "1", "0"], "distance": "60"}),
+        json!({"id": "joined", "op": "boolean", "kind": "subtract", "target": "post", "tool": "over"}),
+        round([side("post", "wall"), side("over", "slant")]),
+    ];
+    let crossed = [
+        json!({"id": "post", "op": "cylinder", "radius": "10", "height": "40",
+            "pose": pose(straight, ["0", "0", "0"])}),
+        json!({"id": "pin", "op": "cylinder", "radius": "4", "height": "40",
+            "pose": pose(laid, ["8", "20", "20"])}),
+        json!({"id": "joined", "op": "boolean", "kind": "union", "target": "post", "tool": "pin"}),
+        round([side("post", "wall"), side("pin", "wall")]),
+    ];
+    for (what, steps) in [("slanted", &slanted[..]), ("crossed", &crossed[..])] {
+        let outcome = evaluated(&part(steps));
+        let EvaluationOutcome::Exact(built) = &outcome else {
+            panic!("{what} is exact")
+        };
+        let (model, body) = (&built.built().model, built.built().result);
+        let dec = &mut Decider::default();
+        let proved = catallax_measure::volume(model, body, &Default::default(), dec).unwrap();
+        let [low, high] = [&proved.value.lo, &proved.value.hi].map(|x| x.to_f64_nearest());
+        let found = weight(&outcome).volume;
+        assert!(
+            found.value - found.error <= high
+                && found.value + found.error >= low
+                && high - low <= 2e-6 * low
+                && found.error <= 1e-6 * low,
+            "{what}: {found:?} for {low} to {high}"
+        );
     }
 }
 

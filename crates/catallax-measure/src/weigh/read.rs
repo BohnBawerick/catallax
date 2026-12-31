@@ -3,7 +3,7 @@
 use super::skins::{Bent, Meeting, NetSkin, RoundSkin, Straight, Threaded};
 use super::{Boundary, Carrier, Edge, Face, Jet, Path, Use, Uv, Way, refuse};
 use catallax_intersect::{CurveForm, curve_form};
-use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_numbers::{Decider, Real, Refusal};
 use catallax_shapes::binary64::vector::{V, cross, length, sub, unit};
 use catallax_shapes::binary64::{Conic, Frame, Net, Round, Strand, Tube};
 use catallax_shapes::{ConicArc, Curve, Point3, Surface, Vector3};

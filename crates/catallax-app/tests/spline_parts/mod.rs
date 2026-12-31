@@ -151,7 +151,7 @@ pub fn exchange(name: &str, built: &ApplicationBody, iges: bool) {
             let report =
                 catallax_iges::write_iges(model, &[id], &Default::default(), dec, &mut bytes)
                     .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-            assert!(report.max_deviation <= tolerance);
+            assert!(report.max_deviation.unwrap() <= tolerance);
             assert_eq!(report.faces, faces, "{name}");
             files.push(("igs", bytes));
         });

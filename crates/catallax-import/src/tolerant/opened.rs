@@ -84,6 +84,9 @@ pub struct BodyOutcome {
     solid: OnceLock<Arc<super::Filled>>,
     /// The same with a copy of every edge on each of its faces, for edits.
     followed: OnceLock<Arc<super::Filled>>,
+    /// What its marks leave unsure, where that was not looked at as the file was opened
+    /// and somebody has asked since.
+    doubt: OnceLock<Option<String>>,
     moved: Vec<crate::FaceTolerance>,
 }
 
@@ -101,6 +104,7 @@ impl BodyOutcome {
             repaired_faces: None,
             solid: OnceLock::new(),
             followed: OnceLock::new(),
+            doubt: OnceLock::new(),
             moved: Vec::new(),
         }
     }
@@ -498,6 +502,22 @@ impl OpenedStep {
             Storage::Certified { model, body } => Some((model, *body)),
             Storage::Tolerant(_) | Storage::Source => None,
         }
+    }
+
+    /// What `look` says is unsure of a body whose marks [`Self::sides_unread`]. Every step
+    /// that takes the body asks, and looking costs as much as the step itself on a part of
+    /// many faces, so it is done once. No request is charged for it.
+    pub(super) fn doubt(
+        &self,
+        index: usize,
+        look: impl FnOnce() -> Result<Option<String>, Refusal>,
+    ) -> Result<Option<String>, Refusal> {
+        let kept = &self.bodies[index].doubt;
+        if let Some(doubt) = kept.get() {
+            return Ok(doubt.clone());
+        }
+        let doubt = uncharged_memo(look)?;
+        Ok(kept.get_or_init(|| doubt).clone())
     }
 
     /// The name of the product that a solid of the file is the shape of. Finding that reads
@@ -1114,6 +1134,29 @@ mod tests {
         assert_eq!(copies(opened.solid(0, dec).unwrap()), 0);
         assert!(opened.bodies[0].followed.get().is_none());
         assert!(copies(opened.followed(0, dec).unwrap()) > 0);
+    }
+
+    /// What the marks of a body leave unsure is looked for once, however many steps ask,
+    /// and none of them pays for it. A look that fails is made again.
+    #[test]
+    fn the_sides_of_a_body_are_looked_at_once() {
+        let opened = open(&box_step(BoxFixture::new(["2", "3", "4"])), n::DEFAULT_WORK);
+        let looks = std::cell::Cell::new(0);
+        let look = || {
+            looks.set(looks.get() + 1);
+            let dec = &mut Decider::default();
+            dec.charge_work(5)?;
+            match looks.get() {
+                1 => Err(Refusal::new("tolerant.test", "")),
+                _ => Ok(Some("one face".to_owned())),
+            }
+        };
+        assert!(opened.doubt(0, look).is_err());
+        let (found, work) = with_operation_budget(1, || [0; 3].map(|_| opened.doubt(0, look)));
+        for doubt in found {
+            assert_eq!(doubt.unwrap().as_deref(), Some("one face"));
+        }
+        assert_eq!((looks.get(), work.used), (2, 0));
     }
 
     /// The same solid, opened with too little left to prove it, can be proved

@@ -145,7 +145,7 @@ fn evaluate_with(
         return Err(error);
     }
     Ok(json!({"format":"catallax-manifest/3","status":"answered",
-        "exact":marks.is_empty() && report.max_deviation == catallax_numbers::Rational::zero(),
+        "exact":marks.is_empty() && report.max_deviation == Some(catallax_numbers::Rational::zero()),
         "result":null,"properties":null,"step":null,"marks":marks,"refusal":null,
         "iges":published(&options, &report, &bytes)}))
 }
@@ -154,8 +154,8 @@ fn published(options: &IgesOptions, report: &IgesReport, bytes: &[u8]) -> Value 
     json!({"file":"answer.igs","bytes":bytes.len(),
         "sha256":Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>(),
         "units":"mm","tolerance_mm":options.tolerance.to_string(),"scale_digits":options.scale_digits,
-        "max_deviation_mm":report.max_deviation.to_string(),
-        "trim_deviation_mm":report.trim_deviation.to_string(),
+        "max_deviation_mm":report.max_deviation.as_ref().map(ToString::to_string),
+        "trim_deviation_mm":report.trim_deviation.as_ref().map(ToString::to_string),
         "scale":report.scale.to_string(),
         "coordinate_bound_mm":report.coordinate_bound.to_string(),
         "solids":report.solids,"faces":report.faces,"edges":report.edges,

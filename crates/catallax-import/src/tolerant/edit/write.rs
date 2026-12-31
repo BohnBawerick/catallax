@@ -42,6 +42,13 @@ pub(crate) struct Written {
     pub known: Known,
 }
 
+impl Written {
+    /// Each face written, with the face of the solid that it is or is a part of.
+    pub fn whose(&self) -> impl Iterator<Item = (u64, usize)> {
+        self.faces.iter().copied().zip(self.sources.iter().copied())
+    }
+}
+
 struct Text {
     text: String,
     next: u64,
@@ -2033,14 +2040,17 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     // With each, where it starts and the way from there to its end.
     let mut curves: Vec<Vec<(bool, u64, [Uv; 2])>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
+    let shapes: Vec<Surface> = (0..solid.faces.len())
+        .map(|face| surface_written(solid, face))
+        .collect();
     for (i, face) in solid.faces.iter().enumerate() {
-        let written = surface_written(solid, i);
-        let surface = out.surface(&written);
+        let written = &shapes[i];
+        let surface = out.surface(written);
         surfaces.push(surface);
         if matches!(written, Surface::Plane(_)) {
             continue;
         }
-        let traces = paths(solid, &read, i, &written, FINER, dec)?;
+        let traces = paths(solid, &read, i, written, FINER, dec)?;
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {
@@ -2122,7 +2132,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     for (i, face) in solid.faces.iter().enumerate() {
         let mut bounds = Vec::new();
         let outer = outer_loop(solid, i);
-        for (k, row) in listed(solid, i) {
+        for (k, row) in listed(solid, i, &shapes[i]) {
             let uses: Vec<u64> = row
                 .iter()
                 .map(|u| {
@@ -2256,10 +2266,10 @@ fn names(name: &super::solid::Name) -> [String; 2] {
 /// So each boundary is listed from a use that leaves every seam of it in
 /// its order, and of two boundaries that share a seam the one with the later
 /// use comes later. Where no start does it for all seams the boundary is
-/// listed as it is, and the judgement of the written file refuses it.
-fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
+/// listed as it is, and the judgement of the written file refuses it. `written` is the
+/// surface of the face as the file has it.
+fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
-    let written = surface_written(solid, at);
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
@@ -2308,7 +2318,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
             let last = (start + count - 1) % count;
             (own.iter()).any(|[_, late]| *late == last) && {
                 let e = &solid.edges[row[last].edge];
-                (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+                (e.range.iter()).any(|t| pole_at(written, e.curve.point(*t)))
             }
         };
         let start = starts.clone().find(ends_so).or_else(|| starts.next());
@@ -2558,7 +2568,7 @@ mod tests {
             for (t, end) in e.range.into_iter().zip(e.ends) {
                 assert!(dist(e.curve.point(t), solid.vertices[end].p) < 1e-13);
             }
-            let rows = listed(&solid, 0);
+            let rows = listed(&solid, 0, &surface_written(&solid, 0));
             let row = &rows[0].1;
             let last = row[2];
             assert_eq!((last.edge, last.forward), (1, same), "{same} {up}");

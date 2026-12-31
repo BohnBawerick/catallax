@@ -1,4 +1,4 @@
-{"part":"pole-ball_t90_b-1e-07_cap","step":"open","file":"tools/guard/parts/pole-ball_t90_b-1e-07_cap.step","chord":"0.003","seconds":7,"cpu":2.2,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"exact","solids":1,"volume":2094.3951338091206,"within":0.00010619396345294902,"file":2094.395113},"truth":2094.395123,"truth_by":"occt"}
+{"part":"pole-ball_t90_b-1e-07_cap","step":"open","file":"tools/guard/parts/pole-ball_t90_b-1e-07_cap.step","chord":"0.003","seconds":19,"cpu":12.5,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"exact","solids":1,"volume":2094.3951338091206,"within":0.00010619396345294902,"file":2094.395113},"truth":2094.395123,"truth_by":"occt"}
 
 {"part":"pole-ball_t90_b-1e-07_cap","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["6.2","2.4","2.4"]},"size":["5","10","10"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":2070.202100560543,"within":0.00021260082904140206,"file":2070.20208},"truth":2070.202088,"truth_by":"occt"}
 

@@ -42,6 +42,7 @@ mod gate;
 pub(super) mod geom;
 mod iges;
 mod level;
+mod model;
 mod outline;
 mod parts;
 mod profile;
@@ -79,8 +80,8 @@ use solid::{Solid, refuse};
 #[derive(Clone, Debug)]
 pub struct EditSolid {
     solid: Solid,
-    /// The file a Boolean's result was judged in, opened: what `publish`
-    /// gives out where the body still writes to the same bytes.
+    /// The file the body was judged in, opened: what `publish` gives out. Whatever
+    /// changes what the body is written as, its name too, takes the file away.
     kept: Option<std::sync::Arc<gate::Kept>>,
     /// Where the body is nothing but bodies that were judged or opened as
     /// they stood, each moved and set beside the others: those bodies, each
@@ -186,13 +187,23 @@ impl EditSolid {
     }
 
     /// The body under another name, for its solid and its product. An empty name leaves
-    /// it as it is.
+    /// it as it is. The file that it was judged in holds the name it had.
     #[must_use]
     pub fn named(mut self, name: &str) -> Self {
-        if !name.is_empty() {
-            self.solid.name = solid::Name::both(name);
+        let name = solid::Name::both(name);
+        if name != solid::Name::default() && name != self.solid.name {
+            self.solid.name = name;
+            self.kept = None;
         }
         self
+    }
+
+    /// The body as one that a result is made from.
+    fn input(&self) -> gate::Input<'_> {
+        gate::Input {
+            solid: &self.solid,
+            file: self.kept.as_deref(),
+        }
     }
 
     /// A drill's shape from a point along a direction. `None` where the
@@ -322,8 +333,9 @@ impl EditSolid {
             }
         }
         if met {
-            let inputs: Vec<&solid::Solid> = std::iter::once(&self.solid)
-                .chain(others.iter().map(|other| &other.solid))
+            let inputs: Vec<gate::Input<'_>> = std::iter::once(self)
+                .chain(others)
+                .map(Self::input)
                 .collect();
             let (_, kept) = gate::judge(&inputs, BooleanKind::Unite, Some(&all.solid), dec)?;
             all.kept = kept.map(std::sync::Arc::new);
@@ -350,12 +362,12 @@ impl EditSolid {
         match self.boolean_unjudged(tool, kind, dec) {
             Ok(mut built) => {
                 let (_, kept) =
-                    gate::judge(&[&self.solid, &tool.solid], kind, Some(&built.solid), dec)?;
+                    gate::judge(&[self.input(), tool.input()], kind, Some(&built.solid), dec)?;
                 built.kept = kept.map(std::sync::Arc::new);
                 Ok(built)
             }
             Err(refusal) if refusal.code == "tolerant.empty" => {
-                gate::judge(&[&self.solid, &tool.solid], kind, None, dec)?;
+                gate::judge(&[self.input(), tool.input()], kind, None, dec)?;
                 Err(refusal)
             }
             Err(refusal) => Err(refusal),
@@ -391,7 +403,12 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<[usize; 3], Refusal> {
-        let (judged, _) = gate::judge(&[&target.solid, &tool.solid], kind, Some(&self.solid), dec)?;
+        let (judged, _) = gate::judge(
+            &[target.input(), tool.input()],
+            kind,
+            Some(&self.solid),
+            dec,
+        )?;
         Ok([judged.pairs, judged.spots, judged.lines])
     }
 
@@ -419,7 +436,7 @@ impl EditSolid {
         // body read back from the written bytes is held to what such a step
         // may change: nothing outside the wedges of the chosen edges.
         let (_, kept, back) =
-            gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
+            gate::judge_read(&[self.input()], BooleanKind::Unite, Some(&built.solid), dec)?;
         let made = back.as_ref().unwrap_or(&built.solid);
         wedge::judge(&source, made, &asked, dec)?;
         built.kept = kept.map(std::sync::Arc::new);
@@ -465,7 +482,7 @@ impl EditSolid {
         .solid(dec)?;
         round.touches.clone_from(&self.solid.touches);
         round.name.clone_from(&self.solid.name);
-        let parts = [&self.solid, &hollow];
+        let parts = [self.input(), (&hollow).into()];
         let (_, kept) = gate::judge(&parts, BooleanKind::Subtract, Some(&round), dec)?;
         Ok(Self {
             solid: round,
@@ -554,7 +571,7 @@ impl EditSolid {
             let judged = |mut solid: Solid, dec: &mut Decider| {
                 solid.name.clone_from(&self.solid.name);
                 let (_, kept, back) =
-                    gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&solid), dec)?;
+                    gate::judge_read(&[self.input()], BooleanKind::Unite, Some(&solid), dec)?;
                 if let Some(back) = &back {
                     push::within(&self.solid, face, by, back, dec)?;
                 }
@@ -663,22 +680,14 @@ impl EditSolid {
         self.solid.faces.iter().map(|face| face.origins.as_slice())
     }
 
-    /// Writes the body and opens it from the written bytes. A Boolean's
-    /// result was opened from its bytes when it was judged, and where the
-    /// body still writes to those bytes that opening is given out.
+    /// The body as it is written, opened from the written bytes. The result of a step
+    /// was written and opened when it was judged, and that file is given out.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
         // Every file given out was judged. Where no judged operation made
         // the body as it stands, it is judged here as it is written: this is
         // the one way out, so no step can leave it out.
-        let known = match &self.kept {
-            Some(kept) => {
-                let same = write::step(&self.solid, kept.patches, dec)?.bytes == kept.bytes;
-                same.then(|| std::sync::Arc::clone(kept))
-            }
-            None => None,
-        };
-        let kept = match (known, &self.copies) {
-            (Some(kept), _) => kept,
+        let kept = match (&self.kept, &self.copies) {
+            (Some(kept), _) => std::sync::Arc::clone(kept),
             (None, Some(parts)) => std::sync::Arc::new(gate::moved(&self.solid, parts, dec)?),
             (None, None) => std::sync::Arc::new(gate::written(&self.solid, dec)?),
         };
@@ -1041,13 +1050,15 @@ fn whole_body(
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
-        let sides = sides::settle(&solid, dec)?;
-        let wrong = sides.turns.iter().position(|turn| !turn.is_none());
-        solid.unsure = match (sides.unsure, wrong) {
-            (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
-            (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
-            (None, None) => None,
-        };
+        solid.unsure = opened.doubt(index, || {
+            let sides = sides::settle(&solid, dec)?;
+            let wrong = sides.turns.iter().position(|turn| !turn.is_none());
+            Ok(match (sides.unsure, wrong) {
+                (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
+                (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
+                (None, None) => None,
+            })
+        })?;
     }
     Ok((solid, sources))
 }
@@ -1067,16 +1078,15 @@ pub struct IgesAppearance {
 }
 
 /// Writes every body of an opened file as IGES, with the widest of its stored
-/// tolerances, its measured gaps and what healing moved as the file's resolution. The geometry is
-/// written in binary64 as read, and
-/// the file says that its deviation is not established; use
-/// [`catallax_iges::write_iges_styled`] for a body with an exact model.
+/// tolerances, its measured gaps and what healing moved as the file's resolution. The
+/// geometry is written in binary64 as read, and the file says that its deviation is not
+/// established.
 pub fn write_iges<W: std::io::Write>(
     opened: &OpenedStep,
     appearance: &IgesAppearance,
     dec: &mut Decider,
     out: &mut W,
-) -> Result<catallax_iges::tolerant::Report, catallax_iges::IgesError> {
+) -> Result<catallax_iges::IgesReport, catallax_iges::IgesError> {
     let step = StepId::new("part").expect("a step name");
     let origin = |key: &str| {
         vec![Origin {
@@ -1084,21 +1094,27 @@ pub fn write_iges<W: std::io::Write>(
             role: Role::Imported { key: key.into() },
         }]
     };
+    let mut model = Model::new();
     let mut bodies = Vec::new();
-    // No reader keeps a resolution finer than this.
-    let mut tolerance = 1e-9f64;
+    let mut looks = catallax_iges::IgesAppearance::default();
     for index in 0..opened.bodies().len() {
         let solid = opened_body(opened, index, &origin, dec)?;
-        let (body, gap) = iges::body(
-            &solid,
-            appearance.bodies.get(&index).cloned(),
-            &|name| appearance.faces.get(name).cloned(),
-            dec,
-        )?;
-        tolerance = tolerance.max(solid.known_to()).max(gap);
-        bodies.push(body);
+        let added = iges::body(&mut model, &solid, dec)?;
+        if let Some(name) = appearance.bodies.get(&index) {
+            looks.bodies.insert(added.body, name.clone());
+        }
+        for face in added.faces {
+            let first = model.face_origins(face).first();
+            if let Some(Role::Imported { key }) = first.map(|origin| &origin.role)
+                && let Some(style) = appearance.faces.get(key)
+            {
+                looks.faces.insert(face, style.clone());
+            }
+        }
+        bodies.push(added.body);
     }
-    catallax_iges::tolerant::write(&bodies, tolerance, out)
+    let options = catallax_iges::IgesOptions::default();
+    catallax_iges::write_iges_styled(&model, &bodies, &options, &looks, dec, out)
 }
 
 fn numerical(

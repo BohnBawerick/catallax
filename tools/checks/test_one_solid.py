@@ -45,7 +45,6 @@ CALLS = re.compile(
 GOING = {
     "catallax-app/src/outcome.rs": "NumericalApplicationBody",
     "catallax-features/src/boolean_tolerant/operand.rs": "Operand",
-    "catallax-iges/src/tolerant.rs": "Body",
     "catallax-import/src/numerical/analytic/constructed.rs": "SewnSurfaceBody",
     "catallax-import/src/recognize.rs": "Solid",
     "catallax-import/src/tolerant.rs": "TolerantBody",

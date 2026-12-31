@@ -145,7 +145,7 @@ impl EditSolid {
             ));
         }
         solid.name.clone_from(&self.solid.name);
-        let kept = gate::judge_half([&self.solid, &other], &sheet.solid, &solid, dec)?;
+        let kept = gate::judge_half([self.input(), (&other).into()], &sheet.solid, &solid, dec)?;
         Ok(Self {
             solid,
             kept: kept.map(Arc::new),
@@ -190,7 +190,7 @@ mod tests {
         let cut = sheet(0.0);
         let [front, back] = halves(&body, &cut, dec).unwrap();
         // The sheet's face looks back along x.
-        let right = gate::judge_half([&body, &back], &cut, &front, dec);
+        let right = gate::judge_half([(&body).into(), (&back).into()], &cut, &front, dec);
         assert!(right.is_ok(), "{right:?}");
         let mut filled = front.clone();
         let hollow = filled.shells().into_iter().min_by_key(Vec::len).unwrap();
@@ -206,7 +206,7 @@ mod tests {
             ("a half without its hollow", &filled),
             ("a half cut 0.01 mm beside the sheet", &short),
         ] {
-            let judged = gate::judge_half([&body, &back], &cut, wrong, dec);
+            let judged = gate::judge_half([(&body).into(), (&back).into()], &cut, wrong, dec);
             assert!(judged.is_err(), "{name} was taken");
         }
     }

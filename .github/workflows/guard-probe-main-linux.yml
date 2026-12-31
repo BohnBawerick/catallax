@@ -1,0 +1,40 @@
+name: guard probe main linux
+
+on:
+  push:
+    branches:
+      - scratch/cx-lost-files-fix-probe-main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guard-probe-main-linux
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: Build guard probe
+        run: |
+          cargo build --locked --release -p catallax-features --example guard_probe
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/release/examples/guard_probe "$RUNNER_TEMP/bin/guard_probe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guard-probe-main-linux
+          path: ${{ runner.temp }}/bin/guard_probe
+          if-no-files-found: error

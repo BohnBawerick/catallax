@@ -1,45 +1,27 @@
-NumericalBody catallax-app/src/lib.rs
-NumericalBody catallax-app/tests/numerical.rs
-NumericalBody catallax-cli/src/bounded.rs
-NumericalBody catallax-cli/src/numerical_step.rs
-NumericalBody catallax-cli/tests/numerical.rs
-NumericalBody catallax-features/src/deform.rs
-NumericalBody catallax-features/src/evaluate_numerical_fillet.rs
-NumericalBody catallax-features/src/fillet_native.rs
-NumericalBody catallax-features/src/fillet_numerical.rs
-NumericalBody catallax-features/src/fillet_rolling_body.rs
-NumericalBody catallax-features/src/fillet_rolling_corner_body.rs
-NumericalBody catallax-features/src/fillet_rolling_ring.rs
-NumericalBody catallax-features/src/fillet_rolling_vertex_body.rs
-NumericalBody catallax-features/src/numerical.rs
+# NumericalDefinition (31 December 2026): no body stores it. It is the list a maker
+# writes and the view an Admission reads back. It goes before the release. What is
+# left is counted again after the coming pieces, and then decided. Who writes it
+# today (paths under crates/), and the piece that takes each:
+#
+# Rounds:
+#   catallax-features/src/fillet_numerical.rs, fillet_rolling_body.rs
+#   edit a copy without naming the type: fillet_native.rs, fillet_rolling_corner_body.rs,
+#   fillet_rolling_ring.rs, fillet_rolling_vertex_body.rs
+#   the copy of an exact body they start from: numerical_embedding.rs, numerical_embedding/seams.rs
+# Shell:
+#   turned hollows: catallax-features/src/revolution_body.rs
+# Draft writes none.
+# No coming piece takes these yet:
+#   forms: catallax-features/src/form.rs
+#   sweeps and lofts: general_sweep.rs, general_sweep/guided_loft.rs, general_sweep/recipe.rs
+#   bends and twists: deform.rs
+#   edits of flat-faced fitted parts (catallax-numerical-recipe/1): numerical.rs
+#   surfaces sewn from a file: catallax-import/src/numerical/analytic.rs, analytic/toroids.rs
+#   the public build_numerical: catallax-app/src/lib.rs
+# Go with the last maker: catallax-features/src/model_body.rs (the builder) and
+# catallax-topology/src/numerical (the admission reads it).
 NumericalBody catallax-features/tests/m11_spline_fillet.rs
-NumericalBody catallax-features/tests/numerical_edits.rs
-NumericalBody catallax-features/tests/numerical_fillet_admission.rs
-NumericalBody catallax-import/src/numerical/analytic/constructed.rs
 NumericalBody catallax-import/src/tolerant/edit.rs
-NumericalBody catallax-import/src/tolerant/opened.rs
-NumericalBody catallax-import/tests/check_once.rs
-NumericalBody catallax-import/tests/common/topped_tube.rs
-NumericalBody catallax-import/tests/one_writer.rs
-NumericalBody catallax-import/tests/tolerant_healing.rs
-NumericalBody catallax-topology/src/numerical.rs
-NumericalBody catallax-topology/src/numerical/edge_gap.rs
-NumericalBody catallax-topology/src/numerical/edge_proof/tests.rs
-NumericalBody catallax-topology/src/numerical/import_gap.rs
-NumericalBody catallax-topology/src/numerical/model_tests.rs
-NumericalBody catallax-topology/src/numerical/native.rs
-NumericalBody catallax-topology/src/numerical/tolerance/pairs.rs
-NumericalBody catallax-topology/tests/common/native_annulus.rs
-NumericalBody catallax-topology/tests/common/winding_bore.rs
-NumericalBody catallax-topology/tests/numerical_copy_tags.rs
-NumericalBody catallax-topology/tests/numerical_import_gap.rs
-NumericalBody catallax-topology/tests/numerical_pair_search.rs
-NumericalBody catallax-topology/tests/numerical_recorded.rs
-NumericalBody catallax-topology/tests/numerical_shells.rs
-NumericalBody catallax-topology/tests/numerical_tolerance_rules.rs
-NumericalBody catallax-topology/tests/numerical_toroids.rs
-NumericalBody catallax-topology/tests/numerical_trim.rs
-NumericalBody catallax-topology/tests/numerical_trim/native.rs
 NumericalDefinition catallax-app/src/lib.rs
 NumericalDefinition catallax-app/tests/numerical_cases/mod.rs
 NumericalDefinition catallax-features/src/deform.rs
@@ -70,6 +52,7 @@ NumericalDefinition catallax-topology/src/numerical/edge_proof.rs
 NumericalDefinition catallax-topology/src/numerical/import_gap.rs
 NumericalDefinition catallax-topology/src/numerical/model_tests.rs
 NumericalDefinition catallax-topology/src/numerical/native.rs
+NumericalDefinition catallax-topology/src/numerical/record.rs
 NumericalDefinition catallax-topology/src/numerical/retighten.rs
 NumericalDefinition catallax-topology/src/numerical/shells.rs
 NumericalDefinition catallax-topology/src/numerical/source.rs

@@ -612,10 +612,10 @@ fn a_linear_law_on_a_circular_edge_follows_its_contact_sections() {
     assert!(!work.exhausted, "{work:?}");
     // The law is linear in arc length, so the centre line mixes the angle
     // with its cosine: no rational carrier holds it, and the band is fitted.
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
         panic!("a law on a circular edge builds as a fitted band");
     };
-    let faces = &result.body().definition().faces;
+    let faces = &result.admission().unwrap().definition().faces;
     assert_eq!(faces.len(), 6);
     let blends: Vec<_> = faces
         .iter()
@@ -674,7 +674,7 @@ fn a_linear_law_on_a_circular_edge_follows_its_contact_sections() {
     // The band's boundary: a rail on the top at the contact r from the
     // wall, a rail on the wall r below the top, and the end sections in the
     // two end planes, at radius 1 where the law starts and 2 where it ends.
-    let definition = result.body().definition();
+    let definition = result.admission().unwrap().definition();
     let mut kinds = Vec::new();
     for trim in blend.loops.iter().flatten() {
         let edge = &definition.edges[trim.edge];

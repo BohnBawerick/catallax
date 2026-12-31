@@ -136,7 +136,8 @@ def named():
 
 
 def left():
-    return LEFT.read_text().splitlines()
+    """The lines of the list, without its comments."""
+    return [line for line in LEFT.read_text().splitlines() if not line.startswith("#")]
 
 
 class OneSolid(unittest.TestCase):
@@ -194,6 +195,8 @@ enum BodyKind {
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--trim"]:
-        LEFT.write_text("".join(f"{line}\n" for line in left() if line in named()))
+        still = named()
+        lines = LEFT.read_text().splitlines()
+        LEFT.write_text("".join(f"{line}\n" for line in lines if line.startswith("#") or line in still))
     else:
         unittest.main()

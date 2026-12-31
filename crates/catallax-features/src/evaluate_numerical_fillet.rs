@@ -6,7 +6,7 @@ use crate::model_body::{self, Apart, HeldModel, ModelBody};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
 use catallax_topology::{
     EdgeId, FaceId,
-    numerical::{CopyTag, NumericalBody, NumericalOptions, tolerance},
+    numerical::{Admission, CopyTag, NumericalOptions, tolerance},
 };
 
 /// Rule T1's floor for own fitted geometry built from an exact body: the
@@ -29,7 +29,7 @@ fn exact_floor(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Rationa
 /// two entities of `source` that share no topology, `L`, tightens the fit
 /// target to `L/100` where that is under the target.
 fn near_small_features(
-    source: &NumericalBody,
+    source: &Admission,
     eps: &Rational,
     target: Rational,
     dec: &mut Decider,
@@ -52,38 +52,34 @@ fn near_small_features(
 pub enum EvaluationOutcome {
     /// Every retained body and continuation state remains on the exact path.
     Exact(EvaluationCheckpoint),
-    /// Scoped numerical checks, never an exact continuation checkpoint.
-    Numerical(Arc<NumericalFilletEvaluation>),
     /// A recipe on an imported part that is not exact, built within the
     /// part's stored tolerances. It always states a tolerance.
     Tolerant(Arc<TolerantEvaluation>),
-    /// A form, or a bend or a twist, stored as one body of the model.
+    /// A fitted body, stored as one body of the model. It states a tolerance
+    /// and is never an exact continuation checkpoint.
     Model(Arc<crate::model_body::ModelBody>),
 }
 
-/// Immutable authored controls, numerical geometry and canonical face origins.
+/// A fitted result while later steps of the recipe may still read it: its
+/// authored controls, admitted geometry and canonical face origins.
 #[derive(Clone, Debug)]
-pub struct NumericalFilletEvaluation {
+pub(crate) struct NumericalFilletEvaluation {
     recipe: Arc<Recipe>,
-    body: NumericalBody,
+    body: Admission,
     origins: BTreeMap<String, Vec<Origin>>,
 }
 impl NumericalFilletEvaluation {
-    /// Numerical geometry, native trims, declared tolerance and edit history.
-    pub fn body(&self) -> &NumericalBody {
-        &self.body
-    }
-    /// Authored controls retained for replay and parameter edits.
-    pub fn recipe(&self) -> &Recipe {
-        &self.recipe
-    }
-    /// Canonical origins keyed by the numerical definition's stable face keys.
-    pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
+    /// Canonical origins keyed by the definition's stable face keys.
+    pub(crate) fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
         &self.origins
+    }
+    /// The admitted geometry, native trims and declared tolerance.
+    pub(crate) fn body(&self) -> &Admission {
+        &self.body
     }
     /// The result as one body of the model: the admitted body as the model
     /// holds it, with its checks and rolled strips. Nothing is measured again.
-    pub fn into_model(self) -> ModelBody {
+    pub(crate) fn into_model(self) -> ModelBody {
         let admitted = &self.body;
         let held = HeldModel::adopted(
             admitted.solid(),
@@ -92,11 +88,7 @@ impl NumericalFilletEvaluation {
             admitted.options().clone(),
             &self.origins,
         );
-        ModelBody::new(self.recipe, held).proved(admitted.evidence().clone())
-    }
-    /// Consumes the result into its admitted geometry, authored controls and origins.
-    pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
-        (self.body, self.recipe, self.origins)
+        ModelBody::new(self.recipe, held).proved(self.body)
     }
 }
 
@@ -1721,7 +1713,8 @@ pub fn evaluate_outcome_with_opened(
         return Ok(EvaluationOutcome::Tolerant(Arc::new(result)));
     }
     if let Some(result) = context.bodies.remove(&recipe.result) {
-        return Ok(EvaluationOutcome::Numerical(result));
+        let body = Arc::unwrap_or_clone(result).into_model();
+        return Ok(EvaluationOutcome::Model(Arc::new(body)));
     }
     if let Some(result) = context.held.remove(&recipe.result) {
         let body = ModelBody::new(Arc::new(recipe.clone()), Arc::unwrap_or_clone(result));

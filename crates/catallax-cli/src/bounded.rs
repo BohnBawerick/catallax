@@ -108,7 +108,7 @@ pub fn numerical_evidence_summary(evidence: &catallax_numbers::NumericalEvidence
 /// undecided decision keeps its code, detail and exact rational magnitude bound;
 /// that residual does not grant geometric accuracy or body acceptance.
 pub fn numerical_build_summary(
-    result: &Result<catallax_app::NumericalBody, catallax_numbers::Refusal>,
+    result: &Result<catallax_app::Admission, catallax_numbers::Refusal>,
 ) -> Value {
     match result {
         Ok(body) => {

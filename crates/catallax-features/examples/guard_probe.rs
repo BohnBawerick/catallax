@@ -450,9 +450,9 @@ impl Part {
                     keep,
                 )
             }
-            Ok(EvaluationOutcome::Numerical(done)) => result(
+            Ok(EvaluationOutcome::Model(done)) if done.admission().is_some() => result(
                 &[Body {
-                    view: BodyView::Numerical(done.body()),
+                    view: BodyView::Numerical(done.admission().unwrap()),
                     solid: true,
                     of: None,
                 }],

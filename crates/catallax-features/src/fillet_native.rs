@@ -1540,7 +1540,7 @@ fn walk(
 }
 
 /// The admitted body and the origins of its faces by numerical face key.
-pub(crate) type Built = (NumericalBody, BTreeMap<String, Vec<Origin>>);
+pub(crate) type Built = (Admission, BTreeMap<String, Vec<Origin>>);
 
 /// A strip network beside its source. Every position in it is a proposal:
 /// nothing is embedded or admitted.

@@ -33,7 +33,7 @@ fn gapped(radius: &str) -> n::NumericalDefinition {
     definition
 }
 
-fn sample_names(body: &n::NumericalBody) -> Vec<&str> {
+fn sample_names(body: &n::Admission) -> Vec<&str> {
     body.evidence()
         .checks()
         .iter()

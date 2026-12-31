@@ -192,7 +192,7 @@ fn exact_exact_distance_pair_keeps_its_knot_grid_in_a_mixed_body() {
         )
         .unwrap();
         let encoded = catallax_numbers::transfer::encode(&body, &mut dec).unwrap();
-        let body: numerical::NumericalBody =
+        let body: numerical::Admission =
             catallax_numbers::transfer::decode(&encoded, &mut dec).unwrap();
         assert_eq!(
             catallax_numbers::transfer::encode(&body, &mut dec).unwrap(),
@@ -245,7 +245,7 @@ fn native_curves_survive_rebuild_vertex_repair_and_support_edit() {
         assert!(edited.evidence().checks().iter().any(|c|matches!(c,NumericalCheck::Samples{name,..} if name=="trim.native-endpoint-position")));
         assert!(edited.evidence().checks().iter().any(|c|matches!(c,NumericalCheck::Passed{name,..} if name=="trim.sampled-simple-oriented-parameter-loop")));
         let bytes = catallax_numbers::transfer::encode(&edited, &mut dec).unwrap();
-        let restored: numerical::NumericalBody =
+        let restored: numerical::Admission =
             catallax_numbers::transfer::decode(&bytes, &mut dec).unwrap();
         assert_eq!(restored.native_trims().len(), bindings.len());
         assert_eq!(
@@ -282,7 +282,7 @@ fn a_rebuild_resets_a_retained_curve_with_its_use_and_a_stored_body_has_no_tags(
         for binding in &mut bindings {
             binding.tag = tag.clone();
         }
-        let stated = |body: &numerical::NumericalBody| {
+        let stated = |body: &numerical::Admission| {
             body.evidence()
                 .checks()
                 .iter()
@@ -375,7 +375,7 @@ fn a_rebuild_resets_a_retained_curve_with_its_use_and_a_stored_body_has_no_tags(
 
         // A stored body is read back without tags.
         let bytes = catallax_numbers::transfer::encode(&body, &mut dec).unwrap();
-        let restored: numerical::NumericalBody =
+        let restored: numerical::Admission =
             catallax_numbers::transfer::decode(&bytes, &mut dec).unwrap();
         assert!(
             restored

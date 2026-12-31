@@ -9,7 +9,7 @@ use catallax_recipe::{Origin, Recipe};
 use catallax_shapes::{Point3, PointDef};
 use catallax_topology::numerical::tolerance::BodyFrame;
 use catallax_topology::numerical::{
-    CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
+    Admission, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
     NumericalOptions, NumericalTrim, NumericalVertex,
 };
 use catallax_topology::{
@@ -32,6 +32,10 @@ pub struct ModelBody {
     edge_keys: BTreeMap<EdgeId, String>,
     /// The checks of an admission that proved the body edge by edge.
     evidence: Option<Arc<NumericalEvidence>>,
+    /// That admission, with its records. It holds a model of its own, so it
+    /// is not handed between threads.
+    #[transfer(skip)]
+    admission: Option<Arc<Admission>>,
 }
 
 impl ModelBody {
@@ -46,16 +50,24 @@ impl ModelBody {
             face_keys: held.face_keys,
             edge_keys: held.edge_keys,
             evidence: None,
+            admission: None,
         }
     }
 
-    /// The same body with the checks of an admission that proved it edge by
-    /// edge.
-    pub(crate) fn proved(self, evidence: NumericalEvidence) -> Self {
+    /// The same body with the admission that proved it edge by edge.
+    pub(crate) fn proved(self, admission: Admission) -> Self {
         Self {
-            evidence: Some(Arc::new(evidence)),
+            evidence: Some(Arc::new(admission.evidence().clone())),
+            admission: Some(Arc::new(admission)),
             ..self
         }
+    }
+
+    /// The admission that proved the body edge by edge, where one did. A body
+    /// that was handed between threads keeps only its checks
+    /// ([`Self::evidence`]).
+    pub fn admission(&self) -> Option<&Admission> {
+        self.admission.as_deref()
     }
 
     /// The checks of the admission, where it proved the body edge by edge.

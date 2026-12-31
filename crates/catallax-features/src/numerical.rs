@@ -6,7 +6,7 @@ use catallax_shapes::{Curve, Line, Plane, Point3, Surface, Vector3};
 use catallax_topology::{
     Sense,
     numerical::{
-        self, NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions,
+        self, Admission, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions,
         NumericalTrim, NumericalVertex,
     },
 };
@@ -61,17 +61,17 @@ pub enum NumericalOperation {
 /// A checked numerical result and the source/edit definitions needed to replay it.
 #[derive(Clone, Debug)]
 pub struct NumericalBuilt {
-    body: NumericalBody,
+    body: Admission,
     recipe: NumericalRecipe,
     origins: BTreeMap<String, BTreeSet<String>>,
 }
 impl NumericalBuilt {
     /// Current checked geometry and its earlier checked states.
-    pub fn body(&self) -> &NumericalBody {
+    pub fn body(&self) -> &Admission {
         &self.body
     }
     /// Consumes the replay result into its admitted body.
-    pub fn into_body(self) -> NumericalBody {
+    pub fn into_body(self) -> Admission {
         self.body
     }
     /// Source, sewing pairs, edits and per-stage controls for save/replay.

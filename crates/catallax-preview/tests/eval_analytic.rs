@@ -261,9 +261,9 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
             eprintln!("Corpus {id}: exact");
             body_faces(checkpoint.built(), visit);
         }
-        Ok(EvaluationOutcome::Numerical(result)) => {
+        Ok(EvaluationOutcome::Model(result)) if result.admission().is_some() => {
             eprintln!("Corpus {id}: fitted");
-            for face in &result.body().definition().faces {
+            for face in &result.admission().unwrap().definition().faces {
                 visit(&face.surface, &face.key);
             }
         }

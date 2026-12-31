@@ -277,17 +277,20 @@ fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
         assert!(!work.exhausted, "middle {middle}: {work:?}");
         let evaluation = match outcome {
             Ok(EvaluationOutcome::Tolerant(_)) => panic!("middle {middle}: no edge is proved"),
-            Ok(EvaluationOutcome::Numerical(evaluation)) => evaluation,
+            Ok(EvaluationOutcome::Model(evaluation)) => evaluation,
             Ok(EvaluationOutcome::Exact(_)) => panic!("middle {middle}: an exact round"),
-            Ok(EvaluationOutcome::Model(_)) => panic!("middle {middle}: a form"),
             Err(error) => panic!("middle {middle}: {work:?}: {error}"),
         };
-        let definition = evaluation.body().definition();
+        let definition = evaluation.admission().unwrap().definition();
         // The loft's side, its bottom cap, the arch's floor and the round.
         assert_eq!(definition.faces.len(), 4, "middle {middle}");
         assert_eq!(definition.edges.len(), 5, "middle {middle}");
         let (artifact, step_work) = with_operation_budget(100_000_000, || {
-            write_fitted(evaluation.body(), None, &mut Decider::default())
+            write_fitted(
+                evaluation.admission().unwrap(),
+                None,
+                &mut Decider::default(),
+            )
         });
         assert!(!step_work.exhausted, "middle {middle}: {step_work:?}");
         artifact.unwrap_or_else(|error| panic!("middle {middle}: {error}"));

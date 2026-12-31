@@ -110,11 +110,11 @@ fn meeting_bores(lower: [&str; 2], upper: [&str; 2]) -> NumericalDefinition {
     d
 }
 
-fn build(definition: NumericalDefinition) -> Result<n::NumericalBody, catallax_numbers::Refusal> {
+fn build(definition: NumericalDefinition) -> Result<n::Admission, catallax_numbers::Refusal> {
     n::build(definition, options(), &mut Decider::default())
 }
 
-fn pair_warnings(body: &n::NumericalBody) -> Vec<FeaturePair> {
+fn pair_warnings(body: &n::Admission) -> Vec<FeaturePair> {
     body.tolerances()
         .warnings
         .iter()

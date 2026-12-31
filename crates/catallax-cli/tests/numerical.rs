@@ -85,13 +85,13 @@ mod numerical_cases;
 
 #[test]
 fn numerical_producers_keep_zero_and_nonzero_samples_numerical() {
-    use catallax_app::{NumericalBody, NumericalOptions, build_numerical};
+    use catallax_app::{Admission, NumericalOptions, build_numerical};
     use catallax_numbers::Decider;
     use numerical_cases::fixture;
 
     for residual in ["0", "0.001"] {
         // Pin the producer's result and evidence types, not caller-made wrappers.
-        let result: Result<NumericalBody, Refusal> = build_numerical(
+        let result: Result<Admission, Refusal> = build_numerical(
             fixture(residual),
             NumericalOptions::default(),
             &mut Decider::default(),

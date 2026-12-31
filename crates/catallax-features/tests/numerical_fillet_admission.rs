@@ -10,8 +10,8 @@ use catallax_shapes::{
 use catallax_topology::{
     Sense,
     numerical::{
-        self, NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace,
-        NumericalNativeTrim, NumericalOptions, NumericalTrim, NumericalVertex,
+        self, Admission, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
+        NumericalOptions, NumericalTrim, NumericalVertex,
     },
 };
 use serde_json::json;
@@ -259,7 +259,7 @@ fn add_periodic_bore(
     });
 }
 
-fn source(bore: bool, gap: bool, dec: &mut Decider) -> (NumericalBody, String) {
+fn source(bore: bool, gap: bool, dec: &mut Decider) -> (Admission, String) {
     let value = json!({"format":"catallax-recipe/5","name":"fillet admission controls","steps":[
         {"id":"stock","op":"block","size":["3","3","3"],"pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}}
     ],"result":"stock"});
@@ -421,7 +421,7 @@ fn rounding_an_outer_edge_preserves_both_untouched_periodic_seam_uses() {
             .unwrap();
         let face = seam.face.clone();
         let edge = seam.edge.clone();
-        let sample = |body: &NumericalBody, dec: &mut Decider| {
+        let sample = |body: &Admission, dec: &mut Decider| {
             body.native_trims()
                 .iter()
                 .filter(|t| t.face == face && t.edge == edge)

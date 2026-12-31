@@ -18,7 +18,6 @@ pub(crate) mod chart;
 mod crease;
 mod cut;
 mod imported;
-mod numerical;
 mod places;
 mod region;
 mod shell;

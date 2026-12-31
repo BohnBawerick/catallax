@@ -1586,20 +1586,6 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     }
 }
 
-/// Whether a surface that declares no turn along an axis closes on itself there,
-/// as a spline whose first and last control rows coincide does: nine points
-/// along the two ends agree within what the file's rounding, or the body's own
-/// record of its edges, allows. Trims on such a surface cross the seam between
-/// those ends, and are read on one turn of the axis.
-pub(super) fn closes(
-    carrier: &impl SurfaceSamples,
-    along: (usize, Limits),
-    tolerance: f64,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    Ok(ends_apart(carrier, along, dec)?.is_some_and(|ends| ends.meet(tolerance)))
-}
-
 /// The two ends of an axis.
 pub(super) struct Ends {
     /// How far apart they are at most.

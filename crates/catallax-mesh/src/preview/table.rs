@@ -17,7 +17,7 @@ use catallax_import::{
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 
-use super::{numerical, preview_body};
+use super::preview_body;
 use crate::{
     PreviewMesh, PreviewOptions,
     float::{
@@ -603,7 +603,6 @@ fn step_text(cell: &Cell, flag: bool) -> String {
     text
 }
 
-/// The body as a fitted one is described to the drawing.
 fn description(cell: &Cell, flag: bool, chord: f64) -> DisplayDescription<String, String> {
     let circles = cell.circles(flag);
     let frame = DisplayFrame {
@@ -863,12 +862,6 @@ impl Cell {
                     .map(|mesh| mesh.named(&filled))
                     .map_err(|error| format!("{error:?}"))
             }
-            Route::Fitted => {
-                let chord = options.chord_tolerance.to_f64_nearest();
-                numerical::pass(&description(self, flag, chord), (None, 0.0), &options, dec)
-                    .map_err(|error| format!("{error:?}"))?
-                    .ok_or_else(|| "left for a finer pass".into())
-            }
         }
     }
 
@@ -1061,20 +1054,13 @@ fn drawn_right(cells: &[Cell]) {
 fn every_turning_face_is_drawn_as_its_part_from_its_file() {
     drawn_right(&usual(Route::Opened));
 }
-#[test]
-fn every_turning_face_is_drawn_as_its_part_by_the_fitted_route() {
-    drawn_right(&usual(Route::Fitted));
-}
-
-/// The whole table, 1,400 cells: some minutes on eight cores.
+/// The whole table, 840 cells: some minutes on eight cores.
 #[test]
 #[ignore = "takes minutes; every_turning_face_* draw all but the slow cells"]
 fn every_cell_of_the_table_is_drawn_right() {
-    for (route, count) in [(Route::Opened, 840), (Route::Fitted, 560)] {
-        let cells = cells(route);
-        assert_eq!(cells.len(), count);
-        drawn_right(&cells);
-    }
+    let cells = cells(Route::Opened);
+    assert_eq!(cells.len(), 840);
+    drawn_right(&cells);
 }
 
 /// The table's own truths, where a hand calculation gives them.

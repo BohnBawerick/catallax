@@ -69,11 +69,6 @@ impl Patch {
         self.closed[axis]
     }
 
-    /// Where along a direction it can turn a corner.
-    pub(super) fn corners(&self, axis: usize) -> Vec<f64> {
-        self.net.axis(axis).corners()
-    }
-
     pub(super) fn at(&self, uv: [f64; 2]) -> Xyz {
         self.net.point(uv)
     }
@@ -144,15 +139,6 @@ impl SplineEdge {
     /// The parameter of the curve's point nearest to a place.
     pub(crate) fn nearest(&self, place: Xyz) -> Option<f64> {
         Some(self.0.nearest(place, None, false, || true)?.at.uv[0])
-    }
-
-    /// The ends of the curve and the distinct knots between them.
-    pub(crate) fn breaks(&self) -> Vec<f64> {
-        let [low, high] = self.0.domain();
-        let mut breaks = self.0.breaks();
-        breaks.insert(0, low);
-        breaks.push(high);
-        breaks
     }
 
     pub(super) fn samples(

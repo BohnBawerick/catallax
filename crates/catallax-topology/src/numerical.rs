@@ -2918,7 +2918,6 @@ pub fn sew(
             repairs,
             dec,
         )?;
-        body.source = input.clone();
         let mut checks = body.evidence.checks().to_vec();
         for &[keeper, removed] in pairs {
             dec.charge_work(1)?;

@@ -1502,32 +1502,23 @@ impl Solid {
             faces: self
                 .faces
                 .iter()
-                .enumerate()
-                .map(|(which, f)| {
+                .map(|f| {
                     let (surface, image) = map.surface(&f.surface);
-                    let mode = if mirrors && which == 6 {
-                        std::env::var("CX_MIRROR_MODE").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0)
-                    } else { 0 };
                     Face {
                         surface: Arc::new(surface),
-                        same: if mode & 2 != 0 { f.same } else { f.same == image },
+                        same: f.same == image,
                         loops: f
                             .loops
                             .iter()
                             .map(|row| {
-                                if mirrors && mode & 1 == 0 {
-                                    let mut out: Vec<Use> = row
-                                        .iter()
+                                if mirrors {
+                                    row.iter()
                                         .rev()
                                         .map(|u| Use {
                                             edge: u.edge,
                                             forward: !u.forward,
                                         })
-                                        .collect();
-                                    if mode & 4 != 0 && out.len() > 1 {
-                                        out.rotate_right(1);
-                                    }
-                                    out
+                                        .collect()
                                 } else {
                                     row.clone()
                                 }

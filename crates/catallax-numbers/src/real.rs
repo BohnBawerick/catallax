@@ -8,6 +8,7 @@ use num_traits::ToPrimitive;
 use std::{
     borrow::Cow,
     collections::HashMap,
+    num::NonZeroU64,
     sync::{Arc, LazyLock, OnceLock},
 };
 
@@ -38,36 +39,68 @@ const _: () = assert!(size_of::<Expr>() == 24);
 /// one takes no room of its own, and is made whole where exact work asks for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Leaf {
-    /// Numerator and denominator of every rational that fits.
-    Short(i64, u64),
+    Short(ShortRational),
     Long(Box<Rational>),
+}
+
+/// A rational whose numerator and denominator fit a machine word each, as nearly every
+/// number of a file does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortRational {
+    numerator: i64,
+    denominator: NonZeroU64,
+}
+
+impl ShortRational {
+    /// The same number, where it fits.
+    pub fn of(value: &Rational) -> Option<Self> {
+        Some(Self {
+            numerator: value.n.0.to_i64()?,
+            denominator: value.d.0.to_u64().and_then(NonZeroU64::new)?,
+        })
+    }
+
+    /// The number whole.
+    pub fn value(self) -> Rational {
+        Rational {
+            n: Integer(self.numerator.into()),
+            d: Integer(self.denominator.get().into()),
+        }
+    }
+
+    /// The double nearest to it.
+    #[expect(clippy::cast_precision_loss, reason = "both parts are exact doubles")]
+    pub fn to_f64_nearest(self) -> f64 {
+        const EXACT: u64 = 1 << f64::MANTISSA_DIGITS;
+        let (n, d) = (self.numerator, self.denominator.get());
+        if n.unsigned_abs() <= EXACT && d <= EXACT {
+            // The quotient of two exact doubles is rounded once.
+            n as f64 / d as f64
+        } else {
+            self.value().to_f64_nearest()
+        }
+    }
 }
 
 impl Leaf {
     fn new(value: Rational) -> Self {
-        match (value.n.0.to_i64(), value.d.0.to_u64()) {
-            (Some(n), Some(d)) => Self::Short(n, d),
-            _ => Self::Long(Box::new(value)),
+        match ShortRational::of(&value) {
+            Some(short) => Self::Short(short),
+            None => Self::Long(Box::new(value)),
         }
     }
 
     pub(crate) fn value(&self) -> Cow<'_, Rational> {
         match self {
-            Self::Short(n, d) => Cow::Owned(Rational {
-                n: Integer((*n).into()),
-                d: Integer((*d).into()),
-            }),
+            Self::Short(short) => Cow::Owned(short.value()),
             Self::Long(value) => Cow::Borrowed(value),
         }
     }
 
-    #[expect(clippy::cast_precision_loss, reason = "both parts are exact doubles")]
     pub(crate) fn to_f64_nearest(&self) -> f64 {
-        const EXACT: u64 = 1 << f64::MANTISSA_DIGITS;
         match self {
-            // The quotient of two exact doubles is rounded once.
-            Self::Short(n, d) if n.unsigned_abs() <= EXACT && *d <= EXACT => *n as f64 / *d as f64,
-            _ => self.value().to_f64_nearest(),
+            Self::Short(short) => short.to_f64_nearest(),
+            Self::Long(value) => value.to_f64_nearest(),
         }
     }
 }
@@ -636,8 +669,25 @@ impl Real {
         Self::make(Expr::Pow(self.clone(), exp), r, self.node.fast_defined)
     }
     /// Exact value of a structurally rational expression; does not refine.
+    ///
+    /// The value of a short number is made for the caller and not kept: a file states
+    /// many, and few of them are asked for twice.
     pub fn as_rational(&self) -> Option<Rational> {
-        self.rational_ref().cloned()
+        match &self.node.expr {
+            Expr::Rational(leaf) => Some(leaf.value().into_owned()),
+            _ => self.rational_ref().cloned(),
+        }
+    }
+    /// Whether the expression is structurally rational; does not refine.
+    pub fn is_rational(&self) -> bool {
+        matches!(self.node.expr, Expr::Rational(_)) || self.rational_ref().is_some()
+    }
+    /// The double nearest to a structurally rational expression; does not refine.
+    pub fn rational_f64(&self) -> Option<f64> {
+        match &self.node.expr {
+            Expr::Rational(leaf) => Some(leaf.to_f64_nearest()),
+            _ => self.rational_ref().map(Rational::to_f64_nearest),
+        }
     }
     /// Whether the definition holds a root that is not built from square and
     /// fourth roots, so that exact proofs about it are dear.
@@ -761,11 +811,7 @@ impl Real {
     }
     /// Double approximation for display only.
     pub fn to_f64(&self) -> f64 {
-        if let Expr::Rational(leaf) = &self.node.expr {
-            return leaf.to_f64_nearest();
-        }
-        self.rational_ref()
-            .map_or_else(|| self.approx().mid(), Rational::to_f64_nearest)
+        self.rational_f64().unwrap_or_else(|| self.approx().mid())
     }
 
     /// Orders immutable construction records, not their mathematical values.

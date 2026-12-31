@@ -2,7 +2,9 @@
 
 mod transfer;
 
-use im::{OrdMap, OrdSet, Vector};
+#[cfg(feature = "work-span")]
+use im::Vector;
+use im::{OrdMap, OrdSet};
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -10,8 +12,8 @@ use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{
-    Ball, Coincidence, Decider, Fact, FactBook, FactKind, FactOrigin, FactRead, NotExact, Outcome,
-    Rational, Real, RealPoly, Refusal, Sign, StrictSign, Watch, ZeroProof,
+    Ball, Coincidence, Decider, Fact, FactBook, FactKind, FactOrigin, FactRead, Grown, NotExact,
+    Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign, Watch, ZeroProof,
 };
 
 use crate::binary64::{CurveForm, SurfaceForm};
@@ -86,7 +88,7 @@ impl<T> fmt::Debug for Handle<T> {
 /// An append-only store. Clones share chunks; appending copies only the changed path.
 #[cfg_attr(not(feature = "work-span"), derive(Clone, Debug))]
 pub struct Arena<T: Clone> {
-    values: Vector<T>,
+    values: Grown<T>,
     // Work-span observation only. This copy's number, and for every entry the
     // number of the copy that appended it: a clone shares its original's
     // entries and history but appends under its own number.
@@ -128,7 +130,7 @@ impl<T: Clone> Arena<T> {
     /// An empty arena.
     pub fn new() -> Self {
         Self {
-            values: Vector::new(),
+            values: Grown::default(),
             #[cfg(feature = "work-span")]
             span: catallax_numbers::work_span::Instance::new(),
             #[cfg(feature = "work-span")]
@@ -152,7 +154,7 @@ impl<T: Clone> Arena<T> {
     /// Adds an entity and returns its handle; handles are issued in order from 0.
     pub fn push(&mut self, value: T) -> Handle<T> {
         let index = u32::try_from(self.values.len()).expect("arena handle space exhausted");
-        self.values.push_back(value);
+        self.values.push(value);
         // Appending an entity is a write of it and of the arena's extent. The
         // handle number itself is allocation order, which an ordered append
         // reproduces, so it is not a dependency.
@@ -251,7 +253,7 @@ pub struct Apart;
 /// equations. Whether a cell is filled is not part of the store's value, so the
 /// debug form leaves the cells out.
 #[derive(Clone, Default, catallax_numbers::Transfer)]
-struct EquationCells(Vector<OnceLock<Option<Vec<RealPoly>>>>);
+struct EquationCells(Grown<OnceLock<Option<Vec<RealPoly>>>>);
 
 impl fmt::Debug for EquationCells {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -271,8 +273,8 @@ struct SurfaceCell(Arc<OnceLock<SurfaceForm>>);
 /// ran out of time says nothing of the next one. A store read back starts with empty cells.
 #[derive(Clone, Default)]
 struct FormCells {
-    curves: Vector<CurveCell>,
-    surfaces: Vector<SurfaceCell>,
+    curves: Grown<CurveCell>,
+    surfaces: Grown<SurfaceCell>,
 }
 
 impl fmt::Debug for FormCells {
@@ -292,7 +294,8 @@ fn form_price(surface: Option<&Surface>, curve: Option<&Curve>) -> u64 {
     }
     fn of_net(net: &crate::BSplineSurface) -> usize {
         let [u, v] = net.knots();
-        u.len() + v.len() + 4 * net.controls().len()
+        let [rows, columns] = net.control_count();
+        u.len() + v.len() + 4 * rows * columns
     }
     fn of_surface(surface: &Surface) -> usize {
         match surface {
@@ -315,9 +318,9 @@ pub struct GeomStore {
     curves: Arena<Curve>,
     points: Arena<PointDef>,
     facts: FactBook<GeomKey>,
-    implicits: Vector<Option<RealPoly>>,
+    implicits: Grown<Option<RealPoly>>,
     curve_equations: EquationCells,
-    approximate_points: Vector<[f64; 3]>,
+    approximate_points: Grown<[f64; 3]>,
     forms: FormCells,
     closed_conic_supports: OrdMap<CurveId, OrdSet<SurfaceId>>,
     shared_sphere_ellipses: OrdSet<usize>,
@@ -616,8 +619,8 @@ impl GeomStore {
         if let Some(journal) = &mut self.journal {
             journal.ops.push(GeomOp::Surface(s.clone()));
         }
-        self.implicits.push_back(s.implicit());
-        self.forms.surfaces.push_back(SurfaceCell::default());
+        self.implicits.push(s.implicit());
+        self.forms.surfaces.push(SurfaceCell::default());
         self.surfaces.push(s)
     }
 
@@ -633,8 +636,8 @@ impl GeomStore {
             );
         }
         let id = self.curves.push(c);
-        self.curve_equations.0.push_back(OnceLock::new());
-        self.forms.curves.push_back(CurveCell::default());
+        self.curve_equations.0.push(OnceLock::new());
+        self.forms.curves.push(CurveCell::default());
         if let Curve::Intersection(i) = self.curves.get(id) {
             let surfaces = i.surfaces;
             for s in surfaces {
@@ -678,7 +681,7 @@ impl GeomStore {
                 [p.x.to_f64(), p.y.to_f64(), p.z.to_f64()]
             }
         };
-        self.approximate_points.push_back(approximate);
+        self.approximate_points.push(approximate);
         if let PointDef::Meet(m) = self.points.get(id) {
             let facts = &mut self.facts;
             let mut record = |object| {

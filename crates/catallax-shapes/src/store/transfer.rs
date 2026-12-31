@@ -45,9 +45,9 @@ impl Codec for GeomStore {
         registry.add::<Arena<Curve>>();
         registry.add::<Arena<PointDef>>();
         registry.add::<FactBook<GeomKey>>();
-        registry.add::<Vector<Option<RealPoly>>>();
+        registry.add::<Grown<Option<RealPoly>>>();
         registry.add::<EquationCells>();
-        registry.add::<Vector<[f64; 3]>>();
+        registry.add::<Grown<[f64; 3]>>();
         registry.add::<OrdMap<CurveId, OrdSet<SurfaceId>>>();
         registry.add::<OrdSet<usize>>();
     }
@@ -73,7 +73,7 @@ impl<T: Codec + Clone> Codec for Arena<T> {
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let mut arena = Self::new();
-        for value in Vector::<T>::read(reader)? {
+        for value in Vec::<T>::read(reader)? {
             arena.push(value);
         }
         reader.arena::<T>(arena.len())?;

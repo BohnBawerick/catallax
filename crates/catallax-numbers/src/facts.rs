@@ -4,7 +4,7 @@ use im::{OrdMap, OrdSet, Vector};
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::transfer::{Codec, Reader, Registry, Writer};
-use crate::{Refusal, Watch, ZeroProof};
+use crate::{Grown, Refusal, Watch, ZeroProof};
 
 /// Kinds of recorded relation.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, catallax_numbers::Transfer)]
@@ -79,7 +79,7 @@ pub enum FactRead<K> {
 /// Append-only, deterministic store of facts.
 #[derive(Clone, Debug)]
 pub struct FactBook<K: Clone + Ord> {
-    facts: Vector<Fact<K>>,
+    facts: Grown<Fact<K>>,
     keys: OrdSet<(FactKind, K, K, Option<K>)>,
     edges: OrdMap<(FactKind, K), OrdSet<K>>,
     classes: OrdMap<(FactKind, K), usize>,
@@ -112,7 +112,7 @@ impl<K: Copy + Ord + Codec> Codec for FactBook<K> {
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let mut book = Self::new();
-        let facts: Vector<Fact<K>> = Codec::read(reader)?;
+        let facts: Grown<Fact<K>> = Codec::read(reader)?;
         for (at, fact) in facts.iter().enumerate() {
             book.index(at, fact);
             book.keys.insert(fact.key());
@@ -124,7 +124,7 @@ impl<K: Copy + Ord + Codec> Codec for FactBook<K> {
         Ok(book)
     }
     fn register(registry: &mut Registry) {
-        registry.add::<Vector<Fact<K>>>();
+        registry.add::<Grown<Fact<K>>>();
         registry.add::<OrdMap<(FactKind, K), usize>>();
         registry.add::<Vector<Component>>();
     }
@@ -248,7 +248,7 @@ impl<K: Copy + Ord> FactBook<K> {
             }
         }
         self.index(self.facts.len(), &fact);
-        self.facts.push_back(fact);
+        self.facts.push(fact);
         #[cfg(feature = "work-span")]
         self.span_subjects.write("fact list", u64::MAX);
         true
@@ -520,8 +520,7 @@ impl<K: Copy + Ord> FactBook<K> {
                 !old(key)
                     || self
                         .facts
-                        .iter()
-                        .skip(base.facts.len())
+                        .since(base.facts.len())
                         .all(|fact| fact.a != key && fact.b != key && fact.at != Some(key))
             }
             FactRead::All => self.facts.len() == base.facts.len(),

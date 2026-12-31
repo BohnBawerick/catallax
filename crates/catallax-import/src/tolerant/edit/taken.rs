@@ -821,7 +821,35 @@ pub(super) fn loaded(model: &Model, body: BodyId, dec: &mut Decider) -> Result<S
     }
     told(&mut read.solid, model, body);
     read.solid.sheet = model.body(body).kind == BodyKind::Surface;
+    kept_splines(&mut read.solid, &read.sources, model, dec)?;
     Ok(read.solid)
+}
+
+/// The spline edges of a stored body over the parameters they were stored with. A reader
+/// of a model takes a closed one from the foot of its corner, which may be a hair from
+/// there, and a kept body is not to move.
+fn kept_splines(
+    solid: &mut Solid,
+    sources: &[EdgeId],
+    model: &Model,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let geometry = model.geom();
+    for (edge, id) in solid.edges.iter_mut().zip(sources) {
+        let Some(range) = model.edge_range(*id) else {
+            continue;
+        };
+        let Some(form) = geometry.curve_form(model.edge(*id).curve, dec)? else {
+            continue;
+        };
+        if let Some(own) = curve_of(form)
+            && matches!(own.shape, Curve::Spline(_))
+        {
+            edge.curve = Arc::new(own.shape);
+            edge.range = [0, 1].map(|i| range[i].to_f64_nearest());
+        }
+    }
+    Ok(())
 }
 
 /// Takes what the model tells of a body beside its shape.

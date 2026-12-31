@@ -287,7 +287,8 @@ pub(crate) enum Apart {
     /// The maker has proved that no face runs into another.
     Proved,
     /// The faces are those of a sound solid bent or twisted by a map that is
-    /// one to one over it. The model's own check still looks for faces that
+    /// one to one over it, or a solid hollowed or inset by walls proved free
+    /// of folds. The model's own check still looks for faces that
     /// cross.
     Carried,
 }

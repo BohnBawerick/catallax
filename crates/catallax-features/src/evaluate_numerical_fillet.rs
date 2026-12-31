@@ -994,7 +994,13 @@ impl Context {
             }
             origins.insert(face.key.clone(), found.clone());
         }
-        self.admit_offset(&definition, &trims, &origins, bounds, eps, cap, step, dec)
+        let source = model_body::Source {
+            lumps: model_body::one_shell(&definition),
+            definition,
+            native: trims,
+            origins,
+        };
+        self.admit_offset(&source, bounds, eps, cap, step, dec)
             .map_err(|refusal| both_refusals(exact_refusal, refusal))
     }
 
@@ -1049,27 +1055,21 @@ impl Context {
         let bounds = crate::OffsetBounds {
             faces: built.bounds,
         };
-        self.admit_offset(
-            &definition,
-            &[],
-            &built.origins,
-            bounds,
-            eps,
-            cap,
-            step,
-            dec,
-        )
-        .map_err(|refusal| both_refusals(exact_refusal, refusal))
+        let source = model_body::Source {
+            lumps: model_body::one_shell(&definition),
+            definition,
+            native: Vec::new(),
+            origins: built.origins,
+        };
+        self.admit_offset(&source, bounds, eps, cap, step, dec)
+            .map_err(|refusal| both_refusals(exact_refusal, refusal))
     }
 
     /// Admits a hollowed or inset body with fitted walls and stores it under
     /// `step`, with the bounds its fit proved.
-    #[allow(clippy::too_many_arguments)]
     fn admit_offset(
         &mut self,
-        definition: &catallax_topology::numerical::NumericalDefinition,
-        trims: &[catallax_topology::numerical::NumericalNativeTrim],
-        origins: &BTreeMap<String, Vec<Origin>>,
+        source: &model_body::Source,
         bounds: crate::OffsetBounds,
         eps: Rational,
         cap: Rational,
@@ -1077,16 +1077,16 @@ impl Context {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let built = model_body::build(
-            definition,
-            trims,
-            &model_body::one_shell(definition),
-            origins,
+            &source.definition,
+            &source.native,
+            &source.lumps,
+            &source.origins,
         )?;
         let options = NumericalOptions {
             tolerance_mm: cap,
             vertex_tolerance_mm: None,
         };
-        let mut held = built.admit(definition, eps, options, Apart::Carried, dec)?;
+        let mut held = built.admit(&source.definition, eps, options, Apart::Carried, dec)?;
         held.offset = Some(Arc::new(bounds));
         self.held.insert(step.clone(), Arc::new(held));
         Ok(())

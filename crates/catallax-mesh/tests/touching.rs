@@ -1,15 +1,14 @@
 //! Blocks with a dimple whose rim touches an edge or a corner of the face it is in,
 //! drawn as they open. A face keeps all its triangles there, and the solid closes.
+#[path = "common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::opened::{BodyView, open_step};
-use catallax_mesh::{
-    PreviewMesh, PreviewOmission, PreviewOptions, preview_mesh_body, preview_step,
-    preview_tolerant_body,
-};
+use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions, preview_body};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::StepId;
 use std::collections::BTreeMap;
@@ -188,9 +187,7 @@ fn a_drawing_without_one_of_its_faces_is_not_closed() {
     };
     let (source, _) = dimpled(Touch::Each, 0., pose);
     let options = PreviewOptions::default();
-    let mut mesh = preview_step(&source, &options, &mut Decider::default())
-        .unwrap()
-        .mesh;
+    let mut mesh = drawing::of_file(&source, &options, &mut Decider::default()).unwrap();
     mesh.closed().unwrap();
     let gone = mesh.faces[4].face.clone();
     mesh.triangles.retain(|triangle| triangle.face != gone);
@@ -247,13 +244,13 @@ fn a_hole_that_touches_the_edge_of_its_face_is_drawn() {
                     "opened",
                     match opened.body(0) {
                         Some(BodyView::Certified { model, body }) => {
-                            match preview_mesh_body(model, body, &options, dec) {
+                            match preview_body(model, body, &options, dec) {
                                 Ok(mesh) => fault(&mesh, truth),
                                 Err(refusal) => Some(format!("{refusal:?}")),
                             }
                         }
                         Some(BodyView::Tolerant { import, body }) => {
-                            match preview_tolerant_body(import, body, &options, dec) {
+                            match drawing::of_opened(import, body, &options, dec) {
                                 Ok(mesh) => fault(&mesh, truth),
                                 Err(refusal) => Some(format!("{refusal:?}")),
                             }
@@ -264,15 +261,8 @@ fn a_hole_that_touches_the_edge_of_its_face_is_drawn() {
                 let import = import_step(&source, &hash, Default::default(), dec).unwrap();
                 check(
                     "as admitted",
-                    match preview_tolerant_body(&import, 0, &options, dec) {
+                    match drawing::of_opened(&import, 0, &options, dec) {
                         Ok(mesh) => fault(&mesh, truth),
-                        Err(refusal) => Some(format!("{refusal:?}")),
-                    },
-                );
-                check(
-                    "from the file",
-                    match preview_step(&source, &options, dec) {
-                        Ok(step) => fault(&step.mesh, truth),
                         Err(refusal) => Some(format!("{refusal:?}")),
                     },
                 );

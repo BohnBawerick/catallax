@@ -69,6 +69,8 @@ pub(super) struct Closure {
     /// The stretches of the boundary that come back to where they began, each by that
     /// place and how far it gets from it.
     rims: Vec<(P, f64)>,
+    /// The two ends of each edge that goes from one corner to another.
+    sides: Vec<[P; 2]>,
     poles: [OnceCell<Poles>; 2],
     closed: OnceCell<bool>,
 }
@@ -288,6 +290,7 @@ impl Closure {
             tolerance,
             near,
             rims: Vec::new(),
+            sides: Vec::new(),
             poles: Default::default(),
             closed: OnceCell::new(),
         }
@@ -308,6 +311,9 @@ impl Closure {
                 let [Some(first), Some(last)] = [points.first(), points.last()] else {
                     continue;
                 };
+                if at < own.len() && key(first) != key(last) {
+                    self.sides.push([*first, *last]);
+                }
                 left.insert(key(first), at);
                 let Some(from) = left.get(&key(last)).copied() else {
                     continue;
@@ -331,6 +337,14 @@ impl Closure {
             *width > self.tolerance * 2.0
                 && pole.spread >= width * 0.5
                 && distance(*at, pole.point) <= width + pole.spread
+        })
+    }
+    /// Whether the face has an edge along a side this narrow of a patch that does not turn.
+    /// The two ends of the edge are two corners, however near, so the side is no pole.
+    fn has_side(&self, pole: &Pole) -> bool {
+        self.sides.iter().any(|ends| {
+            let [from, to] = ends.map(|end| distance(end, pole.point));
+            from.max(to) <= pole.spread * 1.5 && distance(ends[0], ends[1]) >= pole.spread * 0.5
         })
     }
     /// How near to nothing a circle comes at a pole, by the widest one.
@@ -449,6 +463,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
                 spread,
             });
         }
+        found.retain(|pole| !self.closure.has_side(pole));
         let reach = self.closure.reach(widest);
         let (at, mut open): (Vec<Pole>, Vec<Pole>) =
             found.into_iter().partition(|pole| pole.spread <= reach);
@@ -1578,12 +1593,37 @@ impl<C: SurfaceSamples> Turning<'_, C> {
 /// those ends, and are read on one turn of the axis.
 pub(super) fn closes(
     carrier: &impl SurfaceSamples,
-    (axis, limits): (usize, Limits),
+    along: (usize, Limits),
     tolerance: f64,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
+    Ok(ends_apart(carrier, along, dec)?.is_some_and(|ends| ends.meet(tolerance)))
+}
+
+/// The two ends of an axis.
+pub(super) struct Ends {
+    /// How far apart they are at most.
+    pub gap: f64,
+    /// How far the middle between them is from one of them at most.
+    size: f64,
+}
+
+impl Ends {
+    /// Whether the surface [`closes`] there.
+    pub fn meet(&self, tolerance: f64) -> bool {
+        let Self { gap, size } = *self;
+        gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0
+    }
+}
+
+/// The two ends of an axis, where they are nearer to each other than to what lies between.
+pub(super) fn ends_apart(
+    carrier: &impl SurfaceSamples,
+    (axis, limits): (usize, Limits),
+    dec: &mut Decider,
+) -> Result<Option<Ends>, Refusal> {
     let Some([low, high]) = limits[axis] else {
-        return Ok(false);
+        return Ok(None);
     };
     // A sweep has no limits along its lines, and closes on every one of them if
     // it does on one.
@@ -1599,7 +1639,7 @@ pub(super) fn closes(
         for (point, along) in row.iter_mut().zip([low, (low + high) * 0.5, high]) {
             match optional(carrier.position(at(along), dec))? {
                 Some(position) => *point = position,
-                None => return Ok(false),
+                None => return Ok(None),
             }
         }
         gap = gap.max(distance(row[0], row[2]));
@@ -1612,10 +1652,10 @@ pub(super) fn closes(
             .fold(0.0f64, |most, at| most.max(at.abs()))
             * ROUNDING;
         if gap > size.max(rounding) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0)
+    Ok(Some(Ends { gap, size }))
 }
 
 /// A boundary without the edges it runs out along to one of its nodes and straight

@@ -300,6 +300,10 @@ pub(super) fn sample_span(
     visit(at, interval, ends, tolerance, out, 0)
 }
 
+/// How far apart, as a part of their distance from the origin, numbers are to tell places
+/// along a walk from each other.
+const FARTHEST: f64 = 4.0 * f64::EPSILON;
+
 struct Intersection<'a> {
     supports: [Projector<'a>; 2],
     seeds: [Option<[f64; 2]>; 2],
@@ -408,6 +412,19 @@ impl<'a> Intersection<'a> {
                 }
             }
             (p, tangent) = next?;
+            // A walk can miss its end: from the tip of a cone it may take another line than
+            // the edge's. It then runs away to where the numbers do not tell its steps apart,
+            // or comes round to its start.
+            let far = norm(p) * FARTHEST > accuracy;
+            let back = sub(start, p);
+            let ahead = dot(back, tangent);
+            let round = departed
+                && (accuracy..=step).contains(&ahead)
+                && norm(sub(back, scale(tangent, ahead))) <= tolerance
+                && norm(sub(end, start)) > step;
+            if far || round {
+                return None;
+            }
             if departed && norm(sub(p, end)) <= accuracy {
                 result.push(end);
                 return (result.len() <= max).then_some(result);

@@ -444,7 +444,7 @@ The numbers are written to the benchmark output so later runs can be compared.
 
 ## Feature recognition
 
-`catallax_app::recognition` reads a body's features off its faces: round holes, groups of equal holes, round bosses and round-ended slots. It builds nothing and changes nothing. `recognise` takes a body in a model, exact or with recorded tolerances, `recognise_numerical` a numerical body and `recognise_tolerant` a tolerant body of an opened STEP file. All three use one method on one form of the boundary, `catallax_mesh::skin`: points along the edges and the outward normals of the faces there.
+`catallax_app::recognition` reads a body's features off its faces: round holes, groups of equal holes, round bosses and round-ended slots. It builds nothing and changes nothing. `recognise` takes a body in a model, exact or within a tolerance; `OpenedStep::solid` gives the one of an opened STEP file. It works on `catallax_mesh::skin`: points along the edges and the outward normals of the faces there.
 
 The method is the rule-based one of the literature (the attributed adjacency graph of Joshi and Chang, 1988): features are patterns in the faces, the side of each surface that holds material and the way faces meet along edges. OpenCASCADE's open source and SMLib have no feature recogniser to follow.
 

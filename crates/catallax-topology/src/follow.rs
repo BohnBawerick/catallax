@@ -186,19 +186,18 @@ impl Sheet<'_> {
     }
 }
 
-/// Where a face with these edges can lie in the parameters of its surface: the
-/// surface's own limits, a whole turn, or as far as the edges reach.
-fn region(
+/// Where a face whose edges go through these points can lie in the parameters of its
+/// surface: the surface's own limits, a whole turn, or as far as the points reach.
+/// `part` is where it is known to lie, if it is.
+pub fn face_region(
     surface: &SurfaceForm,
     part: [Option<[f64; 2]>; 2],
-    edges: &[LoopEdge<'_>],
+    points: impl IntoIterator<Item = V>,
 ) -> [[f64; 2]; 2] {
     let mut reach: f64 = 1.0;
     let foot = surface.point([0.0; 2]);
-    for edge in edges {
-        for t in edge.range {
-            reach = reach.max(length(sub(edge.curve.point(t), foot)));
-        }
+    for point in points {
+        reach = reach.max(length(sub(point, foot)));
     }
     let slopes = surface.jet([0.0; 2]).d.map(|d| length(d).max(1e-9));
     std::array::from_fn(|axis| {
@@ -234,7 +233,10 @@ pub fn follow_loop(
     leftwards: bool,
     dec: &mut Decider,
 ) -> Result<Vec<Followed>, Refusal> {
-    let region = region(surface, part, edges);
+    let ends = edges
+        .iter()
+        .flat_map(|edge| edge.range.map(|t| edge.curve.point(t)));
+    let region = face_region(surface, part, ends);
     let sheet = Sheet {
         surface,
         periods: surface.periods(),

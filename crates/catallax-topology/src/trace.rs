@@ -98,18 +98,23 @@ impl Trace {
     }
 }
 
-/// A trace in binary64.
+/// A trace in binary64, to be read at many places.
 #[derive(Clone, Debug)]
-pub(crate) enum TraceForm {
+pub enum TraceForm {
+    /// Straight and at an even pace.
     Straight {
+        /// The edge's range, the lower parameter first.
         range: [f64; 2],
+        /// The places at its two ends.
         ends: [[f64; 2]; 2],
     },
+    /// The first two coordinates of a curve at the edge's own parameter.
     Curve(Strand),
 }
 
 impl TraceForm {
-    pub(crate) fn of(trace: &Trace, range: [f64; 2], dec: &mut Decider) -> Result<Self, Refusal> {
+    /// The trace of an edge with this range.
+    pub fn of(trace: &Trace, range: [f64; 2], dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(match &trace.path {
             TracePath::Straight(ends) => Self::Straight {
                 range,
@@ -122,7 +127,7 @@ impl TraceForm {
     }
 
     /// The place at the edge's parameter, and how it moves with it.
-    pub(crate) fn at(&self, t: f64) -> [[f64; 2]; 2] {
+    pub fn at(&self, t: f64) -> [[f64; 2]; 2] {
         match self {
             Self::Straight {
                 range: [low, high],

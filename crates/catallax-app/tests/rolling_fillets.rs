@@ -1,8 +1,11 @@
 //! Fillets through the ordinary no-display application build: the exact
 //! builders where they finish, the rolling ball where they refuse.
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
 use catallax_import::tolerant::edit::write_fitted;
-use catallax_mesh::{MeshOptions, PreviewOptions, preview_step};
+use catallax_mesh::{MeshOptions, PreviewOptions};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
@@ -108,17 +111,17 @@ fn the_owner_pocket_rim_builds_exports_and_displays() {
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
         let (shown, preview) = with_operation_budget(100_000_000, || {
-            preview_step(&step.bytes, &display(), &mut Decider::default())
+            drawing::of_file(&step.bytes, &display(), &mut Decider::default())
         });
         let shown = shown.unwrap();
         println!(
             "pocket rim R{radius}: export {export:?}, display {preview:?}, {} triangles",
-            shown.mesh.triangles.len()
+            shown.triangles.len()
         );
         assert!(!preview.exhausted, "R{radius}: {preview:?}");
-        assert_eq!(shown.mesh.faces.len(), 19, "R{radius}");
+        assert_eq!(shown.faces.len(), 19, "R{radius}");
         // A million vertices is the display's cap; a part this plain needs few.
-        assert!(shown.mesh.positions.len() < 250_000, "R{radius}");
+        assert!(shown.positions.len() < 250_000, "R{radius}");
     }
 }
 
@@ -203,10 +206,10 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
         let (shown, preview) = with_operation_budget(100_000_000, || {
-            preview_step(&step.bytes, &display(), &mut Decider::default())
+            drawing::of_file(&step.bytes, &display(), &mut Decider::default())
         });
         println!("five-edge rim R{radius}: export {export:?}, display {preview:?}");
-        assert_eq!(shown.unwrap().mesh.faces.len(), 18, "R{radius}");
+        assert_eq!(shown.unwrap().faces.len(), 18, "R{radius}");
         assert!(!preview.exhausted, "R{radius}: {preview:?}");
     }
 }
@@ -244,7 +247,10 @@ fn naming_the_default_overflow_and_corner_builds_the_same_rim() {
     };
     assert!(
         refusal.code == "features.numerical-fillet-closure"
-            || refusal.detail.contains("features.numerical-fillet-closure"),
+            || refusal
+                .causes()
+                .iter()
+                .any(|cause| cause.code == "features.numerical-fillet-closure"),
         "{refusal:?}"
     );
 }

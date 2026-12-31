@@ -189,7 +189,8 @@ fn refusal(bytes: &[u8]) -> ImportRefusal {
 fn a_self_intersecting_source_keeps_the_typed_embedding_refusal() {
     let error = refusal(&source(true));
     assert!(
-        matches!(error,ImportRefusal::Unsupported{ref type_name,..} if type_name.contains("spline curve embedding: import.spline-embedding-unproven")),
+        matches!(error, ImportRefusal::Unsupported { ref type_name, .. }
+            if type_name.contains("spline curve embedding: no strictly monotone endpoint-chord projection")),
         "{error:?}"
     );
 }

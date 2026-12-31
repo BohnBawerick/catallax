@@ -577,7 +577,7 @@ pub(crate) fn repair_native_topology(
     {
         return Err(Refusal::new(
             "import.tolerant-non-manifold",
-            format!("{}: {}", issue.scope, issue.code),
+            format!("{}: {}", issue.scope, issue.code.replace('.', " ")),
         )
         .into());
     }
@@ -606,7 +606,7 @@ pub(crate) fn repair_native_topology(
     {
         return Err(Refusal::new(
             "import.tolerant-non-manifold",
-            format!("{}: {}", issue.scope, issue.code),
+            format!("{}: {}", issue.scope, issue.code.replace('.', " ")),
         )
         .into());
     }

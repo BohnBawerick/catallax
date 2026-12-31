@@ -81,14 +81,15 @@ fn draw(view: &BodyView<'_>, chord: &Rational) -> Result<Drawn, String> {
     let dec = &mut Decider::default();
     with_operation_budget(LOOK, || match view {
         BodyView::Certified { model, body } => {
-            catallax_mesh::preview_mesh_body(model, *body, &options, dec)
+            catallax_mesh::preview_body(model, *body, &options, dec)
                 .map(|m| drawn(m, |f| format!("{f:?}")))
         }
         BodyView::Numerical(body) => catallax_mesh::preview_numerical_body(body, &options, dec)
             .map(|m| drawn(m, String::clone)),
         BodyView::Tolerant { import, body } => {
-            catallax_mesh::preview_tolerant_body(import, *body, &options, dec)
-                .map(|m| drawn(m, String::clone))
+            let filled = import.filled_to_draw(*body, dec)?;
+            catallax_mesh::preview_body(&filled.model, filled.body, &options, dec)
+                .map(|m| drawn(m.named(&filled), String::clone))
         }
         BodyView::Surfaces { .. } => unreachable!("only solids are drawn"),
     })

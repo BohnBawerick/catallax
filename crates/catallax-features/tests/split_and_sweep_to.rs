@@ -1,13 +1,16 @@
 //! Splits an opened part within its tolerance, and sweeps profiles up to its
 //! faces. Every expected volume is a formula of the part's own sizes.
 
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
     evaluate_outcome_with_opened,
 };
 use catallax_import::tolerant::edit::{EditSheet, EditSolid};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
-use catallax_mesh::preview::{PreviewOptions, preview_tolerant_body};
+use catallax_mesh::preview::PreviewOptions;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{FaceRef, Origin, Recipe, Role, StepId};
 use serde_json::{Value, json};
@@ -67,7 +70,7 @@ fn drawn_volume(opened: &OpenedStep, chord: &str) -> f64 {
             panic!("a result is always a tolerant body");
         };
         let dec = &mut Decider::default();
-        let mesh = preview_tolerant_body(import, body, &options, dec).unwrap();
+        let mesh = drawing::of_opened(import, body, &options, dec).unwrap();
         assert_eq!(mesh.faces.len(), import.bodies()[body].counts().faces);
         let of = |t: [usize; 3]| {
             let [a, b, c] = t.map(|i| mesh.positions[i]);

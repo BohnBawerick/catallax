@@ -1187,7 +1187,7 @@ fn a_mapped_leaf_with_its_own_translation_is_refused() {
     assert!(
         matches!(
             &refusal,
-            catallax_import::ImportRefusal::Unsupported { entity, type_name }
+            catallax_import::ImportRefusal::Unsupported { entity, type_name, .. }
                 if entity == &format!("#{mapped_item}") && type_name == "MAPPED_ITEM"
         ),
         "{refusal:?}"

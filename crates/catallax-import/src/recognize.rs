@@ -606,6 +606,7 @@ fn unsupported(id: u64, e: &Entity) -> ImportRefusal {
     ImportRefusal::Unsupported {
         entity: format!("#{id}"),
         type_name: e.type_name().to_string(),
+        refusal: None,
     }
 }
 

@@ -244,6 +244,27 @@ impl Model {
         Ok(out)
     }
 
+    /// Where a corner is, in binary64.
+    pub fn corner_place(&self, vertex: VertexId, dec: &mut Decider) -> Result<V, Refusal> {
+        place_of(self, vertex, dec)
+    }
+
+    /// An edge's curve in binary64 and the part of it the edge is, the lower
+    /// parameter first. An exact edge stores no part: its ends say it, or a whole
+    /// turn where it has none. `None` without a curve that has parameters.
+    pub fn edge_span(
+        &self,
+        edge: EdgeId,
+        dec: &mut Decider,
+    ) -> Result<Option<(&CurveForm, [f64; 2])>, Refusal> {
+        let points = [self.edge(edge).start, self.edge(edge).end]
+            .into_iter()
+            .flatten()
+            .map(|v| Ok((v, place_of(self, v, dec)?)))
+            .collect::<Result<_, Refusal>>()?;
+        span(self, edge, &points, dec)
+    }
+
     /// The largest distance found between an edge's curve and its copy on each
     /// of its faces, at `places` parameters in each smooth piece, and how many
     /// were looked at. `None` without a curve with parameters or a face. Where
@@ -256,12 +277,7 @@ impl Model {
         places: u32,
         dec: &mut Decider,
     ) -> Result<Option<(f64, u32)>, Refusal> {
-        let points = [self.edge(edge).start, self.edge(edge).end]
-            .into_iter()
-            .flatten()
-            .map(|v| Ok((v, place_of(self, v, dec)?)))
-            .collect::<Result<_, Refusal>>()?;
-        let Some((curve, range)) = span(self, edge, &points, dec)? else {
+        let Some((curve, range)) = self.edge_span(edge, dec)? else {
             return Ok(None);
         };
         let (mut widest, mut looked) = (None, 0);

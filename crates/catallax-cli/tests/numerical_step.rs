@@ -827,9 +827,10 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
     assert_eq!(refusal["code"], "fillet.lost-edge");
     let detail = refusal["detail"].as_str().unwrap();
     assert!(
-        detail.contains("features.numerical-fillet-closure"),
+        detail.contains("rolling-ball construction cannot honour"),
         "{detail}"
     );
+    assert!(!detail.contains("features."), "{detail}");
 
     let mut zero_direction = collar_with_skew_hole("2");
     zero_direction["steps"]

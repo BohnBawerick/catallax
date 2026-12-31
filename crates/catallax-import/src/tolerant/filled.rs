@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, MarkLog, Rational, Refusal};
-use catallax_shapes::binary64::vector::{V, length, sub};
+use catallax_shapes::binary64::vector::{V, dot, length, sub};
 use catallax_shapes::binary64::{CurveForm, Round, SurfaceForm};
 use catallax_shapes::{CurveId, Point3, PointDef, SurfaceId};
 use catallax_topology::{
@@ -40,9 +40,9 @@ pub struct Filled {
     /// How far healing moved a corner of each face at most, in millimetres, in the same
     /// order. It is no gap between the face and its edges.
     pub(super) moved: Vec<f64>,
-    /// The edge that each of the file's is, in the file's order. One that is a point
-    /// has none.
-    pub edges: Vec<Option<EdgeId>>,
+    /// Each edge by its name in the file, in the file's order. One that is a point has
+    /// no edge here.
+    pub edges: Vec<(String, Option<EdgeId>)>,
 }
 
 /// Places in each smooth piece of an edge that it is compared with a flat face
@@ -82,6 +82,16 @@ struct Span {
 }
 
 impl Span {
+    fn new(form: &CurveForm, curve: CurveId, range: [f64; 2], along: bool, off: f64) -> Self {
+        Self {
+            curve,
+            range,
+            along,
+            gap: form.rounding(form.point(range[0])),
+            places: 0,
+            off,
+        }
+    }
     /// How far the edge may be from its copies as the file means them.
     fn wide(&self) -> f64 {
         self.gap + self.off
@@ -130,6 +140,11 @@ pub(super) struct Asked<'a> {
     pub stated: Option<&'a Rational>,
     /// Whether every shell stays in the file's order, each hollow where it is listed.
     pub as_listed: bool,
+    /// Whether the tolerances found when the file was opened are taken with those found
+    /// here. They hold what an edge without copies does not show.
+    pub as_opened: bool,
+    /// Whether the body is a solid, where that is not for the file to say.
+    pub solid: Option<bool>,
 }
 
 impl Asked<'_> {
@@ -138,11 +153,19 @@ impl Asked<'_> {
         copies: true,
         stated: None,
         as_listed: false,
+        as_opened: false,
+        solid: None,
     };
     /// What a body needs that is read once and dropped.
     pub const READ: Self = Self {
         copies: false,
         ..Self::KEPT
+    };
+    /// What a drawing needs, which reads the body and drops it.
+    pub const DRAWN: Self = Self {
+        as_listed: true,
+        as_opened: true,
+        ..Self::READ
     };
 }
 
@@ -185,10 +208,12 @@ pub(super) fn fill_from(
     }
     let healed = healed(body);
     for (edge, used) in body.edges.iter().zip(used) {
+        let opened = (asked.as_opened).then(|| edge.tolerance_mm().to_f64_nearest());
         spans.push(if used && !edge.degenerate {
-            let mut span = span(&mut model, source, &mut shapes, edge, &corners, dec)?;
+            let mut span = span(&mut model, source, &mut shapes, (body, edge), &corners, dec)?;
             let own = healed.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));
+            span.gap = span.gap.max(opened.unwrap_or(0.0));
             Some(span)
         } else {
             None
@@ -241,7 +266,14 @@ pub(super) fn fill_from(
                 rings.push(Ring::Corner(body.edges[first.edge].vertices[0]));
                 continue;
             }
-            let copies = if asked.copies || matches!(form, SurfaceForm::Round(_, Round::Plane)) {
+            // Where a part of the surface is meant, the file's surface goes over the same
+            // places twice, and only a copy tells which of the two the face is on.
+            let wanted = if asked.as_opened {
+                part.iter().any(Option::is_some)
+            } else {
+                matches!(form, SurfaceForm::Round(_, Round::Plane))
+            };
+            let copies = if asked.copies || wanted {
                 copies(&model, form, part, &steps, same, &mut spans, dec)?
             } else {
                 vec![None; steps.len()]
@@ -302,12 +334,14 @@ fn steps(uses: &[TolerantUse], orientation: bool, spans: &[Option<Span>]) -> Vec
     steps
 }
 
-/// An edge's curve, and the part of it between the edge's corners.
+/// An edge's curve, and the part of it between the edge's corners. Where they lie so far
+/// off the curve that it has nothing between them, the edge is the straight line from one
+/// to the other.
 fn span(
     model: &mut Model,
     source: &ParsedStep,
     shapes: &mut Shapes<'_, '_>,
-    edge: &super::TolerantEdge,
+    (body, edge): (&TolerantBody, &super::TolerantEdge),
     corners: &[V],
     dec: &mut Decider,
 ) -> Result<Span, Error> {
@@ -330,10 +364,8 @@ fn span(
     let mut feet = [0.0; 2];
     for (foot, end) in feet.iter_mut().zip(ends) {
         dec.charge_work(1)?;
-        *foot = form
-            .nearest(whole(form, end), end, || true)
-            .ok_or_else(|| broken(name, "no point of its curve is near its end"))?
-            .t;
+        *foot = foot_of(form, end)
+            .ok_or_else(|| broken(name, "no point of its curve is near its end"))?;
     }
     let extent = rules::Extent {
         turn: form.period().filter(|_| form.limits().is_none()),
@@ -351,17 +383,64 @@ fn span(
         range = range.map(|t| t - by);
     }
     if range[0] >= range[1] {
-        return Err(broken(name, "an edge has no length on its curve"));
+        let far = std::iter::zip(feet, ends).map(|(foot, end)| length(sub(form.point(foot), end)));
+        let off = far.fold(off, f64::max);
+        let [from, to] = edge.vertices.map(|v| &body.vertices[v].source.point);
+        if from == to {
+            return Err(broken(name, "an edge has no length on its curve"));
+        }
+        let way = std::array::from_fn(|axis| &to[axis] - &from[axis]);
+        let line = super::stored::line(from, &way, dec)?;
+        let curve = model.geom_mut().add_curve(line.shape);
+        let form = form_of(model, curve, name, dec)?;
+        let mut range = [0.0; 2];
+        for (foot, end) in range.iter_mut().zip(ends) {
+            *foot = foot_of(form, end)
+                .ok_or_else(|| broken(name, "no point of its curve is near its end"))?;
+        }
+        return Ok(Span::new(form, curve, range, true, off));
     }
-    let gap = form.rounding(form.point(range[0]));
-    Ok(Span {
-        curve,
-        range,
-        along,
-        gap,
-        places: 0,
-        off,
-    })
+    Ok(Span::new(form, curve, range, along, off))
+}
+
+/// Where a curve comes nearest to an end of an edge on it. Most splines end where their
+/// edge does, but for the digits of a file. Steps from there find the place without the
+/// search and what a curve keeps for it.
+fn foot_of(form: &CurveForm, end: V) -> Option<f64> {
+    from_an_end(form, end).or_else(|| Some(form.nearest(whole(form, end), end, || true)?.t))
+}
+
+/// Where Newton's steps from the nearer end of a curve lead, for a point beside that end.
+fn from_an_end(form: &CurveForm, target: V) -> Option<f64> {
+    /// How far from its curve's end an edge may end to be beside it, in millimetres.
+    const BESIDE: f64 = 1e-3;
+    const STEPS: usize = 8;
+    let limits = form.limits()?;
+    let off = |t: f64| length(sub(form.point(t), target));
+    let mut t = limits
+        .into_iter()
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
+    let gap = off(t);
+    if gap > BESIDE {
+        return None;
+    }
+    let end = form.point(t);
+    for _ in 0..STEPS {
+        let [p, d, dd] = form.jet(t);
+        let way = sub(target, p);
+        let bend = dot(d, d) - dot(way, dd);
+        if bend.is_nan() || bend <= 0.0 {
+            return None;
+        }
+        let next = (t + dot(way, d) / bend).clamp(limits[0], limits[1]);
+        let step = (next - t).abs() * length(d);
+        t = next;
+        if step <= form.rounding(p) {
+            let there = form.point(t);
+            return (off(t) <= gap && length(sub(there, end)) <= 2.0 * gap + step).then_some(t);
+        }
+    }
+    None
 }
 
 fn form_of<'a>(
@@ -485,7 +564,10 @@ fn build(
         let Some((mm, places)) = reach else { continue };
         let source = &body.vertices[index].source;
         let own = healed.get(&(false, source.name.as_str()));
-        let mm = mm.max(own.copied().unwrap_or(0.0));
+        let mut mm = mm.max(own.copied().unwrap_or(0.0));
+        if asked.as_opened {
+            mm = mm.max(body.vertices[index].tolerance_mm().to_f64_nearest());
+        }
         let [x, y, z] = source.point.clone();
         let point = PointDef::Explicit(Point3::new(x.into(), y.into(), z.into()));
         let point = model.geom_mut().add_point(point);
@@ -518,7 +600,7 @@ fn build(
         ];
         edges.push(Some(model.add_ranged_edge(stored, range)));
     }
-    let (source, solid) = (body, body.declared_solid);
+    let (source, solid) = (body, asked.solid.unwrap_or(body.declared_solid));
     let (shells, faces) = faces_of(&mut model, body, &vertices, &edges, &sides);
     let order = if solid && !asked.as_listed && shells.len() > 1 {
         // Looked at in a copy, so that nothing of it stays in the model.
@@ -546,7 +628,9 @@ fn build(
         body,
         faces,
         moved,
-        edges,
+        edges: (source.edges.iter().zip(edges))
+            .map(|(edge, made)| (edge.name.clone(), made))
+            .collect(),
     })
 }
 

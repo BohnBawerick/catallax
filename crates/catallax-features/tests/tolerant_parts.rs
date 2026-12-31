@@ -892,13 +892,13 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
 /// OpenCASCADE. Its reader sets a seam's two curves in the surface's
 /// parameters again at each use of the seam, and reads the face right with
 /// no repair only where the use listed last goes the seam's way, or against
-/// it in a face that looks against its surface; a face on a turned surface
-/// is listed the other way round, which is what that reader's
-/// repair leaves valid. No seam ends at a pole
-/// of a ball: there that reader has nothing to tell the two curves by, and
-/// a ball's face with a pole is written in two. And it tells the two curves
-/// apart by the sign of the first part of their direction before the second,
-/// so a line along one parameter must be written with nothing in the other.
+/// it in a face that looks against its surface. Where the seam ends at a pole
+/// of a ball that use leaves the pole and comes right after the seam's other
+/// use, for that reader puts an edge of no length at the pole only between two
+/// uses that follow each other in the list; and one boundary comes to one of
+/// the two poles only. And that reader tells the two curves apart by the sign
+/// of the first part of their direction before the second, so a straight one
+/// along one parameter must be written with nothing in the other.
 fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
     let text = std::str::from_utf8(bytes).unwrap();
     let entities: std::collections::BTreeMap<&str, &str> = text
@@ -926,13 +926,13 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             continue;
         }
         let same = body.ends_with(".T.)");
-        // Whether an edge of the face ends at a pole of a ball: on the axis
-        // of the ball the face is on.
         let surface = ids(body).last().cloned().unwrap();
-        let polar = |edge: &str| -> bool {
+        // The end of an edge that is at a pole of the ball the face is on, on
+        // the ball's axis, and the side of the ball the pole is on.
+        let pole = |edge: &str| -> Option<(usize, bool)> {
             let ball = of(&surface);
             if !ball.starts_with("SPHERICAL_SURFACE(") {
-                return false;
+                return None;
             }
             let radius: f64 = ball[ball.rfind(',').unwrap() + 1..ball.len() - 1]
                 .trim()
@@ -940,32 +940,45 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
                 .unwrap();
             let placed = ids(of(&ids(ball)[0]));
             let (centre, axis) = (numbers(&placed[0]), numbers(&placed[1]));
-            ids(of(edge))[..2].iter().any(|corner| {
-                let p = numbers(&ids(of(corner))[0]);
+            let mut corners = ids(of(edge)).into_iter().take(2).enumerate();
+            corners.find_map(|(end, corner)| {
+                let p = numbers(&ids(of(&corner))[0]);
                 let from: Vec<f64> = (0..3).map(|i| p[i] - centre[i]).collect();
                 let along: f64 = (0..3).map(|i| from[i] * axis[i]).sum();
                 let off: f64 = (0..3)
                     .map(|i| (from[i] - along * axis[i]).powi(2))
                     .sum::<f64>()
                     .sqrt();
-                off <= 1e-6 * radius.max(1.0)
+                (off <= 1e-6 * radius.max(1.0)).then_some((end, along > 0.0))
             })
         };
-        // The uses of the face's boundaries as listed: each edge, and
+        // The uses of each of the face's boundaries as listed: each edge, and
         // whether the use goes its way.
-        let mut listed: Vec<(String, bool)> = Vec::new();
-        for bound in ids(body) {
-            if !of(&bound).starts_with("FACE_") {
-                continue;
-            }
-            let row = &ids(of(&bound))[0];
-            if !of(row).starts_with("EDGE_LOOP(") {
-                continue;
-            }
-            for used in ids(of(row)) {
-                listed.push((ids(of(&used))[0].clone(), of(&used).ends_with(".T.)")));
+        let bounds = ids(body)
+            .into_iter()
+            .filter(|bound| of(bound).starts_with("FACE_"))
+            .map(|bound| ids(of(&bound))[0].clone())
+            .filter(|row| of(row).starts_with("EDGE_LOOP("));
+        let rows: Vec<Vec<(String, bool)>> = bounds
+            .map(|row| {
+                let uses = ids(of(&row)).into_iter();
+                uses.map(|used| (ids(of(&used))[0].clone(), of(&used).ends_with(".T.)")))
+                    .collect()
+            })
+            .collect();
+        for row in &rows {
+            let mut sides: Vec<bool> = row
+                .iter()
+                .filter_map(|(edge, _)| pole(edge))
+                .map(|(_, side)| side)
+                .collect();
+            sides.sort_unstable();
+            sides.dedup();
+            if sides.len() > 1 {
+                faults.push(format!("{face}: one boundary comes to both poles"));
             }
         }
+        let listed: Vec<&(String, bool)> = rows.iter().flatten().collect();
         for (k, (edge, forward)) in listed.iter().enumerate() {
             let curve = &ids(of(edge))[2];
             if !of(curve).starts_with("SEAM_CURVE(")
@@ -973,22 +986,14 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             {
                 continue;
             }
-            if polar(edge) {
-                faults.push(format!("{face}: the seam {edge} ends at a pole"));
+            if let Some((end, _)) = pole(edge)
+                && (end != usize::from(!forward) || k == 0 || listed[k - 1].0 != *edge)
+            {
+                faults.push(format!(
+                    "{face}: the seam {edge} is not listed from its pole on"
+                ));
             }
-            // On a cylinder, a cone, a ball, a ring or a spline surface the use
-            // that goes the seam's way is last; on any other surface the other one.
-            let round = [
-                "CYLINDRICAL_",
-                "CONICAL_",
-                "SPHERICAL_",
-                "TOROIDAL_",
-                "B_SPLINE_SURFACE",
-                "(BOUNDED_SURFACE()B_SPLINE_SURFACE",
-            ]
-            .iter()
-            .any(|kind| of(&surface).starts_with(kind));
-            if (*forward == same) != round {
+            if *forward != same {
                 faults.push(format!(
                     "{face}: the seam {edge} is listed with the wrong use last"
                 ));
@@ -996,17 +1001,19 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             for copy in &ids(of(curve))[1..] {
                 let shape = &ids(of(copy))[1];
                 let line = of(&ids(of(shape))[0]);
-                if !line.starts_with("LINE(") {
+                // The writer gives a straight curve as a line of two controls.
+                let Some(rest) = line.strip_prefix("B_SPLINE_CURVE_WITH_KNOTS('',1,") else {
+                    assert!(!line.starts_with("LINE("), "{face}: {line}");
                     continue;
-                }
-                let way = of(&ids(of(&ids(line)[1]))[0]);
-                let parts: Vec<f64> = way[way.rfind('(').unwrap() + 1..way.len() - 2]
-                    .split(',')
-                    .map(|x| x.trim().parse().unwrap())
-                    .collect();
-                if parts.iter().all(|x| *x != 0.0) {
+                };
+                let controls = ids(rest.split_once(')').unwrap().0);
+                let [from, to] = &controls[..] else {
+                    continue;
+                };
+                let (from, to) = (numbers(from), numbers(to));
+                if from.iter().zip(&to).all(|(a, b)| a.total_cmp(b).is_ne()) {
                     faults.push(format!(
-                        "{face}: a line of the seam {edge} leans by {parts:?}"
+                        "{face}: a line of the seam {edge} leans from {from:?} to {to:?}"
                     ));
                 }
             }
@@ -1015,44 +1022,31 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
     faults
 }
 
-/// A ball's face that leaves no two opposite points free is written in parts,
-/// each on the ball with its poles off it. Opened again, the parts are one
-/// face with the names of all of them. Written from that, the ball may be cut
-/// along other lines, since it is cut from the poles the opened surface has
-/// and a ball has none of its own, and that file opens as the same one face.
+/// A ball's face that leaves no two opposite points free is written with one of
+/// its poles on it and one seam, and it is one face whenever the file is opened
+/// and written again: the solid does not come apart by being saved.
 #[test]
-fn a_ball_is_one_face_again_when_opened() {
+fn a_ball_is_one_face_whenever_it_is_opened() {
     let dec = &mut Decider::default();
     let block = tool_solid(&cube(["0", "0", "0"], ["20", "20", "10"]));
     let boss = tool_solid(&ball(["10", "0", "11"], "2"));
     let result = block.boolean(&boss, BooleanKind::Unite, dec).unwrap();
-    let balls = |bytes: &[u8]| {
-        std::str::from_utf8(bytes)
-            .unwrap()
-            .matches("=SPHERICAL_SURFACE(")
-            .count()
+    let count = |bytes: &[u8]| {
+        ["=SPHERICAL_SURFACE(", "=ADVANCED_FACE(", "=EDGE_CURVE("]
+            .map(|kind| std::str::from_utf8(bytes).unwrap().matches(kind).count())
     };
     let file = result.publish(dec).unwrap();
-    let parts = balls(&file.bytes);
-    assert!(parts > 1, "the ball's face is written in {parts} part");
+    assert_eq!(count(&file.bytes)[0], 1, "the ball is written as one face");
     assert!(seams_listed_wrongly(&file.bytes).is_empty());
     let opened = read(&file.bytes);
-    let joined: Vec<usize> = opened
-        .origins()
-        .map(<[_]>::len)
-        .filter(|names| *names > 1)
-        .collect();
-    assert_eq!(joined, [parts], "one face with the names of every part");
     let again = opened.publish(dec).unwrap();
     assert!(seams_listed_wrongly(&again.bytes).is_empty());
+    assert_eq!(count(&again.bytes), count(&file.bytes));
     let reopened = read(&again.bytes);
-    let rejoined: Vec<usize> = reopened
-        .origins()
-        .map(<[_]>::len)
-        .filter(|names| *names > 1)
-        .collect();
-    assert_eq!(rejoined, [balls(&again.bytes)]);
-    assert_eq!(reopened.origins().count(), opened.origins().count());
+    for solid in [&opened, &reopened] {
+        assert!(solid.origins().all(|names| names.len() == 1));
+        assert_eq!(solid.origins().count(), count(&file.bytes)[1]);
+    }
     // A step on the opened part finds the one face.
     let lines = Random(23).lines(200);
     let bore = tool_solid(&rod(["10", "0", "9"], "0.5", "6"));
@@ -1069,7 +1063,7 @@ fn a_ball_is_one_face_again_when_opened() {
 /// ball at an edge comes back from its own file as 3997.38 mm3 for 4030.89.
 /// Each result is right along lines, and every file it is given out in, as
 /// built, laid over, mirrored and beside a copy of itself, lists every seam
-/// as that reader takes it and has no seam that ends at a pole. No reader is
+/// as that reader takes it and brings no boundary to both poles. No reader is
 /// run here: the files were read with OpenCASCADE 8.0.1 when this was
 /// written.
 #[test]

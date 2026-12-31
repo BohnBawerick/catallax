@@ -237,7 +237,8 @@ fn beside_poles(curve: &Curve, ts: &[f64], shape: &Shape) -> Vec<f64> {
 /// parameters is travelled towards lower values and one at the bottom towards
 /// higher ones, where the face looks the way its surface does, and the other
 /// way where it does not. An edge that reaches a pole and is travelled back
-/// from it goes all the way round.
+/// from it goes all the way round. The pole is read on both sides: where the path
+/// comes to it and where it leaves it.
 pub(super) fn flat(
     solid: &Solid,
     surface: &Surface,
@@ -340,6 +341,15 @@ pub(super) fn flat(
                         x += way * turn;
                     }
                     uv[i] = x;
+                    // The path goes along the shrunk side as far as the place it
+                    // leaves it at. Without that place its next chord would cut
+                    // the corner of the parameters off.
+                    if (x - before[i]).abs() > slack {
+                        let mut left = *samples.last().expect("the pole was read");
+                        left.uv[i] = x;
+                        samples.push(left);
+                        steps.insert(steps.len() - 1, [false, true]);
+                    }
                 }
             }
         }
@@ -1290,15 +1300,16 @@ fn planned(
 type Laid = (Arc<Surface>, Shape, Vec<(usize, Flat)>);
 
 /// The same for a closed patch that starts at a line clear of the boundaries,
-/// where one runs along the line it starts at, turns back beside it or crosses it
-/// close to a pole that the line ends at. Any other surface is as it was, and so is a
+/// where one runs along the line it starts at, turns back beside it or meets it at a
+/// pole that the line ends at, or close to it. Any other surface is as it was, and so is a
 /// patch that has no such line.
 fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
     /// A boundary that turns back this near the line, in turns, touches it as far as
     /// its readings tell: they miss the place it turns at by up to half of this.
     const BESIDE: f64 = 1e-4;
     /// How far from a pole the line meets a boundary, against its own length. A shorter
-    /// piece of seam leaves the pole along the boundary.
+    /// piece of seam leaves the pole along the boundary, and a line that meets one at the
+    /// pole itself is a boundary of its own that touches the other there.
     const SHARE: f64 = 0.01;
     let clear = |(surface, shape, paths): &Laid| {
         let Surface::Patch(patch) = &**surface else {
@@ -1333,7 +1344,7 @@ fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
         let beside_pole = |c: &Crossing| {
             let p = at(c.along);
             let mut poles = shape.poles.iter().filter(|(_, fixed, _)| *fixed == 1 - way);
-            poles.any(|(pole, ..)| (POLE..SHARE * long).contains(&dist(*pole, p)))
+            poles.any(|(pole, ..)| dist(*pole, p) < SHARE * long)
         };
         !paths.iter().any(turns_beside)
             && crossings(solid, surface, paths, shape, way, start)
@@ -1387,9 +1398,11 @@ pub(super) fn reaches_tip(solid: &Solid, face: usize) -> bool {
 /// has to a pole, or over the face to another boundary. The ball is taken with its poles
 /// on the axis of a circle that bounds the face, where one is, so the usual cap has the
 /// one seam at the corner of its rim, and no edge of the body is cut for it: a body that
-/// is saved, read and saved again is then the same body. "None" where every such line cuts
-/// more than one edge, or where a boundary that is no circle about the axis comes near a
-/// pole.
+/// is saved, read and saved again is then the same body. Next come its own poles, and
+/// those in the middle of a boundary, so that one of the two is off the face: with nothing
+/// repaired OpenCASCADE takes no face whose one boundary comes to both. "None" where every
+/// such line cuts more than one edge, or where a boundary that is no circle about the axis
+/// comes near a pole.
 fn ball_seam(
     solid: &Solid,
     read: &Read<'_>,
@@ -1433,8 +1446,18 @@ fn ball_seam(
             axes.push(mul(c.z, if back { -1.0 } else { 1.0 }));
         }
     }
-    if axes.is_empty() {
-        axes.push(ball.z);
+    let middles = f.loops.iter().filter_map(|uses| {
+        let ways = uses.iter().flat_map(|u| {
+            let e = &solid.edges[u.edge];
+            let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 8.0;
+            (0..=8).map(move |k| sub(e.curve.point(at(k)), ball.o))
+        });
+        unit(ways.fold([0.0; 3], super::geom::add))
+    });
+    for z in std::iter::once(ball.z).chain(middles.take(AXES)) {
+        if !axes.iter().any(|a| norm(cross(*a, z)) <= 1e-9) {
+            axes.push(z);
+        }
     }
     let mut corners: Vec<V> = Vec::new();
     for u in f.loops.iter().flatten() {
@@ -1442,7 +1465,7 @@ fn ball_seam(
         corners.push(e.curve.point(e.range[usize::from(!u.forward)]));
     }
     corners.truncate(CORNERS);
-    let mut best: Option<([usize; 2], Plan)> = None;
+    let mut best: Option<([usize; 3], Plan)> = None;
     for z in axes {
         let near = |e: &&Edge| {
             !round(e, z)
@@ -1475,15 +1498,19 @@ fn ball_seam(
             let Some(found) = crossings(solid, &turned, &paths, &shape, 0, 0.0) else {
                 continue;
             };
-            let cost = [
-                found.iter().filter(|c| c.corner.is_none()).count(),
-                found.len(),
-            ];
-            if cost[0] > 1 || best.as_ref().is_some_and(|(least, _)| *least <= cost) {
+            let new = found.iter().filter(|c| c.corner.is_none()).count();
+            let count = found.len();
+            let better = |cost: [usize; 3]| best.as_ref().is_none_or(|(least, _)| cost < *least);
+            if new > 1 || !better([0, new, count]) {
                 continue;
             }
             if let Ok(Some(plan)) = planned(solid, read, face, &turned, 0, 0.0, found) {
-                best = Some((cost, plan));
+                let ends = plan.stretches.iter().flat_map(|stretch| &stretch.ends);
+                let both = ends.filter(|end| end.is_none()).count() > 1;
+                let cost = [usize::from(both), new, count];
+                if better(cost) {
+                    best = Some((cost, plan));
+                }
             }
         }
     }

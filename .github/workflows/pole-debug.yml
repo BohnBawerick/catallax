@@ -22,17 +22,17 @@ jobs:
         run: |
           cargo build --locked --release -p catallax-features --example guard_probe
           python3 - <<'PY'
-import json, os, subprocess, tempfile
-part=os.path.abspath('tools/guard/parts/pole-ncone_t60_b0_cap.step')
-rows=[json.loads(l) for l in open('tools/guard/list/pole-ncone_t60_b0_cap.jsonl') if l.strip()]
-steps={r['step']: r.get('do') for r in rows}
-chord=next(r['chord'] for r in rows if 'chord' in r)
-with tempfile.TemporaryDirectory() as saves, tempfile.NamedTemporaryFile('w', suffix='.json') as handle:
-    job={'file':part,'chord':chord,'steps':{'move':steps['move']},'saves':saves}
-    json.dump(job,handle); handle.flush()
-    p=subprocess.run([os.path.abspath('target/release/examples/guard_probe'),handle.name],env={**os.environ,'CATALLAX_THREADS':'1'},capture_output=True,text=True)
-    print('STDERR')
-    print(p.stderr[-60000:])
-    print('STDOUT')
-    print(p.stdout[-2000:])
-PY
+          import json, os, subprocess, tempfile
+          part=os.path.abspath('tools/guard/parts/pole-ncone_t60_b0_cap.step')
+          rows=[json.loads(l) for l in open('tools/guard/list/pole-ncone_t60_b0_cap.jsonl') if l.strip()]
+          steps={r['step']: r.get('do') for r in rows}
+          chord=next(r['chord'] for r in rows if 'chord' in r)
+          with tempfile.TemporaryDirectory() as saves, tempfile.NamedTemporaryFile('w', suffix='.json') as handle:
+              job={'file':part,'chord':chord,'steps':{'move':steps['move']},'saves':saves}
+              json.dump(job,handle); handle.flush()
+              p=subprocess.run([os.path.abspath('target/release/examples/guard_probe'),handle.name],env={**os.environ,'CATALLAX_THREADS':'1'},capture_output=True,text=True)
+              print('STDERR')
+              print(p.stderr[-60000:])
+              print('STDOUT')
+              print(p.stdout[-2000:])
+          PY

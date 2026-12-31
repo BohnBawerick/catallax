@@ -146,7 +146,10 @@ impl Refusal {
     /// This refusal with another refusal's code and explanation recorded as a
     /// cause. The human detail is the caller's; the cause stays data.
     pub fn with_cause(mut self, cause: Refusal) -> Self {
-        let mut causes = self.causes.take().map(Box::into_vec).unwrap_or_default();
+        let mut causes = self
+            .causes
+            .take()
+            .map_or_else(Vec::new, |joined| joined.to_vec());
         causes.push(cause);
         self.causes = Some(causes.into_boxed_slice());
         self

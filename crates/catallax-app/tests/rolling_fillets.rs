@@ -242,9 +242,8 @@ fn naming_the_default_overflow_and_corner_builds_the_same_rim() {
     else {
         panic!("a corner the construction lacks is a geometric refusal");
     };
-    assert!(
-        refusal.code == "features.numerical-fillet-closure"
-            || refusal.detail.contains("features.numerical-fillet-closure"),
+    assert_eq!(
+        refusal.code, "features.numerical-fillet-closure",
         "{refusal:?}"
     );
 }

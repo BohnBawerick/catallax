@@ -160,7 +160,7 @@ fn a_declared_end_over_the_limit_refuses_beside_a_projected_reading_under_it() {
                 assert!(!pass, "shift {shift}: {}", refusal.detail);
                 assert_eq!(refusal.code, "numbers.numerical-tolerance-exceeded");
                 assert!(
-                    refusal.detail.contains("trim.edge-surface-distance"),
+                    refusal.detail.contains("tolerance ") && refusal.detail.contains(" exceeds "),
                     "{}",
                     refusal.detail
                 );

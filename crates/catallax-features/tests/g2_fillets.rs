@@ -823,7 +823,11 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
             ),
             (false, Err(BuildError::Geometry { refusal, .. })) => {
                 assert!(
-                    refusal.detail.contains("shapes.rational-atlas-unproven"),
+                    refusal.code == "shapes.rational-atlas-unproven"
+                        || refusal
+                            .causes()
+                            .iter()
+                            .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
                     "{refusal:?}"
                 );
             }
@@ -853,7 +857,11 @@ fn an_unselected_rotated_ring_keeps_the_stepped_band_walk_first() {
         };
         assert_eq!(step.as_str(), "round", "{refusal:?}");
         assert!(
-            refusal.detail.contains("shapes.rational-atlas-unproven"),
+            refusal.code == "shapes.rational-atlas-unproven"
+                || refusal
+                    .causes()
+                    .iter()
+                    .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
             "{refusal:?}"
         );
         let round = log

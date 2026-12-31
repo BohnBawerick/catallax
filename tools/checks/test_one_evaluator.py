@@ -67,6 +67,7 @@ STAYS = {
         "boxes, and a patch carried on past its border",
         "carried cells rolled smooth_way",
     ),
+    "catallax-import/src/tolerant/tear.rs": ("knots for the way across a tear", "bridge"),
     "catallax-mesh/src/float/numerical.rs": ("where an edge is looked at", "sample"),
     "catallax-topology/src/numerical/surface/skin/fit.rs": ("the nodes of a knot row", "new"),
     "catallax-preview/src/mesher/surface.rs": ("knots as the screen takes them", "pack_knots"),

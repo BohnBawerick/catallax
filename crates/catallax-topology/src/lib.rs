@@ -45,7 +45,7 @@ pub use entity::{
     LumpId, Sense, Shell, ShellId, Tolerance, ToleranceBasis, Vertex, VertexId, Wire,
 };
 pub use fit::{FIT_MARK, fitted_bound, fitted_face_bound, with_fit_mark, without_fit_mark};
-pub use follow::{Followed, LoopEdge, follow_loop, widest_gap};
+pub use follow::{Followed, LoopEdge, face_region, follow_loop, widest_gap};
 pub use linear_fillet::LinearFilletBand;
 pub use lines::{Crossings, Hit, Lines, Skin};
 pub use model::{
@@ -62,7 +62,7 @@ pub use rolling_junction::{
 pub use rolling_mitre::RollingMitreBand;
 pub use spline_prism::SplinePrism;
 pub use style::FaceStyle;
-pub use trace::{BodyCheck, Trace, TracePath};
+pub use trace::{BodyCheck, Trace, TraceForm, TracePath};
 pub use transform::{counterparts, rejoined_body, substituted_body, transformed_body};
 pub use validity::{ShellMeasure, ShellPlace, ToleranceCheck};
 pub use wire::spline_wire;

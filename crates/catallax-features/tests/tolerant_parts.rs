@@ -4,6 +4,9 @@
 //! 0.003 mm off its faces. The first opens with a numerical body. The second
 //! has its upper rim in two arcs, which leaves it with none. The volumes are
 //! OpenCASCADE's for the same operations (`docs/evidence/tolerant-parts.md`).
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
@@ -15,6 +18,7 @@ use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
+use catallax_topology::{BodyId, Model};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -161,13 +165,7 @@ fn volume(result: &TolerantEvaluation) -> f64 {
             let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
                 panic!("a result is always a tolerant body");
             };
-            let mesh = catallax_mesh::preview::preview_tolerant_body(
-                import,
-                body,
-                &options,
-                &mut Decider::default(),
-            )
-            .unwrap();
+            let mesh = drawing::of_opened(import, body, &options, &mut Decider::default()).unwrap();
             assert_eq!(mesh.faces.len(), import.bodies()[body].counts().faces);
             mesh.triangles
                 .iter()
@@ -1308,6 +1306,199 @@ fn a_slit_narrower_than_a_files_digits_stays_open() {
     assert!((found - 1608.195).abs() < 0.01, "{found}");
 }
 
+/// The volume of a file's bodies as the scene draws them, with every face of them drawn and
+/// read.
+fn shown(opened: &OpenedStep) -> f64 {
+    (0..opened.bodies().len())
+        .map(|i| shown_body(opened, i))
+        .sum()
+}
+
+fn shown_body(opened: &OpenedStep, body: usize) -> f64 {
+    let dec = &mut Decider::default();
+    let solid = opened.solid(body, dec).unwrap();
+    drawn(&solid.model, solid.body)
+}
+
+/// The volume of a body's drawing, which has all its faces.
+fn drawn(model: &Model, body: BodyId) -> f64 {
+    let dec = &mut Decider::default();
+    let skin = catallax_mesh::skin::skin_body(model, body, dec).unwrap();
+    assert!(skin.unread.is_empty(), "{:?}", skin.unread);
+    let options = catallax_mesh::PreviewOptions {
+        chord_tolerance: Rational::parse("0.001").unwrap(),
+        ..Default::default()
+    };
+    let mesh = catallax_mesh::preview_body(model, body, &options, dec).unwrap();
+    assert!(mesh.omitted.is_empty(), "{:?}", mesh.omitted);
+    assert_eq!(mesh.faces.len(), model.faces_of_body(body).len());
+    let corners = mesh.triangles.iter().map(|triangle| triangle.vertices);
+    corners
+        .map(|corners| {
+            let [a, b, c] = corners.map(|i| mesh.positions[i]);
+            (0..3)
+                .map(|i| {
+                    let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+                    a[i] * (b[j] * c[k] - b[k] * c[j]) / 6.0
+                })
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+fn drilled(at: [&str; 3], diameter: &str, depth: Value) -> Value {
+    json!({
+        "id": "drilled", "op": "hole", "target": "part", "diameter": diameter,
+        "depth": depth, "tip": {"cone": "118"},
+        "at": [{"id": "h", "point": at, "direction": ["0", "0", "-1"]}],
+    })
+}
+
+/// The slit ring keeps its spline walls as opened and with a hole through it. It is 8 mm
+/// high between walls of 6 and 10 mm, which its splines keep to within 0.01 mm.
+#[test]
+fn a_slit_ring_shows_all_its_walls() {
+    use std::f64::consts::PI;
+    let ring = part(include_bytes!("fixtures/slit-ring.step"));
+    let whole = 8.0 * PI * (100.0 - 36.0);
+    let found = shown(&ring.opened);
+    assert!((found - whole).abs() < 1.0, "{found} for {whole}");
+    let hole = drilled(["-8", "0", "8"], "2", json!("through"));
+    let result = ring.tolerant("a hole in a slit ring", &[hole]);
+    let left = shown(result.opened());
+    assert!((found - left - 8.0 * PI).abs() < 0.05, "{found}, {left}");
+}
+
+/// A cut can leave the ring's round walls with an edge along one side of the slit only: one
+/// opposite the slit makes two halves of the ring, and each has one of its two flats.
+#[test]
+fn a_slit_ring_shows_its_walls_after_a_cut_at_the_slit() {
+    let ring = part(include_bytes!("fixtures/slit-ring.step"));
+    let before = shown(&ring.opened);
+    // The area between the two circles from their middle out to `half` on one side.
+    let under = |radius: f64, half: f64| {
+        (half * (radius * radius - half * half).sqrt() + radius * radius * (half / radius).asin())
+            / 2.0
+    };
+    let through = 16.0 * (under(10.0, 3.0) - under(6.0, 3.0));
+    let from_outside = 16.0 * (under(10.0, 1.5) - 7.5 * 1.5);
+    let cuts = [
+        (
+            "through the ring on x",
+            ["-12", "-3", "-2"],
+            ["8", "6", "12"],
+            through,
+        ),
+        (
+            "through the ring on y",
+            ["-3", "-12", "-2"],
+            ["6", "8", "12"],
+            through,
+        ),
+        (
+            "in its outside on x",
+            ["-10.5", "-1.5", "-1"],
+            ["3", "3", "10"],
+            from_outside,
+        ),
+        (
+            "in its outside on y",
+            ["-1.5", "-10.5", "-1"],
+            ["3", "3", "10"],
+            from_outside,
+        ),
+    ];
+    for (name, at, size, lost) in cuts {
+        let steps = [cube(at, size), boolean("cut", "subtract", "part", "tool")];
+        let result = ring.tolerant(name, &steps);
+        let left = shown(result.opened());
+        assert!(
+            (before - left - lost).abs() < 0.1,
+            "{name}: {before}, {left}, {lost}"
+        );
+        assert_eq!(open_edges(&result), 0, "{name}");
+    }
+}
+
+/// A cut along the axis of a drilled hole leaves two lines that meet at the tip of its cone.
+/// Drawn from the tip, the one can be taken for the other, which never comes to its end.
+#[test]
+fn a_hole_cut_through_its_tip_is_drawn_in_little_time() {
+    let drilled = part(include_bytes!(
+        "../../../tools/guard/parts/walls-drilled.step"
+    ));
+    let steps = [
+        cube(["-6", "20", "5.6"], ["72", "24", "4.8"]),
+        boolean("cut", "subtract", "part", "tool"),
+    ];
+    let Ok(EvaluationOutcome::Exact(cut)) = drilled.build(&steps).0 else {
+        panic!("the part and the block are exact");
+    };
+    let left = drawn(&cut.built().model, cut.built().result);
+    assert!((left - 30_660.5).abs() < 0.3, "{left}");
+}
+
+/// Through the hollow side of a ring run lines that lie in its surface, and points along one
+/// are nearly in one line. No triangle between such points stands on its edge.
+#[test]
+fn no_triangle_of_a_cut_ring_stands_on_its_edge() {
+    let ring = part(include_bytes!(
+        "../../catallax-import/tests/fixtures/rings/ring.step"
+    ));
+    let steps = [
+        cube(["-22", "-5.5", "-4.05"], ["22", "11", "8.1"]),
+        boolean("cut", "subtract", "part", "tool"),
+    ];
+    let result = ring.tolerant("a cut ring", &steps);
+    let dec = &mut Decider::default();
+    let solid = result.opened().solid(0, dec).unwrap();
+    let options = catallax_mesh::PreviewOptions {
+        chord_tolerance: Rational::parse("0.0051").unwrap(),
+        ..Default::default()
+    };
+    let mesh = catallax_mesh::preview_body(&solid.model, solid.body, &options, dec).unwrap();
+    let mut beside = std::collections::HashMap::<_, Vec<[f64; 3]>>::new();
+    for triangle in &mesh.triangles {
+        let corners = triangle.vertices;
+        let [a, b, c] = corners.map(|i| mesh.positions[i]);
+        let [u, v]: [[f64; 3]; 2] = [b, c].map(|end| std::array::from_fn(|i| end[i] - a[i]));
+        let out: [f64; 3] = std::array::from_fn(|i| {
+            let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+            u[j] * v[k] - u[k] * v[j]
+        });
+        for i in 0..3 {
+            let [from, to] = [corners[i], corners[(i + 1) % 3]];
+            let side = (triangle.face, from.min(to), from.max(to));
+            beside.entry(side).or_default().push(out);
+        }
+    }
+    let folded = beside.values().filter(|sides| match sides[..] {
+        [a, b] => (0..3).map(|i| a[i] * b[i]).sum::<f64>() < 0.0,
+        _ => false,
+    });
+    assert_eq!(folded.count(), 0);
+}
+
+/// A tilted part of splines, drilled beside its spline walls: a result has the paths of its
+/// edges on its faces, and every face still reads without them.
+#[test]
+fn every_wall_of_splines_is_read_after_a_hole() {
+    let tilted = part(include_bytes!("../../../tools/guard/parts/e-tilted.step"));
+    let before = shown(&tilted.opened);
+    let hole = drilled(
+        ["22.3002", "18.266", "28.4141"],
+        "0.9801",
+        json!({"blind": "10.0969"}),
+    );
+    let result = tilted.tolerant("a hole beside spline walls", &[hole]);
+    let lost = before - shown(result.opened());
+    // The drill is no longer than its shank and its tip.
+    let radius = 0.49005f64;
+    let tip = radius / 59f64.to_radians().tan();
+    let most = std::f64::consts::PI * radius * radius * (10.0969 + tip / 3.0);
+    assert!((0.1..most + 0.05).contains(&lost), "{lost} of {most}");
+}
+
 /// A spline cone whose base lies 0.01 mm below the end of its wall. The wall is written
 /// longer to hold the rim, and only there: past the tip it would come back over itself, and
 /// the file would be no solid.
@@ -1839,13 +2030,8 @@ fn open_edges(result: &TolerantEvaluation) -> usize {
         let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
             panic!("a result is always a tolerant body");
         };
-        let mesh = catallax_mesh::preview::preview_tolerant_body(
-            import,
-            body,
-            &Default::default(),
-            &mut Decider::default(),
-        )
-        .unwrap();
+        let mesh =
+            drawing::of_opened(import, body, &Default::default(), &mut Decider::default()).unwrap();
         let why: Vec<_> = mesh.omitted.iter().map(|left| left.reason()).collect();
         assert!(why.is_empty(), "{why:?}");
         let mut ids = std::collections::BTreeMap::new();
@@ -2612,14 +2798,15 @@ fn a_round_says_where_its_body_touches_itself() {
 fn an_unchanged_import_keeps_its_bodies_and_names() {
     for (which, bytes, edges) in [("numerical", NUMERICAL, 15), ("sampled", SAMPLED, 16)] {
         let result = part(bytes).tolerant(which, &[]);
-        assert_eq!(result.views().count(), 1, "{which}");
-        assert_eq!(result.counts()[..3], [1, 1, 7], "{which}");
-        let named = if result.bodies().next().is_some() {
-            edges
-        } else {
-            0
-        };
-        assert_eq!(result.edge_names().count(), named, "{which}");
+        assert_eq!(result.opened().bodies().len(), 1, "{which}");
+        let solid = result.opened().solid(0, &mut Decider::default()).unwrap();
+        let counts = solid.model.counts(solid.body);
+        assert_eq!(
+            (counts.lumps, counts.shells, counts.faces),
+            (1, 1, 7),
+            "{which}"
+        );
+        assert_eq!(solid.edges.len(), edges, "{which}");
         assert_eq!(result.face_origins().len(), 7, "{which}");
     }
     // A ball on a block is written in parts, which open as one face.

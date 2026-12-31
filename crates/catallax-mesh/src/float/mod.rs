@@ -3,12 +3,11 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::Refusal;
-use catallax_shapes::SurfaceId;
+use catallax_shapes::{Curve, SurfaceId};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 
 mod edges;
 pub(crate) mod evaluate;
-pub(crate) mod grid;
 mod numerical;
 mod sections;
 pub(crate) mod spline;
@@ -16,7 +15,7 @@ pub(crate) mod spline;
 #[path = "trimmed.rs"]
 pub mod trim;
 
-use evaluate::{Projector, align, anchor, describe, finite, point, positive, sub};
+use evaluate::{Projector, add, align, anchor, describe, finite, point, positive, sub};
 pub use numerical::describe_numerical_body;
 pub(crate) use numerical::describe_readable_numerical;
 
@@ -303,7 +302,7 @@ pub(crate) fn describe_readable(
         read(model.face(id).surface);
     }
     for &edge in &edges {
-        if let catallax_shapes::Curve::Intersection(c) = geom.curve(model.edge(edge).curve) {
+        if let Curve::Intersection(c) = geom.curve(model.edge(edge).curve) {
             c.surfaces.into_iter().for_each(&mut read);
         }
     }
@@ -444,6 +443,43 @@ pub(crate) fn describe_readable(
     }
     result.faces = described;
     Ok(result)
+}
+
+/// Points along an edge whose curve is known only as where other shapes meet, in the
+/// direction of the edge. `None` where they cannot be found.
+pub(crate) fn traced_edge(model: &Model, id: EdgeId, chord: f64) -> Option<Vec<Xyz>> {
+    let geom = model.geom();
+    let edge = model.edge(id);
+    let curve = geom.curve(edge.curve);
+    let place = |vertex| point(&geom.position(model.vertex(vertex).point));
+    let origin = match (edge.start, curve) {
+        (Some(start), _) => place(start)?,
+        (None, Curve::Intersection(meeting)) => point(&geom.position(meeting.witness))?,
+        _ => [0.0; 3],
+    };
+    let mut vertices = BTreeMap::new();
+    for vertex in [edge.start, edge.end].into_iter().flatten() {
+        vertices.insert(vertex, sub(place(vertex)?, origin));
+    }
+    let mut surfaces = BTreeMap::new();
+    if let Curve::Intersection(meeting) = curve {
+        for surface in meeting.surfaces {
+            read_surface(model, &mut surfaces, surface, origin).ok()?;
+        }
+    }
+    let options = DisplayOptions {
+        chord_tolerance: chord,
+        ..DisplayOptions::default()
+    };
+    let reader = edges::Reader {
+        model,
+        origin,
+        options: &options,
+        vertices: &vertices,
+        surfaces: &surfaces,
+    };
+    let points = reader.edge(id, options.max_edge_points)?;
+    Some(points.into_iter().map(|at| add(at, origin)).collect())
 }
 
 fn read_surface(

@@ -6,29 +6,31 @@ use std::{
     ops::Range,
 };
 
-use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
-use catallax_topology::{BodyId, EdgeId, FaceId, Model};
+use catallax_import::tolerant::Filled;
+use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_topology::{EdgeId, FaceId};
 
 use crate::{Mesh, MeshOptions, Triangle};
 
+mod body;
+mod breaks;
+pub(crate) mod chart;
 mod crease;
 mod cut;
-pub(crate) mod edges;
 mod imported;
 mod numerical;
 mod places;
 mod region;
 mod shell;
 mod sides;
+mod swap;
 #[cfg(test)]
 mod table;
-mod tolerant;
 mod turning;
 mod untie;
-pub use imported::{StepPreview, preview_step};
-pub use tolerant::TolerantSkin;
-pub use tolerant::preview_tolerant_body;
-pub(crate) mod strips;
+pub(crate) use body::mm;
+pub use body::preview_body;
+pub(crate) use region::optional;
 
 /// Visual sampling targets, not promised deviation bounds.
 #[derive(Clone, Debug)]
@@ -61,7 +63,7 @@ impl From<&MeshOptions> for PreviewOptions {
 /// A face's pickable triangles, without accuracy or quality claims.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewFace<F = FaceId> {
-    /// Input-model face handle or imported STEP entity name.
+    /// The model's face, or its name in the file.
     pub face: F,
     /// Contiguous range in [`PreviewMesh::triangles`].
     pub triangles: Range<usize>,
@@ -70,7 +72,7 @@ pub struct PreviewFace<F = FaceId> {
 /// A pickable B-rep edge, without a deviation claim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewEdge<E = EdgeId> {
-    /// Input-model edge handle or imported STEP entity name.
+    /// The model's edge, or its name in the file.
     pub edge: E,
     /// Polyline in edge direction. Closed edges repeat their first vertex.
     pub vertices: Vec<usize>,
@@ -162,6 +164,56 @@ impl PreviewMesh {
                 })
                 .collect(),
             omitted: Vec::new(),
+        }
+    }
+}
+
+impl PreviewMesh {
+    /// The drawing of a body that was read from a file, by the names that its faces and
+    /// edges have there.
+    pub fn named(self, file: &Filled) -> PreviewMesh<String, String> {
+        let faces: BTreeMap<FaceId, &String> = file
+            .faces
+            .iter()
+            .map(|(name, face)| (*face, name))
+            .collect();
+        let edges: BTreeMap<EdgeId, &String> = (file.edges.iter())
+            .filter_map(|(name, edge)| Some(((*edge)?, name)))
+            .collect();
+        let face = |face: FaceId| faces[&face].clone();
+        let edge = |edge: EdgeId| edges[&edge].clone();
+        PreviewMesh {
+            positions: self.positions,
+            triangles: (self.triangles.into_iter())
+                .map(|triangle| Triangle {
+                    vertices: triangle.vertices,
+                    face: face(triangle.face),
+                })
+                .collect(),
+            faces: (self.faces.into_iter())
+                .map(|drawn| PreviewFace {
+                    face: face(drawn.face),
+                    triangles: drawn.triangles,
+                })
+                .collect(),
+            edges: (self.edges.into_iter())
+                .map(|drawn| PreviewEdge {
+                    edge: edge(drawn.edge),
+                    vertices: drawn.vertices,
+                })
+                .collect(),
+            omitted: (self.omitted.into_iter())
+                .map(|omission| match omission {
+                    PreviewOmission::Face { face: at, reason } => PreviewOmission::Face {
+                        face: face(at),
+                        reason,
+                    },
+                    PreviewOmission::Edge { edge: at, reason } => PreviewOmission::Edge {
+                        edge: edge(at),
+                        reason,
+                    },
+                })
+                .collect(),
         }
     }
 }
@@ -284,85 +336,6 @@ fn validate(options: &PreviewOptions) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Samples the retained B-rep for display, without certifying its triangles.
-/// Its topological edge polylines are sampled once for all incident faces.
-///
-/// A geometry or resource refusal at the requested detail selects a coarser
-/// sampled grid. The call preserves cancellation and the caller's resource
-/// limits, and refuses if even the coarsest preview will not fit.
-pub fn preview_mesh_body(
-    model: &Model,
-    body: BodyId,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh, Refusal> {
-    preview_checked(model, body, options, dec).map(PreviewMesh::joined)
-}
-
-/// What a refusal says where chords of two edges of one face cross.
-pub(crate) const CROSSED: &str = "boundary polylines cross at this display accuracy";
-/// How often the boundary is read four times finer where its chords cross.
-const FINER: usize = 4;
-
-pub(crate) fn preview_checked(
-    model: &Model,
-    body: BodyId,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh, Refusal> {
-    validate(options)?;
-    if let Some(preview) = crate::moved::preview(model, body, options, dec)? {
-        return Ok(preview);
-    }
-    let draw = |options: &PreviewOptions, dec: &mut Decider| {
-        refund_on_refusal(|| {
-            if let Some(preview) =
-                crate::triangulate::shared_spline_preview(model, body, options, dec)
-            {
-                return preview;
-            }
-            if crate::junction::present(model, body) {
-                return crate::junction::preview(model, body, options, dec);
-            }
-            crate::triangulate::build_preview(model, body, options, None, dec)
-        })
-    };
-    let mut direct = draw(options, dec);
-    // Two edges closer to each other than their chords are to them may cross as
-    // chords. A coarser grid only crosses them more.
-    let mut finer = options.clone();
-    for _ in 0..FINER {
-        if !matches!(&direct, Err(refusal) if refusal.detail.contains(CROSSED)) {
-            break;
-        }
-        finer.chord_tolerance = finer.chord_tolerance.mul_pow2(-2);
-        direct = draw(&finer, dec);
-    }
-    if matches!(&direct, Err(refusal) if refusal.detail.contains(CROSSED)) {
-        // Chords that never part belong to edges that touch.
-        let touching = refund_on_refusal(|| numerical::of_exact(model, body, options, dec));
-        if touching.is_ok() {
-            return touching;
-        }
-    }
-    direct.or_else(|direct_refusal| {
-        coarsen(options, dec, |divisions, tolerance, dec| {
-            crate::float::grid::build(model, body, options, divisions, tolerance, dec)
-        })
-        .map_err(|coarse_refusal| {
-            // A fallback that cannot draw the body is not a new public
-            // outcome. Cancellation or real exhaustion still takes priority.
-            if coarse_refusal.code == "numbers.deadline"
-                || catallax_numbers::current_operation_work().exhausted
-            {
-                coarse_refusal
-            } else {
-                direct_refusal
-            }
-        })
-    })
-}
-
 /// Draws the retained numerical fit without claiming a bound to its source.
 /// Face and edge keys belong to the numerical definition.
 pub fn preview_numerical_body(
@@ -372,27 +345,6 @@ pub fn preview_numerical_body(
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     validate(options)?;
     numerical::preview(body, options, dec).map(PreviewMesh::joined)
-}
-
-fn coarsen<T>(
-    options: &PreviewOptions,
-    dec: &mut Decider,
-    mut build: impl FnMut(u32, f64, &mut Decider) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
-    let chord = options
-        .chord_tolerance
-        .to_f64_nearest()
-        .clamp(f64::MIN_POSITIVE, f64::MAX);
-    for (divisions, scale) in [(16, 1.0), (8, 4.0), (4, 16.0), (2, 64.0)] {
-        dec.check_deadline()?;
-        if let Ok(preview) =
-            refund_on_refusal(|| build(divisions, (chord * scale).min(f64::MAX), dec))
-        {
-            return Ok(preview);
-        }
-    }
-    dec.check_deadline()?;
-    build(1, f64::MAX, dec)
 }
 
 #[cfg(test)]

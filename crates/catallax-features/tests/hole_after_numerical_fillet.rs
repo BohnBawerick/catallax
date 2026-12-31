@@ -7,6 +7,9 @@
 //! fillet and the rolling ball builds it, so the body has fitted faces and
 //! tolerant edges beside its exact ones. The hole's tool is cut from it by
 //! the Boolean of bodies with stored tolerances, so the result states one.
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation,
     evaluate_incremental_outcome,
@@ -213,13 +216,7 @@ fn volume(result: &TolerantEvaluation) -> f64 {
             let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
                 panic!("a result is always a body with stored tolerances");
             };
-            let mesh = catallax_mesh::preview::preview_tolerant_body(
-                import,
-                body,
-                &options,
-                &mut Decider::default(),
-            )
-            .unwrap();
+            let mesh = drawing::of_opened(import, body, &options, &mut Decider::default()).unwrap();
             mesh.triangles
                 .iter()
                 .map(|t| {

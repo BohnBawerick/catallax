@@ -42,10 +42,10 @@ impl Places {
     }
 
     /// The point of the mesh for a corner: that of another at its place, or a new one.
-    pub(super) fn corner(
+    pub(super) fn corner<F, E>(
         &mut self,
         at: P,
-        mesh: &mut PreviewMesh<String, String>,
+        mesh: &mut PreviewMesh<F, E>,
         options: &PreviewOptions,
     ) -> Result<usize, Refusal> {
         #[expect(clippy::cast_possible_truncation)]

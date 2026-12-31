@@ -47,21 +47,6 @@ impl<'a> Positions<'a> {
         }
     }
 
-    /// Positions with no shared prefix, numbered from zero.
-    pub(crate) fn detached(local: Vec<[f64; 3]>) -> Positions<'static> {
-        Positions {
-            shared: &[],
-            base: 0,
-            peak: 0,
-            local,
-        }
-    }
-
-    /// The face's own vertices, in generation order.
-    pub(crate) fn into_local(self) -> Vec<[f64; 3]> {
-        self.local
-    }
-
     /// One past the largest readable index.
     pub(crate) fn len(&self) -> usize {
         self.base + self.local.len()

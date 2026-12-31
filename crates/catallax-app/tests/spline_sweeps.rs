@@ -251,12 +251,7 @@ fn multichart_preview_is_closed_and_follows_the_carriers() {
         let mut dec = Decider::default();
         let (preview, work) =
             catallax_numbers::with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
-                catallax_mesh::preview_mesh_body(
-                    &app.built.model,
-                    app.built.result,
-                    &options,
-                    &mut dec,
-                )
+                catallax_mesh::preview_body(&app.built.model, app.built.result, &options, &mut dec)
             });
         assert!(!work.exhausted, "{work:?}");
         let preview = preview.unwrap();

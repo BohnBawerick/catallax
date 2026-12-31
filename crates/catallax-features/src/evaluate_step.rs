@@ -650,19 +650,15 @@ fn build(
                             format,
                             source,
                             &file.name,
-                            Some(&step.id))
+                            Some(&step.id),
+                        )
                     };
                     match source_solid {
                         Some(solid) => {
                             // One solid of a file is not refused for another
                             // that has no exact form.
                             let mixed = opened.is_some_and(|opened| {
-                                (0..opened.bodies().len()).any(|i| {
-                                    !matches!(
-                                        opened.body(i),
-                                        Some(catallax_import::tolerant::opened::BodyView::Certified { .. })
-                                    )
-                                })
+                                (0..opened.bodies().len()).any(|i| opened.exact(i).is_none())
                             });
                             let read = if mixed {
                                 None
@@ -677,7 +673,8 @@ fn build(
                                     source,
                                     solid,
                                     &file.name,
-                                    Some(&step.id))
+                                    Some(&step.id),
+                                )
                                 .map_err(|alone| read.and_then(Result::err).unwrap_or(alone)),
                             }
                         }

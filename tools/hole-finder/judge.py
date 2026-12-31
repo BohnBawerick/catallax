@@ -342,7 +342,7 @@ def judge(task):
 
     signal.signal(signal.SIGALRM, late)
     signal.alarm(SECONDS)
-    out = {'file': row['file'], 'kinds': [body['kind'] for body in row.get('bodies', [])]}
+    out = {'file': row['file']}
     try:
         true = holes(row['file']) if known is None else known
     except Exception as error:  # noqa: BLE001 - the file is left out and counted
@@ -354,7 +354,7 @@ def judge(task):
     told = []
     for body in row['bodies']:
         for hole in body.get('holes', []):
-            told.append({**hole, 'kind': body['kind']})
+            told.append(hole)
     pairs, left = [], list(range(len(told)))
     missed = []
     for hole in true:

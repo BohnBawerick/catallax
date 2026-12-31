@@ -110,6 +110,18 @@ impl From<Refusal> for ImportError {
         Self::Numerical(value)
     }
 }
+impl From<ImportError> for Refusal {
+    fn from(value: ImportError) -> Self {
+        match value {
+            ImportError::Numerical(refusal) => refusal,
+            ImportError::Source(ImportRefusal::ResourceLimit) => Self::new(
+                "numbers.operation-budget",
+                "the work allowed ran out while the body was read",
+            ),
+            ImportError::Source(source) => Self::new("tolerant.admission", format!("{source:?}")),
+        }
+    }
+}
 
 fn unsupported(detail: &str) -> ImportError {
     Refusal::new("import.numerical-unsupported-family", detail).into()

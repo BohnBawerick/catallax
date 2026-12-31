@@ -1,6 +1,9 @@
 //! What a file is opened as looks out of its material: drawn, edited and saved. Where
 //! nothing tells which of two solids it is, it is none.
 
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
@@ -46,7 +49,7 @@ fn draws(what: &str, view: BodyView<'_>, volume: f64) -> BTreeMap<String, [f64; 
         ..PreviewOptions::default()
     };
     let dec = &mut Decider::default();
-    let mesh = catallax_mesh::preview_tolerant_body(import, body, &options, dec).unwrap();
+    let mesh = drawing::of_opened(import, body, &options, dec).unwrap();
     assert!(mesh.omitted.is_empty(), "{what}: {:?}", mesh.omitted);
     let mut faces = BTreeMap::<String, [f64; 3]>::new();
     let (mut found, mut area) = (0.0, 0.0);

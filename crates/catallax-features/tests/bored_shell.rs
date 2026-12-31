@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_features::{BuildError, Built, evaluate, evaluate_incremental};
-use catallax_mesh::{Mesh, MeshOptions, PreviewOptions, mesh_body, preview_mesh_body};
+use catallax_mesh::{Mesh, MeshOptions, PreviewOptions, mesh_body, preview_body};
 use catallax_numbers::{Ball, Decider, Outcome, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{RPoint3, Surface};
@@ -310,7 +310,7 @@ fn kernel_and_soliddraft_display_levels_keep_the_cavity_open_and_selectable() {
         assert!(!work.exhausted, "{options:?}: {work:?}");
         mesh_check(&mesh, &options, expected);
         let (preview, work) = with_operation_budget(WORK, || {
-            preview_mesh_body(
+            preview_body(
                 &built.model,
                 built.result,
                 &PreviewOptions::from(&options),

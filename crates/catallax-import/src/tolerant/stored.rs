@@ -15,7 +15,8 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::binary64::{CurveForm, SurfaceForm, vector::V};
+use catallax_shapes::binary64::vector::V;
+use catallax_shapes::binary64::{CurveForm, SurfaceForm};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, ChartedCurve, ChartedSurface, Circle, Cone, Curve, Cylinder,
     Ellipse, ExtrudedSurface, Hyperbola, Line, OffsetCurve, OffsetSurface, Parabola, Plane, Point3,
@@ -26,6 +27,7 @@ use super::Error;
 use super::edit::fitted::FIT;
 use super::native::mapped;
 use super::plain::{Meter, PlainReader};
+use super::tear;
 use crate::Vec3;
 use crate::exact::{cross, dot};
 use crate::geometry_source::{
@@ -36,11 +38,6 @@ use crate::geometry_source::{
 /// How far apart the two halves of a turned profile may be to be the same surface,
 /// as the reader has it.
 const HALVES_MM: f64 = 1e-6;
-
-/// How far apart the two sides of a spline may be, in millimetres, at a knot that the file
-/// repeats more often than it can: they were joined before its knots lost their digits.
-/// Any wider, the spline is torn.
-const JOINED_MM: f64 = 1e-2;
 
 /// A curve or a surface of the model for one of a file.
 #[derive(Clone, Debug)]
@@ -405,7 +402,7 @@ impl<'a, 'r> Shapes<'a, 'r> {
                     .spline_curve_of(written, &self.lengths(), dec)
                     .map_err(mapped)?
                     .into_clamped(dec)?;
-                let (spline, off) = spline.healed(JOINED_MM, dec)?;
+                let (spline, off) = tear::whole_curve(spline, dec)?;
                 let mut curve = spline.to_curve(dec)?;
                 if let Some(at) = at {
                     curve = BSplineCurve::new(
@@ -543,7 +540,7 @@ impl<'a, 'r> Shapes<'a, 'r> {
                     .spline_surface_of(&written, &length, dec)
                     .map_err(mapped)?
                     .into_clamped(dec)?;
-                let (spline, off) = spline.healed(JOINED_MM, dec)?;
+                let (spline, off) = tear::whole_surface(spline, dec)?;
                 let mut surface = spline.to_surface(dec)?;
                 if let Some(at) = at {
                     let count = spline.control_count();
@@ -635,6 +632,11 @@ impl<'a, 'r> Shapes<'a, 'r> {
                 let mut distance = mm(&stack.distance, &self.length);
                 if basis.back != mirror {
                     distance = -&distance;
+                }
+                // The way across a wide tear looks to another side than what it joins, and
+                // the distance goes with it.
+                if basis.off > tear::HAIRLINE_MM {
+                    basis.off += 2.0 * distance.to_f64_nearest().abs();
                 }
                 basis.shape = beside(basis.shape, distance, dec)?;
                 basis.back ^= stack.back;

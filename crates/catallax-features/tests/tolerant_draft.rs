@@ -2,6 +2,9 @@
 //!
 //! Every volume is worked out by hand: the area of the section at each height,
 //! summed over the height.
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_features::{
     EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
 };
@@ -110,7 +113,7 @@ fn drawn(opened: &OpenedStep) -> f64 {
             panic!("a result is always a tolerant body");
         };
         let dec = &mut Decider::default();
-        let mesh = catallax_mesh::preview::preview_tolerant_body(import, body, &options, dec);
+        let mesh = drawing::of_opened(import, body, &options, dec);
         let mesh = mesh.unwrap();
         for t in &mesh.triangles {
             let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);

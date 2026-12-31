@@ -90,43 +90,6 @@ impl PlainCurve {
         joints.extend(over.into_iter().map(|(t, repeated)| (t + width, repeated)));
         joints
     }
-    /// The ends and the knots of the curve.
-    pub(in super::super) fn borders(&self) -> Vec<f64> {
-        let mut borders: Vec<f64> = self.limits().into_iter().flatten().collect();
-        let inner = self.joints_within(f64::NEG_INFINITY, f64::INFINITY);
-        borders.extend(inner.into_iter().map(|(knot, _)| knot));
-        borders.sort_by(f64::total_cmp);
-        borders.dedup();
-        borders
-    }
-    /// Where the curve can turn a corner: at a knot repeated as often as the
-    /// degree, past which only the point itself is held, and where two segments
-    /// meet. Whether it does turn there is for the caller to see.
-    pub(in super::super) fn corners(&self) -> Vec<f64> {
-        match &self.form {
-            CurveForm::Spline(strand) => strand.net().axis(0).corners(),
-            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.corners(),
-            CurveForm::Pieces(parts) => {
-                let mut corners = Vec::new();
-                for (curve, on) in parts {
-                    let [from, to] = on.span();
-                    // A segment of a closed curve can run on over its start.
-                    let width = curve.limits().map(|[start, end]| end - start);
-                    let own = curve.corners();
-                    let over = own.iter().filter_map(|at| Some(at + width?));
-                    let within = own.iter().copied().chain(over);
-                    corners.extend(
-                        within
-                            .filter(|at| from < *at && *at < to)
-                            .map(|at| on.whole(at)),
-                    );
-                    corners.extend(on.whole);
-                }
-                corners
-            }
-            CurveForm::Line(..) | CurveForm::Conic(..) => Vec::new(),
-        }
-    }
     fn joints_within(&self, low: f64, high: f64) -> Vec<(f64, usize)> {
         match &self.form {
             CurveForm::Spline(strand) => knots_inside(strand.net().axis(0).knots(), low, high),
@@ -207,37 +170,6 @@ impl PlainCurve {
 }
 
 impl PlainSurface {
-    /// The ends of a parameter and the knots along it.
-    pub(in super::super) fn borders(&self, axis: usize) -> Vec<f64> {
-        let mut borders: Vec<f64> = self.limits()[axis].into_iter().flatten().collect();
-        borders.extend(match &self.form {
-            SurfaceForm::Extrusion(curve, _) if axis == 0 => curve.borders(),
-            SurfaceForm::Revolution(curve, _) if axis == 1 => curve.borders(),
-            SurfaceForm::Spline(net) => net.breaks(axis),
-            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => {
-                surface.borders(axis)
-            }
-            SurfaceForm::Patches(patches) => patches.iter().map(|p| p.end()[axis]).collect(),
-            _ => Vec::new(),
-        });
-        borders.sort_by(f64::total_cmp);
-        borders.dedup();
-        borders
-    }
-    /// Where along a parameter the surface can turn sharply, all the way across:
-    /// see [`PlainCurve::corners`].
-    pub(in super::super) fn corners(&self, axis: usize) -> Vec<f64> {
-        match &self.form {
-            SurfaceForm::Extrusion(curve, _) if axis == 0 => curve.corners(),
-            SurfaceForm::Revolution(curve, _) if axis == 1 => curve.corners(),
-            SurfaceForm::Spline(net) => net.axis(axis).corners(),
-            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => {
-                surface.corners(axis)
-            }
-            SurfaceForm::Patches(patches) => patches.iter().map(|p| p.end()[axis]).collect(),
-            _ => Vec::new(),
-        }
-    }
     fn degree(&self) -> usize {
         match &self.form {
             SurfaceForm::Round(_, Round::Plane) => 1,

@@ -550,15 +550,6 @@ impl PlainCurve {
             }
         }
     }
-    /// The steps a point costs.
-    pub(super) fn price(&self) -> u64 {
-        self.price
-    }
-    /// A point whose price the caller has taken, and what binary64 loses there.
-    pub(super) fn placed(&self, t: f64) -> (V3, f64) {
-        let point = self.jet(t).p;
-        (point, rounding(self.size + norm(point)))
-    }
     /// A point of the curve and a bound on what binary64 loses there.
     pub(super) fn point(&self, t: f64, meter: &mut Meter) -> (V3, f64) {
         let [point, _] = self.evaluate(t, meter);
@@ -687,8 +678,6 @@ impl Side {
 pub(super) struct Nearest {
     pub uv: [f64; 2],
     pub point: V3,
-    /// Whether the search ended where the surface comes no nearer.
-    pub settled: bool,
 }
 
 #[derive(Debug)]
@@ -801,10 +790,6 @@ impl PlainSurface {
         let mut out = Self::new(form, angle, length, size);
         out.back = back;
         out
-    }
-    /// Whether the surface's normal is against that of its parameters.
-    pub(super) fn faces_back(&self) -> bool {
-        self.back
     }
     /// How far a point of the surface is from the axis it turns about.
     pub(super) fn arm(&self, point: V3) -> Option<f64> {
@@ -1178,23 +1163,6 @@ impl PlainSurface {
             }
         }
     }
-    /// The steps a point costs.
-    pub(super) fn price(&self) -> u64 {
-        self.price
-    }
-    /// A point whose price the caller has taken, and what binary64 loses there.
-    pub(super) fn placed(&self, uv: [f64; 2]) -> (V3, f64) {
-        let point = self.jet(uv).p;
-        (point, self.rounding(point))
-    }
-    /// The unit normal of the surface's own parameters. `None` where one of them
-    /// stands still or both go one way.
-    pub(super) fn normal(&self, uv: [f64; 2], meter: &mut Meter) -> Option<V3> {
-        let [_, along, over] = self.evaluate(uv, meter);
-        let normal = cross(along, over);
-        let flat = norm(normal) <= 1e-12 * norm(along) * norm(over);
-        if flat { None } else { unit(normal) }
-    }
     /// The point at the surface's own parameters.
     pub(super) fn point(&self, uv: [f64; 2], meter: &mut Meter) -> V3 {
         self.evaluate(uv, meter)[0]
@@ -1230,7 +1198,6 @@ impl PlainSurface {
                 Nearest {
                     uv,
                     point: self.evaluate(uv, meter)[0],
-                    settled: true,
                 }
             }
             // It keeps the parameters of the surface inside.
@@ -1245,16 +1212,11 @@ impl PlainSurface {
                 Some(found) => {
                     let own = self.unfolded(found.uv, seed, meter);
                     let uv = self.align(own, seed);
-                    Nearest {
-                        uv,
-                        point: found.p,
-                        settled: found.settled,
-                    }
+                    Nearest { uv, point: found.p }
                 }
                 None => Nearest {
                     uv: seed.unwrap_or_default(),
                     point: UNPAID,
-                    settled: false,
                 },
             },
         }

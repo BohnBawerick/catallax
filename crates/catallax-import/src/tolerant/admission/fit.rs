@@ -125,7 +125,7 @@ impl Tolerances {
         let recorded = self.recorded;
         // What the file records stays as it is written there.
         let exact = |Width(width)| match &recorded {
-            Some((recorded, floor)) if *floor == width => Ok(recorded.clone()),
+            Some((recorded, floor)) if width <= *floor => Ok(recorded.clone()),
             _ => Rational::from_f64_exact(width).ok_or_else(|| {
                 invalid(
                     "import.tolerant-broken-geometry",

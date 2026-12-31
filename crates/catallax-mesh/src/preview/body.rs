@@ -1276,16 +1276,20 @@ mod tests {
     use super::*;
 
     fn opened(source: &[u8]) -> catallax_import::tolerant::Filled {
-        let dec = &mut Decider::default();
-        catallax_import::tolerant::admission::import_step(
-            source,
-            &catallax_import::sha256_hex(source),
-            Default::default(),
-            dec,
-        )
-        .unwrap()
-        .filled_to_draw(0, dec)
-        .unwrap()
+        use catallax_import::{sha256_hex, tolerant::opened::open_step};
+        use catallax_numbers::with_operation_budget;
+        use catallax_recipe::StepId;
+        let (digest, step) = (sha256_hex(source), StepId::new("part").unwrap());
+        // With no work left for a proof, so that the solid is as it was read.
+        let open = |allowance| {
+            let dec = &mut Decider::default();
+            let open = || open_step(source, &digest, &step, Default::default(), dec);
+            with_operation_budget(allowance, open).0.unwrap()
+        };
+        let whole = open(20_000_000);
+        let opened = open(whole.read_work_used() + whole.native_admission_work_used() + 50);
+        let solid = opened.solid(0, &mut Decider::default()).unwrap();
+        solid.clone()
     }
 
     /// Two straight degree-one splines between the same two vertices, 1.5 um

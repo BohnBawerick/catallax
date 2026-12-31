@@ -217,20 +217,12 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
         }
         EvaluatedApplicationOutcome::Tolerant(result) => {
             let preview = record_mesh(|| {
-                result
-                    .bodies()
-                    .map(|(import, body)| {
+                let opened = result.opened();
+                (0..opened.bodies().len())
+                    .map(|body| {
                         let dec = &mut Decider::default();
-                        import
-                            .filled_to_draw(body, dec)
-                            .and_then(|filled| {
-                                catallax_mesh::preview_body(
-                                    &filled.model,
-                                    filled.body,
-                                    &options,
-                                    dec,
-                                )
-                            })
+                        let solid = opened.solid(body, dec).map_err(|e| e.to_string())?;
+                        catallax_mesh::preview_body(&solid.model, solid.body, &options, dec)
                             .map_err(|error| error.to_string())
                     })
                     .collect::<Result<Vec<_>, _>>()

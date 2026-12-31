@@ -26,7 +26,7 @@ use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
-use super::opened::{BodyView, OpenedStep};
+use super::opened::OpenedStep;
 
 mod apart;
 mod blend;
@@ -831,9 +831,7 @@ pub fn weigh_opened(
     // accuracy of the other edges, each of which was measured, nor of their faces. One
     // that no gap explains says how near the shapes are to what they stand for, and holds
     // for all of them.
-    if let (Some(gaps), Some(BodyView::Tolerant { import, body })) =
-        (opened.gaps(index), opened.body(index))
-    {
+    if let (Some(gaps), Some(read)) = (opened.gaps(index), opened.read(index)) {
         let widest = |gap: &EdgeGap, corner: Option<Gap>| {
             let faces = gap.faces.iter().map(|face| face.widest);
             let all = faces.chain(corner).map(|gap| gap.gap_mm);
@@ -847,8 +845,7 @@ pub fn weigh_opened(
             let edges = &opened.followed(index, dec).map_err(from_import)?.edges;
             let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
             // How far healing took an edge is no gap any more, and counts still.
-            let body = import.bodies()[body].definition();
-            let healed = super::filled::healed(body);
+            let healed = super::filled::healed(read.definition());
             let healed = |gap: &EdgeGap| healed.get(&(true, gap.edge.as_str())).copied();
             let floor = n::tolerance::floor_minimum_mm().to_f64_nearest();
             for (edge, source) in solid.edges.iter_mut().zip(sources) {
@@ -1004,10 +1001,9 @@ fn opened_body_named(
 
 /// What a body of an opened file is, where it was opened with a side to each edge.
 fn kind(opened: &OpenedStep, index: usize) -> Option<BodyKind> {
-    match opened.body(index)? {
-        BodyView::Certified { model, body } => Some(model.body(body).kind),
-        BodyView::Tolerant { import, body } => Some(import.bodies()[body].kind()),
-        _ => None,
+    match opened.exact(index) {
+        Some((model, body)) => Some(model.body(body).kind),
+        None => Some(opened.read(index)?.kind()),
     }
 }
 

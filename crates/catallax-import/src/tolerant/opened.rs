@@ -214,8 +214,7 @@ impl OpenedStep {
     /// takes. An opening does this by itself for a body that is exact at little
     /// cost, so ask only where [`BodyOutcome::proof_left`].
     ///
-    /// On success the body's view is [`BodyView::Certified`]. On a refusal the body
-    /// stays as it was. Where `proof_left` still holds after one, a larger allowance
+    /// On success [`Self::exact`] gives the body. On a refusal the body stays as it was. Where `proof_left` still holds after one, a larger allowance
     /// may do it.
     pub fn prove(&mut self, index: usize, dec: &mut Decider) -> Result<(), Error> {
         let Some(outcome) = self.bodies.get(index) else {
@@ -392,14 +391,19 @@ impl OpenedStep {
     /// stored for the edge, which allows for the face and for what lies between the
     /// places looked at, nor one that a file states.
     pub fn gaps(&self, index: usize) -> Option<&[EdgeGap]> {
-        match self.body(index)? {
-            BodyView::Tolerant { import, body } => {
-                let body = &import.bodies()[body];
-                let measured = |gaps: &&[EdgeGap]| gaps.len() == body.definition().edges().len();
-                Some(body.gaps()).filter(measured)
-            }
+        let (body, gaps) = (self.read(index)?, self.read(index)?.gaps());
+        (gaps.len() == body.definition().edges().len()).then_some(gaps)
+    }
+    /// The reader's body that a body within a tolerance is kept as.
+    pub(super) fn read(&self, index: usize) -> Option<&admission::TolerantSolid> {
+        match self.bodies.get(index)?.storage {
+            Storage::Tolerant(body) => self.native_admission.as_deref()?.bodies().get(body),
             _ => None,
         }
+    }
+    /// The largest tolerance of a body that is held within one.
+    pub(crate) fn known_mm(&self, index: usize) -> Option<&Rational> {
+        Some(self.read(index)?.definition().maximum_tolerance_mm())
     }
     /// The accuracy that the file states for its own lengths, in millimetres: the
     /// largest uncertainty of its 3D contexts. `None` where it states none.
@@ -469,8 +473,8 @@ impl OpenedStep {
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
-        let read = match self.body(index) {
-            Some(BodyView::Tolerant { import, body }) => Some((import, body)),
+        let read = match self.bodies[index].storage {
+            Storage::Tolerant(body) => self.native_admission.as_deref().zip(Some(body)),
             _ => self.read_otherwise(index),
         };
         let stated = self
@@ -1067,7 +1071,7 @@ mod tests {
         for source in [source, recorded] {
             let before = crate::part21::parse_count();
             let opened = open(&source, n::DEFAULT_WORK);
-            assert!(matches!(opened.body(0), Some(BodyView::Certified { .. })));
+            assert!(opened.exact(0).is_some());
             assert_eq!(crate::part21::parse_count() - before, 1);
         }
     }
@@ -1124,14 +1128,14 @@ mod tests {
         let work = read + whole.checked_upgrade_work_used() / 2;
         let mut short = open(&source, work);
         assert_eq!(short.bodies()[0].tier(), Tier::TolerantSolid);
-        assert!(matches!(short.body(0), Some(BodyView::Tolerant { .. })));
+        assert!(short.gaps(0).is_some());
         assert!(short.bodies()[0].proof_left());
         assert!(short.bodies()[0].refusal().is_none());
         assert!(short.saved_controls().proved.is_empty());
 
         short.prove(0, &mut Decider::default()).unwrap();
         assert_eq!(short.bodies()[0].tier(), Tier::ValidSolid);
-        assert!(matches!(short.body(0), Some(BodyView::Certified { .. })));
+        assert!(short.exact(0).is_some());
         let (controls, step) = (short.saved_controls(), StepId::new("source").unwrap());
         assert_eq!(controls.proved.len(), 1);
         let again = reopen(source.as_bytes(), &controls, &step, &mut Decider::default());

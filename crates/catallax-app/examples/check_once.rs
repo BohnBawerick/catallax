@@ -15,10 +15,7 @@ use catallax_import::tolerant::edit::write_fitted;
 use std::time::Instant;
 
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
-use catallax_import::{
-    sha256_hex,
-    tolerant::opened::{BodyView, open_step},
-};
+use catallax_import::{sha256_hex, tolerant::opened::open_step};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use serde_json::{Value, json};
@@ -95,40 +92,23 @@ fn reopen(label: &str, bytes: &[u8], run: usize, counted: bool) {
     };
     let bodies: Vec<Value> = (0..opened.bodies().len())
         .map(|index| {
-            // The tolerance the file recorded, where the body was taken with
-            // it and nothing was measured.
-            let (view, recorded) = match opened.body(index) {
-                Some(BodyView::Certified { .. }) => ("certified", None),
-                Some(BodyView::Numerical(body)) => (
-                    "numerical",
-                    body.evidence()
-                        .checks()
-                        .iter()
-                        .any(|check| {
-                            matches!(check, catallax_numbers::NumericalCheck::Samples { name, .. }
-                                if name == catallax_topology::numerical::tolerance::RECORDED_USE)
-                        })
-                        .then(|| body.tolerances().largest_mm().to_string()),
-                ),
-                Some(BodyView::Tolerant { import, body }) => {
-                    for warning in &import.evidence().warnings {
-                        if warning.code.starts_with("recorded-tolerance") {
-                            eprintln!("{}: {}", warning.code, warning.detail);
-                        }
-                    }
-                    (
-                        "tolerant",
-                        import.bodies()[body]
-                            .recorded_tolerance_mm()
-                            .map(ToString::to_string),
-                    )
-                }
-                Some(BodyView::Surfaces { .. }) => ("surfaces", None),
-                None => ("none", None),
+            let body = &opened.bodies()[index];
+            let (kind, tolerance) = if opened.exact(index).is_some() {
+                ("exact", None)
+            } else if body.is_loose() {
+                ("surfaces", None)
+            } else {
+                let own = opened.solid(index, &mut Decider::default());
+                let own = own.map(|solid| solid.model.largest_tolerance(solid.body).cloned());
+                ("tolerant", Some(own.map_err(|e| format!("{e:?}"))))
             };
-            json!({"tier": opened.bodies()[index].tier(), "view": view,
-                "recorded_tolerance_mm": recorded,
-                "refusal": opened.bodies()[index].refusal().map(|e| format!("{e:?}"))})
+            let tolerance = tolerance.map(|own| match own {
+                Ok(own) => own.map_or(Value::Null, |own| own.mm().to_string().into()),
+                Err(why) => why.into(),
+            });
+            json!({"tier": body.tier(), "is": kind,
+                "tolerance_mm": tolerance,
+                "refusal": body.refusal().map(|e| format!("{e:?}"))})
         })
         .collect();
     println!(

@@ -6,7 +6,7 @@ mod drawing;
 
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::EditSolid;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
 use catallax_mesh::preview::PreviewOptions;
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::StepId;
@@ -40,16 +40,17 @@ fn open(text: &str) -> OpenedStep {
 
 /// The drawing leaves nothing out, and holds this volume as far as its chords can tell.
 /// Gives which way each face looks, times its area.
-fn draws(what: &str, view: BodyView<'_>, volume: f64) -> BTreeMap<String, [f64; 3]> {
-    let BodyView::Tolerant { import, body } = view else {
-        panic!("{what}: a body within a tolerance");
-    };
+fn draws(what: &str, opened: &OpenedStep, volume: f64) -> BTreeMap<String, [f64; 3]> {
+    assert!(
+        opened.gaps(0).is_some(),
+        "{what}: a body within a tolerance"
+    );
     let options = PreviewOptions {
         chord_tolerance: Rational::parse("0.01").unwrap(),
         ..PreviewOptions::default()
     };
     let dec = &mut Decider::default();
-    let mesh = drawing::of_opened(import, body, &options, dec).unwrap();
+    let mesh = drawing::of_opened(opened, 0, &options, dec).unwrap();
     assert!(mesh.omitted.is_empty(), "{what}: {:?}", mesh.omitted);
     let mut faces = BTreeMap::<String, [f64; 3]>::new();
     let (mut found, mut area) = (0.0, 0.0);
@@ -105,11 +106,8 @@ fn an_end_written_as_a_turned_line_looks_out() {
         let opened = open(text);
         assert_eq!(opened.turned_faces(0), [], "{way}");
         // An end at height zero adds nothing to the volume, so each is asked for itself.
-        let faces = draws(way, opened.body(0).unwrap(), 600.0 * PI);
-        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-            panic!("{way}: a body within a tolerance");
-        };
-        let solid = import.filled(body, dec).unwrap();
+        let faces = draws(way, &opened, 600.0 * PI);
+        let solid = opened.followed(0, dec).unwrap();
         for (name, up) in [("#36", -1.0), ("#44", 1.0)] {
             let [x, y, z] = faces[name];
             assert!(x.abs() < 1e-9 && y.abs() < 1e-9, "{way} {name}: {x} {y}");
@@ -135,7 +133,7 @@ fn a_ring_with_a_neck_narrower_than_any_chord_is_drawn_whole() {
         4.0 * PI * 4.00001 * (half(h) - half(-4.0))
     };
     let opened = Arc::new(open(file!("ring-with-a-narrow-neck")));
-    draws("as opened", opened.body(0).unwrap(), up_to(2.0));
+    draws("as opened", &opened, up_to(2.0));
     let dec = &mut Decider::default();
     let solid = DirectSolid::from_opened(Arc::clone(&opened), 0, dec).unwrap();
     let edit = Edit::OffsetFace {
@@ -145,7 +143,7 @@ fn a_ring_with_a_neck_narrower_than_any_chord_is_drawn_whole() {
     let moved = solid
         .apply(edit, Default::default(), Default::default(), dec)
         .unwrap();
-    draws("moved", moved.body(), up_to(2.45));
+    draws("moved", &moved.stated().unwrap().opened, up_to(2.45));
 }
 
 /// A cone cut along its slant has a parabola for an edge. What an edit gives out is drawn
@@ -155,13 +153,13 @@ fn an_edited_part_with_a_parabola_is_drawn_whole() {
     let opened = open(file!("cone-cut-along-its-slant"));
     // OpenCASCADE's volume of the part.
     let volume = 602.965_07;
-    draws("as opened", opened.body(0).unwrap(), volume);
+    draws("as opened", &opened, volume);
     let dec = &mut Decider::default();
     let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let solid = EditSolid::of_opened(&opened, &step(), None, dec).unwrap();
     let mirrored = solid.placed(mirror, [2.0, 0.0, 0.0], &Clone::clone);
     let mirrored = mirrored.publish(dec).unwrap();
-    draws("mirrored", mirrored.opened.body(0).unwrap(), volume);
+    draws("mirrored", &mirrored.opened, volume);
 }
 
 /// An ellipse turned about its own axis gives every point twice, once with each side out,
@@ -178,14 +176,14 @@ fn an_egg_written_with_the_other_half_of_its_ellipse_is_a_solid() {
     for text in [text, &own] {
         let opened = open(text);
         assert!(opened.unsure_side(0).is_none());
-        draws("as opened", opened.body(0).unwrap(), volume);
+        draws("as opened", &opened, volume);
         let solid = EditSolid::of_opened(&opened, &step(), None, dec).unwrap();
         let weight = solid.weigh(1e-6, dec).unwrap();
         assert!((weight.volume.value - volume).abs() < 1e-3, "{weight:?}");
         let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let mirrored = solid.placed(mirror, [2.0, 0.0, 0.0], &Clone::clone);
         let mirrored = mirrored.publish(dec).unwrap();
-        draws("mirrored", mirrored.opened.body(0).unwrap(), volume);
+        draws("mirrored", &mirrored.opened, volume);
     }
 }
 

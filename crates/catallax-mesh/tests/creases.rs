@@ -8,8 +8,8 @@ mod drawing;
 mod step_file;
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_body, preview_numerical_body};
+use catallax_import::tolerant::opened;
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_body};
 use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -445,14 +445,11 @@ fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {
         max_vertices: 1_000_000,
     };
     // An exact solid is drawn another way.
-    with_operation_budget(allowance, || match opened.body(0) {
-        Some(BodyView::Tolerant { import, body }) => {
-            drawing::of_opened(import, body, &options, dec)
-        }
-        Some(BodyView::Numerical(body)) => preview_numerical_body(body, &options, dec),
-        _ => Err(Refusal::new(
+    with_operation_budget(allowance, || match opened.gaps(0) {
+        Some(_) => drawing::of_opened(&opened, 0, &options, dec),
+        None => Err(Refusal::new(
             "test.opening",
-            "neither approximate nor numerical",
+            "not a solid within a tolerance",
         )),
     })
 }
@@ -664,19 +661,13 @@ fn wrong(part: &Part, opened_at: &[&str]) -> Vec<String> {
     };
     for chord in opened_at {
         let options = options(chord);
-        let (way, found) = with_operation_budget(20_000_000, || match opened.body(0) {
-            Some(BodyView::Certified { model, body }) => {
-                ("exact", seen(preview_body(model, body, &options, dec)))
+        let (way, found) = with_operation_budget(20_000_000, || match opened.exact(0) {
+            Some((model, body)) => ("exact", seen(preview_body(model, body, &options, dec))),
+            None => {
+                assert!(opened.gaps(0).is_some(), "{} is no solid", part.name);
+                let drawn = drawing::of_opened(&opened, 0, &options, dec);
+                ("body", seen(drawn))
             }
-            Some(BodyView::Tolerant { import, body }) => (
-                "body",
-                seen(drawing::of_opened(import, body, &options, dec)),
-            ),
-            Some(BodyView::Numerical(body)) => (
-                "numerical body",
-                seen(preview_numerical_body(body, &options, dec)),
-            ),
-            _ => panic!("{} is no solid", part.name),
         })
         .0;
         judge(way, chord, found);

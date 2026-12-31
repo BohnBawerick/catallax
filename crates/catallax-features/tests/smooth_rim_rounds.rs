@@ -15,7 +15,6 @@ use catallax_features::{
     EvaluationOutcome, ImportFiles, TolerantEvaluation, evaluate_incremental_outcome,
 };
 use catallax_import::tolerant::edit::{Blend, EditSolid};
-use catallax_import::tolerant::opened::BodyView;
 use catallax_mesh::preview::PreviewOptions;
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Recipe, StepId};
@@ -200,11 +199,11 @@ fn build(recipe: &Recipe) -> Result<EvaluationOutcome, catallax_features::BuildE
 fn drawn_volume(result: &TolerantEvaluation) -> Result<f64, String> {
     let mut volume = 0.0;
     for i in 0..result.opened().bodies().len() {
-        let Some(BodyView::Tolerant { import, body }) = result.opened().body(i) else {
+        if result.opened().gaps(i).is_none() {
             return Err(format!("body {i} has no drawing within a tolerance"));
-        };
+        }
         let dec = &mut Decider::default();
-        let mesh = drawing::of_opened(import, body, &PreviewOptions::default(), dec).unwrap();
+        let mesh = drawing::of_opened(result.opened(), i, &PreviewOptions::default(), dec).unwrap();
         if let Some(omission) = mesh.omitted.first() {
             return Err(format!("{omission:?}"));
         }

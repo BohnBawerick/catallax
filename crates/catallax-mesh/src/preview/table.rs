@@ -12,7 +12,7 @@ use std::f64::consts::TAU;
 
 use catallax_import::{
     sha256_hex,
-    tolerant::opened::{self, BodyView, OpenedStep},
+    tolerant::opened::{self, OpenedStep},
 };
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
@@ -851,16 +851,15 @@ impl Cell {
             Route::Opened => {
                 let source = step_text(self, flag);
                 let opened = open(source.as_bytes())?;
-                let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+                if opened.gaps(0).is_none() {
                     return Err(format!(
-                        "opens as no tolerant body: {:?}",
+                        "opens as no solid within a tolerance: {:?}",
                         opened.first_refusal()
                     ));
-                };
-                let filled =
-                    (import.filled_to_draw(body, dec)).map_err(|error| format!("{error:?}"))?;
-                preview_body(&filled.model, filled.body, &options, dec)
-                    .map(|mesh| mesh.named(&filled))
+                }
+                let solid = opened.solid(0, dec).map_err(|error| format!("{error:?}"))?;
+                preview_body(&solid.model, solid.body, &options, dec)
+                    .map(|mesh| mesh.named(solid))
                     .map_err(|error| format!("{error:?}"))
             }
             Route::Fitted => {

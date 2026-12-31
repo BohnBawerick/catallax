@@ -9,7 +9,7 @@ use catallax_features::{
     evaluate_outcome_with_opened,
 };
 use catallax_import::tolerant::edit::{EditSheet, EditSolid};
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, open_step};
 use catallax_mesh::preview::PreviewOptions;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{FaceRef, Origin, Recipe, Role, StepId};
@@ -66,12 +66,11 @@ fn drawn_volume(opened: &OpenedStep, chord: &str) -> f64 {
         ..Default::default()
     };
     let bodies = (0..opened.bodies().len()).map(|i| {
-        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
-            panic!("a result is always a tolerant body");
-        };
+        assert!(opened.gaps(i).is_some());
         let dec = &mut Decider::default();
-        let mesh = drawing::of_opened(import, body, &options, dec).unwrap();
-        assert_eq!(mesh.faces.len(), import.bodies()[body].counts().faces);
+        let mesh = drawing::of_opened(opened, i, &options, dec).unwrap();
+        let solid = opened.solid(i, dec).unwrap();
+        assert_eq!(mesh.faces.len(), solid.faces.len());
         let of = |t: [usize; 3]| {
             let [a, b, c] = t.map(|i| mesh.positions[i]);
             (a[0] * (b[1] * c[2] - b[2] * c[1])

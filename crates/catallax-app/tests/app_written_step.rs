@@ -3,6 +3,9 @@
 //! SolidDraft's phase 6 work found that such files lost what Catallax's own
 //! fixtures kept: a recess across a cylinder's seam did not reopen, and direct
 //! edits refused every face because no bound is marked `FACE_OUTER_BOUND`.
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_import::tolerant::edit::write_fitted;
 use std::sync::Arc;
 
@@ -256,18 +259,12 @@ fn a_block_with_mitred_rounds_reopens_and_takes_the_p13_edits() {
     let ((), work) = with_operation_budget(400_000_000, || {
         let (_, _, bytes) = written(&rounded_top());
         let sha = sha256_hex(&bytes);
-        // The tolerant reader alone admits the block. Its mitres' u/v splines
+        // The reader takes the block without a proof. Its mitres' u/v splines
         // start at the decimal 1.5707963267948966, whose nearest binary64
         // value lies below the spline's interval.
-        let native = catallax_import::tolerant::admission::import_step(
-            &bytes,
-            &sha,
-            Default::default(),
-            &mut Decider::default(),
-        )
-        .unwrap();
-        assert_eq!(native.bodies().len(), 1);
-        assert_eq!(native.body_failures().count(), 0);
+        let read = drawing::unproved(&bytes);
+        assert_eq!(read.bodies().len(), 1);
+        assert!(read.gaps(0).is_some(), "{:?}", read.first_refusal());
         // The proof places the mitres on the rounds' exact carriers.
         let mut opened = opened::open_step(
             &bytes,

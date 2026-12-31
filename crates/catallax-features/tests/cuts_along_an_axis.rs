@@ -10,7 +10,7 @@ mod drawing;
 
 use catallax_features::{Built, evaluate};
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::opened::{BodyView, open_step};
+use catallax_import::tolerant::opened::open_step;
 use catallax_mesh::preview::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{Recipe, StepId};
@@ -164,21 +164,9 @@ fn check(name: &str, built: &Built, volume: f64) {
     let step = StepId::new("part").unwrap();
     let opened = open_step(&file, &sha256_hex(&file), &step, Default::default(), dec).unwrap();
     assert_eq!(opened.bodies().len(), 1, "{name}");
-    near(
-        "the opened file",
-        match opened.body(0).unwrap() {
-            BodyView::Certified { model, body } => {
-                drawn(&catallax_mesh::preview_body(model, body, &options, dec).unwrap())
-            }
-            BodyView::Numerical(body) => {
-                drawn(&catallax_mesh::preview_numerical_body(body, &options, dec).unwrap())
-            }
-            BodyView::Tolerant { import, body } => {
-                drawn(&drawing::of_opened(import, body, &options, dec).unwrap())
-            }
-            BodyView::Surfaces { .. } => panic!("{name}: no solid"),
-        },
-    );
+    assert!(!opened.bodies()[0].is_loose(), "{name}: no solid");
+    let mesh = drawing::of_opened(&opened, 0, &options, dec);
+    near("the opened file", drawn(&mesh.unwrap()));
 }
 
 /// A small block stands 3 mm before the cut face of half a tube and 4 mm beside

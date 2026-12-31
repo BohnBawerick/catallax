@@ -31,6 +31,8 @@ pub(crate) struct Chart {
     /// Lengths of the two parameters, so that both count as millimetres.
     scale: [f64; 2],
     rows: BTreeMap<usize, Row>,
+    /// Between what the parameters of a point of the face lie.
+    limits: [[f64; 2]; 2],
     sides: BTreeSet<Side>,
     /// What the rows were read from.
     pieces: BTreeMap<usize, Arc<Curve>>,
@@ -241,6 +243,7 @@ impl Chart {
             periods,
             scale: [0.0; 2],
             rows: BTreeMap::new(),
+            limits: [[f64::NEG_INFINITY, f64::INFINITY]; 2],
             sides,
             pieces: BTreeMap::new(),
             visits: Arc::clone(visits),
@@ -300,6 +303,7 @@ impl Chart {
         for row in out.rows.values_mut() {
             row.boxes();
         }
+        out.limits = out.limited();
         out
     }
 
@@ -413,7 +417,7 @@ impl Chart {
     }
 
     /// The crossings of a path, read from the chords within `clear` times
-    /// what they may be off of the path's line.
+    /// what they may be off of the path.
     fn crossings_within(&self, from: Uv, to: Uv, exact: bool, clear: f64) -> Path {
         // What is left of a curve's distance from itself, in millimetres.
         const LAST: f64 = 1e-9;
@@ -430,14 +434,14 @@ impl Chart {
             };
         }
         // The turns of a row that the path can meet.
-        let shifts = |i: usize, span: &[Uv; 2]| -> Vec<f64> {
-            let Some(period) = self.periods[i] else {
-                return vec![0.0];
-            };
+        let shifts = |i: usize, span: &[Uv; 2]| {
             let (low, high) = (span[0][i], span[1][i]);
-            let first = ((from[i].min(to[i]) - high) / period).ceil() as i64;
-            let last = ((from[i].max(to[i]) - low) / period).floor() as i64;
-            (first..=last).map(|k| k as f64 * period).collect()
+            let (turns, period) = self.periods[i].map_or((0..=0, 0.0), |period| {
+                let first = ((from[i].min(to[i]) - high) / period).ceil() as i64;
+                let last = ((from[i].max(to[i]) - low) / period).floor() as i64;
+                (first..=last, period)
+            });
+            turns.map(move |k| k as f64 * period)
         };
         // Along the path and across it.
         let split = |p: Uv| -> [f64; 2] {
@@ -447,16 +451,21 @@ impl Chart {
                 turn(way, off) / whole,
             ]
         };
-        // How far a box of a row lies to one side of the path's line, with
-        // the row a whole turn on: nothing where the line goes through the
-        // box. The height over the line is a sum of what each parameter
-        // gives, so its least and its most over a box are sums of theirs.
-        let aside = |[low, high]: &[Uv; 2], [su, sv]: Uv| -> f64 {
-            let u = [low[0] + su, high[0] + su].map(|u| -way[1] * (u * self.scale[0] - a[0]));
-            let v = [low[1] + sv, high[1] + sv].map(|v| way[0] * (v * self.scale[1] - a[1]));
-            let least = (u[0].min(u[1]) + v[0].min(v[1])) / whole;
-            let most = (u[0].max(u[1]) + v[0].max(v[1])) / whole;
-            least.max(-most).max(0.0)
+        // How far a box of a row lies to one side of the path's line, or past an
+        // end of the path, with the row a whole turn on: nothing where the path
+        // goes through the box. The height over the line is a sum of what each
+        // parameter gives, and so is the way along it, so the least and the most
+        // of each over a box are sums of theirs.
+        let sum = |[low, high]: &[Uv; 2], [su, sv]: Uv, by: Uv| -> [f64; 2] {
+            let u = [low[0] + su, high[0] + su].map(|u| by[0] * (u * self.scale[0] - a[0]));
+            let v = [low[1] + sv, high[1] + sv].map(|v| by[1] * (v * self.scale[1] - a[1]));
+            let least = u[0].min(u[1]) + v[0].min(v[1]);
+            [least / whole, (u[0].max(u[1]) + v[0].max(v[1])) / whole]
+        };
+        let aside = |held: &[Uv; 2], shift: Uv| -> f64 {
+            let [least, most] = sum(held, shift, [-way[1], way[0]]);
+            let [first, last] = sum(held, shift, way);
+            least.max(-most).max(first - whole).max(-last).max(0.0)
         };
         // Places where the path is told by too little: where, how far to
         // either side, and how clearly.
@@ -472,15 +481,12 @@ impl Chart {
             } = own;
             let reach = 4.0 * off + LAST;
             let last = row.len() - 1;
-            for (su, sv) in shifts(0, span)
-                .into_iter()
-                .flat_map(|su| shifts(1, span).into_iter().map(move |sv| (su, sv)))
-            {
+            for (su, sv) in shifts(0, span).flat_map(|su| shifts(1, span).map(move |sv| (su, sv))) {
                 read += 1;
                 if aside(span, [su, sv]) > clear * reach {
                     continue;
                 }
-                // The stretches that the path's line comes near, as runs of
+                // The stretches that the path comes near, as runs of
                 // chords from one point of the row to another.
                 let mut runs: Vec<[usize; 2]> = Vec::new();
                 for (n, held) in stretches.iter().enumerate() {
@@ -699,17 +705,17 @@ impl Chart {
     }
 
     fn seen_by(&self, p: V, exact: bool) -> Option<Option<Side>> {
-        let pieces: Vec<usize> = self.rows.keys().copied().collect();
         let own = self.uv(p, None);
         // Past the apex is the other half of a cone, which no face is on.
-        let limits = self.limits();
+        let limits = self.limits;
         if (0..2).any(|i| own[i] < limits[i][0] - 1e-9 || own[i] > limits[i][1] + 1e-9) {
             return Some(None);
         }
         self.clearest(
             exact,
             (0..64).map(|k| {
-                let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);
+                let piece = self.rows.keys().nth(k % self.rows.len());
+                let b = self.onto(self.spot(*piece.expect("a piece"), k), own);
                 // Past the boundary, so that it is crossed.
                 [own, std::array::from_fn(|i| b[i] + 0.05 * (b[i] - own[i]))]
             }),
@@ -729,7 +735,7 @@ impl Chart {
         } else {
             &[[0.0, 0.0]]
         };
-        let limits = self.limits();
+        let limits = self.limits;
         let poles = match &*self.surface {
             Surface::Sphere { .. } | Surface::Cone { .. } => [true; 2],
             Surface::Revolution { curve, f, range } => range.map(|v| on_axis(curve, f, v)),
@@ -871,7 +877,7 @@ impl Chart {
                     .map(move |(piece, forward)| (*piece, (s, *forward)))
             })
             .collect();
-        let limits = self.limits();
+        let limits = self.limits;
         let poles = Shape::of(&self.surface).poles;
         let mut open: Vec<(usize, bool)> = Vec::new();
         // A closed curve turned about an axis closes too, though its parameter has ends.
@@ -997,7 +1003,7 @@ impl Chart {
     }
 
     /// How far a face may reach along each parameter past its boundary.
-    fn limits(&self) -> [[f64; 2]; 2] {
+    fn limited(&self) -> [[f64; 2]; 2] {
         const FAR: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
         let quarter = std::f64::consts::FRAC_PI_2;
         match &*self.surface {
@@ -1106,7 +1112,7 @@ impl Chart {
     /// of their paths.
     fn inside(&self, mine: &[Side], exact: bool, first: usize) -> Vec<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
-        let limits = self.limits();
+        let limits = self.limits;
         let n = mine.len();
         let mut found: Vec<(f64, Uv)> = Vec::new();
         let take = |found: &mut Vec<(f64, Uv)>, a: Uv, b: Uv, open: bool| {

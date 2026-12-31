@@ -389,20 +389,29 @@ impl<'a> Read<'a> {
         // The edges of the face by how far the point is from the box of
         // each: it is no nearer to the edge's chords. They are read from
         // the nearest box on, and those whose box alone is farther off than
-        // the edges to be kept are not read.
-        let mut boxes: Vec<(f64, usize, Use)> = Vec::new();
+        // the edges to be kept are not read. The nearest of them already rules
+        // out most, so only the others are put in order.
+        let count = f.loops.iter().map(Vec::len).sum();
+        let mut boxes: Vec<(f64, usize, Use)> = Vec::with_capacity(count);
         for (order, u) in f.loops.iter().flatten().enumerate() {
             if !self.is_seam(face, u.edge) {
                 boxes.push((self.chords[u.edge].bounds.away(q), order, *u));
             }
         }
         let mut read = boxes.len() as u64;
-        boxes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let nearer =
+            |a: &(f64, usize, Use), b: &(f64, usize, Use)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
         let slack = 4.0 * self.chords.first().map_or(0.0, |c| c.sag) + tol;
+        let too_far = |away: f64, least: f64| away > (least + slack) * (1.0 + 1e-9);
+        if let Some((_, _, u)) = boxes.iter().min_by(|a, b| nearer(a, b)) {
+            let first = self.chords[u.edge].nearest_read(q).0.0;
+            boxes.retain(|(away, ..)| !too_far(*away, first));
+        }
+        boxes.sort_by(nearer);
         let mut least = f64::INFINITY;
         let mut uses: Vec<(f64, usize, Use)> = Vec::new();
         for (away, order, u) in boxes {
-            if away > (least + slack) * (1.0 + 1e-9) {
+            if too_far(away, least) {
                 break;
             }
             let ((gap, _), more) = self.chords[u.edge].nearest_read(q);

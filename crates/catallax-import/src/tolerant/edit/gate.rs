@@ -160,33 +160,38 @@ fn faces_spelled(
 }
 
 /// The faces of a written result that are written as a face of one of the
-/// inputs is written. An input the writer cannot write gives none.
+/// inputs is written. An input the writer cannot write gives none. One that was
+/// written so before is taken from that file and not written again.
 ///
 /// With each comes the input and the face of it that it is, where that is
 /// told: the face of the input is written as one face, no other face of an
 /// input is written alike, and the result holds it once.
 fn carried(
     bytes: &[u8],
-    inputs: &[&Solid],
+    inputs: &[Input<'_>],
     patches: Patches,
     dec: &mut Decider,
 ) -> Result<BTreeMap<EntityId, Option<(usize, usize)>>, Refusal> {
     let mut known: BTreeMap<String, Option<(usize, usize)>> = BTreeMap::new();
     for (i, input) in inputs.iter().enumerate() {
-        let Ok(written) = super::write::step(input, patches, dec) else {
+        let written;
+        let (bytes, source): (&[u8], BTreeMap<EntityId, usize>) = match input.file {
+            Some(file) if file.patches == patches => {
+                (&file.bytes, file.faces.iter().copied().collect())
+            }
+            _ => {
+                let Ok(file) = super::write::step(input.solid, patches, dec) else {
+                    continue;
+                };
+                written = file;
+                (&written.bytes, written.whose().collect())
+            }
+        };
+        let Some(faces) = faces_spelled(bytes, dec)? else {
             continue;
         };
-        let Some(faces) = faces_spelled(&written.bytes, dec)? else {
-            continue;
-        };
-        let source: BTreeMap<EntityId, usize> = written
-            .faces
-            .iter()
-            .copied()
-            .zip(written.sources.iter().copied())
-            .collect();
         let mut parts: BTreeMap<usize, usize> = BTreeMap::new();
-        for face in &written.sources {
+        for face in source.values() {
             *parts.entry(*face).or_default() += 1;
         }
         for (id, text) in faces {
@@ -219,6 +224,19 @@ fn carried(
     Ok(out)
 }
 
+/// A body a result is made from, with the file it was judged in where it has one.
+#[derive(Clone, Copy)]
+pub(super) struct Input<'a> {
+    pub solid: &'a Solid,
+    pub file: Option<&'a Kept>,
+}
+
+impl<'a> From<&'a Solid> for Input<'a> {
+    fn from(solid: &'a Solid) -> Self {
+        Self { solid, file: None }
+    }
+}
+
 /// A result as it was written and opened again from the written bytes, kept
 /// so that giving the body out need not open it a second time.
 #[derive(Debug)]
@@ -238,10 +256,9 @@ pub(crate) struct Kept {
 impl Kept {
     /// What was read back, with what the writer said of the file.
     fn of(self, file: &Written, patches: Patches) -> Self {
-        let faces = file.faces.iter().copied();
         Self {
             patches,
-            faces: faces.zip(file.sources.iter().copied()).collect(),
+            faces: file.whose().collect(),
             ..self
         }
     }
@@ -1013,10 +1030,8 @@ const READINGS: usize = 13;
 /// the left of a boundary going the seam's way, and sets the two again at
 /// each use of the seam, so what the use listed last sets is what stands.
 /// Its reading is right with no repair only where that use goes the seam's
-/// way, counting a boundary or a face that is turned round; at a pole of a spline
-/// surface the file is held to the other order, which is the one that reader's repair
-/// leaves valid ("write::listed" has what was measured). A file listed otherwise is
-/// refused.
+/// way, counting a boundary or a face that is turned round, on every surface
+/// ("write::listed" has what was measured). A file listed otherwise is refused.
 ///
 /// The outline must be one that such a reader can only read one way, after
 /// its own repair by whole turns
@@ -2035,8 +2050,8 @@ fn read_bodies(
 /// bodies the result was made from: the first, and those united with it, cut
 /// from it or met with it. Where nothing is left there is nothing to write,
 /// and the inputs are judged against no body.
-pub(super) fn judge(
-    inputs: &[&Solid],
+pub(super) fn judge<'a>(
+    inputs: &[impl Into<Input<'a>> + Copy],
     kind: Kind,
     result: Option<&Solid>,
     dec: &mut Decider,
@@ -2047,13 +2062,14 @@ pub(super) fn judge(
 
 /// [`judge`], and the body as it was read back from the written bytes, for
 /// what else is to be asked of the file.
-pub(super) fn judge_read(
-    inputs: &[&Solid],
+pub(super) fn judge_read<'a>(
+    inputs: &[impl Into<Input<'a>> + Copy],
     kind: Kind,
     result: Option<&Solid>,
     dec: &mut Decider,
 ) -> Result<(Judged, Option<Kept>, Option<Solid>), Refusal> {
-    judge_along(inputs, kind, None, result, dec)
+    let inputs: Vec<Input<'a>> = inputs.iter().map(|input| (*input).into()).collect();
+    judge_along(&inputs, kind, None, result, dec)
 }
 
 /// Judges one half of a body that a sheet parts: the body without its other
@@ -2062,7 +2078,7 @@ pub(super) fn judge_read(
 /// cut that was missed are placed where the body and the sheet come near each
 /// other. Every face of the body and of the halves is read as for a Boolean.
 pub(super) fn judge_half(
-    [body, other]: [&Solid; 2],
+    [body, other]: [Input<'_>; 2],
     sheet: &Solid,
     half: &Solid,
     dec: &mut Decider,
@@ -2075,7 +2091,7 @@ pub(super) fn judge_half(
 /// [`judge_read`]. With a sheet, the lines between two inputs are placed between
 /// the first and the sheet.
 fn judge_along(
-    inputs: &[&Solid],
+    inputs: &[Input<'_>],
     kind: Kind,
     sheet: Option<&Solid>,
     result: Option<&Solid>,
@@ -2095,7 +2111,7 @@ fn judge_along(
 
 /// [`judge_along`], for a result that is written.
 fn judge_file(
-    inputs: &[&Solid],
+    inputs: &[Input<'_>],
     kind: Kind,
     sheet: Option<&Solid>,
     file: Option<(&Written, Patches)>,
@@ -2157,7 +2173,7 @@ fn judge_file(
     }
     let mut reads = Vec::with_capacity(inputs.len());
     for input in inputs {
-        reads.push(Read::new(input, dec)?);
+        reads.push(Read::new(input.solid, dec)?);
     }
     let reads: Vec<&Read<'_>> = reads.iter().collect();
     let mut of: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); inputs.len()];
@@ -3856,6 +3872,41 @@ mod tests {
         // The disc given back whole is its own faces and nothing else, and
         // the lines tell that the bore is missing.
         assert!(judge(&[&disc, &bore], Kind::Subtract, Some(&disc), dec).is_err());
+    }
+
+    /// The file a result was judged in is the file that is given out and the one its faces
+    /// are looked for in at the next step: the body writes to the same bytes. Under another
+    /// name it does not, and is judged in a file of its own.
+    #[test]
+    fn a_result_is_given_out_in_the_file_it_was_judged_in() {
+        let dec = &mut Decider::default();
+        let up = [0.0, 0.0, 1.0];
+        let body = |solid: Solid| super::super::EditSolid {
+            solid,
+            kept: None,
+            copies: None,
+        };
+        let disc = body(rod([0.0; 3], up, 30.0, 10.0, 0.0));
+        let bore = |x: f64| body(rod([x, 2.0, -10.0], up, 3.0, 30.0, 0.0));
+        let one = disc.boolean(&bore(5.0), Kind::Subtract, dec).unwrap();
+        let kept = Arc::clone(one.kept.as_ref().expect("a judged file"));
+        let again = super::super::write::step(&one.solid, kept.patches, dec).unwrap();
+        assert!(again.bytes == kept.bytes);
+        assert_eq!(kept.faces, again.whose().collect::<Vec<_>>());
+        assert!(one.publish(dec).unwrap().bytes == kept.bytes);
+        // The faces of the next result are the same with the file and without it.
+        let two = one.boolean(&bore(-9.0), Kind::Subtract, dec).unwrap();
+        let bytes = &two.kept.as_ref().expect("a judged file").bytes;
+        let told = |input: Input<'_>, dec: &mut Decider| {
+            carried(bytes, &[input], kept.patches, dec).unwrap()
+        };
+        let with = told(one.input(), dec);
+        assert!(!with.is_empty());
+        assert_eq!(with, told((&one.solid).into(), dec));
+        let named = one.named("other");
+        assert!(named.kept.is_none());
+        let named = named.publish(dec).unwrap().bytes;
+        assert!(String::from_utf8(named).unwrap().contains("'other'"));
     }
 
     /// A file that lists a seam's uses the other way round is refused. A

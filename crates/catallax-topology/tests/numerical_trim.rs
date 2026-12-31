@@ -587,11 +587,7 @@ fn a_curved_hole_edge_off_its_side_face_between_nine_points_refuses() {
         // measures that gap and refuses the body.
         let refusal = numerical::build(input, options(), &mut dec).unwrap_err();
         assert_eq!(refusal.code, "numbers.numerical-tolerance-exceeded");
-        assert!(
-            refusal.detail.contains("tolerance ") && refusal.detail.contains(" exceeds "),
-            "{}",
-            refusal.detail
-        );
+        assert!(refusal.detail.contains("trim.edge-surface-distance"));
     });
     assert!(!work.exhausted, "{} work units", work.used);
 }

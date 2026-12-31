@@ -1172,9 +1172,9 @@ enum Tried<T> {
 /// last one.
 ///
 /// The plain round costs a little for each edge, and no body works on for ever in
-/// it. So there a body may spend half of what is left where that is more than an
-/// even share: a file of many small bodies and a few large ones would read each
-/// large one twice. The small ones come first there, so none of them goes short.
+/// it. A lone needed body among others is first tried with half of what is left,
+/// so that what it fitted while stopping is kept for a second try with the rest.
+/// The small ones come first there, so none of them goes short.
 ///
 /// In the other rounds a body takes at most its share, so the share of each body
 /// after it is no smaller: every body a pass tries may spend at least what the pass
@@ -1250,7 +1250,7 @@ fn over_rounds<T>(
                         let even = left.saturating_sub(given_back) / (waiting.len() - place) as u64;
                         let share = match round {
                             Round::Plain if cap_lone => left / 2,
-                            Round::Plain => even.max(left / 2),
+                            Round::Plain => even,
                             Round::Recorded | Round::Measured => even,
                         };
                         if share < left {
@@ -1338,34 +1338,7 @@ pub(crate) fn admit(
             }
             AdmissionPolicy::Opening(needed) => needed,
         };
-        // Declared solids come before sheets in the plain pass: a sheet left
-        // unadmitted is still kept as its surfaces, while a solid left out
-        // loses its material. Run sheets only with what the solids did not need.
-        let declares = |index: usize| source.bodies[index].declared_solid();
-        let has_solids = (0..source.bodies.len()).any(|i| needed[i] && declares(i));
-        let has_sheets = (0..source.bodies.len()).any(|i| needed[i] && !declares(i));
-        let mut opened = if has_solids && has_sheets {
-            let solids: Vec<bool> = (0..source.bodies.len())
-                .map(|i| needed[i] && declares(i))
-                .collect();
-            let sheets: Vec<bool> = (0..source.bodies.len())
-                .map(|i| needed[i] && !declares(i))
-                .collect();
-            let mut opened = run(&[Round::Plain], Some(&solids), None, dec)?;
-            if !catallax_numbers::current_operation_work().exhausted {
-                let later = catallax_numbers::optional_work(|| {
-                    run(&[Round::Plain], Some(&sheets), None, dec)
-                });
-                match later.0 {
-                    Ok(sheets) => opened.take_over(sheets),
-                    Err(error) if super::native::control(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            opened
-        } else {
-            run(&[Round::Plain], Some(needed), None, dec)?
-        };
+        let mut opened = run(&[Round::Plain], Some(needed), None, dec)?;
         if recorded_mm.is_some() && !catallax_numbers::current_operation_work().exhausted {
             let recorded = catallax_numbers::optional_work(|| {
                 run(&[Round::Recorded], Some(needed), recorded_mm, dec)
@@ -1668,10 +1641,7 @@ fn admit_rounds(
     let mut order: Vec<usize> = (0..source.bodies.len()).collect();
     if rounds.contains(&Round::Plain) {
         let sizes: Vec<usize> = source.bodies.iter().map(face_count).collect();
-        // A sheet left unadmitted is still kept as its surfaces; a solid left
-        // unadmitted loses its material. Take the declared solids first, so a
-        // file of many sheets cannot spend the allowance before its solids.
-        order.sort_by_key(|&index| (!source.bodies[index].declared_solid(), sizes[index]));
+        order.sort_by_key(|&index| sizes[index]);
     }
     let (mut bodies, body_errors) = over_rounds(
         &order,

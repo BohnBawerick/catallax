@@ -190,11 +190,16 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
             parted.as_ref().map(|(l, e, t)| (l.clone(), *e, *t))
         );
     }
-    let Some((left, either, torn)) = parted else {
+    let Some((mut left, mut either, torn)) = parted else {
         return thin.then(flat);
     };
     if torn {
         eprintln!("DBG torn face={face} same={} thin={}", own.same, thin);
+        let Some((main_left, main_either)) = chart.parted_main(&strands, &seams) else {
+            return thin.then(flat);
+        };
+        left = main_left;
+        either = main_either;
     }
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {

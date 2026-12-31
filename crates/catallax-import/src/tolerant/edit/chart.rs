@@ -234,6 +234,7 @@ impl Path {
         seams: &BTreeSet<usize>,
         told: &[Option<bool>],
         outside: bool,
+        main: bool,
     ) -> Option<(f64, Vec<(usize, bool)>)> {
         let all = &self.crossings;
         // Where it is known, and whether the path is in the face before and after.
@@ -270,18 +271,28 @@ impl Path {
         let mut inside = sides[1];
         // Two crossings at one place have no order, and neither tells anything.
         for k in from..all.len() {
-            if self.clear[k].min(self.clear[k + 1]) < 1.0 {
+            if (!main && self.clear[k].min(self.clear[k + 1]) < 1.0)
+                || (main && self.clear[k] < 1.0)
+            {
                 break;
             }
-            clear = clear.min(self.clear[k]).min(self.clear[k + 1]);
+            clear = clear.min(self.clear[k]);
+            if !main {
+                clear = clear.min(self.clear[k + 1]);
+            }
             take(k, &mut inside, true)?;
         }
         let mut inside = sides[0];
         for k in (0..from.saturating_sub(1)).rev() {
-            if self.clear[k].min(self.clear[k + 1]) < 1.0 {
+            if (!main && self.clear[k].min(self.clear[k + 1]) < 1.0)
+                || (main && self.clear[k + 1] < 1.0)
+            {
                 break;
             }
-            clear = clear.min(self.clear[k]).min(self.clear[k + 1]);
+            clear = clear.min(self.clear[k + 1]);
+            if !main {
+                clear = clear.min(self.clear[k]);
+            }
             take(k, &mut inside, false)?;
         }
         Some((clear, out))
@@ -1093,7 +1104,8 @@ impl Chart {
                 if std::env::var_os("CX_NO_LOOSEN").is_none() {
                     path.loosen(loose);
                 }
-                let Some(found) = path.parts(&strand_of, seams, &told, !open.is_empty()) else {
+                let Some(found) = path.parts(&strand_of, seams, &told, !open.is_empty(), false)
+                else {
                     continue;
                 };
                 if !found.1.iter().any(|(strand, _)| *strand == s) {
@@ -1140,6 +1152,115 @@ impl Chart {
 
     /// The borders of the surface that no bounded face reaches: along which parameter each
     /// is, and whether it is at the high end. One that closes has none.
+    /// The division of the loops as the older reading took it.
+    pub fn parted_main(
+        &self,
+        strands: &[Vec<Side>],
+        seams: &BTreeSet<usize>,
+    ) -> Option<(Vec<bool>, bool)> {
+        if strands.is_empty() {
+            return Some((Vec::new(), false));
+        }
+        self.told(|exact| self.parted_main_by(strands, seams, exact))
+    }
+
+    fn parted_main_by(
+        &self,
+        strands: &[Vec<Side>],
+        seams: &BTreeSet<usize>,
+        exact: bool,
+    ) -> Option<(Vec<bool>, bool)> {
+        let strand_of: BTreeMap<usize, (usize, bool)> = strands
+            .iter()
+            .enumerate()
+            .flat_map(|(s, row)| {
+                row.iter()
+                    .map(move |(piece, forward)| (*piece, (s, *forward)))
+            })
+            .collect();
+        let open = self.open();
+        let mut held = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        for row in self.rows.values() {
+            for i in 0..2 {
+                held[0][i] = held[0][i].min(row.span[0][i]);
+                held[1][i] = held[1][i].max(row.span[1][i]);
+            }
+        }
+        let seam: Vec<usize> = seams.iter().copied().collect();
+        let either = open.is_empty() && seams.is_empty();
+        let mut told: Vec<Option<bool>> = vec![None; strands.len()];
+        if either {
+            told[0] = Some(true);
+        }
+        let share = |k: usize, by: f64| (0.5 + by * k as f64).fract();
+        for s in 0..strands.len() {
+            if told[s].is_some() {
+                continue;
+            }
+            let mut best: Option<(f64, Vec<(usize, bool)>)> = None;
+            for k in 0..64 {
+                let to = self.spot(strands[s][k % strands[s].len()].0, k);
+                let from = if open.is_empty() {
+                    let start = if either {
+                        strands[0][k % strands[0].len()].0
+                    } else {
+                        seam[k % seam.len()]
+                    };
+                    let mut from = self.onto(self.spot(start, 3 * k + 1), to);
+                    for (i, way) in [k / 2 % 2, k / 4 % 2].into_iter().enumerate() {
+                        if let (Some(turn), 1) = (self.periods[i], way) {
+                            from[i] += if from[i] > to[i] { -turn } else { turn };
+                        }
+                    }
+                    from
+                } else {
+                    let (i, up) = open[k % open.len()];
+                    let past = 0.07 * (held[1][i] - held[0][i]) + 1.0 / self.scale[i];
+                    let mut from = [0.0; 2];
+                    from[i] = if up {
+                        held[1][i] + past
+                    } else {
+                        held[0][i] - past
+                    };
+                    let (o, aside) = (1 - i, share(k, 0.618_034));
+                    from[o] = match self.periods[o] {
+                        Some(turn) => to[o] + 0.4 * turn * (aside - 0.5),
+                        None => held[0][o] + aside * (held[1][o] - held[0][o]),
+                    };
+                    from
+                };
+                let more: Uv = std::array::from_fn(|i| 0.05 * (to[i] - from[i]));
+                let start = if open.is_empty() {
+                    less(from, more)
+                } else {
+                    from
+                };
+                let path = self.crossings(start, [to[0] + more[0], to[1] + more[1]], exact);
+                let Some(found) = path.parts(&strand_of, seams, &told, !open.is_empty(), true)
+                else {
+                    continue;
+                };
+                if !found.1.iter().any(|(strand, _)| *strand == s) {
+                    continue;
+                }
+                let clear = found.0;
+                if best.as_ref().is_none_or(|best| clear > best.0) {
+                    best = Some(found);
+                }
+                if clear >= 4.0 {
+                    break;
+                }
+            }
+            for (strand, left) in best?.1 {
+                if told[strand].is_some_and(|other| other != left) {
+                    return None;
+                }
+                told[strand] = Some(left);
+            }
+        }
+        Some((told.into_iter().collect::<Option<_>>()?, either))
+    }
+
     pub fn open(&self) -> Vec<(usize, bool)> {
         let limits = self.limits();
         let poles = Shape::of(&self.surface).poles;

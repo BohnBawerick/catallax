@@ -976,11 +976,6 @@ fn cells(route: Route) -> Vec<Cell> {
     let mut cells = Vec::new();
     for (outline, rims) in shapes() {
         for form in [Form::Plain, Form::Revolved, Form::Spline] {
-            // A fitted body has no surface of revolution. Its splines stand for
-            // both.
-            if route == Route::Fitted && form == Form::Revolved {
-                continue;
-            }
             for &rims in &rims {
                 for n in 0..8 {
                     cells.push(Cell {
@@ -1005,7 +1000,7 @@ fn cells(route: Route) -> Vec<Cell> {
 /// directions and flags, a different one from its neighbours. All else is drawn
 /// whole.
 fn usual(route: Route) -> Vec<Cell> {
-    let slow = |cell: &Cell| cell.form != Form::Plain && route != Route::Fitted && !cell.coarse;
+    let slow = |cell: &Cell| cell.form != Form::Plain && !cell.coarse;
     let mut cells = cells(route);
     let mut number = 0;
     cells.retain(|cell| {

@@ -68,37 +68,6 @@ impl SurfaceSamples for Carrier<'_> {
     }
 }
 
-/// Draws the body at the chord target, or at the finest of a few coarser
-/// targets the caller's limits reach.
-pub(super) fn preview(
-    body: &NumericalBody,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh<String, String>, Refusal> {
-    let mut limit = None;
-    for scale in [1, 4, 16, 64] {
-        dec.check_deadline()?;
-        let coarser = PreviewOptions {
-            chord_tolerance: &options.chord_tolerance * &Rational::from(scale),
-            ..options.clone()
-        };
-        match refund_on_refusal(|| within(body, &coarser, dec)) {
-            Ok(mesh) if body.kind() == BodyKind::Solid => return looking_out(mesh, &coarser),
-            Ok(mesh) => return Ok(mesh),
-            Err(reason) if limited(&reason) => {
-                limit.get_or_insert(reason);
-            }
-            Err(reason) => return Err(reason),
-        }
-    }
-    dec.check_deadline()?;
-    Err(limit.unwrap_or_else(|| failure("body has no drawable target")))
-}
-
-fn limited(reason: &Refusal) -> bool {
-    control(reason) || reason.code == "mesh.display-description"
-}
-
 /// What a drawing lacks of its edges.
 #[derive(Default)]
 pub(super) struct Asked {
@@ -107,85 +76,6 @@ pub(super) struct Asked {
     /// Chords that bend away from their edge on a face: the edge, and its points at the
     /// two ends.
     chords: Vec<(usize, [usize; 2])>,
-}
-
-fn within(
-    body: &NumericalBody,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh<String, String>, Refusal> {
-    let def = body.definition();
-    let count = def.edges.len();
-    let straight = straight_with_trims(body);
-    let mut splits: Vec<Vec<f64>> = vec![Vec::new(); count];
-    let (mut fineness, mut round) = (0, 0);
-    loop {
-        dec.charge_traversal(count as u64)?;
-        let mut unread = Vec::new();
-        let description = describe_readable_numerical(
-            body,
-            &DisplayOptions {
-                // An eighth of the target, as every other sampled edge: a
-                // straight-walled face takes no other points.
-                chord_tolerance: options.chord_tolerance.to_f64_nearest() * 0.125
-                    / f64::from(1 << (2 * fineness)),
-                max_edge_points: options.max_vertices.saturating_add(count.saturating_mul(2)),
-            },
-            &splits,
-            &mut unread,
-        )?;
-        if let Some((_, reason)) = unread.into_iter().next() {
-            return Err(reason);
-        }
-        let tolerance = body.tolerances().largest_mm().to_f64_nearest();
-        let mut asked = Asked::default();
-        let open = fineness < EDGE_ROUNDS && round < BEND_ROUNDS;
-        let asks = (open.then_some(&mut asked), tolerance);
-        if let Some(mesh) = pass(&description, asks, options, dec)? {
-            return Ok(mesh);
-        }
-        round += 1;
-        let before = splits.clone();
-        for (edge, points) in asked.chords {
-            // A curved edge gets points as it is sampled more finely, and a straight
-            // one whose trims have no curve of their own is straight on its faces.
-            if !straight[edge] {
-                asked.finer = true;
-                continue;
-            }
-            let known = &before[edge];
-            let place = |at: usize| match at {
-                0 => 0.0,
-                at => known.get(at - 1).copied().unwrap_or(1.0),
-            };
-            let [from, to] = points.map(place);
-            splits[edge].push((from + to) * 0.5);
-        }
-        for row in &mut splits {
-            row.sort_by(f64::total_cmp);
-            row.dedup_by(|a, b| a.total_cmp(b).is_eq());
-        }
-        fineness += i32::from(asked.finer);
-    }
-}
-
-/// Which edges are straight and have a trim with a curve of its own.
-fn straight_with_trims(body: &NumericalBody) -> Vec<bool> {
-    let def = body.definition();
-    let trims = body.native_trims().iter();
-    let trims: BTreeSet<_> = trims
-        .map(|trim| (trim.face.as_str(), trim.boundary, trim.use_index))
-        .collect();
-    let mut found = vec![false; def.edges.len()];
-    for face in &def.faces {
-        for (boundary, row) in face.loops.iter().enumerate() {
-            for (at, usage) in row.iter().enumerate() {
-                found[usage.edge] |= matches!(def.edges[usage.edge].curve, Curve::Line(_))
-                    && trims.contains(&(face.key.as_str(), boundary, at));
-            }
-        }
-    }
-    found
 }
 
 /// One drawing over the description's edges, or `None` where it may ask for more

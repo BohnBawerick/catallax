@@ -30,7 +30,7 @@
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, length, scaled, sub};
 use catallax_shapes::binary64::{Jet, Uv};
-use catallax_topology::{BodyId, BodyKind, Model, numerical::NumericalBody};
+use catallax_topology::{BodyId, BodyKind, Model};
 
 mod face;
 mod read;
@@ -192,21 +192,6 @@ pub fn weigh_body(
         ));
     }
     weigh(&read::model(model, body, dec)?, within, dec)
-}
-
-/// Weighs a fitted solid, with the tolerances it stores.
-pub fn weigh_numerical(
-    body: &NumericalBody,
-    within: f64,
-    dec: &mut Decider,
-) -> Result<Weight, Refusal> {
-    if body.kind() != BodyKind::Solid {
-        return Err(refuse(
-            "measure.not-solid",
-            "only a closed solid has a weight",
-        ));
-    }
-    weigh(&read::numerical(body, dec)?, within, dec)
 }
 
 /// Weighs a solid. `within` is the accuracy of the quadrature against the solid's

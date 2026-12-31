@@ -336,17 +336,6 @@ fn validate(options: &PreviewOptions) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Draws the retained numerical fit without claiming a bound to its source.
-/// Face and edge keys belong to the numerical definition.
-pub fn preview_numerical_body(
-    body: &catallax_topology::numerical::NumericalBody,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh<String, String>, Refusal> {
-    validate(options)?;
-    numerical::preview(body, options, dec).map(PreviewMesh::joined)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

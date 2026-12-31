@@ -491,7 +491,7 @@ async fn check_trim_at_grid_station(gpu: &Mesher, device: &wgpu::Device, queue: 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn check_corpus(adapter: wgpu::Adapter) {
     use catallax_features::EvaluationOutcome;
-    use catallax_mesh::{float::describe_numerical_body, mesh_body};
+    use catallax_mesh::{float::describe_body, mesh_body};
     use catallax_numbers::with_operation_budget;
 
     eprintln!("Corpus adapter: {:?}", adapter.get_info());
@@ -585,7 +585,8 @@ async fn check_corpus(adapter: wgpu::Adapter) {
                     .map_err(|_| "geometry check failed".to_owned())
                 }
                 EvaluationOutcome::Numerical(built) => {
-                    let description = describe_numerical_body(built.body(), &corpus_display_options())
+                    let (model, body) = built.body().solid();
+                    let description = describe_body(model, body, &corpus_display_options())
                         .map_err(|error| error.to_string())?;
                     let gpu = corpus_gpu(id, &mesher, &device, &description, started, &mut grid_faces)
                         .await?;

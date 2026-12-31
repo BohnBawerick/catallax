@@ -38,6 +38,7 @@ NumericalDefinition catallax-topology/src/numerical/edge_proof.rs
 NumericalDefinition catallax-topology/src/numerical/import_gap.rs
 NumericalDefinition catallax-topology/src/numerical/model_tests.rs
 NumericalDefinition catallax-topology/src/numerical/native.rs
+NumericalDefinition catallax-topology/src/numerical/record.rs
 NumericalDefinition catallax-topology/src/numerical/retighten.rs
 NumericalDefinition catallax-topology/src/numerical/shells.rs
 NumericalDefinition catallax-topology/src/numerical/source.rs

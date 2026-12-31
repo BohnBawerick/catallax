@@ -157,7 +157,7 @@
     "catallax-app pattern_edit_sequence::deleted_and_reinserted_copies_keep_origins_and_match_fresh_replay",
     "catallax-app pattern_edit_sequence::later_cut_splits_and_merges_hole_origins_like_fresh_replay",
     "catallax-app handover::worker_build_and_mesh_can_be_adopted_with_warm_geometry_caches",
-    "catallax-app handover::numerical_admission_tolerance_checks_and_history_survive"
+    "catallax-app handover::fitted_admission_tolerance_and_checks_survive"
    ]
   },
   {

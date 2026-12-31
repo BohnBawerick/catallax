@@ -3,12 +3,13 @@
 use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
-    BuildError, DeformBounds, EvaluationOutcome, HoleRetryEnd, ImportFiles,
-    NumericalFilletEvaluation, NumericalHoleBuilt, OffsetBounds, StandIn, TolerantEvaluation,
-    fitted_verdict, model_body::ModelBody,
+    BuildError, DeformBounds, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalHoleBuilt,
+    OffsetBounds, StandIn, TolerantEvaluation, fitted_verdict, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::{EditSolid, Published, write_fitted};
-use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
+use catallax_numbers::{
+    Decider, NumericalEvidence, OperationSpan, Rational, Refusal, Sign, current_operation_work,
+};
 use catallax_recipe::{Operation, Recipe, StepId};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
@@ -166,7 +167,9 @@ fn follow(
     let retained = |dec: &mut Decider| {
         catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(|outcome| {
             match outcome {
-                EvaluationOutcome::Numerical(body) => Fitted::Numerical(body),
+                EvaluationOutcome::Numerical(built) => {
+                    Fitted::Model(Arc::new(Arc::unwrap_or_clone(built).into_model()))
+                }
                 // A hole or a tool against a fitted body leaves one that
                 // states a tolerance.
                 EvaluationOutcome::Tolerant(body) => Fitted::Tolerant(body),
@@ -237,11 +240,9 @@ fn follow(
 
 /// A body the evaluation went on to after an exact step refused.
 enum Fitted {
-    /// Every edge has a proved bound.
-    Numerical(Arc<NumericalFilletEvaluation>),
     /// The body was written as STEP, opened from it, and states a tolerance.
     Tolerant(Arc<TolerantEvaluation>),
-    /// A form stored as one body of the model.
+    /// A fitted body stored as one body of the model.
     Model(Arc<ModelBody>),
 }
 
@@ -390,6 +391,7 @@ fn publish_sweep_definition(
         tolerance_mm: swept.tolerance_mm(),
         offset: None,
         deformation: None,
+        evidence: None,
     };
     publish_solid(
         &solid,
@@ -450,34 +452,18 @@ fn publish_recipe(
         span.finish(dec, Some(&error), None);
         Ok(refused(error.code, error.detail))
     };
-    let built = match built {
-        Ok(Fitted::Numerical(built)) => built,
+    match built {
         Ok(Fitted::Tolerant(built)) => {
             let ready = tolerant_step(&built, export_tolerance)
                 .and_then(|bytes| Ok((bytes, tolerant_counts(&built, dec)?)));
-            return match ready {
+            match ready {
                 Ok((bytes, counts)) => publish_tolerant(&built, bytes, counts, out),
                 Err(error) => preflight(error, dec),
-            };
+            }
         }
-        Ok(Fitted::Model(built)) => {
-            return publish_model(&built, recipe, out, export_tolerance, dec);
-        }
-        Err(error) => return Ok(build_refusal(error)),
-    };
-    let admitted = match Admitted::retained(built, export_tolerance) {
-        Ok(admitted) => admitted,
-        Err(error) => return preflight(error, dec),
-    };
-    let tolerance = capped_tolerance(&admitted.body, export_tolerance);
-    publish(
-        admitted,
-        recipe.result.as_str(),
-        &tolerance,
-        out,
-        dec,
-        Publication::New,
-    )
+        Ok(Fitted::Model(built)) => publish_model(&built, recipe, out, export_tolerance, dec),
+        Err(error) => Ok(build_refusal(error)),
+    }
 }
 
 /// The file of a body with a stated tolerance, where it may be published.
@@ -583,6 +569,8 @@ struct Writable<'a> {
     tolerance_mm: &'a Rational,
     offset: Option<&'a OffsetBounds>,
     deformation: Option<&'a DeformBounds>,
+    /// The checks of an admission that proved the body edge by edge.
+    evidence: Option<&'a NumericalEvidence>,
 }
 
 impl<'a> Writable<'a> {
@@ -593,6 +581,7 @@ impl<'a> Writable<'a> {
             tolerance_mm: built.tolerance_mm(),
             offset: built.offset_bounds(),
             deformation: built.deform_bounds(),
+            evidence: built.evidence(),
         }
     }
 }
@@ -670,13 +659,17 @@ fn publish_solid(
         .map_or(admitted_work, |sweep| sweep.recipe_work);
     let states_admission = sweep.as_ref().is_none_or(|sweep| sweep.states_admission);
     let fitting = sweep.map_or(Value::Null, |sweep| sweep.fitting);
+    let source = match solid.evidence {
+        Some(evidence) => json!(crate::numerical_evidence_summary(evidence)),
+        None => json!({"tolerance_mm":declared,"checks":[{
+            "kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
+            "largest_mm":largest.to_string()}],"repairs":[]}),
+    };
     let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
         "category":"approximate","marks":[],"refusal":null,
         "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,
             "edges":counts.edges,"vertices":counts.vertices},
-        "numerical":{"source":{"tolerance_mm":declared,"checks":[{
-            "kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
-            "largest_mm":largest.to_string()}],"repairs":[]},
+        "numerical":{"source":source,
             "written":written_summary(&file),
             "sweep_fitting":fitting,
             "complete_body_bound":"unestablished"},
@@ -934,24 +927,6 @@ struct Admitted {
 }
 
 impl Admitted {
-    fn retained(
-        built: Arc<NumericalFilletEvaluation>,
-        export_tolerance: Option<&Rational>,
-    ) -> Result<Self, Refusal> {
-        if StandIn::read_by_result(built.recipe()) {
-            return Err(stand_in_refusal());
-        }
-        if let Some(tolerance) = export_tolerance {
-            check_entity_tolerance(built.body(), tolerance)?;
-        }
-        let (body, _, _) = Arc::unwrap_or_clone(built).into_parts();
-        Ok(Self {
-            body,
-            recipe_work: current_operation_work().used,
-            sweep_checks: Value::Null,
-        })
-    }
-
     fn hole(built: NumericalHoleBuilt) -> Self {
         let assembly = built.work_stages()[1];
         Self {

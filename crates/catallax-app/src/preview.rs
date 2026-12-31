@@ -1,17 +1,13 @@
 //! Opt-in unproved display. Certified display and exports remain separate calls.
 
-use std::collections::BTreeMap;
-
 use catallax_features::model_body::ModelBody;
 use catallax_features::{Built, evaluate};
-use catallax_mesh::float::{
-    DisplayDescription, DisplayOptions, describe_body, describe_numerical_body,
-};
+use catallax_mesh::float::{DisplayDescription, DisplayOptions, describe_body};
 use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::Decider;
-use catallax_recipe::{Origin, Recipe};
+use catallax_recipe::Recipe;
 
-use crate::{Error, Names, NumericalApplicationBody, bounded_build, guarded, result_names};
+use crate::{Error, Names, bounded_build, guarded, result_names};
 
 pub use catallax_field::display::PreviewOptions as ConstructionOptions;
 
@@ -54,28 +50,6 @@ pub fn display_description(
             description: describe_body(&built.model, built.result, options)
                 .map_err(Error::Display)?,
             names: result_names(&built.model, built.result),
-        })
-    })
-}
-
-/// Unproved GPU input for a fitted body and its stable face origins.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DescribedNumericalDisplay {
-    /// Edge and face keys belong to the admitted numerical definition.
-    pub description: DisplayDescription<String, String>,
-    /// Face origins keyed by the same stable face keys.
-    pub face_origins: BTreeMap<String, Vec<Origin>>,
-}
-
-/// Describe a retained fitted B-rep, without repeating its admission checks.
-pub fn numerical_display_description(
-    built: &NumericalApplicationBody,
-    options: &DisplayOptions,
-) -> Result<DescribedNumericalDisplay, Error> {
-    guarded(|| {
-        Ok(DescribedNumericalDisplay {
-            description: describe_numerical_body(built.body(), options).map_err(Error::Display)?,
-            face_origins: built.face_origins().clone(),
         })
     })
 }

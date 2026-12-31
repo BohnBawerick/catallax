@@ -8,15 +8,12 @@
 //! exact builders and then the fitted construction, exports the result, and
 //! writes one line for each row and thread count. `check` reads those lines
 //! and tests the done-when lines.
-use catallax_app::preview::{
-    display_description, model_display_description, numerical_display_description,
-};
+use catallax_app::preview::{display_description, model_display_description};
 use catallax_app::{
     DEFAULT_BUILD_WORK, EvaluatedApplicationOutcome, TARGET_BUILD_WORK,
     build_incremental_with_files_without_display,
 };
 use catallax_features::{ImportFiles, predictor};
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_mesh::float::DisplayOptions;
 use catallax_numbers::{Decider, OperationWork, with_operation_budget, with_operation_log};
 use catallax_recipe::Recipe;
@@ -239,17 +236,6 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
             });
             json!({"preview": preview})
         }
-        EvaluatedApplicationOutcome::Numerical(body) => {
-            let preview = record_mesh(|| {
-                catallax_mesh::preview_numerical_body(
-                    body.body(),
-                    &options,
-                    &mut Decider::default(),
-                )
-                .map_err(|error| error.to_string())
-            });
-            json!({"preview": preview})
-        }
         EvaluatedApplicationOutcome::Model(body) => {
             let preview = record_mesh(|| {
                 catallax_mesh::preview_body(
@@ -377,7 +363,6 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
     let (status, refusal) = match &outcome {
         _ if work.exhausted => ("refused", Some("numbers.operation-budget".to_owned())),
         Ok(EvaluatedApplicationOutcome::Exact(_)) => ("exact", None),
-        Ok(EvaluatedApplicationOutcome::Numerical(_)) => ("fitted", None),
         Ok(EvaluatedApplicationOutcome::Model(_)) => ("fitted", None),
         Ok(EvaluatedApplicationOutcome::Tolerant(_)) => ("tolerant", None),
         Err(catallax_app::Error::Build(catallax_features::BuildError::Geometry {
@@ -438,19 +423,6 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
                 let refusal = bytes.is_none().then_some("step.unchanged-import");
                 exported(work, started, refusal, bytes.unwrap_or_default())
             }
-            Ok(EvaluatedApplicationOutcome::Numerical(body)) => {
-                let started = Instant::now();
-                let (step, work) = with_operation_budget(max_work, || {
-                    write_fitted(body.body(), None, &mut Decider::default())
-                });
-                let bytes = step.as_ref().map_or(&[][..], |step| &step.bytes);
-                exported(
-                    work,
-                    started,
-                    step.as_ref().err().map(|refusal| refusal.code),
-                    bytes,
-                )
-            }
             Ok(EvaluatedApplicationOutcome::Model(body)) => {
                 let started = Instant::now();
                 let (step, work) =
@@ -494,9 +466,6 @@ fn describe_outcome(outcome: &EvaluatedApplicationOutcome) -> Value {
         // The mesh is the only display of a body that states a tolerance.
         EvaluatedApplicationOutcome::Tolerant(_) => {
             json!({"refusal": "a body with a stated tolerance has no display description"})
-        }
-        EvaluatedApplicationOutcome::Numerical(body) => {
-            record(|| numerical_display_description(body, &options))
         }
         EvaluatedApplicationOutcome::Model(body) => {
             record(|| model_display_description(body, &options))

@@ -45,7 +45,8 @@ pub(super) struct Group {
     /// Its first and last span each way.
     spans: [[usize; 2]; 2],
     slopes: OnceLock<Option<Box<Slopes>>>,
-    piece: OnceLock<Kept>,
+    // Few groups are searched down to it.
+    piece: OnceLock<Box<Kept>>,
 }
 
 impl Tree {
@@ -105,7 +106,7 @@ impl Tree {
             return None;
         }
         Some(if part == group.part {
-            Part::Kept(group.piece.get_or_init(|| Kept::new(made(part))))
+            Part::Kept(group.piece.get_or_init(|| Box::new(Kept::new(made(part)))))
         } else {
             Part::Loose(Box::new(Loose::new(made(part))))
         })
@@ -414,7 +415,9 @@ impl Net {
     pub(super) fn tree(&self) -> &Tree {
         self.tree.get_or_init(|| {
             let spans: [Vec<usize>; 2] = std::array::from_fn(|i| self.axis(i).spans().collect());
-            let mut groups = Vec::new();
+            // Every span each way, and every group that is halved on the way there.
+            let ends = spans[0].len() * spans[1].len();
+            let mut groups = Vec::with_capacity((2 * ends).saturating_sub(1));
             self.group(
                 &spans,
                 [[0, spans[0].len()], [0, spans[1].len()]],

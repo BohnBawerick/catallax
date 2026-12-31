@@ -435,16 +435,27 @@ fn add_corpus(batch: &mut Batch) {
             }
             // Its surfaces are read from its file and are none of these carriers.
             EvaluationOutcome::Tolerant(_) => tolerant += 1,
-            EvaluationOutcome::Numerical(built) => {
+            EvaluationOutcome::Model(built) => {
                 fitted += 1;
-                for (index, face) in built.body().definition().faces.iter().enumerate() {
+                for (index, face) in built
+                    .admission()
+                    .unwrap()
+                    .definition()
+                    .faces
+                    .iter()
+                    .enumerate()
+                {
                     add_face(batch, id, index, &face.surface);
                 }
             }
             EvaluationOutcome::Model(built) => {
                 fitted += 1;
                 let model = built.model();
-                for (index, face) in model.faces_of_body(built.body()).into_iter().enumerate() {
+                for (index, face) in model
+                    .faces_of_body(built.admission().unwrap())
+                    .into_iter()
+                    .enumerate()
+                {
                     add_face(
                         batch,
                         id,

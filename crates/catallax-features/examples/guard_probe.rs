@@ -449,9 +449,9 @@ impl Part {
                     keep,
                 )
             }
-            Ok(EvaluationOutcome::Numerical(done)) => result(
+            Ok(EvaluationOutcome::Model(done)) => result(
                 &[Body {
-                    view: BodyView::Numerical(done.body()),
+                    view: BodyView::Numerical(done.admission().unwrap()),
                     solid: true,
                     of: None,
                 }],
@@ -463,7 +463,7 @@ impl Part {
                 &[Body {
                     view: BodyView::Certified {
                         model: done.model(),
-                        body: done.body(),
+                        body: done.admission().unwrap(),
                     },
                     solid: true,
                     of: None,
@@ -507,7 +507,7 @@ impl Part {
         let mut found = match &done {
             Ok(done) => result(
                 &[Body {
-                    view: done.body(),
+                    view: done.admission().unwrap(),
                     solid: true,
                     of: done.stated().map(|stated| (&*stated.opened, 0)),
                 }],

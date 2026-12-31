@@ -459,7 +459,7 @@ fn fitted(
     let (outcome, work) = build(recipe);
     println!("{}: build work {work:?}", recipe.name);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
         panic!("a G2 fillet on a curved face is fitted");
     };
     let blends: Vec<_> = result
@@ -522,7 +522,7 @@ fn carrier_and_boundary(
     result: &catallax_features::NumericalFilletEvaluation,
     blend: usize,
 ) -> (Vec<[f64; 3]>, Vec<Vec<[f64; 3]>>) {
-    let face = &result.body().definition().faces[blend];
+    let face = &result.admission().unwrap().definition().faces[blend];
     let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &face.surface else {
         panic!("the band is a fitted spline");
     };
@@ -545,7 +545,7 @@ fn carrier_and_boundary(
             }
         }
     }
-    let definition = result.body().definition();
+    let definition = result.admission().unwrap().definition();
     let boundary = face
         .loops
         .iter()
@@ -676,7 +676,7 @@ fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
     let (result, blend) = fitted(recipe);
     // The application writes the fitted body as STEP.
     let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.body(), None, &mut Decider::default())
+        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     let step = step.unwrap();
@@ -770,7 +770,7 @@ fn a_rods_two_rims_round_in_one_step() {
     .unwrap();
     let (outcome, work) = build(&rod);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
         panic!("a G2 fillet round a rod's rims is fitted");
     };
     let blends = result
@@ -813,7 +813,7 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
         let (outcome, work) = build(&parse(&doc).unwrap());
         assert_eq!(work.used, expected_work, "{a:?}");
         match (builds, outcome) {
-            (true, Ok(EvaluationOutcome::Numerical(result))) => assert!(
+            (true, Ok(EvaluationOutcome::Model(result))) => assert!(
                 result
                     .body()
                     .definition()
@@ -919,7 +919,7 @@ fn a_block_edge_running_into_a_cylinder_wall_is_fitted() {
         "{at:?}"
     );
     let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.body(), None, &mut Decider::default())
+        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
@@ -1031,7 +1031,7 @@ fn a_bar_edge_running_tangent_into_a_peg_is_fitted() {
         .count();
     assert_eq!(cuts, 1);
     let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.body(), None, &mut Decider::default())
+        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
@@ -1148,11 +1148,11 @@ fn assert_corner(recipe: &Recipe, step_name: &str, at: &Corner, own: &dyn Fn([f6
     println!("{}: build work {}", step_name, work.used);
     assert!(!work.exhausted, "{work:?}");
     let result = match outcome {
-        Ok(EvaluationOutcome::Numerical(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) => result,
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
-    let definition = result.body().definition();
+    let definition = result.admission().unwrap().definition();
     let with_role = |wanted: &dyn Fn(&Role) -> bool| -> Vec<_> {
         definition
             .faces
@@ -1169,7 +1169,7 @@ fn assert_corner(recipe: &Recipe, step_name: &str, at: &Corner, own: &dyn Fn([f6
     let corners = with_role(&|role| matches!(role, Role::Corner { .. }));
     assert_eq!((blends.len(), corners.len()), (3, 1));
     let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.body(), None, &mut Decider::default())
+        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", step_name, export.used);
@@ -1319,7 +1319,7 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletE
         "{name}: build work {}, refunded {}",
         work.used, work.refunded
     );
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"))
+    let EvaluationOutcome::Model(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"))
     else {
         panic!("{name}: expected a fitted result");
     };
@@ -1331,11 +1331,11 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletE
         .count();
     assert_eq!(count, patches, "{name}: corner origins");
     let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.body(), None, &mut Decider::default())
+        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
     });
     println!(
         "{name}: {} faces, STEP export work {}",
-        result.body().definition().faces.len(),
+        result.admission().unwrap().definition().faces.len(),
         export.used
     );
     let step = step.unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -1747,15 +1747,15 @@ fn a_pockets_inner_corner_closes_on_a_fitted_patch() {
     println!("{}: build work {}", recipe.name, work.used);
     assert!(!work.exhausted, "{work:?}");
     let result = match outcome {
-        Ok(EvaluationOutcome::Numerical(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) => result,
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
-    let definition = result.body().definition();
+    let definition = result.admission().unwrap().definition();
     // The plate's six faces, the pocket's five, three rounds and the patch.
     assert_eq!(definition.faces.len(), 15);
     let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.body(), None, &mut Decider::default())
+        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
@@ -1805,15 +1805,15 @@ fn a_bars_corner_beside_its_peg_closes_on_a_fitted_patch() {
     println!("{}: build work {}", recipe.name, work.used);
     assert!(!work.exhausted, "{work:?}");
     let result = match outcome {
-        Ok(EvaluationOutcome::Numerical(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) => result,
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
-    let definition = result.body().definition();
+    let definition = result.admission().unwrap().definition();
     // Six planes and the wall, three rounds and the patch.
     assert_eq!(definition.faces.len(), 11);
     let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.body(), None, &mut Decider::default())
+        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
@@ -1912,10 +1912,10 @@ fn mixed_corner_at_a_boss_foot() {
     }
     let (outcome, work) = build(&parse(&doc).unwrap());
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
         panic!("expected a fitted boss corner");
     };
-    let definition = result.body().definition();
+    let definition = result.admission().unwrap().definition();
     let patch = definition
         .faces
         .iter()

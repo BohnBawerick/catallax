@@ -113,10 +113,10 @@ fn rounded() -> &'static (Arc<NumericalFilletEvaluation>, u64) {
     static ROUNDED: OnceLock<(Arc<NumericalFilletEvaluation>, u64)> = OnceLock::new();
     ROUNDED.get_or_init(|| {
         let (fillet, work) = build(&rounded_pocket(Vec::new()));
-        let EvaluationOutcome::Numerical(rounded) = fillet.unwrap() else {
+        let EvaluationOutcome::Model(rounded) = fillet.unwrap() else {
             panic!("the rim fillet is built by the rolling ball");
         };
-        step("rounded", rounded.body());
+        step("rounded", rounded.admission().unwrap());
         (rounded, work.used)
     })
 }
@@ -158,7 +158,7 @@ fn assert_pattern_origins(
     [corner, size]: [[f64; 3]; 2],
     back: &dyn Fn(usize, [f64; 3]) -> [f64; 3],
 ) {
-    let definition = edited.body().definition();
+    let definition = edited.admission().unwrap().definition();
     let mut counts = vec![0; expected.len()];
     for (key, origins) in edited.face_origins() {
         let mut named = None;
@@ -238,10 +238,10 @@ fn edited(
     let (outcome, work) = build(&rounded_pocket(steps));
     let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
     assert!(!work.exhausted, "{name}: {work:?}");
-    let EvaluationOutcome::Numerical(edited) = outcome else {
+    let EvaluationOutcome::Model(edited) = outcome else {
         panic!("{name}: an edit of a body with tolerant entities stays one");
     };
-    let body = edited.body();
+    let body = edited.admission().unwrap();
     assert_eq!(body.topology_faults(), Vec::new(), "{name}");
     let from_tool = edited
         .face_origins()
@@ -267,7 +267,7 @@ fn edited(
         "{name}"
     );
     assert_eq!(body.counts().faces, edited.face_origins().len(), "{name}");
-    let cap = rounded.body().options().tolerance_mm.clone();
+    let cap = rounded.admission().unwrap().options().tolerance_mm.clone();
     for edge in &body.definition().edges {
         let stored = body.stored_tolerance(EntityKind::Edge, &edge.key);
         if let Some(stored) = stored {
@@ -278,7 +278,11 @@ fn edited(
                 stored.mm()
             );
         }
-        if let Some(old) = rounded.body().stored_tolerance(EntityKind::Edge, &edge.key) {
+        if let Some(old) = rounded
+            .admission()
+            .unwrap()
+            .stored_tolerance(EntityKind::Edge, &edge.key)
+        {
             assert!(
                 stored.is_some_and(|stored| stored.mm() <= old.mm()),
                 "{name}: {} grew",
@@ -287,7 +291,7 @@ fn edited(
             // An edge the edit kept whole, with a proved gap over the
             // floor: the result holds the proof and stores no less.
             let proved = &rounded_bounds()[&edge.key];
-            if proved > &rounded.body().tolerances().floor_mm {
+            if proved > &rounded.admission().unwrap().tolerances().floor_mm {
                 assert!(
                     has_edge_certificate(body, &edge.key),
                     "{name}: {} lost its proof",
@@ -340,7 +344,7 @@ fn a_cut_across_the_rolled_rim_builds() {
         "slot-tool",
         [4, 1],
     );
-    let body = cut.body();
+    let body = cut.admission().unwrap();
     let fitted: Vec<_> = body
         .definition()
         .edges
@@ -569,7 +573,7 @@ fn a_tool_inside_the_material_leaves_a_hollow() {
         "void-tool",
         [6, 0],
     );
-    let counts = cut.body().counts();
+    let counts = cut.admission().unwrap().counts();
     assert_eq!((counts.lumps, counts.shells), (1, 2));
 }
 
@@ -692,12 +696,15 @@ fn successful_no_ops_publish_the_proved_bounds() {
             boolean(name, kind, "tool"),
         ]));
         assert!(!work.exhausted, "{name}: {work:?}");
-        let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+        let EvaluationOutcome::Model(result) = outcome.unwrap() else {
             panic!("a body with tolerant entities stays one");
         };
-        assert_eq!(result.body().counts(), rounded().0.body().counts());
+        assert_eq!(
+            result.admission().unwrap().counts(),
+            rounded().0.body().counts()
+        );
         assert_eq!(result.face_origins(), rounded().0.face_origins());
-        let floor = &result.body().tolerances().floor_mm;
+        let floor = &result.admission().unwrap().tolerances().floor_mm;
         for (key, bound) in rounded_bounds() {
             if bound > floor {
                 assert_eq!(
@@ -708,11 +715,11 @@ fn successful_no_ops_publish_the_proved_bounds() {
                         .mm(),
                     bound,
                 );
-                assert!(has_edge_certificate(result.body(), key));
+                assert!(has_edge_certificate(result.admission().unwrap(), key));
             }
         }
         assert!(rounded_bounds().values().any(|bound| bound > floor));
-        step(name, result.body());
+        step(name, result.admission().unwrap());
     }
 }
 
@@ -726,7 +733,7 @@ fn a_long_narrow_cylinder_cuts_the_side() {
         tool,
         boolean("channel", "subtract", "tool"),
     ]));
-    let EvaluationOutcome::Numerical(channel) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(channel) = outcome.unwrap() else {
         panic!("the channel cut stays numerical");
     };
     assert!(
@@ -735,8 +742,8 @@ fn a_long_narrow_cylinder_cuts_the_side() {
             .keys()
             .any(|key| key.starts_with("channel/"))
     );
-    assert!(channel.body().topology_faults().is_empty());
-    step("long-narrow-cylinder", channel.body());
+    assert!(channel.admission().unwrap().topology_faults().is_empty());
+    step("long-narrow-cylinder", channel.admission().unwrap());
 }
 
 #[test]
@@ -878,7 +885,7 @@ fn a_later_boss_keeps_the_slot_certificates() {
     let mut add = boolean("boss", "union", "boss-tool");
     add["target"] = json!("slot");
     let (slot, _) = build(&rounded_pocket(slot_steps()));
-    let EvaluationOutcome::Numerical(slot) = slot.unwrap() else {
+    let EvaluationOutcome::Model(slot) = slot.unwrap() else {
         panic!("the slot stays numerical")
     };
     let certified: Vec<_> = slot
@@ -886,7 +893,7 @@ fn a_later_boss_keeps_the_slot_certificates() {
         .definition()
         .edges
         .iter()
-        .filter(|edge| has_edge_certificate(slot.body(), &edge.key))
+        .filter(|edge| has_edge_certificate(slot.admission().unwrap(), &edge.key))
         .collect();
     assert!(!certified.is_empty());
     for (name, more) in [(
@@ -899,19 +906,24 @@ fn a_later_boss_keeps_the_slot_certificates() {
         let mut steps = slot_steps();
         steps.extend(more);
         let (edited, _) = build(&rounded_pocket(steps));
-        let EvaluationOutcome::Numerical(edited) = edited.unwrap() else {
+        let EvaluationOutcome::Model(edited) = edited.unwrap() else {
             panic!("the boss stays numerical")
         };
-        step(name, edited.body());
+        step(name, edited.admission().unwrap());
         for edge in &certified {
             assert!(
-                has_edge_certificate(edited.body(), &edge.key),
+                has_edge_certificate(edited.admission().unwrap(), &edge.key),
                 "{}",
                 edge.key
             );
             assert_eq!(
-                edited.body().stored_tolerance(EntityKind::Edge, &edge.key),
-                slot.body().stored_tolerance(EntityKind::Edge, &edge.key),
+                edited
+                    .admission()
+                    .unwrap()
+                    .stored_tolerance(EntityKind::Edge, &edge.key),
+                slot.admission()
+                    .unwrap()
+                    .stored_tolerance(EntityKind::Edge, &edge.key),
             );
         }
     }
@@ -927,12 +939,15 @@ fn a_second_cut_crosses_fitted_slot_edges() {
         block("wide-tool", ["19", "-52", "59"], ["2", "4", "5"]),
         cut,
     ]));
-    let EvaluationOutcome::Numerical(wide) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(wide) = outcome.unwrap() else {
         panic!("the wider slot stays numerical")
     };
-    step("a-second-cut-crosses-fitted-slot-edges", wide.body());
+    step(
+        "a-second-cut-crosses-fitted-slot-edges",
+        wide.admission().unwrap(),
+    );
     assert!(!work.exhausted);
-    let body = wide.body();
+    let body = wide.admission().unwrap();
     let pieces: Vec<_> = body
         .definition()
         .edges
@@ -953,12 +968,15 @@ fn a_flush_tool_clears_a_near_parallel_boundary() {
         block("cut-tool", ["-14.9999", "-70", "54"], ["6", "10", "6"]),
         boolean("cut", "subtract", "cut-tool"),
     ]));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the flush cut stays numerical")
     };
-    step("a-flush-tool-clears-a-near-parallel-boundary", cut.body());
+    step(
+        "a-flush-tool-clears-a-near-parallel-boundary",
+        cut.admission().unwrap(),
+    );
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 5
     );
 }
@@ -977,24 +995,27 @@ fn disjoint_coaxial_cylinders_stay_clear() {
         round("boss-tool", "60"),
         boolean("boss", "union", "boss-tool"),
     ]));
-    let EvaluationOutcome::Numerical(alone) = alone.unwrap() else {
+    let EvaluationOutcome::Model(alone) = alone.unwrap() else {
         panic!("the round boss stays numerical")
     };
-    step("round-boss", alone.body());
+    step("round-boss", alone.admission().unwrap());
     let (outcome, work) = build(&rounded_pocket(vec![
         round("boss-tool", "60"),
         boolean("boss", "union", "boss-tool"),
         round("clear-tool", "65.01"),
         cut,
     ]));
-    let EvaluationOutcome::Numerical(boss) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(boss) = outcome.unwrap() else {
         panic!("the boss stays numerical")
     };
-    step("disjoint-coaxial-cylinders-stay-clear", boss.body());
+    step(
+        "disjoint-coaxial-cylinders-stay-clear",
+        boss.admission().unwrap(),
+    );
     assert_eq!(boss.face_origins(), alone.face_origins());
     assert_eq!(
-        boss.body().tolerances().entities,
-        alone.body().tolerances().entities
+        boss.admission().unwrap().tolerances().entities,
+        alone.admission().unwrap().tolerances().entities
     );
     // What the miss adds to the boss: reading the two bodies, and no search
     // of the clear gap between them.
@@ -1003,7 +1024,7 @@ fn disjoint_coaxial_cylinders_stay_clear() {
         "{before:?} then {work:?}"
     );
     assert_eq!(
-        boss.body().counts().faces,
+        boss.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 3
     );
     assert!(
@@ -1028,7 +1049,7 @@ fn close_concentric_rims_and_walls_are_clear() {
             cylinder("small-tool", "2.9999", z, height),
             edit,
         ]));
-        let EvaluationOutcome::Numerical(body) =
+        let EvaluationOutcome::Model(body) =
             outcome.unwrap_or_else(|err| panic!("{kind}: {err:?}"))
         else {
             panic!("{kind}: the edit stays numerical");
@@ -1066,14 +1087,14 @@ fn flush_cut_clears_the_round_boss_rim() {
         drill,
         cut,
     ]));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the flush cut stays numerical");
     };
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 6
     );
-    step("flush-cut-clears-round-boss-rim", cut.body());
+    step("flush-cut-clears-round-boss-rim", cut.admission().unwrap());
 }
 
 #[test]
@@ -1086,13 +1107,16 @@ fn a_circular_rim_just_clear_of_the_top_cuts() {
         tool,
         boolean("cut", "subtract", "drill"),
     ]));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the cylindrical cut stays numerical");
     };
-    step("a-circular-rim-just-clear-of-the-top-cuts", cut.body());
+    step(
+        "a-circular-rim-just-clear-of-the-top-cuts",
+        cut.admission().unwrap(),
+    );
     assert!(!work.exhausted);
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 3
     );
 }
@@ -1107,14 +1131,14 @@ fn a_small_closed_circular_section_cuts() {
         tool,
         boolean("cut", "subtract", "drill"),
     ]));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the cut stays numerical");
     };
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 3
     );
-    step("small-closed-circular-section", cut.body());
+    step("small-closed-circular-section", cut.admission().unwrap());
 }
 
 #[test]
@@ -1125,7 +1149,7 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
     });
     let boss_steps = vec![boss, boolean("boss", "union", "boss-tool")];
     let (uncut, _) = build(&rounded_pocket(boss_steps.clone()));
-    let EvaluationOutcome::Numerical(uncut) = uncut.unwrap() else {
+    let EvaluationOutcome::Model(uncut) = uncut.unwrap() else {
         panic!("the standing boss stays numerical");
     };
     let mut cut = boolean("cut", "subtract", "slot-tool");
@@ -1139,20 +1163,31 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
             ])
             .collect(),
     ));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the cut across the boss stays numerical");
     };
-    step("a-cut-along-a-cylinder-chart-ruling-builds", cut.body());
+    step(
+        "a-cut-along-a-cylinder-chart-ruling-builds",
+        cut.admission().unwrap(),
+    );
     assert!(!work.exhausted);
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 8
     );
-    for rim in uncut.body().definition().edges.iter().filter(|edge| {
-        edge.key.starts_with("boss/") && matches!(edge.curve, catallax_shapes::Curve::Circle(_))
-    }) {
+    for rim in uncut
+        .admission()
+        .unwrap()
+        .definition()
+        .edges
+        .iter()
+        .filter(|edge| {
+            edge.key.starts_with("boss/") && matches!(edge.curve, catallax_shapes::Curve::Circle(_))
+        })
+    {
         assert!(
-            cut.body()
+            cut.admission()
+                .unwrap()
                 .definition()
                 .edges
                 .iter()
@@ -1167,7 +1202,7 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
             .filter(|trim| trim.edge == rim.key)
         {
             assert!(
-                cut.body().native_trims().iter().any(|trim| {
+                cut.admission().unwrap().native_trims().iter().any(|trim| {
                     trim.edge == old.edge
                         && trim.face == old.face
                         && trim.curve.same_definition(&old.curve)
@@ -1203,13 +1238,16 @@ fn radial_notches_cross_fixed_cylinder_charts() {
         pattern,
         cut,
     ]));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the cut across the boss stays numerical");
     };
-    step("radial-notches-cross-fixed-cylinder-charts", cut.body());
+    step(
+        "radial-notches-cross-fixed-cylinder-charts",
+        cut.admission().unwrap(),
+    );
     assert!(!work.exhausted);
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 28
     );
 }
@@ -1227,12 +1265,15 @@ fn cutter_crosses_the_boss_rim_at_a_chart_vertex() {
         cut,
     ];
     let (outcome, _) = build(&rounded_pocket(steps.clone()));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the notch through the rim stays numerical");
     };
-    step("cutter-crosses-the-boss-rim-at-a-chart-vertex", cut.body());
+    step(
+        "cutter-crosses-the-boss-rim-at-a-chart-vertex",
+        cut.admission().unwrap(),
+    );
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 7
     );
     let drill = json!({
@@ -1255,12 +1296,15 @@ fn cutter_crosses_the_boss_rim_at_a_chart_vertex() {
         let mut steps = steps.clone();
         steps.extend([tool, clear.clone()]);
         let (outcome, _) = build(&rounded_pocket(steps));
-        let EvaluationOutcome::Numerical(unchanged) = outcome.unwrap() else {
+        let EvaluationOutcome::Model(unchanged) = outcome.unwrap() else {
             panic!("the clear cut leaves the pocket numerical");
         };
-        assert_eq!(unchanged.body().counts(), cut.body().counts());
+        assert_eq!(
+            unchanged.admission().unwrap().counts(),
+            cut.admission().unwrap().counts()
+        );
         assert_eq!(unchanged.face_origins(), cut.face_origins());
-        step(name, unchanged.body());
+        step(name, unchanged.admission().unwrap());
     }
 }
 
@@ -1286,14 +1330,14 @@ fn a_parallel_cutter_can_contain_a_boss_chart_ruling() {
             drill,
             cut,
         ]));
-        let EvaluationOutcome::Numerical(cut) =
+        let EvaluationOutcome::Model(cut) =
             outcome.unwrap_or_else(|error| panic!("{name}: {error:?}"))
         else {
             panic!("{name}: the cut radial to the boss stays numerical");
         };
-        step(name, cut.body());
+        step(name, cut.admission().unwrap());
         assert!(cut.face_origins().keys().any(|key| key.starts_with("cut/")));
-        assert!(cut.body().topology_faults().is_empty());
+        assert!(cut.admission().unwrap().topology_faults().is_empty());
     }
 }
 
@@ -1309,12 +1353,15 @@ fn a_shallow_cutter_clear_of_the_top_misses() {
         boolean("cut", "subtract", "tool"),
     ]));
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(missed) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(missed) = outcome.unwrap() else {
         panic!("a miss leaves a body with tolerant entities as one");
     };
-    assert_eq!(missed.body().counts(), rounded().0.body().counts());
+    assert_eq!(
+        missed.admission().unwrap().counts(),
+        rounded().0.body().counts()
+    );
     assert_eq!(missed.face_origins(), rounded().0.face_origins());
-    step("shallow-cutter-miss", missed.body());
+    step("shallow-cutter-miss", missed.admission().unwrap());
 }
 
 #[test]
@@ -1340,10 +1387,10 @@ fn a_long_parallel_cutter_does_not_search_for_closed_sections() {
         boolean("boss", "union", "boss-tool"),
     ];
     let (uncut, _) = build(&rounded_pocket(boss.clone()));
-    let EvaluationOutcome::Numerical(uncut) = uncut.unwrap() else {
+    let EvaluationOutcome::Model(uncut) = uncut.unwrap() else {
         panic!("the tall boss stays numerical");
     };
-    step("tall-round-boss", uncut.body());
+    step("tall-round-boss", uncut.admission().unwrap());
 
     let cut = |rotation: [&str; 4], translation: [&str; 3]| {
         let mut cut = boolean("channel", "subtract", "tool");
@@ -1360,7 +1407,7 @@ fn a_long_parallel_cutter_does_not_search_for_closed_sections() {
     let crossing = ["-7.2", "-62.6", "61"];
     let (outcome, work) = cut(parallel, crossing);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(channel) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(channel) = outcome.unwrap() else {
         panic!("the parallel channel stays numerical");
     };
     assert!(
@@ -1369,16 +1416,16 @@ fn a_long_parallel_cutter_does_not_search_for_closed_sections() {
             .keys()
             .any(|key| key.starts_with("channel/"))
     );
-    assert!(channel.body().topology_faults().is_empty());
-    step("long-parallel-cylinder", channel.body());
+    assert!(channel.admission().unwrap().topology_faults().is_empty());
+    step("long-parallel-cylinder", channel.admission().unwrap());
 
     let (outcome, work) = cut(parallel, ["-7.1996994", "-62.5995992", "61"]);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(miss) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(miss) = outcome.unwrap() else {
         panic!("the separated cylinders leave the boss numerical");
     };
     assert_eq!(miss.face_origins(), uncut.face_origins());
-    step("long-parallel-miss", miss.body());
+    step("long-parallel-miss", miss.admission().unwrap());
 
     let (outcome, work) = cut(["1", "0.000000005", "0", "0"], crossing);
     assert!(!work.exhausted, "{work:?}");
@@ -1408,10 +1455,10 @@ fn a_coaxial_disk_joins_the_boss_wall() {
         join,
     ]));
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(collar) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(collar) = outcome.unwrap() else {
         panic!("the boss with its collar stays numerical");
     };
-    let body = collar.body();
+    let body = collar.admission().unwrap();
     assert_eq!(body.topology_faults(), Vec::new());
     println!("coaxial-disk: {work:?}; {:?}", body.counts());
     // The boss: its top and its wall in two halves, below the disk and
@@ -1445,16 +1492,16 @@ fn a_small_flush_cut_next_to_a_round_rim_has_its_owner() {
         cut,
     ]));
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+    let EvaluationOutcome::Model(cut) = outcome.unwrap() else {
         panic!("the small flush cut stays numerical");
     };
-    assert_eq!(cut.body().topology_faults(), Vec::new());
+    assert_eq!(cut.admission().unwrap().topology_faults(), Vec::new());
     // The boss's three faces, and the cut's four walls and floor.
     assert_eq!(
-        cut.body().counts().faces,
+        cut.admission().unwrap().counts().faces,
         rounded().0.body().counts().faces + 8
     );
-    step("pin-by-the-rim", cut.body());
+    step("pin-by-the-rim", cut.admission().unwrap());
 }
 
 /// The notch through the boss's rim with its wall 2e-9 mm to either side of

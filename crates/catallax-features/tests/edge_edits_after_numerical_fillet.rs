@@ -146,10 +146,10 @@ fn rounded() -> &'static (Arc<NumericalFilletEvaluation>, u64) {
     static ROUNDED: OnceLock<(Arc<NumericalFilletEvaluation>, u64)> = OnceLock::new();
     ROUNDED.get_or_init(|| {
         let (fillet, work) = build(&rounded_pocket(Vec::new()));
-        let EvaluationOutcome::Numerical(rounded) = fillet.unwrap() else {
+        let EvaluationOutcome::Model(rounded) = fillet.unwrap() else {
             panic!("the rim fillet is built by the rolling ball");
         };
-        step("rounded", rounded.body());
+        step("rounded", rounded.admission().unwrap());
         (rounded, work.used)
     })
 }
@@ -182,10 +182,10 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
     let (outcome, work) = build(&rounded_pocket(steps));
     let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
     assert!(!work.exhausted, "{name}: {work:?}");
-    let EvaluationOutcome::Numerical(edited) = outcome else {
+    let EvaluationOutcome::Model(edited) = outcome else {
         panic!("{name}: an edit of a body with tolerant entities stays one");
     };
-    let body = edited.body();
+    let body = edited.admission().unwrap();
     assert_eq!(body.topology_faults(), Vec::new(), "{name}");
     for (key, origins) in rounded.face_origins() {
         assert_eq!(
@@ -201,7 +201,7 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
         .count();
     assert_eq!(named, made, "{name}: faces of {last}");
     assert_eq!(body.counts().faces, edited.face_origins().len(), "{name}");
-    let cap = rounded.body().options().tolerance_mm.clone();
+    let cap = rounded.admission().unwrap().options().tolerance_mm.clone();
     for edge in &body.definition().edges {
         let stored = body.stored_tolerance(EntityKind::Edge, &edge.key);
         if let Some(stored) = stored {
@@ -217,7 +217,11 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
                 edge.key
             );
         }
-        if let Some(old) = rounded.body().stored_tolerance(EntityKind::Edge, &edge.key) {
+        if let Some(old) = rounded
+            .admission()
+            .unwrap()
+            .stored_tolerance(EntityKind::Edge, &edge.key)
+        {
             assert!(
                 stored.is_some_and(|stored| stored.mm() <= old.mm()),
                 "{name}: {} grew",
@@ -226,7 +230,7 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
             // An edge the edit kept whole, with a proved gap over the
             // floor: the result holds the proof and stores no less.
             let proved = &rounded_bounds()[&edge.key];
-            if proved > &rounded.body().tolerances().floor_mm {
+            if proved > &rounded.admission().unwrap().tolerances().floor_mm {
                 assert!(
                     stored.is_some_and(|stored| stored.mm() >= proved),
                     "{name}: {} stores less than was proved",
@@ -263,7 +267,7 @@ enum EditSite {
 fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]) {
     let source = &rounded().0;
     let before = source.body().definition();
-    let after = edited.body().definition();
+    let after = edited.admission().unwrap().definition();
     let mut checked = 0;
     for (key, origins) in source.face_origins() {
         let changed = origins
@@ -319,7 +323,12 @@ fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]
                     &trim.face == key && trim.boundary == boundary && trim.use_index == slot
                 };
                 let a = source.body().native_trims().iter().find(native_at);
-                let b = edited.body().native_trims().iter().find(native_at);
+                let b = edited
+                    .admission()
+                    .unwrap()
+                    .native_trims()
+                    .iter()
+                    .find(native_at);
                 assert!(
                     match (a, b) {
                         (None, None) => true,
@@ -383,7 +392,7 @@ fn one_made<'a>(
     let [(key, role)] = made(edited, step)[..] else {
         panic!("one face of {step}: {:?}", made(edited, step));
     };
-    let definition = edited.body().definition();
+    let definition = edited.admission().unwrap().definition();
     let face = definition
         .faces
         .iter()
@@ -524,7 +533,7 @@ fn a_round_reaches_an_oblique_end_beyond_ten_radii() {
         "oblique-round-end",
         fillet("second", "clip", "2", vec![outer_edge()]),
     );
-    let definition = round.body().definition();
+    let definition = round.admission().unwrap().definition();
     let [(key, _)] = made(&round, "second")[..] else {
         panic!("expected one round face");
     };
@@ -647,13 +656,12 @@ fn edits_follow_one_another_and_run_round_a_circle() {
             "tool": "seam-tool"}),
     ]);
     let (cut, work) = build(&rounded_pocket(steps));
-    let EvaluationOutcome::Numerical(cut) =
-        cut.unwrap_or_else(|error| panic!("{error:?}, {work:?}"))
+    let EvaluationOutcome::Model(cut) = cut.unwrap_or_else(|error| panic!("{error:?}, {work:?}"))
     else {
         panic!("the cut across the torus join should build a numerical body");
     };
-    assert!(cut.body().topology_faults().is_empty());
-    let definition = cut.body().definition();
+    assert!(cut.admission().unwrap().topology_faults().is_empty());
+    let definition = cut.admission().unwrap().definition();
     let tool_edges: std::collections::BTreeSet<_> = definition
         .faces
         .iter()

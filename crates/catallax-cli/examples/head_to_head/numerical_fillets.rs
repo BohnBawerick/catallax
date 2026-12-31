@@ -40,7 +40,7 @@ pub(super) fn build(
         )
     });
     let evaluation = match outcome {
-        Some(EvaluationOutcome::Numerical(evaluation)) => Some(Fitted::Numerical(evaluation)),
+        Some(EvaluationOutcome::Model(evaluation)) => Some(Fitted::Numerical(evaluation)),
         Some(EvaluationOutcome::Tolerant(evaluation)) => Some(Fitted::Tolerant(evaluation)),
         Some(EvaluationOutcome::Model(_)) => return None,
         Some(EvaluationOutcome::Exact(_)) => return None,
@@ -93,7 +93,7 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
         Fitted::Numerical(evaluation) => evaluation,
         Fitted::Tolerant(evaluation) => return stated(evaluation, out, limit),
     };
-    let body = evaluation.body();
+    let body = evaluation.admission().unwrap();
     let (preview, mut preview_report) = observe(limit, || {
         let (model, body) = body.solid();
         catallax_mesh::preview_body(model, body, &Default::default(), &mut Decider::default())

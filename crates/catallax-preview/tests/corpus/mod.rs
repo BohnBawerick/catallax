@@ -113,7 +113,7 @@ pub fn bodies(
             })
             .unwrap_or_else(|error| panic!("{id}: {error:?}"));
             assert_eq!(
-                matches!(&built, EvaluationOutcome::Numerical(_)),
+                matches!(&built, EvaluationOutcome::Model(_)),
                 fitted,
                 "{id}: corpus build grade changed"
             );

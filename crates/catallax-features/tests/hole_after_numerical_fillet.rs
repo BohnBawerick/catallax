@@ -73,7 +73,7 @@ fn lengthwise(depth: Value) -> Value {
 
 fn rounded() -> Arc<NumericalFilletEvaluation> {
     match build(&rounded_pocket(Vec::new())).0 {
-        Ok(EvaluationOutcome::Numerical(rounded)) => rounded,
+        Ok(EvaluationOutcome::Model(rounded)) => rounded,
         other => panic!("the rim fillet is built by the rolling ball: {other:?}"),
     }
 }
@@ -150,13 +150,13 @@ fn a_fitted_round_on_a_part_with_a_cone_is_written() {
     sunk["id"] = json!("sunk");
     sunk["target"] = json!("pocket");
     sunk["head"] = json!({"countersink": {"diameter": "10", "angle": "90"}});
-    let Ok(EvaluationOutcome::Numerical(rounded)) =
+    let Ok(EvaluationOutcome::Model(rounded)) =
         build(&rounded_on("sunk", vec![sunk], Vec::new())).0
     else {
         panic!("the rim fillet is built by the rolling ball");
     };
     let dec = &mut Decider::default();
-    let written = write_fitted(rounded.body(), None, dec);
+    let written = write_fitted(rounded.admission().unwrap(), None, dec);
     let written = written.unwrap();
     let text = std::str::from_utf8(&written.bytes).unwrap();
     assert_eq!(text.matches("CONICAL_SURFACE(").count(), 1);
@@ -171,7 +171,7 @@ fn a_fitted_round_on_a_part_with_a_cone_is_written() {
     assert_eq!(opened.bodies().len(), 1);
     let tier = opened.bodies()[0].tier();
     assert_ne!(tier, catallax_import::tolerant::opened::Tier::SurfaceBody);
-    let faces = rounded.body().definition().faces.len();
+    let faces = rounded.admission().unwrap().definition().faces.len();
     assert_eq!(text.matches("ADVANCED_FACE(").count(), faces);
 }
 

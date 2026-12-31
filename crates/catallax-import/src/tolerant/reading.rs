@@ -136,7 +136,7 @@ impl FileSource {
     }
 
     /// A body as the one solid model.
-    pub fn fill(
+    pub(super) fn fill(
         &self,
         draft: &TolerantBody,
         asked: Asked<'_>,

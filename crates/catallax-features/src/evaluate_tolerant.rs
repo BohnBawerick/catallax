@@ -4,6 +4,10 @@
 //! with the tolerance stored on its entities.
 
 use super::*;
+
+#[path = "evaluate_tolerant/opened_steps.rs"]
+mod opened_steps;
+
 use catallax_import::tolerant::{
     edit::{self, DrillBand, EditSheet, EditSolid, HoleStart},
     opened::OpenedStep,
@@ -272,6 +276,9 @@ impl numerical_fillet::Context {
             | Operation::Draft { .. }
             | Operation::Split { .. }
             | Operation::ExtrudeTo { .. }
+            | Operation::ExtrudeNext { .. }
+            | Operation::Twist { .. }
+            | Operation::Bend { .. }
                 if !self.opened.is_empty() => {}
             _ => return false,
         }
@@ -495,74 +502,25 @@ impl numerical_fillet::Context {
                     copy
                 }
             }
+            // A body that keeps its own definition is refitted from that, not here.
             Operation::Twist { body, .. } | Operation::Bend { body, .. }
-                if self.has_edited(body) =>
+                if self.has_edited(body) || !self.has(body) =>
             {
+                let source = self.solid_of(body, bodies, model, dec)?;
                 let map = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
                 let bounds =
                     crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-                crate::deform::warped(&self.edits[body].solid, &map, &bounds, dec)?
+                crate::deform::warped(&source, &map, &bounds, dec)?
             }
-            Operation::Split {
-                target,
-                plane,
-                path,
-                direction,
-                keep,
-            } => {
-                let source = self.solid_of(target, bodies, model, dec)?;
-                let above = *keep == catallax_recipe::SplitSide::Above;
-                let cut = Origin {
-                    step: step.id.clone(),
-                    role: Role::Cut,
-                };
-                match (plane, path, direction) {
-                    (Some(plane), None, None) => {
-                        let place = crate::profile::placement(plane, dec)?;
-                        let (rows, point) = rows(&Isometry::from(&place), dec)?;
-                        let normal = rows.map(|row| row[2]);
-                        source.split_by_plane(point, normal, above, &[cut], dec)?
-                    }
-                    (None, Some(path), Some(direction)) => {
-                        let path = inputs.paths.get(path).ok_or_else(|| {
-                            Refusal::new(
-                                "features.split-path",
-                                "the path is one only the numerical sweep evaluator builds",
-                            )
-                        })?;
-                        // The sheet is a tool and no part of the model.
-                        let mut own = Model::default();
-                        let sheet = crate::surface_tools::swept_sheet(
-                            &mut own,
-                            path,
-                            &step::vector(direction),
-                            &reach(&source, dec)?,
-                            &[cut],
-                            dec,
-                        )?
-                        .ok_or_else(|| {
-                            Refusal::new(
-                                "features.split-side",
-                                "an empty path sweeps no sheet, so no side of it is defined",
-                            )
-                        })?;
-                        let sheet = EditSheet::of_model(&own, sheet, dec)?;
-                        source.split_by_sheet(&sheet, above, dec)?
-                    }
-                    _ => return Ok(false),
-                }
-            }
-            Operation::ExtrudeTo {
+            Operation::ExtrudeNext {
                 target,
                 profile,
                 direction,
-                limit,
             } => {
                 let source = self.solid_of(target, bodies, model, dec)?;
                 let reach = reach(&source, dec)?;
-                // The profile's own body is a tool and no part of the model.
                 let mut own = Model::default();
-                let (sweep, way) = crate::end_condition::face::swept_past(
+                let (sweep, _) = crate::end_condition::face::swept_past(
                     &mut own,
                     &inputs.profiles[profile],
                     direction.as_ref(),
@@ -571,15 +529,7 @@ impl numerical_fillet::Context {
                     dec,
                 )?;
                 let sweep = EditSolid::of_model(&own, sweep, dec)?;
-                let mut along = [0.0; 3];
-                for (value, exact) in along.iter_mut().zip([&way.x, &way.y, &way.z]) {
-                    *value = exact.to_f64_nearest();
-                }
-                let end = Origin {
-                    step: step.id.clone(),
-                    role: Role::End,
-                };
-                source.sweep_up_to(limit, &sweep, along, &[end], dec)?
+                opened_steps::up_to_next(&source, &sweep, &step.id, dec)?
             }
             _ => return Ok(false),
         };

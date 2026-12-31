@@ -1216,7 +1216,7 @@ fn refit_under_cap(
     admit_on(
         kind,
         definition,
-        refitted.native_trims,
+        refitted.native_trims().to_vec(),
         options,
         accounts,
         dec,

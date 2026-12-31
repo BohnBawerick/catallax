@@ -102,7 +102,7 @@ fn the_model_stores_what_admission_measured_and_the_one_checker_passes_it() {
     for entity in &body.tolerances.entities {
         let retightened = entity.kind == tolerance::EntityKind::Edge
             && body
-                .definition
+                .definition()
                 .edges
                 .iter()
                 .zip(&exact)
@@ -203,7 +203,7 @@ fn a_body_whose_tolerances_are_missing_is_not_sound() {
     );
     let faults = unmeasured.check(id);
     let uses: usize = body
-        .definition
+        .definition()
         .faces
         .iter()
         .flat_map(|f| &f.loops)
@@ -352,7 +352,7 @@ fn a_certified_refit_accepts_and_reports_its_admitted_bound() {
     let proofs = tolerance::proved_uses(&refitted.definition(), &refitted.evidence);
     for row in rows {
         let face = refitted
-            .definition
+            .definition()
             .faces
             .iter()
             .position(|face| face.key == row.face)

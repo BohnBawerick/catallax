@@ -17,6 +17,7 @@ use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
+use catallax_topology::{BodyId, Model};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -1281,7 +1282,12 @@ fn shown(opened: &OpenedStep) -> f64 {
 fn shown_body(opened: &OpenedStep, body: usize) -> f64 {
     let dec = &mut Decider::default();
     let solid = opened.solid(body, dec).unwrap();
-    let (model, body) = (&solid.model, solid.body);
+    drawn(&solid.model, solid.body)
+}
+
+/// The volume of a body's drawing, which has all its faces.
+fn drawn(model: &Model, body: BodyId) -> f64 {
+    let dec = &mut Decider::default();
     let skin = catallax_mesh::skin::skin_body(model, body, dec).unwrap();
     assert!(skin.unread.is_empty(), "{:?}", skin.unread);
     let options = catallax_mesh::PreviewOptions {
@@ -1390,8 +1396,10 @@ fn a_hole_cut_through_its_tip_is_drawn_in_little_time() {
         cube(["-6", "20", "5.6"], ["72", "24", "4.8"]),
         boolean("cut", "subtract", "part", "tool"),
     ];
-    let result = drilled.tolerant("a cut along a drilled hole", &steps);
-    let left = shown(result.opened());
+    let Ok(EvaluationOutcome::Exact(cut)) = drilled.build(&steps).0 else {
+        panic!("the part and the block are exact");
+    };
+    let left = drawn(&cut.built().model, cut.built().result);
     assert!((left - 30_660.5).abs() < 0.3, "{left}");
 }
 

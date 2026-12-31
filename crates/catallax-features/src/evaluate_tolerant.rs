@@ -4,6 +4,10 @@
 //! with the tolerance stored on its entities.
 
 use super::*;
+
+#[path = "evaluate_tolerant/opened_steps.rs"]
+mod opened_steps;
+
 use catallax_import::tolerant::{
     edit::{self, DrillBand, EditSheet, EditSolid, HoleStart, StoredSolid},
     opened::OpenedStep,
@@ -288,6 +292,9 @@ impl numerical_fillet::Context {
             | Operation::Thicken { .. }
             | Operation::Split { .. }
             | Operation::ExtrudeTo { .. }
+            | Operation::ExtrudeNext { .. }
+            | Operation::Twist { .. }
+            | Operation::Bend { .. }
                 if !self.opened.is_empty() => {}
             _ => return false,
         }
@@ -522,14 +529,34 @@ impl numerical_fillet::Context {
                     copy
                 }
             }
+            // A body that keeps its own definition is refitted from that, not here.
             Operation::Twist { body, .. } | Operation::Bend { body, .. }
-                if self.has_edited(body) =>
+                if self.has_edited(body) || !self.has(body) =>
             {
+                let source = self.solid_of(body, bodies, model, dec)?;
                 let map = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
                 let bounds =
                     crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-                let source = self.solid_of(body, bodies, model, dec)?;
                 crate::deform::warped(&source, &map, &bounds, dec)?
+            }
+            Operation::ExtrudeNext {
+                target,
+                profile,
+                direction,
+            } => {
+                let source = self.solid_of(target, bodies, model, dec)?;
+                let reach = reach(&source, dec)?;
+                let mut own = Model::default();
+                let (sweep, _) = crate::end_condition::face::swept_past(
+                    &mut own,
+                    &inputs.profiles[profile],
+                    direction.as_ref(),
+                    &reach,
+                    &step.id,
+                    dec,
+                )?;
+                let sweep = EditSolid::of_model(&own, sweep, dec)?;
+                opened_steps::up_to_next(&source, &sweep, &step.id, dec)?
             }
             Operation::Split {
                 target,

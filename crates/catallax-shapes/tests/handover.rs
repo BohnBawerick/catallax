@@ -39,12 +39,15 @@ fn a_saved_curve_answers_as_before() {
         dec,
     )
     .unwrap();
+    let at = third();
+    let jet = |curve: &BSplineCurve, dec: &mut Decider| {
+        format!("{:?}", curve.jet_box([&at, &at], 64, dec).unwrap())
+    };
+    // Asked first: a question makes the value net, and leaves what it finds with the numbers.
+    let expected = jet(&made, dec);
     let bytes = transfer::encode(&made, dec).unwrap();
     let read: BSplineCurve = transfer::decode(&bytes, dec).unwrap();
-    let at = third();
-    let jet = |curve: &BSplineCurve| format!("{:?}", curve.jet_box([&at, &at], 64, dec).unwrap());
-    let expected = jet(&made);
-    assert_eq!(jet(&read), expected);
+    assert_eq!(jet(&read, dec), expected);
     assert!(read.same_definition(&made));
     // The tables that the question made are not saved.
     assert_eq!(transfer::encode(&read, dec).unwrap(), bytes);
@@ -69,12 +72,14 @@ fn a_saved_surface_answers_as_before() {
         dec,
     )
     .unwrap();
+    let at = Ball::from_rational(&third(), 64);
+    let jet = |surface: &BSplineSurface, dec: &mut Decider| {
+        format!("{:?}", surface.jet(&at, &at, dec).unwrap())
+    };
+    let expected = jet(&made, dec);
     let bytes = transfer::encode(&made, dec).unwrap();
     let read: BSplineSurface = transfer::decode(&bytes, dec).unwrap();
-    let at = Ball::from_rational(&third(), 64);
-    let jet = |surface: &BSplineSurface| format!("{:?}", surface.jet(&at, &at, dec).unwrap());
-    let expected = jet(&made);
-    assert_eq!(jet(&read), expected);
+    assert_eq!(jet(&read, dec), expected);
     assert!(read.same_definition(&made));
     // The tables that the question made are not saved.
     assert_eq!(transfer::encode(&read, dec).unwrap(), bytes);

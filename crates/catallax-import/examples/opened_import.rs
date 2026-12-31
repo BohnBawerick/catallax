@@ -37,11 +37,11 @@ fn emit(value: &Value) {
 }
 
 /// The model that a body is in, and where. `None` where only its surfaces were read.
-fn solid(
-    opened: &OpenedStep,
+fn solid<'a>(
+    opened: &'a OpenedStep,
     index: usize,
     dec: &mut Decider,
-) -> Result<Option<(&Model, BodyId)>, tolerant::Error> {
+) -> Result<Option<(&'a Model, BodyId)>, tolerant::Error> {
     if opened.bodies()[index].is_loose() {
         return Ok(None);
     }
@@ -105,11 +105,7 @@ fn export(
 ) -> Result<Option<(Vec<u8>, Value)>, Refusal> {
     // Only surfaces were read, so there is no checked STEP authority. Retained input
     // bytes are separate from a body export.
-    let made = solid(opened, index, dec).map_err(|error| match error {
-        tolerant::Error::Numerical(refusal) => refusal,
-        tolerant::Error::Source(error) => Refusal::new("observer.source", error.to_string()),
-    })?;
-    let Some((model, body)) = made else {
+    let Some((model, body)) = solid(opened, index, dec)? else {
         return Ok(None);
     };
     let kind = match model.body(body).kind {

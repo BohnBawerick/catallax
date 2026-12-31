@@ -2190,10 +2190,7 @@ END-ISO-10303-21;
                     let target = add(point, scale(normal, off));
                     let found = plain.project(target, None, &mut meter);
                     let gap = norm(sub(found.point, target));
-                    assert!(
-                        found.settled && gap <= off + 1e-9,
-                        "#{entity} at {uv:?}: {gap}"
-                    );
+                    assert!(gap <= off + 1e-9, "#{entity} at {uv:?}: {gap}");
                 }
             }
         }

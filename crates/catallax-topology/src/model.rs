@@ -597,6 +597,19 @@ impl Model {
             .map(|vertex| format!("vertex {vertex:?}"))
     }
 
+    /// The largest tolerance that a body's faces, edges and vertices store. `None` for a
+    /// body whose every entity is exact.
+    pub fn largest_tolerance(&self, b: BodyId) -> Option<&Tolerance> {
+        let faces = self.faces_of_body(b).into_iter();
+        let edges = self.edges_of_body(b).into_iter();
+        let vertices = self.vertices_of_body(b).into_iter();
+        faces
+            .filter_map(|face| self.face(face).tolerance.as_ref())
+            .chain(edges.filter_map(|edge| self.edge(edge).tolerance.as_ref()))
+            .chain(vertices.filter_map(|vertex| self.vertex(vertex).tolerance.as_ref()))
+            .max()
+    }
+
     /// Vertices of a body in the fixed order of the piece description.
     pub fn vertices_of_body(&self, b: BodyId) -> Vec<VertexId> {
         let mut seen = BTreeSet::new();

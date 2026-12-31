@@ -9,9 +9,8 @@ use catallax_import::{
     direct::DirectSolid,
     sha256_hex,
     tolerant::{
-        admission::TolerantSolid,
         healing::HealingChange,
-        opened::{BodyView, OpenedStep, Tier, open_step},
+        opened::{OpenedStep, Tier, open_step},
     },
 };
 use catallax_numbers::{Decider, with_operation_budget};
@@ -34,17 +33,17 @@ fn open(bytes: &[u8]) -> OpenedStep {
 
 /// The kind and the number of faces of an exact body.
 fn exact(file: &OpenedStep) -> (BodyKind, usize) {
-    let Some(BodyView::Certified { model, body }) = file.body(0) else {
-        panic!("{:?}", file.bodies()[0]);
-    };
+    let (model, body) = file
+        .exact(0)
+        .unwrap_or_else(|| panic!("{:?}", file.bodies()[0]));
     (model.body(body).kind, model.faces_of_body(body).len())
 }
 
-fn measured(file: &OpenedStep) -> &TolerantSolid {
-    let Some(BodyView::Tolerant { import, body }) = file.body(0) else {
-        panic!("{:?}", file.bodies()[0]);
-    };
-    &import.bodies()[body]
+/// The same of a body within a tolerance.
+fn measured(file: &OpenedStep) -> (BodyKind, usize) {
+    assert!(file.gaps(0).is_some(), "{:?}", file.bodies()[0]);
+    let read = file.solid(0, &mut Decider::default()).unwrap();
+    (read.model.body(read.body).kind, read.faces.len())
 }
 
 /// A face whose bounds meet at a corner is one loop that passes it twice. No
@@ -106,8 +105,7 @@ fn a_sheet_with_gaps_opens_and_is_written_as_a_sheet() {
     ] {
         let file = open(source.as_bytes());
         assert_eq!(file.bodies()[0].tier(), Tier::SurfaceBody);
-        assert_eq!(measured(&file).kind(), BodyKind::Surface);
-        assert_eq!(measured(&file).counts().faces, faces);
+        assert_eq!(measured(&file), (BodyKind::Surface, faces));
         let written = file.export_step_document(&mut Decider::default()).unwrap();
         let text = std::str::from_utf8(written.bytes()).unwrap();
         assert!(text.contains("OPEN_SHELL") && !text.contains("MANIFOLD_SOLID_BREP"));
@@ -186,7 +184,7 @@ fn a_spline_face_need_not_reach_its_corners() {
     ] {
         let file = open(source);
         assert_eq!(file.bodies()[0].tier(), Tier::TolerantSolid);
-        assert_eq!(measured(&file).counts().faces, faces);
+        assert_eq!(measured(&file), (BodyKind::Solid, faces));
         assert!(left_out(&file).is_empty());
     }
 }

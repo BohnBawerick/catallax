@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 
 use broken::{Chance, WAYS, broken, right};
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::{ToleranceOptions, admission::import_step};
+use catallax_import::tolerant::opened::open_step;
 use catallax_numbers::{Decider, with_operation_budget};
+use catallax_recipe::StepId;
 
 fn main() {
     let mut words = std::env::args().skip(1).peekable();
@@ -28,18 +29,20 @@ fn main() {
         let bytes = std::fs::read(&name).expect("a file");
         let short = name.rsplit('/').next().unwrap_or(&name).to_owned();
         let (read, _) = with_operation_budget(200_000_000, || {
-            import_step(
+            open_step(
                 &bytes,
                 &sha256_hex(&bytes),
-                ToleranceOptions::default(),
+                &StepId::new("file").unwrap(),
+                Default::default(),
                 &mut Decider::default(),
             )
         });
         let Ok(read) = read else { continue };
         // One of each file, so that no assembly makes up the hundred.
-        let Ok(mut filled) = read.filled(0, &mut Decider::default()) else {
+        let Ok(filled) = read.followed(0, &mut Decider::default()) else {
             continue;
         };
+        let mut filled = filled.clone();
         let check = filled
             .model
             .check_tolerances(filled.body, &mut Decider::default());

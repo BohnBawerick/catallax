@@ -1,6 +1,5 @@
-//! The square tube with a spline top, written to STEP: a file whose u/v
-//! curves the gap rule for imports reads. Shared by `check_once.rs` and by
-//! the import crate's own test of an edge's work cap.
+//! The square tube with a spline top, written to STEP: a file whose spline face
+//! has curves in its own parameters.
 #[path = "../../../catallax-topology/tests/common/tube.rs"]
 pub mod tube;
 
@@ -67,11 +66,10 @@ pub fn spline_topped_tube() -> NumericalBody {
     n::build(definition, options(), &mut dec).unwrap()
 }
 
-/// The file with the first straight u/v curve of its spline face written another
-/// way: on control points these fractions of the way along the edge, as what `curve`
-/// makes of their list. Only the top has u/v curves, and a u/v point has two numbers.
-#[allow(dead_code)]
-pub fn with_uv_curve(text: &str, along: &[f64], curve: impl Fn(&str) -> String) -> String {
+/// The file with the first straight u/v curve of its spline face written as a line of
+/// two controls over the interval `knots`. Only the top has u/v curves, and a u/v point
+/// has two numbers.
+pub fn with_uv_curve_over(text: &str, knots: &str) -> String {
     let entity = |id: &str| -> &str {
         let start = format!("{id}=");
         text.lines()
@@ -112,35 +110,15 @@ pub fn with_uv_curve(text: &str, along: &[f64], curve: impl Fn(&str) -> String) 
         .expect("an entity")
         + 1;
     let (mut points, mut names) = (String::new(), Vec::new());
-    for (id, part) in (next..).zip(along) {
+    for (id, part) in (next..).zip([0.0, 1.0]) {
         let [u, v] = [0, 1].map(|i| start[i] + part * size * way[i]);
         points += &format!("#{id}=CARTESIAN_POINT('',({u:?},{v:?}));\n");
         names.push(format!("#{id}"));
     }
     let id = line.split('=').next().expect("a name");
-    let made = curve(&format!("({})", names.join(",")));
+    let controls = names.join(",");
+    let made = format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({controls}),.UNSPECIFIED.,.F.,.F.,(2,2),({knots}),.UNSPECIFIED.)"
+    );
     text.replacen(line, &format!("{points}{id}={made};"), 1)
-}
-
-/// A straight u/v curve as a line of two controls over an interval of the caller's.
-#[allow(dead_code)]
-pub fn with_uv_curve_over(text: &str, knots: &str) -> String {
-    with_uv_curve(text, &[0.0, 1.0], |controls| {
-        format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',1,{controls},.UNSPECIFIED.,.F.,.F.,(2,2),({knots}),.UNSPECIFIED.)"
-        )
-    })
-}
-
-/// One straight u/v curve of the spline face, written again as a quadratic
-/// that traces the same segment at another speed: its middle control sits
-/// four tenths of the way along, so the copy lags its edge by up to a
-/// twentieth of the segment at the same parameter.
-#[allow(dead_code)]
-pub fn with_one_uv_curve_at_another_speed(text: &str) -> String {
-    with_uv_curve(text, &[0.0, 0.4, 1.0], |controls| {
-        format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',2,{controls},.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)"
-        )
-    })
 }

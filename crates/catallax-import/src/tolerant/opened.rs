@@ -454,11 +454,7 @@ impl OpenedStep {
 
     /// [`Self::solid`] for an edit, which needs each edge's copy on its faces and the gap
     /// between the two. The copies take most of the time and the room.
-    pub(super) fn followed(
-        &self,
-        index: usize,
-        dec: &mut Decider,
-    ) -> Result<&super::Filled, Error> {
+    pub fn followed(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
         let asked = super::filled::Asked::KEPT;
         self.made(&self.bodies[index].followed, index, asked, dec)
     }

@@ -15,10 +15,9 @@ mod step_ways;
 
 use std::f64::consts::PI;
 
-use catallax_import::geometry_source::Topology;
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::edit::write_opened;
-use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
+use catallax_import::tolerant::edit::{weigh_opened, write_opened};
+use catallax_import::tolerant::opened::{self, OpenedStep, Tier};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
 use step_file::{DOWN, File, P, X, Y, Z};
@@ -47,23 +46,26 @@ fn open(source: &[u8]) -> OpenedStep {
     open_with(source, reading + 50)
 }
 
+/// The number of faces of a body that opened within a tolerance, and its largest one.
+fn stated(opened: &OpenedStep) -> Result<(usize, f64), String> {
+    if opened.gaps(0).is_none() {
+        let tier = opened.bodies()[0].tier();
+        return Err(format!("{tier:?} {:?}", opened.first_refusal()));
+    }
+    let solid = opened.solid(0, &mut Decider::default());
+    let solid = solid.map_err(|refusal| format!("{refusal:?}"))?;
+    let own = solid.model.largest_tolerance(solid.body);
+    Ok((
+        solid.faces.len(),
+        own.map_or(0., |own| own.mm().to_f64_nearest()),
+    ))
+}
+
 fn opens_whole(what: &str, source: &[u8], faces: usize) {
     let opened = open(source);
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!(
-            "{what}: {:?} {:?}",
-            opened.bodies()[0].tier(),
-            opened.first_refusal()
-        );
-    };
-    let solid = &import.bodies()[body];
-    assert_eq!(solid.counts().faces, faces, "{what}");
-    let stated = solid.definition().maximum_tolerance_mm().to_f64_nearest();
+    let (found, stated) = stated(&opened).unwrap_or_else(|why| panic!("{what}: {why}"));
+    assert_eq!(found, faces, "{what}");
     assert!(stated < 1e-6, "{what}: {stated}");
-    // What a display or an export needs of it is there too.
-    import
-        .compile_carriers(body, &mut Decider::default())
-        .unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
     write_opened(&opened, 0, &mut Decider::default())
         .unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
 }
@@ -372,57 +374,36 @@ fn every_surface_kind_opens() {
 /// How far the edges of an opened way are from the true ones and how long they
 /// are, read where the opening put them, on the edges' curves and on the faces.
 fn measured(way: &Way, opened: &OpenedStep) -> Result<(f64, f64), String> {
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        return Err(format!(
-            "{:?} {:?}",
-            opened.bodies()[0].tier(),
-            opened.first_refusal()
-        ));
-    };
-    let mut dec = Decider::default();
-    let solid = &import.bodies()[body];
-    let stated = solid.definition().maximum_tolerance_mm().to_f64_nearest();
-    if solid.counts().faces != way.faces || stated > 1e-6 {
-        return Err(format!("{} faces, {stated} mm", solid.counts().faces));
+    const STEPS: u32 = 64;
+    let (faces, stated) = stated(opened)?;
+    if faces != way.faces || stated > 1e-6 {
+        return Err(format!("{faces} faces, {stated} mm"));
     }
-    import
-        .compile_carriers(body, &mut dec)
-        .map_err(|refusal| format!("{refusal:?}"))?;
-    write_opened(opened, 0, &mut dec).map_err(|refusal| format!("{refusal:?}"))?;
-    let source = import.parsed_source();
-    let entity = |name: &str| name.strip_prefix('#').unwrap().parse::<u64>().unwrap();
+    let dec = &mut Decider::default();
+    write_opened(opened, 0, dec).map_err(|refusal| format!("{refusal:?}"))?;
+    let solid = opened.solid(0, dec).unwrap();
+    let (model, geom) = (&solid.model, solid.model.geom());
     let (mut off, mut length) = (0_f64, 0.);
-    for trim in &import.evidence().native_trims {
-        let Topology::Edge {
-            curve: Some(curve), ..
-        } = source.topology(entity(&trim.edge), &mut dec).unwrap()
-        else {
-            panic!("{}: {} has no curve", way.name, trim.edge)
-        };
-        let Topology::Face {
-            surface: Some(surface),
-            ..
-        } = source.topology(entity(&trim.face), &mut dec).unwrap()
-        else {
-            panic!("{}: {} has no surface", way.name, trim.face)
-        };
-        let curve = import.native_curve(curve).expect("compiled");
-        let surface = import.native_surface(surface).expect("compiled");
-        let mut last: Option<P> = None;
-        for sample in &trim.samples {
-            let at = curve
-                .location(sample.curve.parameters[0])
-                .map_err(|refusal| format!("{refusal:?}"))?;
-            let on_curve = curve.sample(at, &mut dec).unwrap().point_mm;
-            let at = surface
-                .location(sample.surface.parameters)
-                .map_err(|refusal| format!("{refusal:?}"))?;
-            let on_face = surface.sample(at, &mut dec).unwrap().point_mm;
-            off = off.max((way.off)(on_curve)).max((way.off)(on_face));
-            let apart = |a: P, b: P| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
-            // Every edge is used twice.
-            length += 0.5 * last.map_or(0., |last| apart(last, on_curve));
-            last = Some(on_curve);
+    for edge in model.edges_of_body(solid.body) {
+        let curve = geom.curve_form(model.edge(edge).curve, dec).unwrap();
+        let curve = curve.expect("a curve with parameters");
+        let range = model.edge_range(edge).expect("the part of the curve");
+        let [from, to] = range.each_ref().map(|end| end.to_f64_nearest());
+        let places: Vec<P> = (0..=STEPS)
+            .map(|i| curve.point(from + (to - from) * f64::from(i) / f64::from(STEPS)))
+            .collect();
+        let apart = |a: P, b: P| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        length += places.windows(2).map(|w| apart(w[0], w[1])).sum::<f64>();
+        for coedge in model.coedges_of_edge(edge) {
+            let (_, face) = model.owner_of_coedge(coedge).unwrap();
+            let surface = geom.surface_form(model.face(face).surface, dec).unwrap();
+            for &place in &places {
+                let foot = surface.nearest(surface.limited(), place, None, || true);
+                let foot = foot.ok_or_else(|| format!("{place:?} has no foot"))?;
+                off = off
+                    .max((way.off)(place))
+                    .max((way.off)(surface.point(foot.at.uv)));
+            }
         }
     }
     Ok((off, length))
@@ -437,7 +418,7 @@ fn every_way_of_writing_a_form_is_its_true_shape() {
     let mut wrong = Vec::new();
     for way in ways() {
         match measured(&way, &open(&way.source)) {
-            // Straight steps between stations are up to 0.7 % short of a turn.
+            // Straight steps between places are a little short of a turn.
             Ok((off, length))
                 if off < 1e-6 && (0.99 * way.length..=way.length + 1e-6).contains(&length) => {}
             found => wrong.push(format!("{}: {found:?}, not {}", way.name, way.length)),
@@ -450,23 +431,22 @@ fn every_way_of_writing_a_form_is_its_true_shape() {
 /// where no edge says so.
 #[test]
 fn a_part_of_a_ring_without_edges_is_that_part() {
-    let apex = 2. * PI / 3.;
     let parts: Vec<Way> = ways()
         .into_iter()
         .filter(|way| way.name.contains("part of a ring"))
         .collect();
-    let expected = [[apex, 2. * PI - apex], [-apex, apex]];
     assert_eq!(parts.len(), 2);
-    for (way, expected) in parts.iter().zip(expected) {
+    for way in &parts {
         let opened = open(&way.source);
-        let Some(BodyView::Tolerant { import, .. }) = opened.body(0) else {
-            panic!("{}: {:?}", way.name, opened.first_refusal());
-        };
-        let [round, tube] = import.evidence().native_domains[0].bounds;
-        assert_eq!(round, [0., 2. * PI], "{}", way.name);
-        for (found, expected) in tube.iter().zip(expected) {
-            assert!((found - expected).abs() < 1e-12, "{}: {tube:?}", way.name);
-        }
+        assert!(opened.gaps(0).is_some(), "{}: {opened:?}", way.name);
+        let dec = &mut Decider::default();
+        let weight = weigh_opened(&opened, 0, 1e-9, dec).unwrap().0.volume;
+        assert!(
+            (weight.value - way.volume).abs() <= weight.error + 1e-9 * way.volume,
+            "{}: {weight:?}, not {}",
+            way.name,
+            way.volume
+        );
         // Its two sides are not one shape, so a mark that is wrong for the part that is
         // meant is a wrong mark, and not the other side's.
         assert!(opened.turned_faces(0).is_empty(), "{}", way.name);
@@ -560,13 +540,7 @@ fn a_gap_is_stated_as_wide_as_it_is() {
             ))
         };
         let opened = open(&block([1.; 4], top));
-        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-            panic!("{spans}: {:?}", opened.first_refusal());
-        };
-        let stated = import.bodies()[body]
-            .definition()
-            .maximum_tolerance_mm()
-            .to_f64_nearest();
+        let (_, stated) = stated(&opened).unwrap_or_else(|why| panic!("{spans}: {why}"));
         // The top falls away from under the edge's middle to both sides and
         // inwards: the nearest point is square to that slope.
         let slopes = [LIFT * spans as f64 / 4., LIFT / 1.5];

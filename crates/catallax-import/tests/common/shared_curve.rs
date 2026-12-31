@@ -2,9 +2,9 @@
 //! Its authored pcurves refer only to the first box's distinct plane carriers.
 use std::collections::BTreeMap;
 
-use catallax_import::geometry_source::{AngleUnit, ParsedStep, Topology};
-use catallax_import::tolerant::native::NativeSurface;
+use catallax_import::geometry_source::{ParsedStep, Topology};
 use catallax_numbers::Decider;
+use catallax_shapes::binary64::SurfaceForm;
 
 use super::common::{BoxFixture, boxes_step, r};
 
@@ -145,15 +145,11 @@ pub fn boxes() -> String {
     let context = append.add("(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('',''))".into());
     let mut pcurves = Vec::new();
     for &surface in surfaces {
-        let carrier =
-            NativeSurface::from_source(&parsed, surface, &r("1"), AngleUnit::Radians, &mut dec)
-                .unwrap();
+        let plane = parsed.native_surface(surface, &r("1"), &mut dec).unwrap();
+        let plane = SurfaceForm::of(&plane, &mut dec).unwrap();
         let uv = controls.map(|point| {
-            carrier
-                .project(point, None, &mut dec)
-                .unwrap()
-                .location
-                .parameters
+            let foot = plane.nearest(plane.limited(), point, None, || true);
+            foot.expect("a point has a foot on a plane").at.uv
         });
         let points = uv.map(|point| append.point(&point));
         let spline = append.spline(points);

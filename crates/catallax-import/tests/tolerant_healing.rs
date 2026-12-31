@@ -10,7 +10,7 @@ use catallax_import::{
     },
 };
 use catallax_numbers::{Decider, with_operation_budget};
-use catallax_topology::{Sense, numerical as n};
+use catallax_topology::{BodyKind, Sense, numerical as n};
 use common::{BoxFixture, box_step, r};
 
 fn source(shift: &str) -> String {
@@ -472,16 +472,10 @@ fn an_existing_wire_is_reordered_without_losing_any_edge_use() {
         opened.bodies()[0].tier(),
         tolerant::opened::Tier::SurfaceBody
     );
-    match opened.body(0).unwrap() {
-        tolerant::opened::BodyView::Tolerant { import, body } => {
-            let counts = import.bodies()[body].counts();
-            assert_eq!((counts.faces, counts.edges), (6, 12));
-        }
-        tolerant::opened::BodyView::Certified { model, body } => {
-            assert_eq!(model.body(body).kind, catallax_topology::BodyKind::Solid);
-        }
-        _ => panic!("wire repair must retain a solid"),
-    }
+    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+    assert_eq!(solid.model.body(solid.body).kind, BodyKind::Solid);
+    let counts = solid.model.counts(solid.body);
+    assert_eq!((counts.faces, counts.edges), (6, 12));
 }
 
 fn reverse_last_flag(line: &str) -> String {
@@ -774,14 +768,7 @@ fn an_over_cap_wire_gap_stays_unresolved_and_does_not_grow_tolerances() {
         opened.bodies()[0].first_blocker(),
         Some(tolerant::admission::NativeStage::WireConnection)
     );
-    assert!(
-        opened
-            .tolerant_admission()
-            .unwrap()
-            .evidence()
-            .repairs
-            .is_empty()
-    );
+    assert!(opened.bodies()[0].changes().is_empty());
 }
 
 fn split_box_edge(fraction: &str) -> String {

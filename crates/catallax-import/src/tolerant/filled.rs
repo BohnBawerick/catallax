@@ -29,7 +29,7 @@ use super::{Error, ToleranceEntity, TolerantBody, TolerantUse};
 use crate::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology, rules};
 
 /// A file's body in the model.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Filled {
     /// The model that holds it alone.
     pub model: Model,

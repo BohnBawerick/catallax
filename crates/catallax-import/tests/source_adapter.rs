@@ -2,7 +2,7 @@
 mod common;
 use catallax_import::{
     ImportRefusal, read_step, sha256_hex,
-    tolerant::opened::{self, BodyView, Tier},
+    tolerant::opened::{self, Tier},
 };
 use catallax_numbers::Decider;
 use catallax_recipe::StepId;
@@ -36,9 +36,9 @@ fn face_model_polygon_reaches_the_existing_selector_and_exports_a_surface() {
     let opened = open(&source);
     assert_eq!(opened.bodies().len(), 1);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-    let Some(BodyView::Certified { model, body }) = opened.body(0) else {
-        panic!("finite polygon must build as a surface: {opened:?}");
-    };
+    let (model, body) = opened
+        .exact(0)
+        .unwrap_or_else(|| panic!("finite polygon must build as a surface: {opened:?}"));
     assert_eq!(model.body(body).kind, BodyKind::Surface);
     let mut bytes = Vec::new();
     catallax_step::write_step(
@@ -70,15 +70,10 @@ fn a_face_far_from_its_surface_states_how_far() {
     ));
     let opened = open(&source);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a sheet with a gap: {:?}", opened.bodies()[0]);
-    };
-    let sheet = import.bodies()[body].definition();
-    assert!(matches!(
-        sheet.shells()[0].faces[0].surface,
-        catallax_import::Surface::Retained(_)
-    ));
-    assert!(sheet.maximum_tolerance_mm().to_f64_nearest() > 0.1);
+    let sheet = opened.solid(0, &mut Decider::default()).unwrap();
+    assert_eq!(sheet.model.body(sheet.body).kind, BodyKind::Surface);
+    let own = sheet.model.largest_tolerance(sheet.body).expect("a gap");
+    assert!(own.mm().to_f64_nearest() > 0.1);
 }
 
 #[test]
@@ -122,7 +117,7 @@ fn complex_face_and_edge_inheritance_preserve_the_source_inventory() {
             .len(),
         4
     );
-    assert!(matches!(opened.body(0), Some(BodyView::Certified { .. })));
+    assert!(opened.exact(0).is_some());
 }
 
 #[test]
@@ -130,7 +125,7 @@ fn bare_edge_endpoints_do_not_invent_a_straight_curve() {
     let source = SQUARE.replace("EDGE_CURVE('',#10,#11,#16,.T.)", "EDGE('',#10,#11)");
     let opened = open(&source);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-    assert!(matches!(opened.body(0), Some(BodyView::Surfaces { .. })));
+    assert!(opened.bodies()[0].is_loose());
     let source_body = opened.source().bodies()[0]
         .materialize(&mut Decider::default())
         .unwrap();

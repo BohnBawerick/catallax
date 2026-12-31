@@ -1022,9 +1022,7 @@ impl Chart {
         let found = self
             .told(|exact| self.parted_by(strands, seams, loose, exact, true))
             .or_else(|| self.told(|exact| self.parted_by(strands, seams, &|_| 0.0, exact, true)));
-        let Some((left, either, torn)) = found else {
-            return None;
-        };
+        let (left, either, torn) = found?;
         if !torn {
             return Some((left, either, false));
         }

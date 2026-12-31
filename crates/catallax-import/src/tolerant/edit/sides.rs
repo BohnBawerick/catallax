@@ -130,7 +130,7 @@ fn without_width(read: &Read<'_>, face: &Face) -> bool {
 
 /// Reads the loops of a face without their direction. `None` where no path across the
 /// surface tells which part of it they bound.
-fn region(read: &Read<'_>, face: usize) -> Option<Region> {
+fn region(read: &Read<'_>, face: usize, flat_torn: bool) -> Option<Region> {
     let own = &read.solid.faces[face];
     let mut count = BTreeMap::<usize, u32>::new();
     for used in own.loops.iter().flatten() {
@@ -175,7 +175,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     let Some((left, either, torn)) = chart.parted(&strands, &seams, &loose) else {
         return thin.then(flat);
     };
-    if torn && thin {
+    if torn && (thin || flat_torn) {
         return Some(flat());
     }
     let mut wrong = Vec::with_capacity(own.loops.len());
@@ -291,6 +291,15 @@ impl Joined {
 /// Where the edges do not close the boundary, only what the lines do say is turned, and
 /// nothing is called unsure: the body may be sewn yet.
 pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal> {
+    let found = settle_with(solid, dec, false)?;
+    if found.unsure.is_none() {
+        return Ok(found);
+    }
+    let again = settle_with(solid, dec, true)?;
+    Ok(if again.unsure.is_none() { again } else { found })
+}
+
+fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Sides, Refusal> {
     let count = solid.faces.len();
     let read = Read::new(solid, dec)?;
     let closes = read
@@ -316,7 +325,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     let mut regions = Vec::with_capacity(count);
     for face in 0..count {
         dec.charge_work(4)?;
-        let Some(own) = region(&read, face) else {
+        let Some(own) = region(&read, face, flat_torn) else {
             read.charge(dec)?;
             return Ok(unsure(
                 face,

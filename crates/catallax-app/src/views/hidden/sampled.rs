@@ -453,7 +453,7 @@ fn stroke(
         StrokeSource::Edge(edge) => Some(own_curve(model, edge)),
         StrokeSource::Contour(_) => None,
     };
-    let mut point = |scratch: &mut Model, p: V| -> Result<_, Refusal> {
+    let point = |scratch: &mut Model, p: V| -> Result<_, Refusal> {
         Ok(scratch.geom_mut().add_point(PointDef::Explicit(exact(p)?)))
     };
     let (curve, start, end) = if let Some((Curve::Circle(circle), sense)) = own {
@@ -503,7 +503,7 @@ fn stroke(
                 .collect::<Result<Vec<_>, _>>()?;
             let weights = vec![Real::from_i64(1); count];
             let spline = BSplineCurve::new(1, knots, controls, weights, dec)?;
-            let carrier = scratch.geom_mut().add_curve(Curve::BSpline(spline.into()));
+            let carrier = scratch.geom_mut().add_curve(Curve::BSpline(spline));
             if far(first, last) <= 1e-9 * size {
                 // A loop is its whole carrier.
                 (carrier, None, None)

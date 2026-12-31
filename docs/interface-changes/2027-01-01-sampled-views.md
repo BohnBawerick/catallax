@@ -1,6 +1,6 @@
 ## 2027-01-01: views of bodies that are not exact
 
-Pieces: 14 (application: drawing views), judge interface
+Pieces: catallax-app (views), SolidDraft's Catallax kernel adapter
 
 Change: `catallax_app::views::hidden_line_view` of a solid that has stored tolerances, or faces known by their parameters alone, is taken from the body's display mesh. Contours and edges come out as visible and hidden strokes on the edge's own circle, on lines, or on splines of degree one; none is uncertain. The answer carries a new mark, `VIEW_SAMPLED_MARK` (`app.view-sampled`), with the distance the mesh and the body may be apart as its bound. A face the mesh leaves out is listed in `unsupported`. Exact solids are drawn as before. `assembly_view` is unchanged.
 

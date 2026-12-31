@@ -50,7 +50,6 @@ enum Form {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Route {
     Opened,
-    Fitted,
 }
 
 /// What bounds the face.

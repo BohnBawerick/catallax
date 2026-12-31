@@ -1270,11 +1270,17 @@ fn a_slit_narrower_than_a_files_digits_stays_open() {
     assert!((found - 1608.195).abs() < 0.01, "{found}");
 }
 
-/// The volume of a file's one body as the scene draws it, with every face of it drawn and
+/// The volume of a file's bodies as the scene draws them, with every face of them drawn and
 /// read.
 fn shown(opened: &OpenedStep) -> f64 {
+    (0..opened.bodies().len())
+        .map(|i| shown_body(opened, i))
+        .sum()
+}
+
+fn shown_body(opened: &OpenedStep, body: usize) -> f64 {
     let dec = &mut Decider::default();
-    let solid = opened.solid(0, dec).unwrap();
+    let solid = opened.solid(body, dec).unwrap();
     let (model, body) = (&solid.model, solid.body);
     let skin = catallax_mesh::skin::skin_body(model, body, dec).unwrap();
     assert!(skin.unread.is_empty(), "{:?}", skin.unread);
@@ -1322,8 +1328,8 @@ fn a_slit_ring_shows_all_its_walls() {
     assert!((found - left - 8.0 * PI).abs() < 0.05, "{found}, {left}");
 }
 
-/// A cut takes one wall of the slit, or both, and the ring's round walls then stop at an
-/// edge along one side of the slit only.
+/// A cut can leave the ring's round walls with an edge along one side of the slit only: one
+/// opposite the slit makes two halves of the ring, and each has one of its two flats.
 #[test]
 fn a_slit_ring_shows_its_walls_after_a_cut_at_the_slit() {
     let ring = part(include_bytes!("fixtures/slit-ring.step"));

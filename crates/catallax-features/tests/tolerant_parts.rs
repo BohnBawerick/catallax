@@ -15,6 +15,7 @@ use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened, write_opened};
 use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
 use catallax_import::tolerant::{Change, Filled};
+use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use catallax_topology::{BodyId, Model};

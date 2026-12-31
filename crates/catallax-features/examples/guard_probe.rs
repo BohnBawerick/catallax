@@ -508,7 +508,7 @@ impl Part {
                 &[Body {
                     form: match done.stated() {
                         Some(stated) => form(&stated.opened, 0),
-                        None => Form::Fitted(done.admission().expect("an edited body")),
+                        None => Form::Fitted(done.admission().expect("an edited body").body()),
                     },
                     solid: true,
                 }],

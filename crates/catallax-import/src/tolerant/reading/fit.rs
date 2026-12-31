@@ -474,7 +474,7 @@ pub(super) fn check_body(
                 gap_mm: residual,
                 at_mm: vertices[vertex].point_mm,
             });
-            width.cover(residual)?;
+            // How far an edge ends from its corner is the corner's to hold.
             tolerances.vertices[vertex].cover(residual)?;
         }
         edges.push(Some(read));

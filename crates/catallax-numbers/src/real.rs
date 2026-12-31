@@ -1,7 +1,12 @@
 //! Immutable definitions with eager hardware bounds and demand-evaluated construction metadata.
 
-use crate::{Algebraic, Ball, Decider, Interval, IsolatedRoot, Rational, Refusal};
+use crate::{
+    Algebraic, Ball, Decider, Integer, Interval, IsolatedRoot, Rational, Refusal,
+    transfer::{Codec, Reader, Writer},
+};
+use num_traits::ToPrimitive;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, LazyLock, OnceLock},
 };
@@ -15,7 +20,7 @@ pub struct Real {
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub(crate) enum Expr {
     // A binary node holds two child pointers, not space for a number leaf.
-    Rational(Box<Rational>),
+    Rational(Leaf),
     Algebraic(Box<Algebraic>),
     Coordinate(Arc<IsolatedRoot>, usize),
     Add(Real, Real),
@@ -27,6 +32,56 @@ pub(crate) enum Expr {
     Square(Real),
     Pow(Real, u32),
 }
+const _: () = assert!(size_of::<Expr>() == 24);
+
+/// An exact rational as an expression holds it. The numbers of a file are short: such a
+/// one takes no room of its own, and is made whole where exact work asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Leaf {
+    /// Numerator and denominator of every rational that fits.
+    Short(i64, u64),
+    Long(Box<Rational>),
+}
+
+impl Leaf {
+    fn new(value: Rational) -> Self {
+        match (value.n.0.to_i64(), value.d.0.to_u64()) {
+            (Some(n), Some(d)) => Self::Short(n, d),
+            _ => Self::Long(Box::new(value)),
+        }
+    }
+
+    pub(crate) fn value(&self) -> Cow<'_, Rational> {
+        match self {
+            Self::Short(n, d) => Cow::Owned(Rational {
+                n: Integer((*n).into()),
+                d: Integer((*d).into()),
+            }),
+            Self::Long(value) => Cow::Borrowed(value),
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "both parts are exact doubles")]
+    pub(crate) fn to_f64_nearest(&self) -> f64 {
+        const EXACT: u64 = 1 << f64::MANTISSA_DIGITS;
+        match self {
+            // The quotient of two exact doubles is rounded once.
+            Self::Short(n, d) if n.unsigned_abs() <= EXACT && *d <= EXACT => *n as f64 / *d as f64,
+            _ => self.value().to_f64_nearest(),
+        }
+    }
+}
+
+impl Codec for Leaf {
+    const VALUE: bool = true;
+    fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
+        self.value().write(writer)
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Rational::read(reader).map(Self::new)
+    }
+}
+
 #[derive(catallax_numbers::Transfer)]
 #[transfer(value)]
 pub(crate) struct Node {
@@ -109,12 +164,22 @@ impl Node {
             || self.rational.get().is_some()
     }
 
+    fn is_rational(&self) -> bool {
+        matches!(&self.expr, Expr::Rational(_)) || self.rational_value().is_some()
+    }
+
     fn rational_value(&self) -> Option<&Rational> {
         if !self.rational_possible {
             return None;
         }
-        if let Expr::Rational(rational) = &self.expr {
-            return Some(rational);
+        if let Expr::Rational(leaf) = &self.expr {
+            return match leaf {
+                Leaf::Long(value) => Some(value),
+                Leaf::Short(..) => self
+                    .rational
+                    .get_or_init(|| Some(Box::new(leaf.value().into_owned())))
+                    .as_deref(),
+            };
         }
         self.rational
             .get()
@@ -190,8 +255,7 @@ impl Node {
             return Some(None);
         }
         match &self.expr {
-            Expr::Rational(value) => Some(Some(value)),
-            Expr::Algebraic(_) => Some(self.rational_value()),
+            Expr::Rational(_) | Expr::Algebraic(_) => Some(self.rational_value()),
             _ => values.get(&std::ptr::from_ref(self)).map(Option::as_ref),
         }
     }
@@ -269,7 +333,7 @@ impl Node {
                 let Some(factor) = operand(a, values) else {
                     return Ok(None);
                 };
-                let mut factor = std::borrow::Cow::Borrowed(factor);
+                let mut factor = Cow::Borrowed(factor);
                 let mut value = Rational::one();
                 let mut n = *exponent;
                 while n != 0 {
@@ -278,7 +342,7 @@ impl Node {
                     }
                     n >>= 1;
                     if n != 0 {
-                        factor = std::borrow::Cow::Owned(dec.exact_mul(&factor, &factor)?);
+                        factor = Cow::Owned(dec.exact_mul(&factor, &factor)?);
                     }
                 }
                 Some(value)
@@ -288,6 +352,9 @@ impl Node {
     }
 
     fn calculate_coarse(&self) -> Option<Ball> {
+        if let Expr::Rational(leaf) = &self.expr {
+            return Some(Ball::from_rational(&leaf.value(), 1));
+        }
         if let Some(rational) = self.rational_value() {
             return Some(Ball::from_rational(rational, 1));
         }
@@ -372,7 +439,7 @@ impl<'a> CacheTask<'a> {
 
     fn present(self) -> bool {
         match self {
-            Self::Rational(node) => node.rational_value().is_some(),
+            Self::Rational(node) => node.is_rational(),
             Self::Coarse(node) => node.coarse_value().is_some(),
         }
     }
@@ -383,7 +450,7 @@ impl<'a> CacheTask<'a> {
             if !node.rational_ready() {
                 return Some(Self::Rational(node));
             }
-            if node.rational_value().is_some() {
+            if node.is_rational() {
                 return None;
             }
         }
@@ -483,7 +550,7 @@ impl Real {
     }
     fn rational_leaf(r: Rational) -> Self {
         let approx = Interval::from_rational(&r);
-        Self::make(Expr::Rational(Box::new(r)), approx, true)
+        Self::make(Expr::Rational(Leaf::new(r)), approx, true)
     }
     /// Exact integer leaf.
     pub fn from_i64(v: i64) -> Self {
@@ -641,7 +708,7 @@ impl Real {
     /// Borrows a literal rational without evaluating expressions or consulting their caches.
     pub fn rational_leaf_ref(&self) -> Option<&Rational> {
         match &self.node.expr {
-            Expr::Rational(value) => Some(value),
+            Expr::Rational(_) => self.node.rational_value(),
             _ => None,
         }
     }
@@ -694,6 +761,9 @@ impl Real {
     }
     /// Double approximation for display only.
     pub fn to_f64(&self) -> f64 {
+        if let Expr::Rational(leaf) = &self.node.expr {
+            return leaf.to_f64_nearest();
+        }
         self.rational_ref()
             .map_or_else(|| self.approx().mid(), Rational::to_f64_nearest)
     }
@@ -721,7 +791,7 @@ impl Real {
         tag(&self.node.expr)
             .cmp(&tag(&other.node.expr))
             .then_with(|| match (&self.node.expr, &other.node.expr) {
-                (Expr::Rational(a), Expr::Rational(b)) => a.cmp(b),
+                (Expr::Rational(a), Expr::Rational(b)) => a.value().cmp(&b.value()),
                 (Expr::Algebraic(a), Expr::Algebraic(b)) => match (&a.repr, &b.repr) {
                     (AlgebraicRepr::Rational(a), AlgebraicRepr::Rational(b)) => a.cmp(b),
                     (AlgebraicRepr::Rational(_), AlgebraicRepr::Root(_)) => Ordering::Less,
@@ -864,5 +934,29 @@ mod tests {
         });
         assert_eq!(result.unwrap(), Some(Rational::one().mul_pow2(16_384)));
         assert!(product.node.rational.get().is_none());
+    }
+
+    #[test]
+    fn a_number_of_a_file_takes_no_room_of_its_own_until_it_is_asked_for_exactly() {
+        for (text, short) in [
+            ("-12.3456789012345", true),
+            ("9007199254740993", true),
+            ("0.3333333333333333", true),
+            ("-9223372036854775808", true),
+            ("9223372036854775808", false),
+            ("0.00000000000000000001", false),
+        ] {
+            let exact = Rational::parse(text).unwrap();
+            let value = Real::from(exact.clone());
+            let Expr::Rational(leaf) = &value.node.expr else {
+                panic!("{text} is a rational")
+            };
+            assert_eq!(matches!(leaf, Leaf::Short(..)), short, "{text}");
+            assert_eq!(value.to_f64(), text.parse::<f64>().unwrap(), "{text}");
+            assert!(value.node.coarse_ref().unwrap().contains(&exact), "{text}");
+            assert!(value.node.rational.get().is_none(), "{text}");
+            assert_eq!(value.rational_ref(), Some(&exact), "{text}");
+            assert_eq!(value.rational_leaf_ref(), Some(&exact), "{text}");
+        }
     }
 }

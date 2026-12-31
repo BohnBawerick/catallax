@@ -80,7 +80,7 @@ struct Span {
     /// Whether the edge runs along the curve.
     along: bool,
     gap: f64,
-    /// How far it was when the file was opened, its ends from its corners with it.
+    /// How far it was from its faces when the file was opened.
     opened: f64,
     places: u32,
     /// How far it or a face of it may be from the file's own.

@@ -177,8 +177,14 @@ fn a_face_a_little_off_the_others_is_sewn_to_them() {
         let file = open(&text);
         assert_eq!(sewn(&file, 0).len(), 4, "{shift:?}");
         assert_eq!(joined(&file), 4, "{shift:?}");
-        assert_eq!(file.bodies()[0].tier(), Tier::RepairedSolid);
-        assert!(file.bodies()[0].approximate());
+        let body = &file.bodies()[0];
+        assert_eq!(
+            body.tier(),
+            Tier::RepairedSolid,
+            "{:?}",
+            body.checked_refusal()
+        );
+        assert!(body.approximate());
         assert_eq!(shape(&file, 0), BOX);
         // The file is as it was written, and what is saved is one box again.
         let declared = file.source().definition(&mut Decider::default()).unwrap();

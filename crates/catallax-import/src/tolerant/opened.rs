@@ -20,7 +20,7 @@
 
 use catallax_numbers::{
     Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work_leaving, uncharged_memo,
+    operation_budget_active, optional_work, optional_work_leaving, uncharged_memo,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -591,13 +591,15 @@ fn open_prepared(
     }
     let before = current_operation_work().used;
     let more = || {
-        make_exact(file, &reading, bodies, step, dec);
-        write_solids(file, &reading, bodies, dec);
+        // A file whose solids cannot be written any more is of no use, and writing them
+        // costs less than reading them did. It costs least now, with the reading at hand.
+        optional_work_leaving(reading_work, || {
+            make_exact(file, &reading, bodies, step, dec);
+        });
+        optional_work(|| write_solids(file, &reading, bodies, dec));
     };
     if operation_budget_active() {
-        // A file whose solid cannot be read any more is of no use. Reading it goes
-        // over the same faces and edges once more and works out less.
-        optional_work_leaving(reading_work, more);
+        more();
     } else {
         let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
         reservation.run(more);

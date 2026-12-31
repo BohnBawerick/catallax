@@ -532,13 +532,18 @@ fn build(
         if context.tolerant_step(step, inputs, model, dec)? {
             return Ok(Value::Numerical);
         }
-        // A bend and a twist of a fitted body refit its own definition.
+        // And so do a bend and a twist: the body's own definition is refitted,
+        // and a form's is read from the model.
         if let Operation::Twist { body, .. } | Operation::Bend { body, .. } = &step.op
             && context.has(body)
         {
             let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
             let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-            context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
+            if context.held.contains_key(body) {
+                context.deform_held(body, &warp, &bounds, &step.id, dec)?;
+            } else {
+                context.deform_numerical(body, &warp, &bounds, &step.id, dec)?;
+            }
             return Ok(Value::Numerical);
         }
         context.exact_inputs(step)?;

@@ -12,7 +12,7 @@ use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::{EditSolid, weigh_opened, write_fitted, write_opened};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
-use catallax_measure::weigh::{WITHIN, weigh_numerical};
+use catallax_measure::weigh::{WITHIN, weigh_body};
 use catallax_mesh::preview::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, current_operation_work, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
@@ -83,8 +83,11 @@ fn draw(view: &BodyView<'_>, chord: &Rational) -> Result<Drawn, String> {
             catallax_mesh::preview_body(model, *body, &options, dec)
                 .map(|m| drawn(m, |f| format!("{f:?}")))
         }
-        BodyView::Numerical(body) => catallax_mesh::preview_numerical_body(body, &options, dec)
-            .map(|m| drawn(m, String::clone)),
+        BodyView::Numerical(body) => {
+            let (model, body) = body.solid();
+            catallax_mesh::preview_body(model, body, &options, dec)
+                .map(|m| drawn(m, |f| format!("{f:?}")))
+        }
         BodyView::Tolerant { import, body } => {
             let filled = import.filled_to_draw(*body, dec)?;
             catallax_mesh::preview_body(&filled.model, filled.body, &options, dec)
@@ -222,7 +225,10 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
                     (_, Some((opened, index))) => {
                         weigh_opened(opened, index, WITHIN, dec).map(|(weight, _)| weight)
                     }
-                    (BodyView::Numerical(body), None) => weigh_numerical(body, WITHIN, dec),
+                    (BodyView::Numerical(body), None) => {
+                        let (model, body) = body.solid();
+                        weigh_body(model, body, WITHIN, dec)
+                    }
                     _ => unreachable!("a body within a tolerance is one of an opened file"),
                 })
                 .0
@@ -447,6 +453,19 @@ impl Part {
             Ok(EvaluationOutcome::Numerical(done)) => result(
                 &[Body {
                     view: BodyView::Numerical(done.body()),
+                    solid: true,
+                    of: None,
+                }],
+                None,
+                &self.chord,
+                keep,
+            ),
+            Ok(EvaluationOutcome::Model(done)) => result(
+                &[Body {
+                    view: BodyView::Certified {
+                        model: done.model(),
+                        body: done.body(),
+                    },
                     solid: true,
                     of: None,
                 }],

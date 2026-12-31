@@ -8,7 +8,6 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 
 mod edges;
 pub(crate) mod evaluate;
-mod numerical;
 mod sections;
 pub(crate) mod spline;
 #[doc(hidden)]
@@ -16,8 +15,6 @@ pub(crate) mod spline;
 pub mod trim;
 
 use evaluate::{Projector, add, align, anchor, describe, finite, point, positive, sub};
-pub use numerical::describe_numerical_body;
-pub(crate) use numerical::describe_readable_numerical;
 
 type Xyz = [f64; 3];
 type Uv = [f64; 2];

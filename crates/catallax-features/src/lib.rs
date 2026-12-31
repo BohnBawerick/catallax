@@ -87,6 +87,7 @@ mod loft;
 pub mod loft_proposal;
 mod mesh_import;
 mod mesh_ops;
+pub mod model_body;
 mod near_pairs;
 /// Separate checked numerical edit definitions and replay.
 pub mod numerical;

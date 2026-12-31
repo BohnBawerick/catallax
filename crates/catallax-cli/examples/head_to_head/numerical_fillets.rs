@@ -42,6 +42,7 @@ pub(super) fn build(
     let evaluation = match outcome {
         Some(EvaluationOutcome::Numerical(evaluation)) => Some(Fitted::Numerical(evaluation)),
         Some(EvaluationOutcome::Tolerant(evaluation)) => Some(Fitted::Tolerant(evaluation)),
+        Some(EvaluationOutcome::Model(_)) => return None,
         Some(EvaluationOutcome::Exact(_)) => return None,
         None => None,
     };
@@ -94,7 +95,8 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
     };
     let body = evaluation.body();
     let (preview, mut preview_report) = observe(limit, || {
-        catallax_mesh::preview_numerical_body(body, &Default::default(), &mut Decider::default())
+        let (model, body) = body.solid();
+        catallax_mesh::preview_body(model, body, &Default::default(), &mut Decider::default())
     });
     preview_report["proof_state"] = json!("unproved");
     if let Some(preview) = &preview {

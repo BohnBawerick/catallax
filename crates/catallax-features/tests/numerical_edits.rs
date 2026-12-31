@@ -105,30 +105,20 @@ fn dimension_then_cut_replays_origins_repairs_current_checks_and_step() {
         final_body.body().evidence().repairs(),
         original.body().evidence().repairs()
     );
-    let history = final_body.body().history();
-    assert_eq!(history.len(), 2);
-    assert_eq!(history[0].evidence, *original.body().evidence());
-    assert_eq!(history[0].options.tolerance_mm, q("0.01"));
-    assert!(history[0].evidence.checks().iter().any(
+    assert!(original.body().evidence().checks().iter().any(
         |c| matches!(c,NumericalCheck::Passed{name,..} if name=="sewing.explicit-vertex-pair")
     ));
     for (key, origins) in original.face_origins() {
         assert!(origins.is_subset(&final_body.face_origins()[key]));
     }
     assert!(final_body.face_origins()["f0"].contains("edit:trim/cap"));
-    assert_eq!(final_body.body().source_definition().vertices.len(), 17);
     let saved = final_body.recipe().to_json().unwrap();
     let parsed = NumericalRecipe::parse(&saved, &mut Decider::default()).unwrap();
     assert_eq!(parsed.to_json().unwrap(), saved);
     let replay = evaluate_numerical(&parsed, &mut Decider::default()).unwrap();
     assert_eq!(replay.face_origins(), final_body.face_origins());
     assert_eq!(replay.body().evidence(), final_body.body().evidence());
-    for (a, b) in replay.body().history().iter().zip(history) {
-        assert_eq!(a.evidence, b.evidence);
-    }
     assert_eq!(step(replay.body()), step(final_body.body()));
-    assert_eq!(replay.body().source_definition().vertices.len(), 17);
-    assert_eq!(replay.body().history().len(), 2);
     let direct_replay =
         catallax_features::replay_numerical(&saved, &mut Decider::default()).unwrap();
     assert_eq!(direct_replay.body().evidence(), replay.body().evidence());
@@ -155,7 +145,7 @@ fn dimension_then_cut_replays_origins_repairs_current_checks_and_step() {
         }
     }
     println!(
-        "N04 volume=18 hole=retained origins=retained history=2 repairs=1 work={}",
+        "N04 volume=18 hole=retained origins=retained repairs=1 work={}",
         expected_work.unwrap()
     );
 }
@@ -189,7 +179,6 @@ fn refused_edits_and_replay_are_atomic_and_share_the_request_limit() {
     let noisy = evaluate_numerical(&raw, &mut Decider::default()).unwrap();
     let error = noisy.edit(resize(2), &mut Decider::default()).unwrap_err();
     assert_eq!(error.code, "numbers.numerical-tolerance-exceeded");
-    assert!(noisy.body().history().is_empty());
     let mut raw = recipe();
     raw.edits = vec![resize(2), cut(2, "1.5", true)];
     let (answer, work) =

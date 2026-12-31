@@ -1,8 +1,4 @@
-NumericalBody catallax-app/src/handover.rs
 NumericalBody catallax-app/src/lib.rs
-NumericalBody catallax-app/src/numerical_sweeps.rs
-NumericalBody catallax-app/src/outcome.rs
-NumericalBody catallax-app/tests/handover.rs
 NumericalBody catallax-app/tests/numerical.rs
 NumericalBody catallax-cli/src/bounded.rs
 NumericalBody catallax-cli/src/numerical_step.rs
@@ -15,11 +11,7 @@ NumericalBody catallax-features/src/fillet_rolling_body.rs
 NumericalBody catallax-features/src/fillet_rolling_corner_body.rs
 NumericalBody catallax-features/src/fillet_rolling_ring.rs
 NumericalBody catallax-features/src/fillet_rolling_vertex_body.rs
-NumericalBody catallax-features/src/form.rs
-NumericalBody catallax-features/src/general_sweep.rs
-NumericalBody catallax-features/src/general_sweep/recipe.rs
 NumericalBody catallax-features/src/numerical.rs
-NumericalBody catallax-features/tests/bend_twist.rs
 NumericalBody catallax-features/tests/m11_spline_fillet.rs
 NumericalBody catallax-features/tests/numerical_edits.rs
 NumericalBody catallax-features/tests/numerical_fillet_admission.rs
@@ -30,11 +22,6 @@ NumericalBody catallax-import/tests/check_once.rs
 NumericalBody catallax-import/tests/common/topped_tube.rs
 NumericalBody catallax-import/tests/one_writer.rs
 NumericalBody catallax-import/tests/tolerant_healing.rs
-NumericalBody catallax-measure/src/weigh.rs
-NumericalBody catallax-measure/src/weigh/read.rs
-NumericalBody catallax-mesh/src/float/numerical.rs
-NumericalBody catallax-mesh/src/preview.rs
-NumericalBody catallax-mesh/src/preview/numerical.rs
 NumericalBody catallax-topology/src/numerical.rs
 NumericalBody catallax-topology/src/numerical/edge_gap.rs
 NumericalBody catallax-topology/src/numerical/edge_proof/tests.rs
@@ -56,13 +43,13 @@ NumericalBody catallax-topology/tests/numerical_trim/native.rs
 NumericalDefinition catallax-app/src/lib.rs
 NumericalDefinition catallax-app/tests/numerical_cases/mod.rs
 NumericalDefinition catallax-features/src/deform.rs
-NumericalDefinition catallax-features/src/evaluate_numerical_fillet.rs
 NumericalDefinition catallax-features/src/fillet_numerical.rs
 NumericalDefinition catallax-features/src/fillet_rolling_body.rs
 NumericalDefinition catallax-features/src/form.rs
 NumericalDefinition catallax-features/src/general_sweep.rs
 NumericalDefinition catallax-features/src/general_sweep/guided_loft.rs
 NumericalDefinition catallax-features/src/general_sweep/recipe.rs
+NumericalDefinition catallax-features/src/model_body.rs
 NumericalDefinition catallax-features/src/numerical.rs
 NumericalDefinition catallax-features/src/numerical_embedding.rs
 NumericalDefinition catallax-features/src/numerical_embedding/seams.rs

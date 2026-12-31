@@ -220,6 +220,30 @@ impl EditSolid {
         }
     }
 
+    /// [`Self::of_model`] for a body admitted within `within` millimetres:
+    /// it states no more than that, unless an edge or a corner of it is wider.
+    pub fn of_model_within(
+        model: &Model,
+        body: BodyId,
+        within: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let edges = model.edges_of_body(body).into_iter();
+        let corners = model.vertices_of_body(body).into_iter();
+        let most = edges
+            .filter_map(|edge| model.edge(edge).tolerance.as_ref())
+            .chain(corners.filter_map(|corner| model.vertex(corner).tolerance.as_ref()))
+            .map(|tolerance| tolerance.mm())
+            .fold(within, |most, own| most.max(own))
+            .to_f64_nearest();
+        let origin = |face| model.face_origins(face).to_vec();
+        Ok(Self {
+            solid: taken::taken_within(model, body, &origin, most, dec)?,
+            kept: None,
+            copies: None,
+        })
+    }
+
     /// A drill's shape from a point along a direction. `None` where the
     /// bands have no length.
     /// The flat it starts with carries `start`.
@@ -841,14 +865,28 @@ pub fn weigh_opened(
     within: f64,
     dec: &mut Decider,
 ) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
+    if let Some(side) = opened.unsure_side(index) {
+        return Err(refuse("measure.side-not-sure", why(side)));
+    }
+    opened.weighed(
+        index,
+        within,
+        |dec| weigh_body(opened, index, within, dec),
+        dec,
+    )
+}
+
+fn weigh_body(
+    opened: &OpenedStep,
+    index: usize,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<super::opened::Weighed, Refusal> {
     let names = std::cell::RefCell::new(Vec::new());
     let named = |name: &str| {
         names.borrow_mut().push(name.to_owned());
         Vec::new()
     };
-    if let Some(side) = opened.unsure_side(index) {
-        return Err(refuse("measure.side-not-sure", why(side)));
-    }
     let (mut solid, sources) = opened_body_named(opened, index, &named, dec)?;
     // A file states one accuracy, and a result states its own widest gap. That is no
     // accuracy of the other edges, each of which was measured, nor of their faces. One
@@ -1068,15 +1106,18 @@ fn whole_body(
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
-        solid.unsure = opened.doubt(index, || {
+        let own = filled.model.faces_of_body(filled.body);
+        let at = |face: usize| names[&own[face]];
+        let look = |dec: &mut Decider| {
             let sides = sides::settle(&solid, dec)?;
             let wrong = sides.turns.iter().position(|turn| !turn.is_none());
             Ok(match (sides.unsure, wrong) {
-                (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
-                (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
+                (Some(own), _) => Some(format!("face {}: {}", at(own.face), own.why)),
+                (None, Some(face)) => Some(format!("face {}: {}", at(face), super::opened::TURNED)),
                 (None, None) => None,
             })
-        })?;
+        };
+        solid.unsure = opened.unsure_as_sewn(index, look, dec)?;
     }
     Ok((solid, sources))
 }

@@ -5,10 +5,10 @@
 //! or damaged transfers. Display meshes and incremental evaluation caches are separate.
 
 use catallax_features::Built;
+use catallax_features::model_body::ModelBody;
 use catallax_numbers::{
     Decider, Refusal, operation_budget_active, transfer, with_operation_budget,
 };
-use catallax_topology::numerical::NumericalBody;
 
 fn bounded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
     let run = || catallax_numbers::guard(run).and_then(|answer| answer);
@@ -40,12 +40,13 @@ pub fn read_body(bytes: &[u8], decider: &mut Decider) -> Result<Built, Refusal> 
     bounded(|| transfer::decode(bytes, decider))
 }
 
-/// Writes numerical geometry with its definitions, tolerance, checks and repair history.
-pub fn write_numerical(body: &NumericalBody, decider: &mut Decider) -> Result<Vec<u8>, Refusal> {
+/// Writes a fitted body with its recipe, the tolerance it was checked within
+/// and the checks of its admission.
+pub fn write_model(body: &ModelBody, decider: &mut Decider) -> Result<Vec<u8>, Refusal> {
     bounded(|| transfer::encode(body, decider))
 }
 
-/// Restores numerical admission and evidence without promoting the result to exact.
-pub fn read_numerical(bytes: &[u8], decider: &mut Decider) -> Result<NumericalBody, Refusal> {
+/// Restores a body of the model into an independent store, without rebuilding it.
+pub fn read_model(bytes: &[u8], decider: &mut Decider) -> Result<ModelBody, Refusal> {
     bounded(|| transfer::decode(bytes, decider))
 }

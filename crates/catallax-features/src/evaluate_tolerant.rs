@@ -143,6 +143,10 @@ impl numerical_fillet::Context {
             let solid = EditSolid::of_numerical(source.body(), &origins, dec)?;
             return Ok(Arc::new(solid.named(&self.name)));
         }
+        if let Some(held) = self.held.get(id) {
+            let solid = EditSolid::of_model(&held.model, held.body, dec)?;
+            return Ok(Arc::new(solid.named(&self.name)));
+        }
         let solid = EditSolid::of_model(model, bodies[id].body, dec)?;
         Ok(Arc::new(solid.named(&self.name)))
     }

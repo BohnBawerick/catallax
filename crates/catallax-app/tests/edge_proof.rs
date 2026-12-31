@@ -59,12 +59,12 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
                     .map(EdgeProofKey::Model)
                     .collect::<Vec<_>>()
             }
-            EvaluatedApplicationOutcome::Numerical(body) => {
-                assert_ne!(name, "P1");
-                let (model, body) = body.body().solid();
-                let edges = model.edges_of_body(body).into_iter();
-                edges.map(EdgeProofKey::Model).collect()
-            }
+            EvaluatedApplicationOutcome::Model(body) => body
+                .model()
+                .edges_of_body(body.body())
+                .into_iter()
+                .map(EdgeProofKey::Model)
+                .collect(),
         };
         assert!(!expected.is_empty());
         let exact = matches!(part, EvaluatedApplicationOutcome::Exact(_));

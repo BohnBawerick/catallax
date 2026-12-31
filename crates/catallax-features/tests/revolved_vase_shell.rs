@@ -8,7 +8,6 @@
 //! for the OpenCASCADE check in
 //! `tools/step-regressions/slow_revolved_vase_shell.py`.
 use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{SplineSupport, Surface};
@@ -108,37 +107,30 @@ fn vase_shell_builds_a_fitted_cavity_within_its_bound() {
     });
     println!("build {work:?}");
     assert!(!work.exhausted);
-    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
-        panic!("the vase shell builds only as numerical geometry");
+    let EvaluationOutcome::Model(body) = outcome.unwrap() else {
+        panic!("the vase shell builds only within a tolerance");
     };
-    let body = result.body();
-    let faces = &body.definition().faces;
+    let model = body.model();
+    let faces = model.faces_of_body(body.body());
     // Six kept walls, the rim in the opened plane and six cavity walls.
     assert_eq!(faces.len(), 13);
-    let bounds = result.offset_bounds().expect("offset bounds");
+    let bounds = body.offset_bounds().expect("offset bounds");
     assert_eq!(bounds.faces.len(), 6);
     let spans = wall();
     let mut largest = 0.0_f64;
     for face in faces {
-        let origins = &result.face_origins()[&face.key];
-        let Surface::BSpline(SplineSupport::SplineRevolution(surface)) = &face.surface else {
-            panic!("{} is not a revolved span", face.key);
+        let origins = model.face_origins(face);
+        let surface = model.geom().surface(model.face(face).surface);
+        let Surface::BSpline(SplineSupport::SplineRevolution(surface)) = surface else {
+            panic!("{face:?} is not a revolved span");
         };
-        let Some(bound) = bounds.faces.get(&face.key) else {
-            assert!(
-                !matches!(origins[0].role, Role::Inner { .. }),
-                "{}",
-                face.key
-            );
+        let Some(bound) = body.face_bound(face) else {
+            assert!(!matches!(origins[0].role, Role::Inner { .. }), "{face:?}");
             continue;
         };
-        assert!(
-            matches!(origins[0].role, Role::Inner { .. }),
-            "{}",
-            face.key
-        );
+        assert!(matches!(origins[0].role, Role::Inner { .. }), "{face:?}");
         let bound = bound.to_f64_nearest();
-        assert!(bound <= 1e-6, "{}: bound {bound}", face.key);
+        assert!(bound <= 1e-6, "{face:?}: bound {bound}");
         let (degree, knots, controls) = surface.meridian();
         let knots: Vec<f64> = knots.iter().map(|k| k.to_f64_nearest()).collect();
         let controls: Vec<[f64; 2]> = controls
@@ -151,16 +143,12 @@ fn vase_shell_builds_a_fitted_cavity_within_its_bound() {
             let p = spline_at(degree, &knots, &controls, u);
             let gap = (wall_distance(&spans, p) - 2.0).abs();
             largest = largest.max(gap);
-            assert!(
-                gap <= bound + 1e-9,
-                "{} at {u}: {gap} over {bound}",
-                face.key
-            );
+            assert!(gap <= bound + 1e-9, "{face:?} at {u}: {gap} over {bound}");
         }
     }
     println!("largest cavity distance error {largest:e} mm");
     let mut dec = Decider::default();
-    let written = write_fitted(body, None, &mut dec).unwrap();
+    let written = body.publish(&mut dec).unwrap();
     if let Ok(dir) = std::env::var("CATALLAX_REVOLVED_SHELL_PROOF") {
         std::fs::write(format!("{dir}/vase-shell.step"), &written.bytes).unwrap();
     }

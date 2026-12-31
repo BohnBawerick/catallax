@@ -228,7 +228,6 @@ fn native_curves_survive_rebuild_vertex_repair_and_support_edit() {
             .unwrap();
         assert_eq!(repaired.evidence().repairs().len(), 1);
         assert_eq!(repaired.definition().vertices[0].position, moved);
-        assert_eq!(repaired.source_definition().vertices[0].position, original);
         let face = &repaired.definition().faces[0];
         let Surface::Plane(mut plane) = face.surface.clone() else {
             panic!("plane");
@@ -237,22 +236,11 @@ fn native_curves_survive_rebuild_vertex_repair_and_support_edit() {
         let edited = repaired
             .replace_surface(&face.key, Surface::Plane(plane), &mut dec)
             .unwrap();
-        assert_eq!(edited.history().len(), 3);
         assert_eq!(edited.counts().edges, 24);
-        for stage in edited.history() {
-            assert_eq!(stage.native_trims.len(), bindings.len());
-            assert!(
-                stage.native_trims[0]
-                    .curve
-                    .same_definition(&bindings[0].curve)
-            );
-        }
-        for retained in [edited.native_trims(), edited.source_native_trims()] {
-            assert_eq!(retained.len(), bindings.len());
-            for (a, b) in retained.iter().zip(&bindings) {
-                assert!(a.curve.same_definition(&b.curve));
-                assert_eq!(a.curve.domain(), [&q("-1"), &q("2")]);
-            }
+        assert_eq!(edited.native_trims().len(), bindings.len());
+        for (a, b) in edited.native_trims().iter().zip(&bindings) {
+            assert!(a.curve.same_definition(&b.curve));
+            assert_eq!(a.curve.domain(), [&q("-1"), &q("2")]);
         }
         assert!(edited.evidence().checks().iter().any(|c|matches!(c,NumericalCheck::Samples{name,..} if name=="trim.native-endpoint-position")));
         assert!(edited.evidence().checks().iter().any(|c|matches!(c,NumericalCheck::Passed{name,..} if name=="trim.sampled-simple-oriented-parameter-loop")));
@@ -260,11 +248,6 @@ fn native_curves_survive_rebuild_vertex_repair_and_support_edit() {
         let restored: numerical::NumericalBody =
             catallax_numbers::transfer::decode(&bytes, &mut dec).unwrap();
         assert_eq!(restored.native_trims().len(), bindings.len());
-        assert_eq!(restored.source_native_trims().len(), bindings.len());
-        assert_eq!(restored.history().len(), 3);
-        for stage in restored.history() {
-            assert_eq!(stage.native_trims.len(), bindings.len());
-        }
         assert_eq!(
             catallax_numbers::transfer::encode(&restored, &mut dec).unwrap(),
             bytes

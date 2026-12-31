@@ -33,7 +33,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::chart::Side;
 use super::geom::{Surface, V, cross, dist, dot, norm};
-use super::solid::{Edge, Pass, Place, Read, Solid, rays};
+use super::solid::{Edge, Face, Pass, Place, Read, Solid, rays};
 
 /// What has to be turned so that a face looks out of the material with its loops
 /// round it.
@@ -79,6 +79,8 @@ struct Region {
     wrong: Vec<bool>,
     /// Whether the rest of the surface could be the face as well.
     either: bool,
+    /// Whether it has no width, so that no line can be drawn through it.
+    flat: bool,
 }
 
 /// What one line allows: for each of some unknowns its value, where it has one.
@@ -95,9 +97,40 @@ const ODD: usize = 4;
 /// Points of a face that lines are drawn through at most.
 const POINTS: usize = 4;
 
+/// A face narrower than this, in millimetres, has no width: a micrometre. Were it marked
+/// wrongly, the boundary would stay open by its area, which goes into what a weight states.
+const NO_WIDTH: f64 = 1e-3;
+
+/// How narrow a face with no width may be, as a share of its body's size: at most a
+/// ten-thousandth of it, and never wider than `NO_WIDTH`. Two copies of an edge written to
+/// a few digits can weave farther apart than the tolerances stored on them say, but on a
+/// large body that weave can be far wider than a thin face, so the share only narrows the
+/// old limit and never widens it.
+const WIDTH_SHARE: f64 = 1e-4;
+
+/// Whether every edge of a face lies on another one, as near as the two edges may be off by
+/// and as narrow as a body of its size can tell apart. Of most faces the first place says
+/// that it does not.
+fn without_width(read: &Read<'_>, face: &Face) -> bool {
+    let edges: Vec<usize> = face.loops.iter().flatten().map(|used| used.edge).collect();
+    let body = (WIDTH_SHARE * read.bounds.size()).min(NO_WIDTH);
+    let on_another = |edge: &usize| {
+        let own = &read.solid.edges[*edge];
+        let [from, to] = own.range;
+        [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|share| {
+            let p = own.curve.point(from + share * (to - from));
+            edges.iter().any(|other| {
+                let near = (own.tol + read.solid.edges[*other].tol).max(body);
+                other != edge && read.nearest_on(*other, p).gap <= near
+            })
+        })
+    };
+    !edges.is_empty() && edges.iter().all(on_another)
+}
+
 /// Reads the loops of a face without their direction. `None` where no path across the
 /// surface tells which part of it they bound.
-fn region(read: &Read<'_>, face: usize) -> Option<Region> {
+fn region(read: &Read<'_>, face: usize, flat_torn: bool) -> Option<Region> {
     let own = &read.solid.faces[face];
     let mut count = BTreeMap::<usize, u32>::new();
     for used in own.loops.iter().flatten() {
@@ -128,7 +161,23 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         of.push(first..strands.len());
     }
     let chart = read.chart(face);
-    let (left, either) = chart.parted(&strands, &seams)?;
+    let loose = |edge: usize| read.solid.edges[edge].tol;
+    // Two edges as near each other as they are loose cross here and there, and what a
+    // path tells of the two sides is chance. A face with no width whose path answers
+    // contradict one another is taken as written; a wider one is read by the clearest
+    // path. One whose paths tell keeps their answer.
+    let thin = seams.is_empty() && !chart.open().is_empty() && without_width(read, own);
+    let flat = || Region {
+        wrong: vec![false; own.loops.len()],
+        either: false,
+        flat: true,
+    };
+    let Some((left, either, torn)) = chart.parted(&strands, &seams, &loose) else {
+        return thin.then(flat);
+    };
+    if torn && (thin || flat_torn) {
+        return Some(flat());
+    }
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {
         let own_way = if strands.is_empty() {
@@ -139,13 +188,33 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
             // A loop that goes the right way in one place and not in another has edges
             // that do not follow each other.
             if left[strands].iter().any(|other| *other != first) {
-                return None;
+                return thin.then(flat);
             }
             Some(first)
         };
         wrong.push(own_way == Some(false));
     }
-    Some(Region { wrong, either })
+    // A vertex on its own is a bound as well, and a place in the face. It has no way
+    // round that a writer could get wrong. One that is as near the boundary as the solid is
+    // loose says nothing. Nor does one in the part that the loops leave out: a writer that
+    // cuts a ball in parts may leave the vertex of its pole with any of them.
+    let near = read.solid.tolerance().max(1e-5);
+    let part: BTreeSet<Side> = strands
+        .iter()
+        .zip(&left)
+        .flat_map(|(row, left)| {
+            row.iter()
+                .map(|(piece, forward)| (*piece, *forward == *left))
+        })
+        .collect();
+    let in_it = |p: V| chart.within(p, &part, near) == Some(true);
+    let mut alone = own.points.iter();
+    let told = either && alone.any(|point| in_it(read.solid.vertices[*point].p));
+    Some(Region {
+        wrong,
+        either: either && !told,
+        flat: false,
+    })
 }
 
 /// Turns some loops of a solid.
@@ -222,6 +291,15 @@ impl Joined {
 /// Where the edges do not close the boundary, only what the lines do say is turned, and
 /// nothing is called unsure: the body may be sewn yet.
 pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal> {
+    let found = settle_with(solid, dec, false)?;
+    if found.unsure.is_none() {
+        return Ok(found);
+    }
+    let again = settle_with(solid, dec, true)?;
+    Ok(if again.unsure.is_none() { again } else { found })
+}
+
+fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Sides, Refusal> {
     let count = solid.faces.len();
     let read = Read::new(solid, dec)?;
     let closes = read
@@ -247,7 +325,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     let mut regions = Vec::with_capacity(count);
     for face in 0..count {
         dec.charge_work(4)?;
-        let Some(own) = region(&read, face) else {
+        let Some(own) = region(&read, face, flat_torn) else {
             read.charge(dec)?;
             return Ok(unsure(
                 face,
@@ -395,6 +473,7 @@ fn as_marked(
         .map(|own| Region {
             wrong: own.wrong.clone(),
             either: false,
+            flat: own.flat,
         })
         .collect();
     let lines = Lines {
@@ -625,6 +704,9 @@ impl Lines<'_> {
         {
             let own = self.owner[face].0;
             let root = self.joined.root(own).0;
+            if self.regions[own].flat {
+                continue;
+            }
             if met[face] || points > 1 && !self.regions[own].either && shells.contains(&root) {
                 continue;
             }
@@ -688,7 +770,8 @@ impl Lines<'_> {
                 }
             }
         }
-        Ok(if odd > 0 { Told::Odd } else { Told::Nothing })
+        // Fewer than that say nothing, as one line does not.
+        Ok(Told::Nothing)
     }
 
     /// How far a face may be from where it is drawn.

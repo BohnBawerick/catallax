@@ -1,4 +1,4 @@
-{"part":"pole-ncone_t60_b0_cap","step":"open","file":"tools/guard/parts/pole-ncone_t60_b0_cap.step","chord":"0.0016","seconds":4,"cpu":2.3,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":23.190034868765142,"within":1.3403074445305362e-05,"file":23.19003551},"truth":23.19003549,"truth_by":"occt"}
+{"part":"pole-ncone_t60_b0_cap","step":"open","file":"tools/guard/parts/pole-ncone_t60_b0_cap.step","chord":"0.0016","seconds":1,"cpu":0.1,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":23.190034868765142,"within":1.3403074445305362e-05,"file":23.19003551},"truth":23.19003549,"truth_by":"occt"}
 
 {"part":"pole-ncone_t60_b0_cap","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["4.96","3.582188","7.44"]},"size":["4","3.7","6"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":23.190034868765128,"within":2.0763563909113904e-05,"file":23.19003583},"truth":23.19003549,"truth_by":"occt"}
 

@@ -239,6 +239,11 @@ fn one_side(
         [_, poles] = form.poles(2.0 * limit);
     }
     let first = edges.first().map_or(0.62 * turn, |edge| edge[2]);
+    if on_both_sides(form, &edges, first) {
+        return Err(unread(
+            "a turned face goes over its axis, where its surface passes through itself",
+        ));
+    }
     let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);
     let whole = |[low, high]: [f64; 2]| {
         let middle = 0.5 * (low + high);
@@ -277,6 +282,30 @@ fn one_side(
     } else {
         part
     })
+}
+
+/// Whether the edges of a face run on both sides of the axis that its profile is turned
+/// about. The two parts of a profile that is no mirror image of itself meet at the axis
+/// alone. A face on both goes through itself there, and is the boundary of no solid.
+fn on_both_sides(form: &SurfaceForm, edges: &[[f64; 5]], first: f64) -> bool {
+    let SurfaceForm::Revolved(_, axis, _) = form else {
+        return false;
+    };
+    let places = edges.iter().flatten().map(|v| {
+        let [x, y, _] = axis.local(form.point([0.0, *v]));
+        [x, y]
+    });
+    let places: Vec<[f64; 2]> = places.collect();
+    let far = |[x, y]: [f64; 2]| x.hypot(y);
+    let Some(out) = (places.iter().copied()).max_by(|a, b| far(*a).total_cmp(&far(*b))) else {
+        return false;
+    };
+    let widest = far(out);
+    // What an edge misses its face by, and the last digits of a file, are far less.
+    let clear = 1e-2 * widest;
+    let level = (places.iter()).all(|p| (out[0] * p[1] - out[1] * p[0]).abs() <= clear * widest);
+    let over = (places.iter()).any(|p| out[0] * p[0] + out[1] * p[1] < -clear * widest);
+    level && over && form.half(clear, first).is_none()
 }
 
 /// Where a face lies on a closed profile that is turned about an axis.
@@ -368,10 +397,15 @@ impl Rim {
 /// way. `side` is where a face lies on a closed profile. `None` where it cannot be
 /// followed closely enough. `rims` are the edges that faces on it use once: where one runs
 /// along a border of a patch, that border and the one across from it are two.
+///
+/// Of one that has to be fitted it is only what `loops` go round, where they are given.
+/// An offset of a surface that comes to a point is torn there, and no cubic keeps to it. A
+/// face may well end before that.
 fn surface_of(
     form: &SurfaceForm,
     place: &Bounds,
     side: Option<Side>,
+    loops: Option<&[Vec<V>]>,
     rims: &[Rim],
 ) -> Option<Taken<Surface>> {
     Some(own(match form {
@@ -450,14 +484,17 @@ fn surface_of(
             return revolved(curve_of(curve)?, about, side, place);
         }
         SurfaceForm::Offset(basis, distance) => {
-            let inside = surface_of(basis, &place.grown(distance.abs()), side, rims)?;
+            let inside = surface_of(basis, &place.grown(distance.abs()), side, None, rims)?;
             if let Some(shape) = alike(basis, &inside.shape, *distance) {
                 return Some(Taken {
                     shape,
                     fitted: inside.fitted,
                 });
             }
-            let cells = cells(form, place)?;
+            let mut cells = cells(form, place)?;
+            if let Some(loops) = loops {
+                cells = round(form, loops, cells)?;
+            }
             // What is swept has an offset swept the same way, from the offset of its
             // profile. That is one curve to follow, and not a surface: over a wide face a
             // patch would need more pieces than it may have.
@@ -568,20 +605,77 @@ fn alike(basis: &SurfaceForm, surface: &Surface, distance: f64) -> Option<Surfac
     })
 }
 
+/// The parameters of the nearest point. That of an offset is on one normal with that of
+/// the surface it is offset from, which is far easier to find.
+fn foot_of(form: &SurfaceForm, p: V) -> Option<[f64; 2]> {
+    match form {
+        SurfaceForm::Offset(basis, _) => foot_of(basis, p),
+        _ => Some(form.nearest(form.limited(), p, None, || true)?.at.uv),
+    }
+}
+
+/// What of the cells some loops bound, and a little more. `None` where that leaves
+/// nothing out, or where they do not bound the face on every side.
+fn round(form: &SurfaceForm, loops: &[Vec<V>], cells: [Vec<f64>; 2]) -> Option<[Vec<f64>; 2]> {
+    let ends = cells.each_ref().map(|own| [own[0], own[own.len() - 1]]);
+    let long = |[low, high]: [f64; 2]| high - low;
+    // Whether the two sides at the ends of a parameter are one line.
+    let closes = [0, 1].map(|i| {
+        let j = 1 - i;
+        [0.2, 0.5, 0.8].iter().all(|s| {
+            let at = |end: usize| {
+                let mut uv = [0.0; 2];
+                (uv[i], uv[j]) = (ends[i][end], ends[j][0] + s * long(ends[j]));
+                form.point(uv)
+            };
+            dist(at(0), at(1)) < 1e-6
+        })
+    });
+    let mut wide = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    let mut wound = [0.0; 2];
+    for row in loops {
+        let mut last: Option<[f64; 2]> = None;
+        for p in row.iter().chain(row.first()) {
+            let uv = form.nearest(form.limited(), *p, last, || true)?.at.uv;
+            for i in 0..2 {
+                wide[i] = [wide[i][0].min(uv[i]), wide[i][1].max(uv[i])];
+                let turns = last.map_or(0.0, |last| (uv[i] - last[i]) / long(ends[i]));
+                wound[i] += turns - turns.round();
+            }
+            last = Some(uv);
+        }
+    }
+    // A face between two loops that go round is between them. With one of them alone it
+    // goes on.
+    if (0..2).any(|i| closes[i] && wound[i].abs() > 0.5) {
+        return None;
+    }
+    if wide.iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let mut less = false;
+    let out = [0, 1].map(|i| {
+        let more = 1e-3 * long(wide[i]);
+        let [low, high] = [
+            (wide[i][0] - more).max(ends[i][0]),
+            (wide[i][1] + more).min(ends[i][1]),
+        ];
+        less |= high - low < (1.0 - 1e-6) * long(ends[i]);
+        let inner = cells[i].iter().copied().filter(|x| *x > low && *x < high);
+        std::iter::once(low).chain(inner).chain([high]).collect()
+    });
+    less.then_some(out)
+}
+
 /// Where a surface may change its law in each parameter, over what it has or a
 /// place needs.
 fn cells(form: &SurfaceForm, place: &Bounds) -> Option<[Vec<f64>; 2]> {
     let (limits, periods) = (form.limits(), form.periods());
-    let wide = form.limited();
     // The corners are far from the surface, and one search from there costs as much as
     // the rest of the reading. Only a surface without ends asks for them.
     let near = LazyCell::new(|| -> Vec<[f64; 2]> {
-        place
-            .corners()
-            .into_iter()
-            .filter_map(|c| form.nearest(wide, c, None, || true))
-            .map(|found| found.at.uv)
-            .collect()
+        let corners = place.corners().into_iter();
+        corners.filter_map(|c| foot_of(form, c)).collect()
     });
     let mut out = [Vec::new(), Vec::new()];
     for (axis, cells) in out.iter_mut().enumerate() {
@@ -899,7 +993,7 @@ fn as_marked(
     let rims = |surface| rims.get(&surface).map_or(&[][..], Vec::as_slice);
     // The surfaces, each once for every side of it that a face is on.
     type Key = (shapes::SurfaceId, Option<([u64; 2], bool)>);
-    let mut known: BTreeMap<Key, (Arc<Surface>, bool)> = BTreeMap::new();
+    let mut known: BTreeMap<Key, Option<(Arc<Surface>, bool)>> = BTreeMap::new();
     let mut surfaces: BTreeMap<FaceId, (Arc<Surface>, bool)> = BTreeMap::new();
     for id in model.faces_of_body(body) {
         dec.charge_work(4)?;
@@ -928,11 +1022,18 @@ fn as_marked(
             side.map(|side| (side.range.map(f64::to_bits), side.tip)),
         );
         if let std::collections::btree_map::Entry::Vacant(slot) = known.entry(key) {
-            let surface = surface_of(form, &wide, side, rims(stored))
-                .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?;
-            slot.insert((Arc::new(surface.shape), surface.fitted));
+            let surface = surface_of(form, &wide, side, None, rims(stored));
+            slot.insert(surface.map(|own| (Arc::new(own.shape), own.fitted)));
         }
-        surfaces.insert(id, known[&key].clone());
+        let surface = match &known[&key] {
+            Some(surface) => surface.clone(),
+            // What lies round this face alone may still be followed.
+            None => outline(model, id, &ids, &made)
+                .and_then(|loops| surface_of(form, &wide, side, Some(&loops), rims(stored)))
+                .map(|own| (Arc::new(own.shape), own.fitted))
+                .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?,
+        };
+        surfaces.insert(id, surface);
     }
     // An edge that is no line, conic or spline but the meeting of two surfaces is
     // followed from its start to its end.
@@ -947,7 +1048,7 @@ fn as_marked(
         let mut pair = Vec::with_capacity(2);
         for surface in cut.surfaces {
             let form = geometry.surface_form(surface, dec)?;
-            let surface = surface_of(form, &wide, None, rims(surface))
+            let surface = surface_of(form, &wide, None, None, rims(surface))
                 .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?;
             pair.push(surface.shape);
         }
@@ -1053,6 +1154,34 @@ fn as_marked(
         fitted,
         sources: ids,
     })
+}
+
+/// Points along each loop of a face, the way the face goes round it. `None` where an edge
+/// of it is not read yet.
+fn outline(
+    model: &Model,
+    face: FaceId,
+    ids: &[EdgeId],
+    made: &[Option<(Edge, bool)>],
+) -> Option<Vec<Vec<V>>> {
+    let mut out = Vec::new();
+    for boundary in &model.face(face).loops {
+        let Loop::Coedges(row) = model.loop_(*boundary) else {
+            continue;
+        };
+        let mut points = Vec::new();
+        for coedge in row {
+            let coedge = model.coedge(*coedge);
+            let (edge, along) = made[ids.binary_search(&coedge.edge).ok()?].as_ref()?;
+            let mut at = edge.curve.samples(edge.range);
+            if (coedge.sense == Sense::Same) != *along {
+                at.reverse();
+            }
+            points.extend(at.into_iter().map(|t| edge.curve.point(t)));
+        }
+        out.push(points);
+    }
+    Some(out)
 }
 
 /// How far beside its axis a turned line can end and still be meant to end on it, in

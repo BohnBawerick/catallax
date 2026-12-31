@@ -28,9 +28,8 @@ pub fn prove_edge_gaps(
             let built = body.checkpoint.built();
             prove_edges(&built.model, built.result, limit, work_cap, cancel)
         }
-        EvaluatedApplicationOutcome::Numerical(body) => {
-            let (model, body) = body.body().solid();
-            prove_edges(model, body, limit, work_cap, cancel)
+        EvaluatedApplicationOutcome::Model(body) => {
+            prove_edges(body.model(), body.body(), limit, work_cap, cancel)
         }
         // Each body as it is held. A body with stored tolerances has its
         // edges measured at samples, so none of them has a whole-edge bound.

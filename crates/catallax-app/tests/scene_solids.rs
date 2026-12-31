@@ -11,7 +11,7 @@ use catallax_app::scene::{
 use catallax_features::{Built, ImportFiles, evaluate, evaluate_with_files};
 use catallax_import::tolerant::opened::{BodyView, open_step_placed};
 use catallax_measure::{Accuracy, volume};
-use catallax_mesh::{MeshOptions, PreviewOptions, mesh_body, preview_body, preview_numerical_body};
+use catallax_mesh::{MeshOptions, PreviewOptions, mesh_body, preview_body};
 use catallax_numbers::{Decider, Refusal, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
@@ -498,7 +498,8 @@ fn drawn(view: Option<BodyView<'_>>) -> (f64, [f64; 3]) {
             bulk(mesh.triangles.iter().map(|t| t.vertices.map(corner)))
         }
         Some(BodyView::Numerical(body)) => {
-            let mesh = preview_numerical_body(body, &options, dec).unwrap();
+            let (model, body) = body.solid();
+            let mesh = preview_body(model, body, &options, dec).unwrap();
             let corner = |v: usize| mesh.positions[v];
             bulk(mesh.triangles.iter().map(|t| t.vertices.map(corner)))
         }

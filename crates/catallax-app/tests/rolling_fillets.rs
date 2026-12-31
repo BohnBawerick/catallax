@@ -4,7 +4,6 @@
 mod drawing;
 
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_mesh::{MeshOptions, PreviewOptions};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
@@ -84,20 +83,19 @@ fn the_owner_pocket_rim_builds_exports_and_displays() {
         let (outcome, work) = build(&rim(radius, &WHOLE_RIM));
         println!("pocket rim R{radius}: {work:?}");
         assert!(!work.exhausted, "R{radius}: {work:?}");
-        let EvaluatedApplicationOutcome::Numerical(result) = outcome.unwrap() else {
+        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
             panic!("R{radius}: the exact builders refuse this rim");
         };
         // The exact attempt gave its charges back, and they stay on the record.
         assert!(work.refunded > 0, "R{radius}: {work:?}");
-        let body = result.body();
-        assert_eq!(body.kind(), catallax_topology::BodyKind::Solid);
-        assert_eq!(body.definition().faces.len(), 19, "R{radius}");
-        let blends = body
-            .definition()
-            .faces
-            .iter()
-            .filter(|face| {
-                result.face_origins()[&face.key].iter().any(|origin| {
+        let kind = result.model().body(result.body()).kind;
+        assert_eq!(kind, catallax_topology::BodyKind::Solid);
+        assert_eq!(result.counts().faces, 19, "R{radius}");
+        let blends = result
+            .face_origins()
+            .values()
+            .filter(|origins| {
+                origins.iter().any(|origin| {
                     origin.step.as_str() == "round"
                         && matches!(origin.role, catallax_recipe::Role::Blend { .. })
                 })
@@ -105,9 +103,8 @@ fn the_owner_pocket_rim_builds_exports_and_displays() {
             .count();
         assert_eq!(blends, 6, "R{radius}");
         // The app shows and exports the body through its numerical STEP file.
-        let (step, export) = with_operation_budget(100_000_000, || {
-            write_fitted(body, None, &mut Decider::default())
-        });
+        let (step, export) =
+            with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
         let (shown, preview) = with_operation_budget(100_000_000, || {
@@ -196,13 +193,12 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
         let (outcome, work) = build(&rim(radius, &five));
         println!("five-edge rim R{radius}: {work:?}");
         assert!(!work.exhausted, "R{radius}: {work:?}");
-        let EvaluatedApplicationOutcome::Numerical(result) = outcome.unwrap() else {
+        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
             panic!("the exact builders refuse an arc strip ending on a wall");
         };
-        assert_eq!(result.body().definition().faces.len(), 18, "R{radius}");
-        let (step, export) = with_operation_budget(100_000_000, || {
-            write_fitted(result.body(), None, &mut Decider::default())
-        });
+        assert_eq!(result.counts().faces, 18, "R{radius}");
+        let (step, export) =
+            with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
         let (shown, preview) = with_operation_budget(100_000_000, || {
@@ -217,7 +213,7 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
 #[test]
 fn naming_the_default_overflow_and_corner_builds_the_same_rim() {
     let (plain, plain_work) = build(&rim("1", &WHOLE_RIM));
-    let EvaluatedApplicationOutcome::Numerical(plain) = plain.unwrap() else {
+    let EvaluatedApplicationOutcome::Model(plain) = plain.unwrap() else {
         panic!("the exact builders refuse this rim");
     };
     for options in [
@@ -226,14 +222,10 @@ fn naming_the_default_overflow_and_corner_builds_the_same_rim() {
         json!({"overflow": "roll_over", "corner": "cliff"}),
     ] {
         let (named, work) = build(&rim_with("1", &WHOLE_RIM, options.clone()));
-        let EvaluatedApplicationOutcome::Numerical(named) = named.unwrap() else {
+        let EvaluatedApplicationOutcome::Model(named) = named.unwrap() else {
             panic!("{options}: the exact builders refuse this rim");
         };
-        assert_eq!(
-            named.body().definition().faces.len(),
-            plain.body().definition().faces.len(),
-            "{options}"
-        );
+        assert_eq!(named.counts().faces, plain.counts().faces, "{options}");
         assert_eq!(work.used, plain_work.used, "{options}");
         assert_eq!(work.refunded, plain_work.refunded, "{options}");
     }
@@ -324,11 +316,11 @@ fn a_near_point_picks_between_two_arcs_of_one_circle() {
     let (outcome, work) = build(&recipe);
     println!("boss foot arc R1: {work:?}");
     assert!(!work.exhausted, "{work:?}");
-    let EvaluatedApplicationOutcome::Numerical(result) = outcome.unwrap() else {
+    let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
         panic!("the exact builders refuse an arc strip ending on the flange");
     };
     // Eighteen faces of the sample part and the one strip.
-    assert_eq!(result.body().definition().faces.len(), 19);
+    assert_eq!(result.counts().faces, 19);
 }
 
 #[test]
@@ -348,20 +340,22 @@ fn a_near_point_picks_between_two_straight_edges_of_one_cylinder() {
         let (outcome, work) = build(&recipe);
         println!("boss side at x = {sign}sqrt(44), R1: {work:?}");
         assert!(!work.exhausted, "{work:?}");
-        let EvaluatedApplicationOutcome::Numerical(result) = outcome.unwrap() else {
+        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
             panic!("the exact builders refuse a strip ending on the flange and the boss top");
         };
-        let body = result.body().definition();
+        let (model, body) = (result.model(), result.body());
         // Eighteen faces of the sample part and the one strip.
-        assert_eq!(body.faces.len(), 19);
+        assert_eq!(result.counts().faces, 19);
         // The part is symmetric in x, so its two sharp edges ended on four
         // vertices at (-sqrt(44), 10) and (+sqrt(44), 10). The strip replaces
         // the two of the edge that was picked and leaves the other two.
         let sharp = |at: f64| {
-            body.vertices
-                .iter()
+            model
+                .vertices_of_body(body)
+                .into_iter()
                 .filter(|vertex| {
-                    let [x, y, _] = vertex.position.each_ref().map(Rational::to_f64_nearest);
+                    let point = model.geom().position(model.vertex(*vertex).point);
+                    let [x, y] = [&point.x, &point.y].map(catallax_numbers::Real::to_f64);
                     (x - at * 44.0f64.sqrt()).abs() < 1e-6 && (y - 10.0).abs() < 1e-6
                 })
                 .count()

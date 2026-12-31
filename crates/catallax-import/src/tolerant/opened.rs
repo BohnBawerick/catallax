@@ -22,7 +22,8 @@ use catallax_numbers::{
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, admission, healing};
@@ -204,7 +205,22 @@ pub struct OpenedStep {
     step: StepId,
     /// The bodies made exact since.
     asked: std::collections::BTreeSet<usize>,
+    /// What was asked of its bodies before.
+    told: Arc<Mutex<BTreeMap<usize, Told>>>,
 }
+
+/// What was worked out of one body, each with the work that it took. Whoever asks again
+/// is charged the same, so that no answer hangs on what was asked before.
+#[derive(Clone, Debug, Default)]
+struct Told {
+    /// Why it is not sure on which side of a face its material is, if it is not.
+    unsure: Option<(u64, Option<String>)>,
+    /// What it weighs with the names of its faces, for one accuracy.
+    weight: Option<(u64, f64, Arc<Weighed>)>,
+}
+
+/// What a body weighs, with the name of each of its faces.
+pub(super) type Weighed = (catallax_measure::weigh::Weight, Vec<String>);
 
 /// While it lives, a build on this thread takes over what one opening proved
 /// ([`OpenedStep::known`]).
@@ -234,6 +250,7 @@ impl OpenedStep {
         }
         let native = self.native_admission.clone();
         let parsed = self.source_graph.clone();
+        self.told = Arc::default();
         guarded(|| {
             let _verdicts = crate::intersect::verdict_scope();
             crate::intersect::trust(&self.proved);
@@ -302,6 +319,7 @@ impl OpenedStep {
             proved: Vec::new(),
             step,
             asked: Default::default(),
+            told: Arc::default(),
         }
         .without_guesses()
     }
@@ -325,6 +343,52 @@ impl OpenedStep {
         }
         let id = entity_of(self.source.bodies.get(index)?)?;
         self.parsed_source()?.unsure_side(id)
+    }
+    /// Why it is not sure on which side of a face the material of a body is, for one that
+    /// nothing had looked at ([`Self::sides_unread`]). `look` is asked once.
+    pub(super) fn unsure_as_sewn(
+        &self,
+        index: usize,
+        look: impl FnOnce(&mut Decider) -> Result<Option<String>, Refusal>,
+        dec: &mut Decider,
+    ) -> Result<Option<String>, Refusal> {
+        let known = self.told(index, |told| told.unsure.clone());
+        if let Some((work, unsure)) = known {
+            dec.charge_work(work)?;
+            return Ok(unsure);
+        }
+        let before = current_operation_work().used;
+        let unsure = look(dec)?;
+        let work = current_operation_work().used.saturating_sub(before);
+        self.told(index, |told| told.unsure = Some((work, unsure.clone())));
+        Ok(unsure)
+    }
+    /// What a body weighs, worked out once for the accuracy last asked for.
+    pub(super) fn weighed(
+        &self,
+        index: usize,
+        within: f64,
+        weigh: impl FnOnce(&mut Decider) -> Result<Weighed, Refusal>,
+        dec: &mut Decider,
+    ) -> Result<Weighed, Refusal> {
+        let known = self.told(index, |told| told.weight.clone());
+        if let Some((work, own, weight)) = known
+            && own.total_cmp(&within).is_eq()
+        {
+            dec.charge_work(work)?;
+            return Ok(Weighed::clone(&weight));
+        }
+        let before = current_operation_work().used;
+        let weight = weigh(dec)?;
+        let work = current_operation_work().used.saturating_sub(before);
+        let kept = Arc::new(weight.clone());
+        self.told(index, |told| told.weight = Some((work, within, kept)));
+        Ok(weight)
+    }
+    fn told<T>(&self, index: usize, with: impl FnOnce(&mut Told) -> T) -> T {
+        // A panic in between leaves what is there whole.
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        with(told.entry(index).or_default())
     }
     /// What the faces of a body say of their marks that closes only once it is sewn.
     fn sewn(&self, index: usize) -> Option<&healing::Sided> {
@@ -708,6 +772,7 @@ fn admit_prepared(
         proved: Vec::new(),
         step: step.clone(),
         asked: Default::default(),
+        told: Arc::default(),
     }
     .without_guesses())
 }

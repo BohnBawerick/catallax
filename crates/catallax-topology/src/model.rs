@@ -237,6 +237,23 @@ impl Model {
         id
     }
 
+    /// Names a face by its recipe origins, in place of any it had. For a body
+    /// whose maker knew them only after its faces were made.
+    pub fn set_face_origins(&mut self, face: FaceId, mut origins: Vec<Origin>) {
+        self.not_journaled("a rewrite of face origins");
+        self.face(face);
+        origins.sort();
+        origins.dedup();
+        if origins.is_empty() {
+            self.face_origins.remove(&face);
+        } else {
+            self.face_origins.insert(face, origins);
+            #[cfg(feature = "work-span")]
+            self.span
+                .write("face origins", (2 << 40) | u64::from(face.index()));
+        }
+    }
+
     /// Origins of a face in compact canonical JSON order.
     pub fn face_origins(&self, face: FaceId) -> &[Origin] {
         self.face(face);

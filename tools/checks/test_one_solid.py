@@ -43,7 +43,6 @@ CALLS = re.compile(
 
 # Solids beside the Model that are still to go, by file. A line leaves with its type.
 GOING = {
-    "catallax-app/src/outcome.rs": "NumericalApplicationBody",
     "catallax-import/src/numerical/analytic/constructed.rs": "SewnSurfaceBody",
     "catallax-import/src/recognize.rs": "Solid",
     "catallax-import/src/tolerant.rs": "TolerantBody",
@@ -72,6 +71,7 @@ STAYS = {
     "catallax-features/src/deform.rs": ("a length for each face and edge", "DeformBounds"),
     "catallax-features/src/draft_arrangement.rs": ("planes cut into cells", "Polyhedron"),
     "catallax-features/src/import_edit.rs": ("the lumps of a file's solid", "ImportedSolid"),
+    "catallax-features/src/model_body.rs": ("a model with its recipe and tolerance", "ModelBody"),
     "catallax-features/src/planar_shell.rs": ("what a distance is taken to", "FiniteDistance"),
     "catallax-field/src/fillet_rolling.rs": ("a round's axis and radius", "Solid"),
     "catallax-field/src/printing/lattice_isotopy/polygons.rs": ("a cell of a lattice", "Solid"),

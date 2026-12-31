@@ -98,7 +98,6 @@ fn publish(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
         "tolerance_mm":built.body().evidence().tolerance_mm().to_string(),
         "checks":built.body().evidence().checks().len(),
         "repairs":built.body().evidence().repairs().len(),
-        "history":built.body().history().iter().map(|stage| json!({"tolerance_mm":stage.options.tolerance_mm.to_string(),"checks":stage.evidence.checks().len(),"repairs":stage.evidence.repairs().len()})).collect::<Vec<_>>(),
         "origins":built.face_origins(),"work":work.used})
     );
     Ok(())

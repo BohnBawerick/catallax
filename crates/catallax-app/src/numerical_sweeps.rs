@@ -1,20 +1,19 @@
 //! Numerical sweep recipes stay separate from exact application checkpoints.
 
 use catallax_features::general_sweep::{self, RecipeSwept, SweepChecks};
+use catallax_features::model_body::ModelBody;
 use catallax_measure::{Accuracy, VolumeAreaCentroid};
 use catallax_mesh::{Mesh, MeshOptions};
 use catallax_numbers::{Decider, MarkLog, Rational, Refusal};
 use catallax_recipe::{Origin, Recipe, StepId};
-use catallax_topology::{
-    BodyId, Model,
-    numerical::{self, NumericalBody, NumericalOptions},
-};
+use catallax_topology::{BodyId, Model, numerical::NumericalOptions};
 use std::collections::BTreeMap;
 
 /// Numerical application geometry and its privately retained rational fit.
 /// No exact build or evaluation checkpoint is exposed for the authored recipe.
 pub struct SweepBody {
     checked: RecipeSwept,
+    options: NumericalOptions,
     fitted: Model,
     fitted_body: BodyId,
 }
@@ -41,13 +40,17 @@ pub struct SweepProperties {
 }
 
 impl SweepBody {
-    /// Admitted numerical body.
-    pub fn body(&self) -> &NumericalBody {
+    /// The fitted body, as one body of the model.
+    pub fn body(&self) -> &ModelBody {
         &self.checked.body
+    }
+    /// What the body was built under.
+    pub fn options(&self) -> &NumericalOptions {
+        &self.options
     }
     /// Authored recipe needed to save and rebuild this result.
     pub fn recipe(&self) -> &Recipe {
-        &self.checked.recipe
+        self.checked.body.recipe()
     }
     /// Pointwise fitting diagnostics per sweep operation.
     pub fn checks(&self) -> &BTreeMap<StepId, SweepChecks> {
@@ -60,7 +63,7 @@ impl SweepBody {
 
     /// A complete parameter rebuild; the old result is unchanged on refusal.
     pub fn edit(&self, recipe: &Recipe, dec: &mut Decider) -> Result<Self, super::Error> {
-        build(recipe, self.body().options().clone(), dec)
+        build(recipe, self.options.clone(), dec)
     }
 
     /// Unproved preview of the retained fit, on the caller's preview allowance.
@@ -85,7 +88,7 @@ impl SweepBody {
             Ok(SweepDisplay {
                 fitted_mesh: mesh.value,
                 marks: mesh.marks,
-                source_tolerance_mm: self.body().options().tolerance_mm.clone(),
+                source_tolerance_mm: self.options.tolerance_mm.clone(),
             })
         })
     }
@@ -107,7 +110,7 @@ impl SweepBody {
             Ok(SweepProperties {
                 fitted: answer.value,
                 marks: answer.marks,
-                source_tolerance_mm: self.body().options().tolerance_mm.clone(),
+                source_tolerance_mm: self.options.tolerance_mm.clone(),
             })
         })
     }
@@ -121,37 +124,17 @@ pub fn build(
     dec: &mut Decider,
 ) -> Result<SweepBody, super::Error> {
     super::bounded_build(|| {
-        let candidate =
-            general_sweep::prepare_recipe(recipe, options, dec).map_err(super::Error::Build)?;
-        let (checked, (fitted, fitted_body)) = candidate
-            .admit(
-                |model, id, options, dec| {
-                    let (definition, trims) =
-                        catallax_features::numerical_embedding::definition_from_exact_model(
-                            &model,
-                            id,
-                            recipe.name.clone(),
-                            &options.tolerance_mm,
-                            dec,
-                        )?;
-                    let body = numerical::build_with_native_trims(
-                        definition,
-                        trims,
-                        options.clone(),
-                        dec,
-                    )?;
-                    Ok((body, (model, id)))
-                },
-                dec,
-            )
-            .map_err(|refusal| {
-                super::Error::Build(catallax_features::BuildError::Geometry {
-                    step: recipe.result.clone(),
-                    refusal,
-                })
-            })?;
+        let candidate = general_sweep::prepare_recipe(recipe, options.clone(), dec)
+            .map_err(super::Error::Build)?;
+        let (checked, (fitted, fitted_body)) = candidate.admit(dec).map_err(|refusal| {
+            super::Error::Build(catallax_features::BuildError::Geometry {
+                step: recipe.result.clone(),
+                refusal,
+            })
+        })?;
         Ok(SweepBody {
             checked,
+            options,
             fitted,
             fitted_body,
         })

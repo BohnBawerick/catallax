@@ -11,7 +11,6 @@
 //! the machine's load average beside it. Reopening is measured twice: under
 //! a work allowance large enough to count all of it, and as the application
 //! opens a file, with no allowance of its own.
-use catallax_import::tolerant::edit::write_fitted;
 use std::time::Instant;
 
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
@@ -179,22 +178,21 @@ fn main() {
             &mut Decider::default(),
         )
     });
-    let EvaluatedApplicationOutcome::Numerical(result) = outcome.unwrap() else {
+    let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
         panic!("the exact builders refuse this rim");
     };
     println!(
         "{}",
         json!({"measure":"build","part":"owner pocket rim R2","work":build.used,
             "exhausted":build.exhausted,"wall_ms":start.elapsed().as_secs_f64() * 1e3,
-            "faces":result.body().definition().faces.len()})
+            "faces":result.counts().faces})
     );
     let mut written = Vec::new();
     for run in 0..runs {
         let before = load();
         let start = Instant::now();
-        let (step, export) = with_operation_budget(100_000_000, || {
-            write_fitted(result.body(), None, &mut Decider::default())
-        });
+        let (step, export) =
+            with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
         let wall_ms = start.elapsed().as_secs_f64() * 1e3;
         let step = step.unwrap();
         println!(

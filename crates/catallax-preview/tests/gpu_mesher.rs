@@ -491,7 +491,7 @@ async fn check_trim_at_grid_station(gpu: &Mesher, device: &wgpu::Device, queue: 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn check_corpus(adapter: wgpu::Adapter) {
     use catallax_features::EvaluationOutcome;
-    use catallax_mesh::{float::describe_numerical_body, mesh_body};
+    use catallax_mesh::{float::describe_body, mesh_body};
     use catallax_numbers::with_operation_budget;
 
     eprintln!("Corpus adapter: {:?}", adapter.get_info());
@@ -553,8 +553,40 @@ async fn check_corpus(adapter: wgpu::Adapter) {
                 EvaluationOutcome::Tolerant(_) => {
                     Err("a body with a stated tolerance has no GPU description".to_owned())
                 }
+                EvaluationOutcome::Model(body) => {
+                    let model = body.model().clone();
+                    let id_body = body.body();
+                    let description = describe_body(&model, id_body, &corpus_display_options())
+                        .map_err(|error| error.to_string())?;
+                    let gpu =
+                        corpus_gpu(id, &mesher, &device, &description, started, &mut grid_faces)
+                            .await;
+                    let (reference, _) = with_operation_budget(u64::MAX, || {
+                        mesh_body(
+                            &model,
+                            id_body,
+                            &MeshOptions {
+                                chord_tolerance: Rational::from_ratio(1, 200).unwrap(),
+                                ..Default::default()
+                            },
+                            &mut Decider::default(),
+                        )
+                    });
+                    let reference = reference.map_err(|error| error.to_string())?;
+                    let gpu = gpu?;
+                    let (vertices, indices) =
+                        readback(&device, &queue, gpu.buffers.as_ref().unwrap()).await;
+                    if digest {
+                        report_digest(id, &vertices, &indices, Some(&reference.value));
+                    }
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        assert_geometry(&description, &gpu, &vertices, &indices, &reference.value);
+                    }))
+                    .map_err(|_| "geometry check failed".to_owned())
+                }
                 EvaluationOutcome::Numerical(built) => {
-                    let description = describe_numerical_body(built.body(), &corpus_display_options())
+                    let (model, body) = built.body().solid();
+                    let description = describe_body(model, body, &corpus_display_options())
                         .map_err(|error| error.to_string())?;
                     let gpu = corpus_gpu(id, &mesher, &device, &description, started, &mut grid_faces)
                         .await?;

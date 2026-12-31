@@ -279,6 +279,7 @@ fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
             Ok(EvaluationOutcome::Tolerant(_)) => panic!("middle {middle}: no edge is proved"),
             Ok(EvaluationOutcome::Numerical(evaluation)) => evaluation,
             Ok(EvaluationOutcome::Exact(_)) => panic!("middle {middle}: an exact round"),
+            Ok(EvaluationOutcome::Model(_)) => panic!("middle {middle}: a form"),
             Err(error) => panic!("middle {middle}: {work:?}: {error}"),
         };
         let definition = evaluation.body().definition();

@@ -15,6 +15,7 @@ use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened, write_opened};
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use catallax_topology::{BodyId, Model};
@@ -260,6 +261,40 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             }
         }
     }
+}
+
+/// A cone from 5 mm to 3 mm over 10 mm stands on a rod 8 mm wide and 6 mm high. The file
+/// writes its directions to five digits, so the seam of the cone misses the corners it
+/// ends at. A path that runs beside the seam goes over it and over the upper rim at one
+/// place, where the order of the two says nothing.
+#[test]
+fn a_seam_that_misses_its_corners_leaves_a_cone_to_be_rounded() {
+    let part = part(include_bytes!("fixtures/cone-on-a-peg.step"));
+    let steps = [
+        json!({"id": "round", "op": "fillet", "body": "part", "radius": "4/5",
+        "edges": edge(["#144", "#105"])}),
+    ];
+    let result = part.tolerant("round", &steps);
+    let found = weigh_opened(result.opened(), 0, WITHIN, &mut Decider::default()).unwrap();
+    // The ball's centre is as far from the cone as from the flat. Between them it fills
+    // two right triangles beside the line to the corner, less a sector (Pappus).
+    let (r, pi) = (0.8f64, std::f64::consts::PI);
+    let lean = 1.04f64.sqrt();
+    let centre = 5.0 - 0.2 * r + r * lean;
+    let at = [centre - r / lean, r - 0.2 * r / lean];
+    let moment = |p: [f64; 2], q: [f64; 2]| (p[0] + q[0]) * (p[0] * q[1] - q[0] * p[1]) / 6.0;
+    let corners = [[5.0, 0.0], [centre, 0.0], [centre, r], at];
+    let kite: f64 = (0..4)
+        .map(|k| moment(corners[k], corners[(k + 1) % 4]))
+        .sum();
+    let angle = (0.2 / lean).acos();
+    let sector = centre * r * r * angle / 2.0 - r.powi(3) / 3.0 * (1.0 - angle.cos());
+    let known = pi * (64.0 * 6.0 + 10.0 / 3.0 * 49.0) + 2.0 * pi * (kite - sector);
+    let volume = found.0.volume;
+    assert!(
+        (volume.value - known).abs() <= volume.error && volume.error <= 1e-4 * known,
+        "{volume:?} for {known}"
+    );
 }
 
 /// A rod 10 mm across and 10 mm high whose wall is one spline closed on itself.
@@ -5621,6 +5656,75 @@ fn parted_faces_have_keys_of_their_own() {
             panic!("one wall of a pocket");
         };
         part = pushed(&part, wall, "-6");
+    }
+}
+
+/// The search for a refused move's distance starts after the first whole check,
+/// so it still finds as much as main did on these three public parts.
+#[test]
+fn a_refused_move_offers_main_distance() {
+    let cases: [(&[u8], &str, &str, f64); 3] = [
+        (
+            include_bytes!("fixtures/refusal/lift-plate.step"),
+            "#1324",
+            "-78.620",
+            2.2,
+        ),
+        (
+            include_bytes!("fixtures/refusal/feather-blade.step"),
+            "#1541",
+            "-46.629",
+            43.7,
+        ),
+        (
+            include_bytes!("fixtures/refusal/valve-panel.step"),
+            "#1405",
+            "0.53",
+            0.513,
+        ),
+    ];
+    for (bytes, face, by, main) in cases {
+        let solid = direct(bytes);
+        let asked = Rational::parse(by).unwrap();
+        let edit = |distance_mm| Edit::OffsetFace {
+            face: face.into(),
+            distance_mm,
+        };
+        let dec = &mut Decider::default();
+        let refusal = solid
+            .clone()
+            .apply(
+                edit(asked.clone()),
+                Default::default(),
+                Default::default(),
+                dec,
+            )
+            .unwrap_err();
+        let catallax_import::numerical::ImportError::Numerical(refusal) = refusal else {
+            panic!("{refusal:?}");
+        };
+        assert_eq!(
+            refusal.code, "direct.move-face",
+            "{face} by {by}: {refusal:?}"
+        );
+        let offered = limit(&refusal.detail);
+        assert!(
+            offered + 1e-9 >= main,
+            "{face} by {by}: offered {offered}, main {main}: {}",
+            refusal.detail
+        );
+        let signed = if by.starts_with('-') {
+            -offered
+        } else {
+            offered
+        };
+        let made = solid.apply(
+            edit(Rational::parse(&format!("{signed}")).unwrap()),
+            Default::default(),
+            Default::default(),
+            dec,
+        );
+        assert!(made.is_ok(), "{face} by {signed}: {made:?}");
     }
 }
 

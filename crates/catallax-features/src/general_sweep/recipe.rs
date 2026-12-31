@@ -1,9 +1,11 @@
-//! Fitted recipe construction. Only the numerical admission callback publishes a body.
+//! Fitted recipe construction. Only admission publishes a body.
 
 use super::*;
+use crate::model_body::{self, ModelBody};
 use catallax_recipe::{ElementId, Operation, Origin, PathSegment, Recipe, Role, Step, StepId};
 use catallax_shapes::PointDef;
 use catallax_topology::{Body, BodyId, BodyKind, Edge, Lump, Model, Shell, Vertex};
+use std::sync::Arc;
 
 /// A private fitted model awaiting numerical embedding and admission.
 /// Its geometry is a rational approximation, not an exact answer to the recipe.
@@ -17,10 +19,9 @@ pub struct RecipeCandidate {
 
 /// An ordinary saved recipe with an admitted numerical sweep result.
 pub struct RecipeSwept {
-    /// Admitted boundary with its numerical tolerance and checks.
-    pub body: NumericalBody,
-    /// Original authored definition for save and parameter rebuild.
-    pub recipe: Recipe,
+    /// The fitted body as one body of the model, with the authored recipe
+    /// that save and parameter rebuild need.
+    pub body: ModelBody,
     /// Pointwise section-law and profile fitting checks per sweep.
     pub checks: BTreeMap<StepId, SweepChecks>,
     /// Original operation origins of every retained fitted face.
@@ -39,37 +40,42 @@ fn require_budget() -> Result<(), Refusal> {
 }
 
 impl RecipeCandidate {
-    /// Embeds the fitted geometry and admits only a numerical body. This follows
-    /// the existing numerical Boolean selection callback convention. No exact
-    /// evaluation checkpoint is returned or made available by this producer.
-    /// The caller must keep the same operation-budget scope active across
-    /// `prepare_recipe` and this admission callback; neither stage resets it.
-    pub fn admit<T>(
-        self,
-        admit: impl FnOnce(
-            Model,
-            BodyId,
-            &NumericalOptions,
-            &mut Decider,
-        ) -> Result<(NumericalBody, T), Refusal>,
-        dec: &mut Decider,
-    ) -> Result<(RecipeSwept, T), Refusal> {
+    /// Embeds the fitted geometry and stores it as one body of the model,
+    /// within the stated tolerance. Also returns the fitted model the
+    /// embedding read. No exact evaluation checkpoint is returned. The caller
+    /// must keep the same operation-budget scope active across
+    /// `prepare_recipe` and this call; neither stage resets it.
+    pub fn admit(self, dec: &mut Decider) -> Result<(RecipeSwept, (Model, BodyId)), Refusal> {
         require_budget()?;
-        let face_origins = self
+        let face_origins: BTreeMap<String, Vec<Origin>> = self
             .model
             .faces_of_body(self.body)
             .into_iter()
             .map(|id| (format!("{id:?}"), self.model.face_origins(id).to_vec()))
             .collect();
-        let (body, consumer) = admit(self.model, self.body, &self.options, dec)?;
+        let (definition, trims) = crate::numerical_embedding::definition_from_exact_model(
+            &self.model,
+            self.body,
+            self.recipe.name.clone(),
+            &self.options.tolerance_mm,
+            dec,
+        )?;
+        let held = model_body::hold(
+            &self.model,
+            self.body,
+            &definition,
+            &trims,
+            &face_origins,
+            self.options,
+            dec,
+        )?;
         Ok((
             RecipeSwept {
-                body,
-                recipe: self.recipe,
+                body: ModelBody::new(Arc::new(self.recipe), held),
                 checks: self.checks,
                 face_origins,
             },
-            consumer,
+            (self.model, self.body),
         ))
     }
 }
@@ -162,8 +168,8 @@ pub(crate) fn path_needs_numerical(recipe: &Recipe, path: &StepId) -> bool {
     numerical
 }
 
-/// Constructs the fitted recipe privately. The caller must supply the numerical
-/// embedding/admission consumer before obtaining an editable numerical body.
+/// Constructs the fitted recipe privately. The caller admits it to obtain the
+/// body.
 /// Requires a caller-owned operation budget that remains active through `admit`.
 pub fn prepare_recipe(
     recipe: &Recipe,
@@ -613,10 +619,7 @@ mod tests {
         assert!(!work.exhausted);
         let candidate = prepared.unwrap();
         let error = candidate
-            .admit::<()>(
-                |_, _, _, _| panic!("an admission callback must not run outside a work scope"),
-                &mut Decider::default(),
-            )
+            .admit(&mut Decider::default())
             .err()
             .expect("unbudgeted admission must refuse");
         assert_eq!(error.code, "sweep.operation-budget-required");

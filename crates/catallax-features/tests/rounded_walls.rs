@@ -34,10 +34,13 @@ fn weighed(steps: &[Value]) -> (f64, f64) {
     let outcome = result.unwrap_or_else(|error| panic!("{error:?}, {work:?}"));
     let dec = &mut Decider::default();
     let weight = match outcome {
-        EvaluationOutcome::Exact(built) => EditSolid::of_model(&built.model, built.result, dec)
-            .unwrap()
-            .weigh(1e-9, dec)
-            .unwrap(),
+        EvaluationOutcome::Exact(checkpoint) => {
+            let built = checkpoint.into_built();
+            EditSolid::of_model(&built.model, built.result, dec)
+                .unwrap()
+                .weigh(1e-9, dec)
+                .unwrap()
+        }
         EvaluationOutcome::Model(built) => EditSolid::of_model(built.model(), built.body(), dec)
             .unwrap()
             .weigh(1e-9, dec)

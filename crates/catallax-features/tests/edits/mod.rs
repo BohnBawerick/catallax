@@ -128,6 +128,15 @@ pub fn read(name: &str, outcome: EvaluationOutcome) -> Part {
                 origins: built.face_origins().values().cloned().collect(),
             }
         }
+        EvaluationOutcome::Model(built) => {
+            let (model, body, within) = (built.model(), built.body(), built.tolerance_mm());
+            let solid = EditSolid::of_model_within(model, body, within, dec).unwrap();
+            Part {
+                step: solid.publish(dec).unwrap().bytes,
+                solid,
+                origins: built.face_origins().values().cloned().collect(),
+            }
+        }
         EvaluationOutcome::Exact(_) => panic!("{name}: a body with fitted faces is not exact"),
     }
 }

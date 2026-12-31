@@ -17,9 +17,18 @@ pub(super) struct Record {
     edge_parameters: Vec<[Rational; 2]>,
     face_keys: Vec<String>,
     /// By face, loop and place in the loop.
-    places: Vec<Vec<Vec<([[Rational; 2]; 2], CopyTag)>>>,
+    places: Vec<Vec<Vec<Place>>>,
     /// The retained u/v curves, in the order they were given.
     native: Vec<Native>,
+}
+
+/// Where a use starts and ends on its face, the way its loop goes.
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
+struct Place {
+    uv: [[Rational; 2]; 2],
+    /// Not stored: a body that is read back has every copy independent.
+    #[transfer(skip)]
+    tag: CopyTag,
 }
 
 /// A retained u/v curve.
@@ -29,9 +38,11 @@ struct Native {
     boundary: usize,
     use_index: usize,
     edge: String,
-    /// The curve and its tag, where the model holds no copy of this use: a flat
-    /// face has none.
-    own: Option<(BSplineCurve, CopyTag)>,
+    /// The curve, where the model holds no copy of this use: a flat face has
+    /// none.
+    own: Option<BSplineCurve>,
+    #[transfer(skip)]
+    tag: CopyTag,
 }
 
 /// The definition and native trims of a body, as they were admitted.
@@ -62,7 +73,8 @@ impl Record {
                     boundary: trim.boundary,
                     use_index: trim.use_index,
                     edge: trim.edge.clone(),
-                    own: flat.then(|| (trim.curve.clone(), trim.tag.clone())),
+                    own: flat.then(|| trim.curve.clone()),
+                    tag: trim.tag.clone(),
                 }
             })
             .collect();
@@ -83,7 +95,10 @@ impl Record {
                     let rows = face.loops.iter();
                     rows.map(|row| {
                         row.iter()
-                            .map(|trim| (trim.uv.clone(), trim.tag.clone()))
+                            .map(|trim| Place {
+                                uv: trim.uv.clone(),
+                                tag: trim.tag.clone(),
+                            })
                             .collect()
                     })
                     .collect()
@@ -155,13 +170,13 @@ impl Record {
                         .map(|(boundary, row)| {
                             row.iter()
                                 .zip(coedges(index, boundary))
-                                .map(|((uv, tag), coedge)| {
+                                .map(|(place, coedge)| {
                                     let coedge = model.coedge(*coedge);
                                     NumericalTrim {
                                         edge: edge_at[&coedge.edge],
                                         sense: coedge.sense,
-                                        uv: uv.clone(),
-                                        tag: tag.clone(),
+                                        uv: place.uv.clone(),
+                                        tag: place.tag.clone(),
                                     }
                                 })
                                 .collect()
@@ -174,13 +189,13 @@ impl Record {
             .native
             .iter()
             .map(|native| {
-                let (curve, tag) = native.own.clone().unwrap_or_else(|| {
+                let curve = native.own.clone().unwrap_or_else(|| {
                     let coedge = coedges(native.face, native.boundary)[native.use_index];
                     let trace = model.trace(coedge).expect("a curved face holds its copy");
                     let TracePath::Curve(curve) = &trace.path else {
                         unreachable!("a retained curve is the copy of its use")
                     };
-                    (curve.clone(), trace.tag.clone())
+                    curve.clone()
                 });
                 NumericalNativeTrim {
                     face: self.face_keys[native.face].clone(),
@@ -188,7 +203,7 @@ impl Record {
                     use_index: native.use_index,
                     edge: native.edge.clone(),
                     curve,
-                    tag,
+                    tag: native.tag.clone(),
                 }
             })
             .collect();

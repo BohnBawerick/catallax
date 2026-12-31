@@ -71,6 +71,11 @@ const FLAT: f64 = 1e-6;
 /// [`Shape::pole_at`]. A corner that misses the tip by a rounding has any angle at all.
 const AT_POLE: f64 = 1e-6;
 
+/// So many paths that find the face on both sides of one boundary are no accident of
+/// two edges that cross by a hair: the boundary goes round one part here and round the
+/// other there.
+const TORN: usize = 8;
+
 /// The parameters that points lie within.
 fn boxed(points: &[Uv]) -> [Uv; 2] {
     let mut held = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
@@ -1025,7 +1030,8 @@ impl Chart {
         // when two edges run beside each other, so that turning the loop over does not
         // turn the face.
         self.told(|exact| self.parted_by(strands, seams, &|_| 0.0, exact, false))
-            .map(|(left, either, _)| (left, either, true))
+            .map(|(left, either, _)| (left, either, torn))
+            .or(Some((left, either, torn)))
     }
 
     fn parted_by(
@@ -1058,12 +1064,14 @@ impl Chart {
         if either {
             told[0] = Some(true);
         }
+        let mut contradicted = false;
         let share = |k: usize, by: f64| (0.5 + by * k as f64).fract();
         for s in 0..strands.len() {
             if told[s].is_some() {
                 continue;
             }
             let mut best: Option<(f64, Vec<(usize, bool)>)> = None;
+            let mut torn = 0;
             for k in 0..64 {
                 let to = self.spot(strands[s][k % strands[s].len()].0, k);
                 let from = if open.is_empty() {
@@ -1123,7 +1131,11 @@ impl Chart {
                         && first.is_none_or(|own| own.1 == *left)
                 };
                 if careful && !found.1.iter().all(same) {
-                    return Some((Vec::new(), either, true));
+                    torn += 1;
+                    if torn == TORN {
+                        return None;
+                    }
+                    continue;
                 }
                 let clear = found.0;
                 if best.as_ref().is_none_or(|best| clear > best.0) {
@@ -1136,8 +1148,13 @@ impl Chart {
             for (strand, left) in best?.1 {
                 told[strand] = Some(left);
             }
+            contradicted |= careful && torn > 0;
         }
-        Some((told.into_iter().collect::<Option<_>>()?, either, false))
+        Some((
+            told.into_iter().collect::<Option<_>>()?,
+            either,
+            contradicted,
+        ))
     }
 
     /// The borders of the surface that no bounded face reaches: along which parameter each

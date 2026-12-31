@@ -1,9 +1,11 @@
 //! Native previews keep repaired boundaries in physical millimetres.
+#[path = "common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-import/tests/common/mod.rs"]
 mod step_fixtures;
 
 use catallax_import::{sha256_hex, tolerant};
-use catallax_mesh::{PreviewOptions, preview_tolerant_body};
+use catallax_mesh::PreviewOptions;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 
 #[test]
@@ -26,7 +28,7 @@ fn reconstructed_pole_edges_preserve_the_half_sphere_display() {
         max_vertices: 20_000,
     };
     // Preview has no implicit work allowance. This checks geometry, not latency.
-    let preview = preview_tolerant_body(&import, 0, &options, &mut Decider::default()).unwrap();
+    let preview = drawing::of_opened(&import, 0, &options, &mut Decider::default()).unwrap();
     let mut sphere_area = 0.0;
     let mut plane_area = 0.0;
     let mut highest_y: f64 = 0.0;
@@ -110,7 +112,7 @@ fn repaired_line_previews_ignore_vector_scale_and_source_length_units() {
         });
         let import = import.unwrap();
         assert!(!work.exhausted);
-        let preview = preview_tolerant_body(
+        let preview = drawing::of_opened(
             &import,
             0,
             &PreviewOptions {
@@ -193,7 +195,7 @@ fn an_open_sheet_is_drawn_and_saved_as_one() {
             angular_deviation: None,
             max_vertices: 2_000,
         };
-        let preview = preview_tolerant_body(import, 0, &options, dec).unwrap();
+        let preview = drawing::of_opened(import, 0, &options, dec).unwrap();
         assert!(preview.omitted.is_empty());
         assert_eq!(preview.faces.len(), 5);
         // The volume between the sheet and the origin, a corner of the box, is
@@ -273,7 +275,7 @@ fn a_vertex_admitted_off_a_face_previews_within_the_request_allowance() {
             max_vertices: 2_000,
         };
         let (preview, work) = with_operation_budget(100_000_000, || {
-            preview_tolerant_body(&import, 0, &options, &mut Decider::default())
+            drawing::of_opened(&import, 0, &options, &mut Decider::default())
         });
         let preview = preview.unwrap();
         assert!(work.used < 1_000_000, "preview work {}", work.used);
@@ -308,7 +310,7 @@ fn a_native_sphere_previews_within_a_fraction_of_the_request_allowance() {
         max_vertices: 20_000,
     };
     let (preview, work) = with_operation_budget(100_000_000, || {
-        preview_tolerant_body(&import, 0, &options, &mut Decider::default())
+        drawing::of_opened(&import, 0, &options, &mut Decider::default())
     });
     let preview = preview.unwrap();
     assert!(work.used < 5_000_000, "preview work {}", work.used);
@@ -361,7 +363,7 @@ fn a_reopened_rolling_ball_rim_previews_within_the_request_allowance() {
         ..Default::default()
     });
     let (preview, work) = with_operation_budget(100_000_000, || {
-        preview_tolerant_body(import, body, &options, &mut Decider::default())
+        drawing::of_opened(import, body, &options, &mut Decider::default())
     });
     let preview = preview.unwrap();
     assert!(work.used < 20_000_000, "preview work {}", work.used);
@@ -374,7 +376,7 @@ fn a_reopened_rolling_ball_rim_previews_within_the_request_allowance() {
     let volume = volume(&preview);
     assert!((volume - 318_005.673).abs() < 2.5, "volume {volume}");
     let (coarse, budget) = with_operation_budget(work.used - 1, || {
-        preview_tolerant_body(import, body, &options, &mut Decider::default())
+        drawing::of_opened(import, body, &options, &mut Decider::default())
     });
     let coarse = coarse.unwrap();
     assert!(!budget.exhausted);
@@ -432,7 +434,7 @@ fn a_periodic_conical_face_closes_at_its_declared_vertex() {
         &mut Decider::default(),
     )
     .unwrap();
-    let view = preview_tolerant_body(
+    let view = drawing::of_opened(
         &import,
         0,
         &PreviewOptions::from(&catallax_mesh::MeshOptions::default()),
@@ -478,7 +480,7 @@ fn a_native_face_with_no_finite_trim_does_not_hide_its_neighbour() {
     )
     .unwrap();
     let (preview, work) = with_operation_budget(100_000_000, || {
-        preview_tolerant_body(
+        drawing::of_opened(
             &import,
             0,
             &PreviewOptions::default(),
@@ -504,7 +506,7 @@ fn a_native_face_with_no_finite_trim_does_not_hide_its_neighbour() {
         "disk area {area}"
     );
     let (refusal, work) = with_operation_budget(0, || {
-        preview_tolerant_body(
+        drawing::of_opened(
             &import,
             0,
             &PreviewOptions::default(),
@@ -529,7 +531,7 @@ fn native_edges_remain_drawable_when_no_face_has_a_finite_trim() {
         &mut Decider::default(),
     )
     .unwrap();
-    let view = preview_tolerant_body(
+    let view = drawing::of_opened(
         &import,
         0,
         &PreviewOptions::default(),
@@ -645,7 +647,7 @@ fn a_ball_with_three_cuts_draws_whole(across: [f64; 3]) {
         angular_deviation: None,
         max_vertices: 20_000,
     };
-    let preview = preview_tolerant_body(&import, 0, &options, &mut Decider::default()).unwrap();
+    let preview = drawing::of_opened(&import, 0, &options, &mut Decider::default()).unwrap();
     let area: f64 = preview
         .triangles
         .iter()

@@ -657,7 +657,7 @@ fn a_part_with_two_corners_a_hair_apart_is_printed_and_drawn() {
             dec,
         );
         let display = display.unwrap().value;
-        let preview = catallax_mesh::preview_mesh_body(
+        let preview = catallax_mesh::preview_body(
             &built.model,
             built.result,
             &catallax_mesh::PreviewOptions::default(),

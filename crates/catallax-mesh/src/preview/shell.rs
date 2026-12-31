@@ -20,7 +20,6 @@ use super::region::{Drawn, optional};
 use crate::{PreviewFace, PreviewMesh, Triangle};
 
 type P = [f64; 3];
-type Mesh = PreviewMesh<String, String>;
 
 /// Places looked at on each face.
 const PROBES: usize = 16;
@@ -29,8 +28,8 @@ const PROBES: usize = 16;
 const RAY: P = [0.540_302_305_868, 0.341_470_984_808, 0.769_112_375_934];
 
 /// Draws a face as the other part of its surface into a scratch mesh.
-pub(super) type Other<'a> =
-    dyn FnMut(usize, &mut Mesh, &mut Decider) -> Result<Drawn, Refusal> + 'a;
+pub(super) type Other<'a, F, E> =
+    dyn FnMut(usize, &mut PreviewMesh<F, E>, &mut Decider) -> Result<Drawn, Refusal> + 'a;
 
 /// One face's triangles as one of its two parts.
 struct Side {
@@ -48,11 +47,11 @@ struct Side {
 /// their boundaries on their left. Faces that share points of their boundaries
 /// make a shell. `solids` parts the faces by the solid they bound: one solid's
 /// hollows are seen with its outside, and apart from other solids.
-pub(super) fn settle(
-    mesh: &mut Mesh,
+pub(super) fn settle<F: Clone, E>(
+    mesh: &mut PreviewMesh<F, E>,
     drawn: &[Drawn],
     solids: &[Range<usize>],
-    other: &mut Other<'_>,
+    other: &mut Other<'_, F, E>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let shells = shells(drawn, mesh.positions.len());
@@ -76,12 +75,12 @@ pub(super) fn settle(
         }
         return Ok(());
     }
-    let mut scratch = Mesh {
+    let mut scratch = PreviewMesh {
         positions: mesh.positions.clone(),
-        ..Mesh::default()
+        ..PreviewMesh::default()
     };
     // Each face as its flag gives it.
-    let told = |mesh: &Mesh, face: usize| Side {
+    let told = |mesh: &PreviewMesh<F, E>, face: usize| Side {
         face,
         other: false,
         triangles: mesh.triangles[mesh.faces[face].triangles.clone()]
@@ -195,10 +194,10 @@ impl Side {
     }
 }
 
-fn read_other(
+fn read_other<F, E>(
     face: usize,
-    scratch: &mut Mesh,
-    other: &mut Other<'_>,
+    scratch: &mut PreviewMesh<F, E>,
+    other: &mut Other<'_, F, E>,
     dec: &mut Decider,
 ) -> Result<Side, Refusal> {
     let start = scratch.triangles.len();
@@ -217,7 +216,7 @@ fn read_other(
 }
 
 /// Puts the chosen triangles in the mesh, with the points they use.
-fn relay(mesh: &mut Mesh, scratch: Mesh, chosen: &[Side]) {
+fn relay<F: Clone, E>(mesh: &mut PreviewMesh<F, E>, scratch: PreviewMesh<F, E>, chosen: &[Side]) {
     // The body's own points stay where they are. Points made inside a face go
     // with the part they were made for.
     let edges = mesh.edges.iter().flat_map(|edge| &edge.vertices);
@@ -252,7 +251,7 @@ fn relay(mesh: &mut Mesh, scratch: Mesh, chosen: &[Side]) {
             *at = place[*at];
         }
     }
-    let names: Vec<String> = mesh.faces.iter().map(|face| face.face.clone()).collect();
+    let names: Vec<F> = mesh.faces.iter().map(|face| face.face.clone()).collect();
     mesh.triangles.clear();
     mesh.faces.clear();
     for (side, name) in chosen.iter().zip(names) {

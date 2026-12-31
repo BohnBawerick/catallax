@@ -130,12 +130,9 @@ fn stated(evaluation: &TolerantEvaluation, out: &Path, limit: u64) -> io::Result
         evaluation
             .bodies()
             .map(|(import, body)| {
-                catallax_mesh::preview_tolerant_body(
-                    import,
-                    body,
-                    &Default::default(),
-                    &mut Decider::default(),
-                )
+                let dec = &mut Decider::default();
+                let filled = import.filled_to_draw(body, dec)?;
+                catallax_mesh::preview_body(&filled.model, filled.body, &Default::default(), dec)
             })
             .collect::<Result<Vec<_>, _>>()
     });

@@ -85,6 +85,8 @@ pub struct BodyOutcome {
     /// What its marks leave unsure, where that was not looked at as the file was opened
     /// and somebody has asked since.
     doubt: OnceLock<Option<String>>,
+    /// The same with a copy of every edge on each of its faces, for edits.
+    followed: OnceLock<Arc<super::Filled>>,
     moved: Vec<crate::FaceTolerance>,
 }
 
@@ -102,6 +104,7 @@ impl BodyOutcome {
             repaired_faces: None,
             solid: OnceLock::new(),
             doubt: OnceLock::new(),
+            followed: OnceLock::new(),
             moved: Vec::new(),
         }
     }
@@ -143,6 +146,10 @@ impl BodyOutcome {
     /// exact body whose file wrote them apart by rounding. At most 1 nm.
     pub fn moved(&self) -> &[crate::FaceTolerance] {
         &self.moved
+    }
+    /// Whether only surfaces could be read, with no solid or sheet made of them.
+    pub fn is_loose(&self) -> bool {
+        matches!(self.storage, Storage::Source)
     }
     pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
         self.repaired_faces.as_ref()
@@ -436,11 +443,37 @@ impl OpenedStep {
     }
     /// One body as the one solid model holds it, by the file's own geometry. It is
     /// made when it is first asked for, and kept. A file can hold thousands of bodies
-    /// that nobody looks at, and one takes more room than all else kept of it.
-    /// No request is charged for it: the first could run out where the next, which finds
-    /// it made, does not.
-    pub(crate) fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
-        let kept = &self.bodies[index].solid;
+    /// that nobody looks at, and one takes more room than all else kept of it. The
+    /// request that has it made pays for it.
+    ///
+    /// Its tolerances are those found when the file was opened. An edge has no copy on
+    /// its faces, but where only a copy tells which part of a surface is meant.
+    pub fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
+        let asked = super::filled::Asked {
+            as_listed: false,
+            ..super::filled::Asked::DRAWN
+        };
+        self.made(&self.bodies[index].solid, index, asked, dec)
+    }
+
+    /// [`Self::solid`] for an edit, which needs each edge's copy on its faces and the gap
+    /// between the two. The copies take most of the time and the room.
+    pub(super) fn followed(
+        &self,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<&super::Filled, Error> {
+        let asked = super::filled::Asked::KEPT;
+        self.made(&self.bodies[index].followed, index, asked, dec)
+    }
+
+    fn made<'a>(
+        &'a self,
+        kept: &'a OnceLock<Arc<super::Filled>>,
+        index: usize,
+        asked: super::filled::Asked<'_>,
+        dec: &mut Decider,
+    ) -> Result<&'a super::Filled, Error> {
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
@@ -451,16 +484,20 @@ impl OpenedStep {
         let stated = self
             .parsed_source()
             .and_then(|parsed| parsed.recorded_tolerance(self.source.mm_per_unit()));
-        let made = uncharged_memo(|| match read {
-            Some((import, body)) => import.filled_with(body, stated.as_ref(), dec),
-            None => self.filled_from_source(index, stated.as_ref(), dec),
-        })?;
+        let asked = super::filled::Asked {
+            stated: stated.as_ref(),
+            ..asked
+        };
+        let made = match read {
+            Some((import, body)) => import.filled_with(body, asked, dec),
+            None => self.filled_from_source(index, asked, dec),
+        }?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
     /// What `look` says is unsure of a body whose marks [`Self::sides_unread`]. Every step
     /// that takes the body asks, and looking costs as much as the step itself on a part of
-    /// many faces, so it is done once. No request is charged for it, as for [`Self::solid`].
+    /// many faces, so it is done once, and no request is charged for it.
     pub(super) fn doubt(
         &self,
         index: usize,
@@ -497,11 +534,20 @@ impl OpenedStep {
         Ok(self.angles.get_or_init(|| angles))
     }
 
+    /// The model a body was built and proved exactly in, and where in it. `None` for a
+    /// body that is not exact. [`Self::solid`] gives any body.
+    pub fn exact(&self, index: usize) -> Option<(&Model, BodyId)> {
+        match &self.bodies.get(index)?.storage {
+            Storage::Certified { model, body } => Some((model, *body)),
+            Storage::Tolerant(_) | Storage::Source => None,
+        }
+    }
+
     /// A body as its file declares it, before any repair.
     fn filled_from_source(
         &self,
         index: usize,
-        stated: Option<&Rational>,
+        asked: super::filled::Asked<'_>,
         dec: &mut Decider,
     ) -> Result<super::Filled, Error> {
         let parsed = self
@@ -509,10 +555,6 @@ impl OpenedStep {
             .ok_or_else(|| Refusal::new("tolerant.open", "the file's own geometry was not kept"))?;
         let angles = self.angles(parsed, dec)?;
         let body = self.source.bodies()[index].materialize(dec)?;
-        let asked = super::filled::Asked {
-            stated,
-            ..super::filled::Asked::KEPT
-        };
         super::filled::fill(parsed, self.source.mm_per_unit(), angles, &body, asked, dec)
     }
 
@@ -862,6 +904,7 @@ fn sure(
     match sides.turns.iter().position(|turn| !turn.is_none()) {
         Some(face) => Err(ImportRefusal::NotSolid {
             detail: format!("face {}: {TURNED}", face_name(built, face)),
+            refusal: None,
         }
         .into()),
         None => Ok(()),
@@ -1067,16 +1110,44 @@ mod tests {
         }
     }
 
-    /// The first request for a body answers what any later one does.
+    /// Making a body is part of the work of the request that asks for it first. One that
+    /// cannot pay leaves nothing behind, and one that can does not pay twice.
     #[test]
-    fn nobody_pays_for_the_solid_of_a_body() {
-        let opened = open(&box_step(BoxFixture::new(["2", "3", "4"])), n::DEFAULT_WORK);
+    fn the_first_request_for_a_body_pays_for_it() {
+        let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
+        let opened = open(text, n::DEFAULT_WORK);
+        let ask = |work| {
+            let ask = || opened.solid(0, &mut Decider::default()).map(|_| ());
+            with_operation_budget(work, ask)
+        };
+        let (poor, _) = ask(1);
+        assert_eq!(
+            Refusal::from(poor.unwrap_err()).code,
+            "numbers.operation-budget"
+        );
         assert!(opened.bodies[0].solid.get().is_none());
-        let (faces, work) = with_operation_budget(1, || {
-            let solid = opened.solid(0, &mut Decider::default()).unwrap();
-            solid.model.faces_of_body(solid.body).len()
-        });
-        assert_eq!((faces, work.used), (6, 0));
+        let (first, work) = ask(n::DEFAULT_WORK);
+        first.unwrap();
+        assert!(work.used > 1, "{work:?}");
+        let (next, work) = ask(1);
+        next.unwrap();
+        assert_eq!(work.used, 0);
+    }
+
+    /// The copies of the edges are most of a body's cost, and only edits read them.
+    #[test]
+    fn a_reader_does_not_pay_for_the_copies_of_the_edges() {
+        let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
+        let opened = open(text, n::DEFAULT_WORK);
+        let dec = &mut Decider::default();
+        let copies = |filled: &crate::tolerant::Filled| {
+            let edges = filled.edges.iter().filter_map(|(_, edge)| *edge);
+            let uses = edges.flat_map(|edge| filled.model.coedges_of_edge(edge));
+            uses.filter(|id| filled.model.trace(*id).is_some()).count()
+        };
+        assert_eq!(copies(opened.solid(0, dec).unwrap()), 0);
+        assert!(opened.bodies[0].followed.get().is_none());
+        assert!(copies(opened.followed(0, dec).unwrap()) > 0);
     }
 
     /// What the marks of a body leave unsure is looked for once, however many steps ask,
@@ -1168,7 +1239,7 @@ mod tests {
         let (answer, tier) = proved(&wrong);
         assert_ne!(tier, Tier::ValidSolid);
         assert!(
-            matches!(&answer, Err(Error::Source(ImportRefusal::NotSolid { detail }))
+            matches!(&answer, Err(Error::Source(ImportRefusal::NotSolid { detail, .. }))
                 if detail.contains("the wrong way round")),
             "{answer:?}"
         );

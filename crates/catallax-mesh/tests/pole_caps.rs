@@ -1,7 +1,9 @@
 //! Balls cut by a flat whose rim passes through a pole of the ball or beside
-//! it, drawn by both ways an approximate part is, and again from the file each is
+//! it, drawn as it opens, and again from the file each is
 //! saved as. Caps cut open from the rim to the pole, and cones split beside their
 //! point. Wedges of a ball, whose edges end at both poles.
+#[path = "common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
@@ -9,9 +11,7 @@ use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{
-    PreviewMesh, PreviewOptions, Triangle, preview_mesh_body, preview_step, preview_tolerant_body,
-};
+use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -199,7 +199,7 @@ fn opened(source: &[u8]) -> Result<Option<Drawn>, String> {
     match opened.body(0) {
         Some(BodyView::Certified { .. }) => Ok(None),
         Some(BodyView::Tolerant { import, body }) => {
-            let drawn = preview_tolerant_body(import, body, &options(), dec)
+            let drawn = drawing::of_opened(import, body, &options(), dec)
                 .map_err(|refusal| format!("{refusal:?}"))?;
             if !whole(&drawn) {
                 return Err(format!("not closed, left out {:?}", drawn.omitted));
@@ -260,14 +260,6 @@ fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
                         })
                     });
                     check(way, found);
-                }
-                if matches!(ball, Ball::Sphere | Ball::Closed) {
-                    let drawn = preview_step(&source, &options(), &mut Decider::default());
-                    let drawn = drawn.map(|step| Some(volume(&step.mesh)));
-                    check(
-                        "from the file",
-                        drawn.map_err(|refusal| format!("{refusal:?}")),
-                    );
                 }
             }
         }
@@ -736,10 +728,10 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
             };
             let found = match opened.body(0) {
                 Some(BodyView::Certified { model, body }) => {
-                    preview_mesh_body(model, body, &options, dec).map(|mesh| named(&mesh))
+                    preview_body(model, body, &options, dec).map(|mesh| named(&mesh))
                 }
                 Some(BodyView::Tolerant { import, body }) => {
-                    preview_tolerant_body(import, body, &options, dec)
+                    drawing::of_opened(import, body, &options, dec)
                 }
                 _ => panic!("{name}: {:?}", opened.first_refusal()),
             };
@@ -756,12 +748,6 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
                 Err(refusal) => wrong.push(format!("{name} {way} at {chord}: {refusal:?}")),
             };
             check("opened", found);
-            // The file's own way does not read a turned line, a hyperbola's trim
-            // or a spline that closes on itself unsaid.
-            if name.starts_with("upright") || name.starts_with("cone wedge") {
-                let drawn = preview_step(&source, &options, dec).map(|step| step.mesh);
-                check("from the file", drawn);
-            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -972,7 +958,7 @@ fn a_wedge_of_a_ball_turns_at_its_poles_by_its_own_angle() {
                 .unwrap();
                 let record = found.bodies()[0].recorded_tolerance_mm();
                 assert_eq!(record.is_some(), is_recorded);
-                let drawn = preview_tolerant_body(&found, 0, &options(), dec).unwrap();
+                let drawn = drawing::of_opened(&found, 0, &options(), dec).unwrap();
                 let volume = volume(&drawn);
                 let traces = found.evidence().native_trims.iter();
                 let mut spans: Vec<f64> = traces
@@ -1024,7 +1010,7 @@ fn a_rim_whose_ends_are_written_apart_goes_all_the_way_round() {
         let source = f.solid(&faces);
         let dec = &mut Decider::default();
         let found = import_step(&source, &sha256_hex(&source), Default::default(), dec).unwrap();
-        let drawn = preview_tolerant_body(&found, 0, &options(), dec).unwrap();
+        let drawn = drawing::of_opened(&found, 0, &options(), dec).unwrap();
         let truth = PI * RADIUS * RADIUS * HEIGHT;
         assert!((volume(&drawn) / truth - 1.).abs() < 0.012, "{off}");
         assert!(drawn.omitted.is_empty(), "{off}");

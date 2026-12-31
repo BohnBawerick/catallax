@@ -1,5 +1,5 @@
 //! Feature recognition: the holes, bosses and slots of a body, read off its
-//! faces. Exact, numerical and tolerant bodies are read alike.
+//! faces. A body within a tolerance is read like an exact one.
 //!
 //! The method is the rule-based one of the literature: features are patterns
 //! in the faces of the B-rep, the side of each surface that holds material and
@@ -39,39 +39,26 @@ use std::{
     f64::consts::TAU,
 };
 
-use catallax_import::tolerant::admission::TolerantImport;
-use catallax_mesh::skin::{Skin, Wall, skin_body, skin_numerical_body, skin_tolerant_body};
+use catallax_mesh::skin::{Skin, Wall, skin_body};
 use catallax_numbers::{Decider, Refusal};
-use catallax_topology::{BodyId, FaceId, Model, numerical::NumericalBody};
+use catallax_topology::{BodyId, FaceId, Model};
 
 type Xyz = [f64; 3];
 
 /// The features of one body.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Recognised<F = FaceId> {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recognised {
     /// Round holes, each once.
-    pub holes: Vec<Hole<F>>,
+    pub holes: Vec<Hole>,
     /// Groups of equal holes, as indices into `holes`. A hole is in at most one.
     pub hole_patterns: Vec<Vec<usize>>,
     /// Round bosses.
-    pub bosses: Vec<Boss<F>>,
+    pub bosses: Vec<Boss>,
     /// Slots with round ends.
-    pub slots: Vec<Slot<F>>,
+    pub slots: Vec<Slot>,
     /// Faces that could not be read. A feature that needs one is missing, and
     /// what only such a face could tell is `None`.
-    pub unread: Vec<F>,
-}
-
-impl<F> Default for Recognised<F> {
-    fn default() -> Self {
-        Self {
-            holes: Vec::new(),
-            hole_patterns: Vec::new(),
-            bosses: Vec::new(),
-            slots: Vec::new(),
-            unread: Vec::new(),
-        }
-    }
+    pub unread: Vec<FaceId>,
 }
 
 /// A round hole. Each width of a stepped hole is one.
@@ -131,41 +118,13 @@ pub struct Slot<F = FaceId> {
 }
 
 /// Recognises the holes, hole patterns, bosses and slots of a body in a model,
-/// exact or with recorded tolerances.
+/// exact or within a tolerance.
 ///
 /// The body is read as it stands; nothing is built or changed. The cost grows
-/// with the number of faces and edges. It charges no work and stops at the
-/// decider's deadline.
-pub fn recognise(model: &Model, body: BodyId, dec: &Decider) -> Result<Recognised, Refusal> {
-    Ok(read(&skin_body(model, body)?, dec)?.0)
-}
-
-/// [`recognise`] for a numerical body, by its own face keys.
-pub fn recognise_numerical(
-    body: &NumericalBody,
-    dec: &Decider,
-) -> Result<Recognised<String>, Refusal> {
-    Ok(read(&skin_numerical_body(body)?, dec)?.0)
-}
-
-/// [`recognise`] for a tolerant body of an opened STEP file, by the names its
-/// faces have there. `index` counts the bodies of the import. Points on
-/// surfaces with no simple form cost work.
-pub fn recognise_tolerant(
-    import: &TolerantImport,
-    index: usize,
-    dec: &mut Decider,
-) -> Result<Recognised<String>, Refusal> {
-    let mut body = skin_tolerant_body(import, index, dec)?;
-    loop {
-        // A face far from any wall is read only once a wall turns out to need
-        // it. Each round reads at least one more.
-        let (found, needed) = read(&body.skin, dec)?;
-        if needed.is_empty() {
-            return Ok(found);
-        }
-        body.seek(needed, dec)?;
-    }
+/// with the number of faces and edges. Only a search for where an edge lies on a
+/// surface is charged, and it stops at the decider's deadline.
+pub fn recognise(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Recognised, Refusal> {
+    read(&skin_body(model, body, dec)?, dec)
 }
 
 /// How near two lengths are the same, as a share of the radius.
@@ -336,8 +295,8 @@ fn same_axis(a: &Wall, b: &Wall, near: Xyz, within: f64) -> bool {
     norm(cross(a.axis, b.axis)) <= PARALLEL && norm(a.split(place).1) <= within * radius
 }
 
-struct Reader<'a, F> {
-    skin: &'a Skin<F>,
+struct Reader<'a> {
+    skin: &'a Skin,
     /// The uses of each edge: a face and which of its uses.
     uses: Vec<Vec<(usize, usize)>>,
     /// The normal of each flat face.
@@ -349,8 +308,6 @@ struct Reader<'a, F> {
     boxes: Vec<[Xyz; 2]>,
     /// How faces lie about axes already asked for, each with one wall on it.
     axes: RefCell<HashMap<AxisKey, About>>,
-    /// Faces whose normals were not looked for and are needed.
-    needed: RefCell<BTreeSet<usize>>,
 }
 
 /// An axis to a millionth, so that walls on one axis find it again.
@@ -368,8 +325,8 @@ struct Lie {
     stands: [f64; 2],
 }
 
-impl<'a, F> Reader<'a, F> {
-    fn new(skin: &'a Skin<F>) -> Self {
+impl<'a> Reader<'a> {
+    fn new(skin: &'a Skin) -> Self {
         let mut uses = vec![Vec::new(); skin.edges.len()];
         for (face, of) in skin.faces.iter().enumerate() {
             for (index, usage) in of.uses.iter().enumerate() {
@@ -383,7 +340,6 @@ impl<'a, F> Reader<'a, F> {
             linings: Vec::new(),
             boxes: Vec::new(),
             axes: RefCell::default(),
-            needed: RefCell::default(),
         };
         reader.flat = (0..skin.faces.len())
             .map(|face| {
@@ -789,7 +745,10 @@ impl<'a, F> Reader<'a, F> {
     /// leads out where it is met has its rims there and the rest outside.
     fn is_filled(&self, round: &Round) -> bool {
         let wall = &round.wall;
-        let widest = round.ends.iter().map(|end| wall.radius_at(end.along).abs());
+        // Its faces need not lie on the one wall to the last hair: what they
+        // reach counts, or the floor of a ring would seem to run on past it.
+        let border = round.faces.iter().flat_map(|face| self.border(*face));
+        let widest = border.map(|(point, _)| norm(wall.split(point).1));
         let limit = widest.fold(0.0, f64::max) * (1.0 + SAME);
         let half = (0.5 - SAME) * round.length();
         let mut seen: HashSet<usize> = round.faces.iter().copied().collect();
@@ -806,9 +765,6 @@ impl<'a, F> Reader<'a, F> {
                     };
                     if self.lead(wall, edge, next) > STRAIGHT_ON {
                         continue;
-                    }
-                    if !self.skin.faces[next].sought {
-                        self.needed.borrow_mut().insert(next);
                     }
                     seen.insert(next);
                     stack.push(next);
@@ -1006,9 +962,6 @@ impl<'a, F> Reader<'a, F> {
             let turned = flat
                 || self.border(face).all(|(point, normal)| {
                     let off = unit(round.wall.split(point).1);
-                    if !self.skin.faces[face].sought {
-                        self.needed.borrow_mut().insert(face);
-                    }
                     let known = dot(normal, normal) > 0.5;
                     known && dot(normal, cross(round.wall.axis, off)).abs() < 1e-2
                 });
@@ -1250,7 +1203,7 @@ fn longest_gap(border: &[Option<[Hit; 2]>]) -> usize {
     longest
 }
 
-fn hole(round: &Round, origin: Xyz) -> Hole<usize> {
+fn hole(round: &Round) -> Hole<usize> {
     let past = round.ends.each_ref().map(|end| end.past);
     let start = usize::from(past[0] != Past::Open);
     let wall = &round.wall;
@@ -1269,10 +1222,7 @@ fn hole(round: &Round, origin: Xyz) -> Hole<usize> {
         faces: round.faces.iter().copied().collect(),
         diameter: 2.0 * if narrow > SAME * wide { narrow } else { wide },
         tapered: !round.is_cylinder(),
-        origin: add(
-            origin,
-            add(wall.point, scale(wall.axis, round.ends[start].along)),
-        ),
+        origin: add(wall.point, scale(wall.axis, round.ends[start].along)),
         direction: scale(wall.axis, if start == 0 { 1.0 } else { -1.0 }),
         through: match past {
             [Past::Open, Past::Open] => Some(true),
@@ -1319,12 +1269,8 @@ fn patterns(holes: &[Hole<usize>], mouths: Vec<BTreeSet<usize>>) -> Vec<Vec<usiz
     found
 }
 
-/// The features of a boundary, and the faces that have to be asked for their
-/// normals before they hold.
-fn read<F: Clone>(
-    skin: &Skin<F>,
-    dec: &Decider,
-) -> Result<(Recognised<F>, BTreeSet<usize>), Refusal> {
+/// The features of a boundary.
+fn read(skin: &Skin, dec: &Decider) -> Result<Recognised, Refusal> {
     let reader = Reader::new(skin);
     let rounds = reader.rounds(dec)?;
     let mut of: Vec<Option<&Round>> = vec![None; skin.faces.len()];
@@ -1395,12 +1341,12 @@ fn read<F: Clone>(
     open.retain(|round| round.faces.is_disjoint(&within));
     let mouths = reader.mouths(&holes, &of, dec)?;
     let slots = reader.slots(&open);
-    let holes: Vec<Hole<usize>> = holes.iter().map(|round| hole(round, skin.origin)).collect();
+    let holes: Vec<Hole<usize>> = holes.iter().map(|round| hole(round)).collect();
     let hole_patterns = patterns(&holes, mouths);
 
-    let name = |face: usize| skin.faces[face].face.clone();
-    let names = |faces: Vec<usize>| faces.into_iter().map(name).collect::<Vec<F>>();
-    let found = Recognised {
+    let name = |face: usize| skin.faces[face].face;
+    let names = |faces: Vec<usize>| faces.into_iter().map(name).collect::<Vec<FaceId>>();
+    Ok(Recognised {
         holes: holes
             .into_iter()
             .map(|hole| Hole {
@@ -1437,8 +1383,7 @@ fn read<F: Clone>(
             })
             .collect(),
         unread: skin.unread.clone(),
-    };
-    Ok((found, reader.needed.into_inner()))
+    })
 }
 
 #[cfg(test)]
@@ -1482,11 +1427,11 @@ mod tests {
             steps.join(",")
         );
         let built = evaluate(&Recipe::parse(&text).unwrap(), &mut Decider::default()).unwrap();
-        skin_body(&built.model, built.result).unwrap()
+        skin_body(&built.model, built.result, &mut Decider::default()).unwrap()
     }
 
     fn found(skin: &Skin) -> Recognised {
-        read(skin, &Decider::default()).unwrap().0
+        read(skin, &Decider::default()).unwrap()
     }
 
     /// The boundary without one face, as where that could not be read.
@@ -1535,29 +1480,20 @@ mod tests {
         }
     }
 
+    /// A ring cut round a post, its wall drawn as many pieces that are not quite on
+    /// one circle.
     #[test]
-    fn a_face_whose_normals_were_not_sought_is_asked_for() {
+    fn a_ring_a_hair_out_of_round_is_no_hole() {
         let mut skin = skin(true);
         assert_eq!(found(&skin).holes.len(), 2);
-        // The post's sides, as a tolerant body leaves them at first.
-        let sides: Vec<usize> = (0..skin.faces.len())
-            .filter(|face| {
-                let border = skin.faces[*face].uses.iter();
-                let mut points = border.flat_map(|usage| &skin.edges[usage.edge]);
-                let origin = skin.origin;
-                points.all(|p| (20.9..23.1).contains(&(p[0] + origin[0])))
-                    && skin.faces[*face].uses[0].normals[0][2].abs() < 0.5
-            })
-            .collect();
-        assert_eq!(sides.len(), 4);
-        for side in &sides {
-            skin.faces[*side].sought = false;
-            for usage in &mut skin.faces[*side].uses {
-                usage.normals.fill([0.0; 3]);
+        for point in skin.edges.iter_mut().flatten() {
+            let off = [point[0] - 22.0, point[1] - 5.0];
+            if off[0] > 0.0 && (libm::hypot(off[0], off[1]) - 4.0).abs() < 1e-6 {
+                point[0] += 2e-3 * off[0];
+                point[1] += 2e-3 * off[1];
             }
         }
-        let (_, needed) = read(&skin, &Decider::default()).unwrap();
-        assert_eq!(needed.into_iter().collect::<Vec<_>>(), sides);
+        assert_eq!(found(&skin).holes.len(), 2);
     }
 
     /// Rings cut into a disc, one inside the other: each wall is looked at
@@ -1586,7 +1522,6 @@ mod tests {
                     face,
                     wall,
                     shell: 0,
-                    sought: true,
                     uses,
                 });
             };

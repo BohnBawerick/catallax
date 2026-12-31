@@ -1,5 +1,7 @@
 //! The volume of a solid drawn from each legal way STEP has of writing it. A
 //! face drawn on the wrong part of its surface, or turned over, shows here.
+#[path = "common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 #[path = "../../catallax-import/tests/common/step_parts.rs"]
@@ -10,7 +12,7 @@ mod step_ways;
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_step, preview_tolerant_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Number, Pose, StepId};
 use step_file::{DOWN, File, X, Z};
@@ -73,7 +75,7 @@ fn drawn(source: &[u8], pose: &Pose) -> Result<(Bulk, Vec<u8>), String> {
         angular_deviation: None,
         max_vertices: 100_000,
     };
-    let preview = preview_tolerant_body(import, body, &options, &mut dec)
+    let preview = drawing::of_opened(import, body, &options, &mut dec)
         .map_err(|refusal| format!("{refusal:?}"))?;
     if !preview.omitted.is_empty() {
         return Err(format!("left out {:?}", preview.omitted));
@@ -108,17 +110,10 @@ fn every_way_of_writing_a_form_is_drawn_as_its_true_solid() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The picture made of the file's own faces, before any solid is proved. It may
-/// refuse a form it does not read, but never draws another shape. Arcs and rims
-/// on plain circles it always draws, whichever way the circle turns and wherever
-/// it starts.
+/// Arcs and rims on plain circles are drawn whichever way the circle turns and
+/// wherever it starts.
 #[test]
-fn a_file_is_drawn_from_its_own_faces_as_its_true_solid() {
-    let options = PreviewOptions {
-        chord_tolerance: Rational::parse("0.005").unwrap(),
-        angular_deviation: None,
-        max_vertices: 100_000,
-    };
+fn arcs_and_rims_of_circles_written_any_way_are_drawn_as_their_true_solid() {
     let half = 0.8_f64.asin();
     let segment = 6.25 * half - 3.0;
     let mut plain = Vec::new();
@@ -149,21 +144,11 @@ fn a_file_is_drawn_from_its_own_faces_as_its_true_solid() {
         let volume = 12.0 * std::f64::consts::PI;
         plain.push((format!("rim along its circle: {along}"), source, volume));
     }
-    let drawn = |source: &[u8]| {
-        preview_step(source, &options, &mut Decider::default()).map(|found| solid(&found.mesh).0)
-    };
     let mut wrong = Vec::new();
     for (name, source, volume) in &plain {
-        let found = drawn(source);
+        let found = drawn(source, &Pose::identity()).map(|((volume, _), _)| volume);
         if !matches!(found, Ok(found) if (found - volume).abs() < 0.03 * volume) {
             wrong.push(format!("{name}: {found:?}, not {volume}"));
-        }
-    }
-    for way in ways() {
-        if let Ok(found) = drawn(&way.source)
-            && (found - way.volume).abs() >= 0.03 * way.volume
-        {
-            wrong.push(format!("{}: {found}, not {}", way.name, way.volume));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

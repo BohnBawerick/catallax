@@ -1,14 +1,14 @@
 //! A body of the one solid that is known within a tolerance, warped.
 
-use super::{SourceGaps, Warp, WarpBounds, bad, below, warp};
+use super::{Held, SourceGaps, Warp, WarpBounds, Warped, bad, below, warp};
 use crate::numerical_embedding::surface_parameters;
-use crate::tolerance::{self, BodyFrame};
+
 use catallax_import::tolerant::edit::EditSolid;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{ChartedSurface, Point3, PointDef, RationalAtlas, SplineSupport, Surface};
 use catallax_topology::numerical::{
-    CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
-    NumericalVertex,
+    CopyTag, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim, NumericalVertex,
+    tolerance::{self, BodyFrame},
 };
 use catallax_topology::{
     Body, BodyId, Coedge, Edge, Face, Loop, Lump, Model, Sense, Shell, Trace, TracePath, Vertex,
@@ -27,7 +27,7 @@ pub(crate) fn warped(
     let (model, body) = solid.to_model(dec)?;
     let within = Rational::from_f64_exact(solid.tolerance_mm())
         .ok_or_else(|| bad("the body has no tolerance"))?;
-    let held = Held::of(&model, body, &within, dec)?;
+    let held = Held::read(&model, body, &within, dec)?;
     let corners: Vec<_> = (held.definition.vertices.iter())
         .map(|v| v.position.clone())
         .collect();
@@ -47,7 +47,7 @@ pub(crate) fn warped(
         &gaps,
         dec,
     )?;
-    let (model, body) = refitted(&model, body, made.definition, made.native_trims, dec)?;
+    let (model, body) = refitted(&model, body, made, dec)?;
     EditSolid::of_refitted(&model, body, dec)
 }
 
@@ -56,10 +56,10 @@ pub(crate) fn warped(
 fn refitted(
     source: &Model,
     body: BodyId,
-    tables: NumericalDefinition,
-    paths: Vec<NumericalNativeTrim>,
+    made: Warped,
     dec: &mut Decider,
 ) -> Result<(Model, BodyId), Refusal> {
+    let (tables, paths) = (made.definition, made.native_trims);
     let mut model = Model::new();
     let mut vertices = BTreeMap::new();
     for (id, made) in source
@@ -95,7 +95,7 @@ fn refitted(
         let mut loops = Vec::with_capacity(old.loops.len());
         for row in &old.loops {
             let Loop::Coedges(uses) = source.loop_(*row) else {
-                unreachable!("read by Held::of");
+                unreachable!("read by `Held::read`");
             };
             let uses = (uses.iter().zip(&mut paths))
                 .map(|(&coedge, path)| {
@@ -137,12 +137,6 @@ fn refitted(
     Ok((model, body))
 }
 
-/// A body with its faces' paths, in tables that a warp reads.
-struct Held {
-    definition: NumericalDefinition,
-    trims: Vec<NumericalNativeTrim>,
-}
-
 fn rational(value: &Real) -> Result<Rational, Refusal> {
     value
         .plain_rational()
@@ -168,7 +162,7 @@ fn carrier(surface: &Surface, dec: &mut Decider) -> Result<Surface, Refusal> {
 impl Held {
     /// Reads a body whose uses have a path on every face that is not flat, and whose edges
     /// have their ranges. The corners of a flat face are known to `within` millimetres.
-    fn of(
+    fn read(
         model: &Model,
         body: BodyId,
         within: &Rational,
@@ -208,12 +202,7 @@ impl Held {
             });
         }
         let mut held = Self {
-            definition: NumericalDefinition {
-                name: String::new(),
-                vertices,
-                edges,
-                faces: Vec::new(),
-            },
+            definition: super::tables(vertices, edges),
             trims: Vec::new(),
         };
         for id in model.faces_of_body(body) {

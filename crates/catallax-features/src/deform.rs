@@ -642,7 +642,23 @@ pub(crate) fn stated_gaps(body: &NumericalBody) -> Vec<Vec<Vec<Option<Rational>>
         .collect()
 }
 
-/// A warped definition, ready for admission, with what its refit proved.
+/// A body that is known within a tolerance, in the tables that [`warp`] reads.
+struct Held {
+    definition: NumericalDefinition,
+    trims: Vec<NumericalNativeTrim>,
+}
+
+/// The corners and edges of a body whose faces are still to come.
+fn tables(vertices: Vec<NumericalVertex>, edges: Vec<NumericalEdge>) -> NumericalDefinition {
+    NumericalDefinition {
+        name: String::new(),
+        vertices,
+        edges,
+        faces: Vec::new(),
+    }
+}
+
+/// A warped definition with what its refit proved.
 pub(crate) struct Warped {
     pub definition: NumericalDefinition,
     pub native_trims: Vec<NumericalNativeTrim>,

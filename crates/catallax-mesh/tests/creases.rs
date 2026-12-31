@@ -1,16 +1,16 @@
 //! Solids with a face on one surface that has corners in it: a profile of pieces
 //! that meet at an angle, turned about an axis or swept along a line, and a spline
 //! patch folded at its knots. Each is drawn whole, in work that its size explains.
-//! And walls whose level edges bend in the parameters of their surface.
+//! And walls whose level edges bend in the parameters of their surface, and a wall whose
+//! two ends nearly meet.
+#[path = "common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{
-    PreviewMesh, PreviewOptions, preview_mesh_body, preview_numerical_body, preview_step,
-    preview_tolerant_body,
-};
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_body, preview_numerical_body};
 use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -448,7 +448,7 @@ fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {
     // An exact solid is drawn another way.
     with_operation_budget(allowance, || match opened.body(0) {
         Some(BodyView::Tolerant { import, body }) => {
-            preview_tolerant_body(import, body, &options, dec)
+            drawing::of_opened(import, body, &options, dec)
         }
         Some(BodyView::Numerical(body)) => preview_numerical_body(body, &options, dec),
         _ => Err(Refusal::new(
@@ -628,10 +628,9 @@ fn walled(name: &str, degree: usize, [x, rise, bow]: [&[f64]; 3]) -> Part {
     }
 }
 
-/// What is wrong of a part as it opens at some targets, and drawn from its file at
-/// others: a face that is missing, a side that is open, or a volume further off than the
-/// target over the faces.
-fn wrong(part: &Part, opened_at: &[&str], file_at: &[&str]) -> Vec<String> {
+/// What is wrong of a part as it opens, drawn at some targets: a face that is missing, a
+/// side that is open, or a volume further off than the target over the faces.
+fn wrong(part: &Part, opened_at: &[&str]) -> Vec<String> {
     type Found = Result<(bool, f64, usize, String), Refusal>;
     fn seen<F, E>(mesh: Result<PreviewMesh<F, E>, Refusal>) -> Found {
         mesh.map(|m| {
@@ -668,11 +667,11 @@ fn wrong(part: &Part, opened_at: &[&str], file_at: &[&str]) -> Vec<String> {
         let options = options(chord);
         let (way, found) = with_operation_budget(20_000_000, || match opened.body(0) {
             Some(BodyView::Certified { model, body }) => {
-                ("exact", seen(preview_mesh_body(model, body, &options, dec)))
+                ("exact", seen(preview_body(model, body, &options, dec)))
             }
             Some(BodyView::Tolerant { import, body }) => (
                 "body",
-                seen(preview_tolerant_body(import, body, &options, dec)),
+                seen(drawing::of_opened(import, body, &options, dec)),
             ),
             Some(BodyView::Numerical(body)) => (
                 "numerical body",
@@ -682,11 +681,6 @@ fn wrong(part: &Part, opened_at: &[&str], file_at: &[&str]) -> Vec<String> {
         })
         .0;
         judge(way, chord, found);
-    }
-    for chord in file_at {
-        let drawn = || preview_step(&part.source, &options(chord), dec);
-        let found = with_operation_budget(100_000_000, drawn).0;
-        judge("file", chord, seen(found.map(|drawn| drawn.mesh)));
     }
     wrong
 }
@@ -719,7 +713,7 @@ fn a_wall_whose_level_edge_bends_in_its_parameters_is_drawn_whole() {
     let targets = ["0.1", "0.01", "0.001"];
     let wrong: Vec<String> = parts
         .iter()
-        .flat_map(|part| wrong(part, &targets, &targets))
+        .flat_map(|part| wrong(part, &targets))
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -754,7 +748,90 @@ fn a_wall_is_drawn_whole_however_unevenly_its_parameters_run() {
         let targets = [
             "0.05", "0.02", "0.0085", "0.0064", "0.0043", "0.0021", "0.001",
         ];
-        found.extend(wrong(&part, &targets, &targets[1..2]));
+        found.extend(wrong(&part, &targets));
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// A post of 1 mm over a drop 0.3 mm long, whose spline wall comes back to 0.0006 mm from
+/// where it starts. A flat wall closes it.
+fn drop_post(patch: bool) -> Part {
+    const GAP: f64 = 0.0006;
+    let mut f = File::default();
+    let profile = [[GAP, 0.], [0.3, 0.4], [-0.3, 0.4], [0., 0.]];
+    let level = |z: f64| profile.map(|[x, y]| [x, y, z]);
+    let rows = [level(0.), level(1.)];
+    let rims = rows.map(|row| curve(&mut f, 3, &row));
+    let ends = rows.map(|row| [row[0], row[3]].map(|p| (f.vertex(p), p)));
+    let round = [0, 1].map(|i| f.edge(ends[i][0].0, ends[i][1].0, rims[i]));
+    let flat = ends.map(|[start, end]| f.segment(end, start));
+    let [first, last] = [0, 1].map(|i| f.segment(ends[0][i], ends[1][i]));
+    let wall = if patch {
+        let net = (0..4).map(|i| {
+            let [low, high] = rows.map(|row| f.point(row[i]));
+            format!("(#{low},#{high})")
+        });
+        let net: Vec<String> = net.collect();
+        f.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,\
+             (4,4),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+            net.join(",")
+        ))
+    } else {
+        let way = f.direction(Z);
+        let way = f.add(format!("VECTOR('',#{way},1.)"));
+        f.add(format!(
+            "SURFACE_OF_LINEAR_EXTRUSION('',#{},#{way})",
+            rims[0]
+        ))
+    };
+    let planes = [[0., -1., 0.], DOWN, Z].map(|out| {
+        let z = if out == Z { 1. } else { 0. };
+        f.on("PLANE", [[0., 0., z], out, X], "")
+    });
+    let around = |i: usize| vec![(round[i], true), (flat[i], true)];
+    let bounds = [
+        vec![
+            (round[0], true),
+            (last, true),
+            (round[1], false),
+            (first, false),
+        ],
+        vec![
+            (flat[0], true),
+            (first, true),
+            (flat[1], false),
+            (last, false),
+        ],
+        back(&around(0)),
+        around(1),
+    ];
+    let surfaces = [wall, planes[0], planes[1], planes[2]];
+    let faces: Vec<usize> = std::iter::zip(surfaces, bounds)
+        .map(|(surface, bound)| f.face(surface, &[bound], true))
+        .collect();
+    Part {
+        name: format!("a drop, as a patch {patch}"),
+        source: f.solid(&faces),
+        // With y = 1.2 t (1 - t) and x = 0.9 t (1 - t) (1 - 2 t) + GAP (1 - t)^3, the
+        // integral of x dy.
+        volume: 1.08 / 30. + 0.18 * GAP,
+        area: 1.,
+        straight: None,
+    }
+}
+
+/// The wall is far smaller than the parts its ends are compared with elsewhere: what lies
+/// between them is 0.3 mm of wall, so 0.0006 mm is a slit, however near a file's digits.
+#[test]
+fn a_wall_that_comes_back_beside_its_start_is_drawn_open() {
+    for part in [false, true].map(drop_post) {
+        for chord in ["0.01", "0.001", "0.0001"] {
+            let mesh = drawn(&part, chord, 20_000_000).0.unwrap();
+            let (found, target) = (volume(&mesh), chord.parse::<f64>().unwrap());
+            println!("{} at {chord}: {found} of {}", part.name, part.volume);
+            assert!(whole(&mesh), "{} at {chord}: {:?}", part.name, mesh.omitted);
+            assert!((found - part.volume).abs() < target * part.area, "{found}");
+        }
+    }
 }

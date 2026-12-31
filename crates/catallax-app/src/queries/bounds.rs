@@ -240,7 +240,7 @@ pub fn material_relation(
                 }
                 BodyRelation::Contact => "contact".to_string(),
             },
-            Err(r) => format!("refused {}: {}", r.code, r.detail),
+            Err(r) => format!("refused: {}", r.detail),
         };
         let Some(inner) = inner else {
             return undecided(format!(

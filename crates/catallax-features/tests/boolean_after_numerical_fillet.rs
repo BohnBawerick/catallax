@@ -11,12 +11,14 @@
 use catallax_features::{BuildError, EvaluationOutcome};
 use catallax_import::tolerant::edit::BooleanKind::{self, Intersect, Subtract, Unite};
 use catallax_import::tolerant::edit::EditSolid;
-use catallax_mesh::preview::{PreviewOptions, preview_tolerant_body};
+use catallax_mesh::PreviewOptions;
 use catallax_numbers::Decider;
 use catallax_recipe::{Recipe, Role, StepId};
 use edits::{Part, Random, alone, block, boolean, build, part, round, rounded_pocket, wrong_line};
 use serde_json::{Value, json};
 
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
 mod edits;
 
 /// Writes a file where the regression that reads them all asks for it.
@@ -128,7 +130,7 @@ fn assert_pattern_origins(
     let mut points = std::collections::BTreeMap::<String, Vec<[f64; 3]>>::new();
     for (import, body) in edited.bodies() {
         let options = PreviewOptions::default();
-        let mesh = preview_tolerant_body(import, body, &options, &mut Decider::default()).unwrap();
+        let mesh = drawing::of_opened(import, body, &options, &mut Decider::default()).unwrap();
         for triangle in &mesh.triangles {
             let at = triangle.vertices.map(|i| mesh.positions[i]);
             points

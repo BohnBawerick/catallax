@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use catallax_shapes::Curve;
-use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, Model, numerical::NumericalBody};
+use catallax_topology::{BodyKind, numerical::NumericalBody};
 
 use super::{
     imported::{Node, SurfaceSamples, push},
@@ -15,10 +15,10 @@ use super::{
     turning::{Closure, Corners, Turning, closes, note_edge},
 };
 use crate::float::{
-    DisplayDescription, DisplayEdge, DisplayEdgeUse, DisplayFace, DisplayOptions, describe_body,
-    describe_readable_numerical, evaluate::Projector,
+    DisplayDescription, DisplayEdgeUse, DisplayOptions, describe_readable_numerical,
+    evaluate::Projector,
 };
-use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle};
+use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];
 type Uv = [f64; 2];
@@ -93,94 +93,6 @@ pub(super) fn preview(
     }
     dec.check_deadline()?;
     Err(limit.unwrap_or_else(|| failure("body has no drawable target")))
-}
-
-/// Draws an exact body whose edges touch or cross as chords, each face by its own chart.
-///
-/// The exact drawing splits chords that meet until they part. Those of edges that do
-/// touch never part, as where a corner of a hole lies on an edge with no corner there.
-/// Here the face is cut open at the places where they meet.
-pub(super) fn of_exact(
-    model: &Model,
-    body: BodyId,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh, Refusal> {
-    let read = DisplayOptions {
-        chord_tolerance: options.chord_tolerance.to_f64_nearest() * 0.125,
-        max_edge_points: options.max_vertices,
-    };
-    let DisplayDescription {
-        version,
-        origin,
-        edges,
-        faces,
-    } = describe_body(model, body, &read)?;
-    let edge_ids: Vec<EdgeId> = edges.iter().map(|edge| edge.edge).collect();
-    let face_ids: Vec<FaceId> = faces.iter().map(|face| face.face).collect();
-    let described = DisplayDescription {
-        version,
-        origin,
-        edges: edges
-            .into_iter()
-            .enumerate()
-            .map(|(index, edge)| DisplayEdge {
-                edge: index.to_string(),
-                points: edge.points,
-            })
-            .collect(),
-        faces: faces
-            .into_iter()
-            .enumerate()
-            .map(|(index, face)| DisplayFace {
-                face: index.to_string(),
-                reversed: face.reversed,
-                surface: face.surface,
-                bounds: face.bounds,
-                periods: face.periods,
-                loops: face.loops,
-            })
-            .collect(),
-    };
-    let mesh = pass(&described, (None, 0.0), options, dec)?
-        .ok_or_else(|| failure("a drawing that may ask for nothing asked for finer edges"))?;
-    let own = |name: &str| name.parse::<usize>().unwrap_or(usize::MAX);
-    let face_of = |name: &str| {
-        let id = face_ids.get(own(name)).copied();
-        id.ok_or_else(|| failure("a drawn face has no number"))
-    };
-    Ok(PreviewMesh {
-        positions: mesh.positions,
-        triangles: mesh
-            .triangles
-            .into_iter()
-            .map(|triangle| {
-                Ok(Triangle {
-                    vertices: triangle.vertices,
-                    face: face_of(&triangle.face)?,
-                })
-            })
-            .collect::<Result<_, Refusal>>()?,
-        faces: mesh
-            .faces
-            .into_iter()
-            .map(|face| {
-                Ok(PreviewFace {
-                    face: face_of(&face.face)?,
-                    triangles: face.triangles,
-                })
-            })
-            .collect::<Result<_, Refusal>>()?,
-        edges: edge_ids
-            .into_iter()
-            .zip(mesh.edges)
-            .map(|(edge, drawn)| PreviewEdge {
-                edge,
-                vertices: drawn.vertices,
-            })
-            .collect(),
-        omitted: Vec::new(),
-    })
 }
 
 fn limited(reason: &Refusal) -> bool {

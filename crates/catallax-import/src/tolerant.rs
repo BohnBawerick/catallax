@@ -29,6 +29,7 @@ pub mod native;
 pub mod opened;
 pub(crate) mod plain;
 mod stored;
+mod tear;
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, StepFile, Surface, Vertex,
     geometry_source::ParsedStep,
@@ -540,7 +541,9 @@ impl TolerantBody {
         }
         let unread = unread.into_iter().map(|(face, refusal)| {
             let kind = match refusal {
-                ImportRefusal::Unsupported { entity, type_name } => {
+                ImportRefusal::Unsupported {
+                    entity, type_name, ..
+                } => {
                     format!("{entity} is {type_name}")
                 }
                 refusal => format!("{refusal:?}"),

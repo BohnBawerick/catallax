@@ -64,6 +64,8 @@ CASES = {
     'uneven-chamfer': lambda source: 0.5 * 1.5 * 2.5 * FLOOR_EDGE,
     'fillet-chamfer-cut': lambda source: (round_along(2, FLOOR_EDGE) - 0.5 * 2 * 2 * OUTER_EDGE
                                           - slot(source)),
+    # A pocket 20 by 12 by 10 in the flat top, and a bevel of 0.5 round its rim.
+    'second-pocket-chamfer': lambda source: -(2400 + 8 + 0.5 / 3),
     'boss-foot-fillet': lambda source: BOSS + ROUND_AREA * math.tau * (BOSS_RADIUS + ROUND_CENTROID),
 }
 
@@ -81,7 +83,8 @@ class TolerantEdgeEditTests(unittest.TestCase):
     def check_solids(self, directory):
         source = raw_solid(directory / 'rounded.step')
         self.assertTrue(BRepCheck_Analyzer(source).IsValid())
-        for name in (*CASES, 'oblique-bevel-end', 'rounded-bevel-end'):
+        for name in (*CASES, 'oblique-bevel-end', 'rounded-bevel-end', 'second-pocket-across',
+                     'boss-wide-foot-fillet'):
             with self.subTest(case=name):
                 solid = raw_solid(directory / f'{name}.step')
                 self.assertTrue(BRepCheck_Analyzer(solid).IsValid())

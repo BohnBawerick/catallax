@@ -774,6 +774,7 @@ fn trace(
     // as part a metre into stretches of [`JOIN`], and some over. A crease or a pole takes
     // one more place each round. Where all of a stretch is off its face the places double,
     // and no halving ends that.
+    const ROUNDS_BEFORE_FAST_STOP: usize = 24;
     for round in 0..36 {
         if nodes.len() > PLACES {
             break;
@@ -843,6 +844,12 @@ fn trace(
                 }
             }
             return Ok(Trace::Fit(fit));
+        }
+        // Past the old fixed count only a crease or a pole, which adds a few
+        // places, is worth going on for. A path whose every stretch is off its
+        // face doubles its places each round and no halving will end it.
+        if round + 1 >= ROUNDS_BEFORE_FAST_STOP && more.len() > nodes.len() + nodes.len() / 2 {
+            break;
         }
         nodes = more;
     }

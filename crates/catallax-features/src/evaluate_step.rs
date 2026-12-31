@@ -350,16 +350,16 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
         "fillet.radius-too-large" | "chamfer.tolerant-clearance" | "tolerant.too-thick"
     ) {
         within.detail = format!(
-            "exact path refused {}: {}; within a tolerance: {}",
-            exact.code, exact.detail, within.detail
+            "exact path refused: {}; within a tolerance: {}",
+            exact.detail, within.detail
         );
-        return within;
+        return within.with_cause(exact);
     }
     exact.detail = format!(
-        "{}; within a tolerance the step refused {}: {}",
-        exact.detail, within.code, within.detail
+        "{}; within a tolerance the step refused: {}",
+        exact.detail, within.detail
     );
-    exact
+    exact.with_cause(within)
 }
 
 /// Runs a fillet's exact builders, and with the numerical continuation hands
@@ -602,19 +602,15 @@ fn build(
                             format,
                             source,
                             &file.name,
-                            Some(&step.id))
+                            Some(&step.id),
+                        )
                     };
                     match source_solid {
                         Some(solid) => {
                             // One solid of a file is not refused for another
                             // that has no exact form.
                             let mixed = opened.is_some_and(|opened| {
-                                (0..opened.bodies().len()).any(|i| {
-                                    !matches!(
-                                        opened.body(i),
-                                        Some(catallax_import::tolerant::opened::BodyView::Certified { .. })
-                                    )
-                                })
+                                (0..opened.bodies().len()).any(|i| opened.exact(i).is_none())
                             });
                             let read = if mixed {
                                 None
@@ -629,7 +625,8 @@ fn build(
                                     source,
                                     solid,
                                     &file.name,
-                                    Some(&step.id))
+                                    Some(&step.id),
+                                )
                                 .map_err(|alone| read.and_then(Result::err).unwrap_or(alone)),
                             }
                         }
@@ -2305,13 +2302,14 @@ mod tests {
         let large = Refusal::new("fillet.radius-too-large", "near (1.0000, 2.0000, 3.0000)");
         let both = neither(exact(), large);
         assert_eq!(both.code, "fillet.radius-too-large");
-        assert!(both.detail.contains("fillet.unsupported-topology"));
+        assert_eq!(both.causes()[0].code, "fillet.unsupported-topology");
         assert!(both.detail.ends_with("near (1.0000, 2.0000, 3.0000)"));
         // Any other leaves the exact code and adds what it found.
         let other = Refusal::new("tolerant.gate", "a face crosses itself");
         let both = neither(exact(), other);
         assert_eq!(both.code, "fillet.unsupported-topology");
-        assert!(both.detail.contains("tolerant.gate: a face crosses itself"));
+        assert_eq!(both.causes()[0].code, "tolerant.gate");
+        assert!(both.detail.contains("a face crosses itself"));
         // A request that contradicts itself is told so, whichever finds it.
         let torn = Refusal::new("chamfer.conflicting-distances", "two references");
         assert_eq!(neither(exact(), torn.clone()), torn);

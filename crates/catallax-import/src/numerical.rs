@@ -100,6 +100,15 @@ pub enum ImportError {
     Numerical(Refusal),
 }
 
+impl ImportError {
+    /// Stable code for programs, without parsing the explanation.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Source(error) => error.code(),
+            Self::Numerical(refusal) => refusal.code,
+        }
+    }
+}
 impl From<ImportRefusal> for ImportError {
     fn from(value: ImportRefusal) -> Self {
         Self::Source(value)
@@ -108,6 +117,18 @@ impl From<ImportRefusal> for ImportError {
 impl From<Refusal> for ImportError {
     fn from(value: Refusal) -> Self {
         Self::Numerical(value)
+    }
+}
+impl From<ImportError> for Refusal {
+    fn from(value: ImportError) -> Self {
+        match value {
+            ImportError::Numerical(refusal) => refusal,
+            ImportError::Source(ImportRefusal::ResourceLimit) => Self::new(
+                "numbers.operation-budget",
+                "the work allowed ran out while the body was read",
+            ),
+            ImportError::Source(source) => Self::new("tolerant.admission", format!("{source:?}")),
+        }
     }
 }
 

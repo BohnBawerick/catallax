@@ -50,7 +50,7 @@ fn level_is_the_static_rule_and_bounded_is_never_proven_even_at_zero() {
     assert_eq!(proved.to_string(), "proven: 7");
     let refused: OperationResult<u32> = Err(Refusal::new("test.refused", "no bound")).into();
     assert!(refused.proven().is_none());
-    assert_eq!(refused.to_string(), "refused: test.refused: no bound");
+    assert_eq!(refused.to_string(), "refused: no bound");
 }
 
 #[test]

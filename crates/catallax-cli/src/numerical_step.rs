@@ -394,8 +394,10 @@ fn publish_recipe(
     let built = match built {
         Ok(Fitted::Numerical(built)) => built,
         Ok(Fitted::Tolerant(built)) => {
-            return match tolerant_step(&built, export_tolerance) {
-                Ok(bytes) => publish_tolerant(&built, bytes, out),
+            let ready = tolerant_step(&built, export_tolerance)
+                .and_then(|bytes| Ok((bytes, tolerant_counts(&built, dec)?)));
+            return match ready {
+                Ok((bytes, counts)) => publish_tolerant(&built, bytes, counts, out),
                 Err(error) => preflight(error, dec),
             };
         }
@@ -437,13 +439,32 @@ fn tolerant_step<'a>(
     Ok(bytes)
 }
 
+/// How many lumps, shells, faces, edges and vertices the bodies of a part have in all,
+/// in that order.
+fn tolerant_counts(built: &TolerantEvaluation, dec: &mut Decider) -> Result<[usize; 5], Refusal> {
+    let opened = built.opened();
+    let mut all = [0; 5];
+    for index in 0..opened.bodies().len() {
+        let solid = opened.solid(index, dec)?;
+        let own = solid.model.counts(solid.body);
+        let own = [own.lumps, own.shells, own.faces, own.edges, own.vertices];
+        all = std::array::from_fn(|i| all[i] + own[i]);
+    }
+    Ok(all)
+}
+
 /// Publishes the file a body with a stated tolerance was written to. The body
 /// is what those bytes were opened as, so nothing is rounded on the way out.
 /// Its tolerance was measured at samples, and no gap is proved.
-fn publish_tolerant(built: &TolerantEvaluation, bytes: &[u8], out: &Path) -> io::Result<Value> {
+fn publish_tolerant(
+    built: &TolerantEvaluation,
+    bytes: &[u8],
+    counts: [usize; 5],
+    out: &Path,
+) -> io::Result<Value> {
     let recipe_work = current_operation_work().used;
     deliver(out, bytes)?;
-    let [lumps, shells, faces, edges, vertices] = built.counts();
+    let [lumps, shells, faces, edges, vertices] = counts;
     let tolerance = built.tolerance_mm().to_string();
     let measured = json!([{"kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
         "largest_mm":tolerance}]);

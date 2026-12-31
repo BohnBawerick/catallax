@@ -424,7 +424,7 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
         {"id": "round", "op": "fillet_g2", "body": "front", "radius": "3",
          "edges": [{"between": [top(), side("x_max")]}]}]});
     let (outcome, work) = build(&parse(&after).unwrap());
-    assert_eq!(work.used, 9246, "{work:?}");
+    assert_eq!(work.used, 8839, "{work:?}");
     let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
         panic!("expected a geometric refusal");
     };
@@ -806,8 +806,8 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
     // target, the stepped rim starts at its upper end (z=15), clear of
     // the axial edge below it. The upper ring is at z=30.
     for (a, b, expected_work, builds) in [
-        (["10", "0"], ["-10", "0"], 7_455_973, true),
-        (["0", "-10"], ["0", "10"], 12_892_860, false),
+        (["10", "0"], ["-10", "0"], 7_456_269, true),
+        (["0", "-10"], ["0", "10"], 12_892_985, false),
     ] {
         let doc = stepped_band(a, b);
         let (outcome, work) = build(&parse(&doc).unwrap());
@@ -823,7 +823,11 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
             ),
             (false, Err(BuildError::Geometry { refusal, .. })) => {
                 assert!(
-                    refusal.detail.contains("shapes.rational-atlas-unproven"),
+                    refusal.code == "shapes.rational-atlas-unproven"
+                        || refusal
+                            .causes()
+                            .iter()
+                            .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
                     "{refusal:?}"
                 );
             }
@@ -853,7 +857,11 @@ fn an_unselected_rotated_ring_keeps_the_stepped_band_walk_first() {
         };
         assert_eq!(step.as_str(), "round", "{refusal:?}");
         assert!(
-            refusal.detail.contains("shapes.rational-atlas-unproven"),
+            refusal.code == "shapes.rational-atlas-unproven"
+                || refusal
+                    .causes()
+                    .iter()
+                    .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
             "{refusal:?}"
         );
         let round = log
@@ -1570,7 +1578,10 @@ fn a_stadiums_tangent_continuation_is_refused_by_name() {
     };
     assert_eq!(refusal.code, "fillet.unsupported-g2-contact");
     assert!(
-        refusal.detail.contains("fillet.unsupported-end"),
+        refusal
+            .causes()
+            .iter()
+            .any(|cause| cause.code == "fillet.unsupported-end"),
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");

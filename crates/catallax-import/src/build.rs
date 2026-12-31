@@ -65,6 +65,7 @@ impl From<ImportRefusal> for BuildRefusal {
 fn not_solid(detail: impl Into<String>) -> ImportRefusal {
     ImportRefusal::NotSolid {
         detail: detail.into(),
+        refusal: None,
     }
 }
 
@@ -72,6 +73,7 @@ fn unsupported(entity: &str, type_name: &str) -> ImportRefusal {
     ImportRefusal::Unsupported {
         entity: entity.to_string(),
         type_name: type_name.to_string(),
+        refusal: None,
     }
 }
 

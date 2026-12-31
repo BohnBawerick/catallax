@@ -113,11 +113,8 @@ pub struct Published {
     pub touches: Vec<[f64; 3]>,
 }
 
-fn from_import(error: super::Error) -> Refusal {
-    match error {
-        super::Error::Numerical(refusal) => refusal,
-        super::Error::Source(source) => refuse("tolerant.admission", format!("{source:?}")),
-    }
+pub(super) fn from_import(error: super::Error) -> Refusal {
+    error.into()
 }
 
 impl EditSolid {
@@ -870,8 +867,8 @@ pub fn weigh_opened(
         let stated = opened.stated_accuracy_mm();
         let stated = stated.map_or(0.0, |stated| stated.to_f64_nearest());
         if (most..=ROOM * most).contains(&stated) {
-            let edges = &opened.solid(index, dec).map_err(from_import)?.edges;
-            let own: BTreeMap<_, _> = edges.iter().zip(gaps).collect();
+            let edges = &opened.followed(index, dec).map_err(from_import)?.edges;
+            let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
             // How far healing took an edge is no gap any more, and counts still.
             let body = import.bodies()[body].definition();
             let healed = super::filled::healed(body);
@@ -1046,7 +1043,7 @@ fn whole_body(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    let filled = opened.solid(index, dec).map_err(from_import)?;
+    let filled = opened.followed(index, dec).map_err(from_import)?;
     let names: BTreeMap<_, _> = filled
         .faces
         .iter()

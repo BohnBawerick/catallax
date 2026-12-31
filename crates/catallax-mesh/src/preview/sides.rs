@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use spade::{Triangulation, handles::FixedFaceHandle, handles::InnerTag};
 
-use super::imported::{Cdt, on_trim};
+use super::imported::{Cdt, Node, chords, on_trim};
 use crate::PreviewMesh;
 
 type Uv = [f64; 2];
@@ -32,7 +32,7 @@ pub(super) struct Shared {
 
 impl Shared {
     /// Before the first face: the chords of the body's edges.
-    pub(super) fn of(mesh: &PreviewMesh<String, String>) -> Self {
+    pub(super) fn of<F, E>(mesh: &PreviewMesh<F, E>) -> Self {
         let chords = mesh.edges.iter().flat_map(|edge| edge.vertices.windows(2));
         Self {
             points: mesh.positions.len(),
@@ -41,8 +41,18 @@ impl Shared {
     }
 
     /// The middles of those sides across a face that the body has already, or
-    /// that the face itself has twice, given its triangles.
-    pub(super) fn doubled(&self, cdt: &Cdt, triangles: &[FixedFaceHandle<InnerTag>]) -> Vec<Uv> {
+    /// that the face itself has twice, given its triangles and its boundaries. A side to
+    /// a pole can be one of the boundary by another place of the pole.
+    pub(super) fn doubled(
+        &self,
+        cdt: &Cdt,
+        triangles: &[FixedFaceHandle<InnerTag>],
+        loops: &[Vec<Node>],
+    ) -> Vec<Uv> {
+        let mut bounds: BTreeMap<[usize; 2], u32> = BTreeMap::new();
+        for pair in chords(loops) {
+            *bounds.entry(ends(pair[0].mesh, pair[1].mesh)).or_default() += 1;
+        }
         let mut own: BTreeMap<[usize; 2], u32> = BTreeMap::new();
         let mut across = Vec::new();
         for face in triangles {
@@ -57,9 +67,17 @@ impl Shared {
         }
         across
             .into_iter()
-            .filter(|(pair, _)| own[pair] > 2 || self.sides.contains(pair))
+            .filter(|(pair, _)| {
+                let bounds = bounds.get(pair).copied().unwrap_or_default();
+                own[pair] > 2 || self.sides.contains(pair) && own[pair] > bounds
+            })
             .map(|(_, [a, b])| std::array::from_fn(|axis| a[axis] * 0.5 + b[axis] * 0.5))
             .collect()
+    }
+
+    /// Whether the body has a side already.
+    pub(super) fn has(&self, side: [usize; 2]) -> bool {
+        self.sides.contains(&side)
     }
 
     /// Notes a finished face's sides between shared points.

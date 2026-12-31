@@ -2213,8 +2213,8 @@ options, cancellation, or a limit too small for the coarsest picture can still
 refuse. The revision controller keeps the current preview visible when certified
 display refuses and exposes the typed refusal through `Snapshot::status()`.
 
-For an approximate STEP body, `catallax_mesh::preview_tolerant_body` and
-`preview_numerical_body` draw each face within the chord target and check that
+For a body of the model within a tolerance, `catallax_mesh::preview_body`, and for
+a fitted one `preview_numerical_body`, draw each face within the chord target and check that
 its triangles cover it once: every chord of its boundary carries one triangle,
 on the face's side, every other side joins two, no triangle higher than the
 chord target faces against the surface under it, and their area agrees with the

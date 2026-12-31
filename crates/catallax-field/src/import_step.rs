@@ -14,7 +14,9 @@ pub(crate) fn unsupported(detail: impl Into<String>) -> Refusal {
 fn source_error(error: catallax_import::ImportRefusal) -> Refusal {
     use catallax_import::ImportRefusal;
     match error {
-        ImportRefusal::Unsupported { entity, type_name } => Refusal::new(
+        ImportRefusal::Unsupported {
+            entity, type_name, ..
+        } => Refusal::new(
             "field.import-unsupported",
             format!(
                 "{entity}: {type_name}; the shared analytic STEP importer does not build this definition yet"

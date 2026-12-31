@@ -3569,14 +3569,20 @@ impl<'a> Given<'a> {
             } else {
                 stops[stops.len() / 2]
             };
-            let works = once(
-                &self.lump,
-                self.face,
-                next * by.signum(),
-                &|_, _| Ok(()),
-                dec,
-            )
-            .is_ok();
+            let works = if k == 0 {
+                // A move that the whole check refuses even here has no distance
+                // to report; do not search the shape for one.
+                made(next * by.signum(), dec)
+            } else {
+                once(
+                    &self.lump,
+                    self.face,
+                    next * by.signum(),
+                    &|_, _| Ok(()),
+                    dec,
+                )
+                .is_ok()
+            };
             if current_operation_work().exhausted {
                 break;
             }

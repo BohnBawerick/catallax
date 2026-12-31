@@ -60,7 +60,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
         if vertices[v].is_none() {
             let point = PointDef::Explicit(point(solid.vertices[v].p)?);
             let point = model.geom_mut().add_point(point);
-            let tolerance = Some(tolerance(reach.vertices[v])?);
+            let tolerance = Some(tolerance(reach.vertices[v], drawn.kept)?);
             vertices[v] = Some(model.add_vertex(Vertex { point, tolerance }));
         }
     }
@@ -81,7 +81,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
             sense: Sense::Same,
             start: vertices[edge.ends[0]],
             end: vertices[edge.ends[1]],
-            tolerance: Some(tolerance(reach.edges[used.edge])?),
+            tolerance: Some(tolerance(reach.edges[used.edge], drawn.kept)?),
         };
         let [low, high] = edge.range;
         let id = model.add_ranged_edge(stored, [number(low)?, number(high)?]);
@@ -145,7 +145,9 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
             surface,
             sense: sense(face.same),
             loops,
-            tolerance: (off > 0.0).then(|| tolerance(off)).transpose()?,
+            tolerance: (off > 0.0)
+                .then(|| tolerance(off, drawn.kept))
+                .transpose()?,
         };
         faces.push(model.add_named_face(stored, face.origins.clone()));
         ups.push(base);
@@ -269,8 +271,14 @@ fn point(p: V) -> Result<Point3, Refusal> {
     exact(p).map(place)
 }
 
-fn tolerance(mm: f64) -> Result<Tolerance, Refusal> {
-    Tolerance::new(number(mm)?)
+/// A kept body states its own tolerances, and a reader adds no room to a stated one.
+fn tolerance(mm: f64, kept: bool) -> Result<Tolerance, Refusal> {
+    let mm = number(mm)?;
+    if kept {
+        Tolerance::stated(mm)
+    } else {
+        Tolerance::new(mm)
+    }
 }
 
 fn sense(same: bool) -> Sense {

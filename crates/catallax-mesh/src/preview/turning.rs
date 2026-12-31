@@ -69,6 +69,8 @@ pub(super) struct Closure {
     /// The stretches of the boundary that come back to where they began, each by that
     /// place and how far it gets from it.
     rims: Vec<(P, f64)>,
+    /// The two ends of each edge that goes from one corner to another.
+    sides: Vec<[P; 2]>,
     poles: [OnceCell<Poles>; 2],
     closed: OnceCell<bool>,
 }
@@ -288,6 +290,7 @@ impl Closure {
             tolerance,
             near,
             rims: Vec::new(),
+            sides: Vec::new(),
             poles: Default::default(),
             closed: OnceCell::new(),
         }
@@ -308,6 +311,9 @@ impl Closure {
                 let [Some(first), Some(last)] = [points.first(), points.last()] else {
                     continue;
                 };
+                if at < own.len() && key(first) != key(last) {
+                    self.sides.push([*first, *last]);
+                }
                 left.insert(key(first), at);
                 let Some(from) = left.get(&key(last)).copied() else {
                     continue;
@@ -331,6 +337,14 @@ impl Closure {
             *width > self.tolerance * 2.0
                 && pole.spread >= width * 0.5
                 && distance(*at, pole.point) <= width + pole.spread
+        })
+    }
+    /// Whether the face has an edge along a side this narrow of a patch that does not turn.
+    /// The two ends of the edge are two corners, however near, so the side is no pole.
+    fn has_side(&self, pole: &Pole) -> bool {
+        self.sides.iter().any(|ends| {
+            let [from, to] = ends.map(|end| distance(end, pole.point));
+            from.max(to) <= pole.spread * 1.5 && distance(ends[0], ends[1]) >= pole.spread * 0.5
         })
     }
     /// How near to nothing a circle comes at a pole, by the widest one.
@@ -449,6 +463,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
                 spread,
             });
         }
+        found.retain(|pole| !self.closure.has_side(pole));
         let reach = self.closure.reach(widest);
         let (at, mut open): (Vec<Pole>, Vec<Pole>) =
             found.into_iter().partition(|pole| pole.spread <= reach);

@@ -170,7 +170,7 @@ impl<'a> Chart<'a> {
         let mut form = (*self.form).clone();
         cut_surface(&mut form, axis);
         let cut = Self {
-            form: Cow::Borrowed(&form),
+            form: Cow::Owned(form),
             seams: [None; 2],
             ..*self
         };
@@ -216,7 +216,7 @@ impl<'a> Chart<'a> {
             }
         }
         let slit = along == [true; 2] || along != [false; 2] && !outside && !over;
-        Ok(slit.then_some(form))
+        Ok(slit.then(|| cut.form.into_owned()))
     }
     pub fn periods(&self) -> [Option<f64>; 2] {
         self.seams.map(|seam| seam.map(|[_, width]| width))

@@ -13,7 +13,7 @@ use catallax_import::{
     Surface,
     direct::{DirectSolid, Edit},
     sha256_hex,
-    tolerant::opened::{self, BodyView, Tier},
+    tolerant::opened::{self, Tier},
 };
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Outcome, Rational, with_operation_budget};
@@ -358,9 +358,7 @@ fn edit(solid: &DirectSolid, edit: Edit) -> (DirectSolid, Vec<[Rational; 3]>) {
             &mut Decider::default(),
         )
         .unwrap();
-    let BodyView::Numerical(body) = after.body() else {
-        panic!("an edited body is numerical")
-    };
+    let body = after.admission().expect("an edited solid is fitted").body();
     let file = write_fitted(body, None, &mut Decider::default()).unwrap();
     let read = catallax_import::read_step(&file.bytes).unwrap();
     let points = read.solids[0]

@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::{Decider, Refusal, current_operation_work, refund_on_refusal};
 use serde::Serialize;
 
-use std::sync::Arc;
-
-use super::{BodyView, OpenedStep, Storage, Tier, admission};
+use super::{OpenedStep, Storage, Tier, reading};
 use crate::geometry_source::{
     AngleUnit, ParsedStep, Written, product_representations, step_reachable,
 };
@@ -274,22 +272,15 @@ impl OpenedStep {
     /// The file with what the reader measures of source body `index` alone. `None` when it
     /// refuses the body. An opening keeps none of this for a body that is exact.
     fn measured_again(&self, index: usize, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
-        let parsed = self
-            .source_graph
-            .clone()
-            .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
-        let mut only = vec![false; self.source.bodies.len()];
+        let mut only = vec![false; self.bodies.len()];
         only[index] = true;
-        let native = match admission::admit_again(parsed, Arc::clone(&self.source), &only, dec) {
-            Ok(native) => native,
+        let reading = match reading::read(&self.file, &only, dec) {
+            Ok(reading) => reading,
             Err(error) if super::ran_out(&error) => return Err(source_error(error)),
             Err(_) => return Ok(None),
         };
-        let measured = native
-            .bodies()
-            .iter()
-            .any(|body| body.source_index() == index);
-        Ok(measured.then(|| Self::of_native(native)))
+        let measured = !reading.parts.is_empty();
+        Ok(measured.then(|| Self::of_reading(&self.file, &reading, dec)))
     }
 
     /// A body that no writer takes, as the source has it.
@@ -299,26 +290,18 @@ impl OpenedStep {
         source_entity: u64,
         dec: &mut Decider,
     ) -> Result<SelectedStepBody, Refusal> {
-        let source = self
-            .parsed_source()
-            .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
+        let source = self.parsed_source();
         let mut counts = [0; 3];
         for id in step_reachable(source.source_graph(), &[source_entity], dec)? {
             count(&mut counts, &source.source_graph()[&id]);
         }
-        let scale = self.source.mm_per_unit();
-        let angle = match self.angles(source, dec).map_err(source_error)? {
+        let scale = self.source().mm_per_unit();
+        let angle = match &self.file.angles {
             AngleUnit::ScaledRadians(factor) => factor.to_f64_nearest(),
             AngleUnit::Degrees => std::f64::consts::PI / 180.0,
             AngleUnit::Radians => 1.0,
         };
-        let tolerance = match self.body(index) {
-            Some(BodyView::Tolerant { import, body }) => import.bodies()[body]
-                .definition()
-                .maximum_tolerance_mm()
-                .to_string(),
-            _ => "0".into(),
-        };
+        let tolerance = self.known_mm(index);
         Ok(SelectedStepBody {
             source_index: index,
             source_entity,
@@ -327,7 +310,7 @@ impl OpenedStep {
             proof: "source",
             approximate: self.bodies()[index].approximate(),
             counts,
-            tolerance_mm: tolerance,
+            tolerance_mm: tolerance.map_or_else(|| "0".into(), ToString::to_string),
             unit_factors: [scale.to_f64_nearest(), angle, 1.],
         })
     }
@@ -340,13 +323,8 @@ impl OpenedStep {
     /// A missing source graph or any retained surface body refuses atomically.
     /// The caller's current allowance covers every body writer and composition.
     pub fn export_step_document(&self, dec: &mut Decider) -> Result<SelectedStepFile, Refusal> {
-        let source = self
-            .parsed_source()
-            .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
-        if self.bodies().is_empty()
-            || (0..self.bodies().len())
-                .any(|index| matches!(self.body(index), Some(BodyView::Surfaces { .. }) | None))
-        {
+        let source = self.parsed_source();
+        if self.bodies().is_empty() || self.bodies().iter().any(|body| body.is_loose()) {
             return Err(bad(
                 "whole-document export requires every source body to have selected geometry",
             ));
@@ -384,8 +362,8 @@ impl OpenedStep {
             .ok_or_else(|| bad("STEP entity index overflow"))?;
         let mut write_body = |opened: &Self, index: usize, next: &mut u64, dec: &mut Decider| {
             let source_entity = source_entities[index];
-            let (bytes, proof, tolerance_mm) = match opened.body(index).unwrap() {
-                BodyView::Certified { model, body } => {
+            let (bytes, proof, tolerance_mm) = match opened.exact(index) {
+                Some((model, body)) => {
                     let mut bytes = Vec::new();
                     let options = catallax_step::StepOptions::default();
                     catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
@@ -407,13 +385,10 @@ impl OpenedStep {
                     }
                     (bytes, "certified", options.curve_tolerance.to_string())
                 }
-                BodyView::Tolerant { .. } => {
+                None => {
                     let file = crate::tolerant::edit::write_opened_part(opened, index, dec)?;
                     let tolerance = file.tolerance_mm.to_string();
                     (file.bytes, "native_sampled", tolerance)
-                }
-                BodyView::Numerical(_) | BodyView::Surfaces { .. } => {
-                    unreachable!("all source bodies were checked before writing")
                 }
             };
             let prototype = read_prototype(&bytes, dec)?;
@@ -455,7 +430,7 @@ impl OpenedStep {
         for (index, body) in self.bodies().iter().enumerate() {
             let mut written = attempt(self, index, dec)?;
             if written.is_none()
-                && !matches!(body.storage, Storage::Tolerant(_))
+                && !matches!(body.storage, Storage::Tolerant)
                 && let Some(measured) = self.measured_again(index, dec)?
             {
                 written = attempt(&measured, index, dec)?;
@@ -488,15 +463,12 @@ impl OpenedStep {
             "export_scope":"selected_source_document","source_sha256":source.source_sha256(),
             "bodies":bodies,"occurrence_links":"retained_source_entities"}))
         .map_err(|error| bad(error.to_string()))?;
-        let moved = self
-            .tolerant_admission()
-            .and_then(|import| import.moved_note());
         let bytes = source.write_step_graph(
             &changes,
             source.schemas().map_err(source_error)?,
             &evidence,
             written,
-            moved,
+            self.moved_note(),
             dec,
         )?;
         Ok(SelectedStepFile { bytes, bodies })

@@ -651,11 +651,19 @@ fn build(
     })
 }
 
+/// Whether a tolerance that a file states holds what was measured. The digits lost in
+/// measuring say nothing against it.
+pub(super) fn holds(stated_mm: f64, mm: f64) -> bool {
+    /// What binary64 loses of a point some metres off.
+    const DIGITS_MM: f64 = 1e-12;
+    mm <= stated_mm + DIGITS_MM
+}
+
 /// A tolerance that was measured, or the one the file states where that holds what
 /// was measured.
 fn told(name: &str, mm: f64, places: u32, stated: Option<&Rational>) -> Result<Tolerance, Error> {
     Ok(match stated {
-        Some(stated) if mm <= stated.to_f64_nearest() => Tolerance::stated(stated.clone())?,
+        Some(stated) if holds(stated.to_f64_nearest(), mm) => Tolerance::stated(stated.clone())?,
         _ => Tolerance::measured(exact(name, mm)?, places)?,
     })
 }

@@ -6,9 +6,7 @@ use catallax_recipe::StepId;
 use crate::fixtures::{BoxFixture, box_step, r};
 
 fn max_x(solid: &DirectSolid) -> String {
-    let BodyView::Numerical(body) = solid.body() else {
-        panic!("edited material must be numerical");
-    };
+    let body = solid.admission().expect("an edited solid is fitted").body();
     let mut dec = Decider::default();
     let written = write_fitted(body, None, &mut dec).unwrap();
     let file = crate::read_step_with_decider(&written.bytes, &dec).unwrap();

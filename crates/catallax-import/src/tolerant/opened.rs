@@ -2,15 +2,18 @@
 //!
 //! There is one way through, and each step only improves on the one before it:
 //!
-//! 1. The reader ([`admission`]) takes every body once, in binary64, and measures
+//! 1. The reader ([`super::reading`]) takes every body once, in binary64, and measures
 //!    how far its edges and corners are from its faces. It costs a little for
 //!    each edge, whatever the shape.
 //! 2. The exact build ([`crate::build`]) takes the body as the reader holds it and
 //!    proves it, as written or with its surfaces fitted to each other. An opening
 //!    lets it take about what drawing the body will, and no more. That is enough
 //!    for most bodies.
-//! 3. A body that is not exact keeps what the reader measured. It can be shown,
-//!    measured, edited and written like any other.
+//! 3. A body that is not exact is written to the one solid model with what the reader
+//!    measured. It can be shown, measured, edited and written like any other.
+//!
+//! Nothing is kept of the reader's own form of a body. Where it is needed again, the
+//! reader reads that one body again.
 //!
 //! [`OpenedStep::prove`] is the second step without the limit, for a caller whose
 //! user asks for the exact body.
@@ -24,9 +27,11 @@ use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
+use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
-use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, admission, healing};
-use crate::geometry_source::{AngleUnit, ParsedStep, UnsureSide, face_name};
+use super::reading::{self, FileSource, Found, Part, Reading, Stage};
+use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, healing};
+use crate::geometry_source::{ParsedStep, UnsureSide, face_name};
 use crate::{ImportRefusal, StepFile};
 
 mod selected_step;
@@ -63,9 +68,8 @@ enum Storage {
     Source,
     /// Built and proved exactly.
     Certified { model: Arc<Model>, body: BodyId },
-    /// The reader's body with its measured tolerances, by its place in
-    /// [`OpenedStep::tolerant_admission`].
-    Tolerant(usize),
+    /// A solid or a sheet within the tolerances that the reader measured.
+    Tolerant,
 }
 
 /// One source body; all identities remain scoped to the file's immutable hash.
@@ -76,14 +80,17 @@ pub struct BodyOutcome {
     storage: Storage,
     refusal: Option<Error>,
     checked_refusal: Option<Error>,
-    first_blocker: Option<admission::NativeStage>,
+    first_blocker: Option<Stage>,
     proof_left: bool,
     changes: Vec<healing::HealingChange>,
+    /// What the reader found of the body, where it could read it.
+    found: Option<Arc<Found>>,
     repaired_faces: Option<Arc<[crate::Face]>>,
-    /// The body in the one solid model, once somebody has asked for it.
-    solid: OnceLock<Arc<super::Filled>>,
+    /// The body in the one solid model. Opening the file writes it for a body that is not
+    /// exact, and for any other it is written once somebody has asked for it.
+    solid: OnceLock<Arc<Filled>>,
     /// The same with a copy of every edge on each of its faces, for edits.
-    followed: OnceLock<Arc<super::Filled>>,
+    followed: OnceLock<Arc<Filled>>,
     /// What its marks leave unsure, where that was not looked at as the file was opened
     /// and somebody has asked since.
     doubt: OnceLock<Option<String>>,
@@ -101,6 +108,7 @@ impl BodyOutcome {
             first_blocker: None,
             proof_left: true,
             changes: Vec::new(),
+            found: None,
             repaired_faces: None,
             solid: OnceLock::new(),
             followed: OnceLock::new(),
@@ -133,7 +141,7 @@ impl BodyOutcome {
         self.checked_refusal.as_ref()
     }
     /// The step at which the reader stopped, where [`Self::refusal`] says why.
-    pub fn first_blocker(&self) -> Option<admission::NativeStage> {
+    pub fn first_blocker(&self) -> Option<Stage> {
         self.first_blocker
     }
     /// What the reader changed in how the file's faces meet, so that they make a
@@ -154,49 +162,39 @@ impl BodyOutcome {
     pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
         self.repaired_faces.as_ref()
     }
-}
-
-/// Evidence-specific access. Retained surfaces do not expose a kernel model.
-pub enum BodyView<'a> {
-    /// Checked construction; source repair quality is in the BodyOutcome.
-    Certified {
-        /// Existing checked model; source repair quality remains separate.
-        model: &'a Model,
-        /// This source body's handle in that model.
-        body: BodyId,
-    },
-    /// Separately checked approximate B-rep with its recorded evidence, as a
-    /// direct edit builds one. No file opens as this.
-    Numerical(&'a n::NumericalBody),
-    /// The reader's body with its measured tolerances: a solid, or a sheet where
-    /// its outcome's tier is [`Tier::SurfaceBody`]. Its file owns the source
-    /// carriers, trims and measurements.
-    Tolerant {
-        /// Whole source document, including original occurrence placement.
-        import: &'a admission::TolerantImport,
-        /// Source body's index in that document.
-        body: usize,
-    },
-    /// Readable finite source declarations with unresolved boundary checks.
-    Surfaces {
-        /// Original supported surfaces, trims and shared source identities.
-        source: &'a TolerantBody,
-    },
+    /// Takes over what the reader made of the body.
+    fn read(&mut self, part: &Part) {
+        self.changes = part.changes.clone();
+        self.found = Some(Arc::clone(&part.found));
+    }
+    /// Keeps the body within the tolerances found, where it did not come out exact.
+    fn within_tolerance(&mut self) {
+        if let (Storage::Source, Some(found)) = (&self.storage, &self.found) {
+            self.tier = match found.kind() {
+                BodyKind::Surface => Tier::SurfaceBody,
+                _ => Tier::TolerantSolid,
+            };
+            self.storage = Storage::Tolerant;
+        }
+    }
+    /// Whether the reader does not take the body as the file wrote it: it may have joined,
+    /// split, moved or turned round something, and it takes closed shells for a solid
+    /// whatever the file declares. What goes on from the body goes on from the reader's.
+    fn otherwise(&self, declared: &TolerantBody) -> bool {
+        let closed = self.found.as_ref().is_some_and(|found| found.closed);
+        !self.changes.is_empty() || closed && !declared.declared_solid
+    }
 }
 
 /// All readable bodies, including siblings of a solid which could not close. A
 /// clone shares the geometry, so it costs little.
 #[derive(Clone, Debug)]
 pub struct OpenedStep {
-    source: Arc<TolerantFile>,
-    source_graph: Option<Arc<crate::geometry_source::ParsedStep>>,
+    file: FileSource,
     bodies: Vec<BodyOutcome>,
-    native_admission: Option<Arc<admission::TolerantImport>>,
     read_work_used: u64,
     native_admission_work_used: u64,
     checked_upgrade_work_used: u64,
-    /// The plane-angle unit of the file, once a body has needed it.
-    angles: OnceLock<AngleUnit>,
     /// The products of the file, once a body's name has been looked up.
     products: OnceLock<crate::assembly::Tree>,
     /// The solids whose faces this opening proved not to cross.
@@ -231,18 +229,11 @@ impl OpenedStep {
         if let (false, Some(refusal)) = (outcome.proof_left, &outcome.checked_refusal) {
             return Err(refusal.clone());
         }
-        let native = self.native_admission.clone();
-        let parsed = self.source_graph.clone();
         guarded(|| {
             let _verdicts = crate::intersect::verdict_scope();
             crate::intersect::trust(&self.proved);
             let outcome = &mut self.bodies[index];
-            let read = Read {
-                source: &self.source,
-                parsed: parsed.as_deref(),
-                native: native.as_deref(),
-            };
-            let built = build_exact(read, index, outcome, &self.step, None, dec);
+            let built = build_exact(&self.file, None, index, outcome, &self.step, None, dec);
             let refusal = match built {
                 Ok(exact) => {
                     exact.replace(outcome);
@@ -272,45 +263,46 @@ impl OpenedStep {
         }
     }
 
-    /// A file that only the native admission has read. No body of it has an
-    /// exact or a numerical model.
-    pub fn of_native(native: admission::TolerantImport) -> Self {
+    /// A file that an edit wrote, or one body of a file, as the reader read it. Nothing is
+    /// proved of it.
+    pub(super) fn of_reading(file: &FileSource, reading: &Reading, dec: &mut Decider) -> Self {
         let step = StepId::new("part").expect("a step name");
-        let (parsed, source) = native.shared();
-        let mut bodies: Vec<_> = source
-            .bodies
-            .iter()
-            .map(|_| BodyOutcome::retained())
-            .collect();
-        for (index, body) in native.bodies().iter().enumerate() {
-            let outcome = &mut bodies[body.source_index()];
-            outcome.storage = Storage::Tolerant(index);
-            outcome.tier = tolerant_tier(body);
-            outcome.changes = body.changes().to_vec();
+        let mut opened = Self::unread(file.clone(), step);
+        for part in &reading.parts {
+            opened.bodies[part.index].read(part);
         }
+        // What asked for the file has work of its own to do with it.
+        let kept = catallax_numbers::operation_work_left().unwrap_or(0) / 2;
+        optional_work_leaving(kept, || {
+            write_solids(file, reading, &mut opened.bodies, dec);
+        });
+        for outcome in &mut opened.bodies {
+            outcome.within_tolerance();
+        }
+        opened.without_guesses()
+    }
+    /// A file of which no body has been looked at.
+    fn unread(file: FileSource, step: StepId) -> Self {
+        let bodies = file.declared.bodies.iter();
         Self {
-            source,
-            source_graph: Some(parsed),
-            bodies,
-            native_admission: Some(Arc::new(native)),
+            bodies: bodies.map(|_| BodyOutcome::retained()).collect(),
+            file,
             read_work_used: 0,
             native_admission_work_used: 0,
             checked_upgrade_work_used: 0,
-            angles: OnceLock::new(),
             products: OnceLock::new(),
             proved: Vec::new(),
             step,
             asked: Default::default(),
         }
-        .without_guesses()
     }
     /// Immutable original body definitions, before any repair.
     pub fn source(&self) -> &TolerantFile {
-        &self.source
+        &self.file.declared
     }
     /// Original geometry, units and occurrence graph.
-    pub fn parsed_source(&self) -> Option<&crate::geometry_source::ParsedStep> {
-        self.source_graph.as_deref()
+    pub fn parsed_source(&self) -> &ParsedStep {
+        &self.file.parsed
     }
     /// The face of a body whose material side nothing tells for sure, if it has one:
     /// the marks of the file contradict each other and its faces could bound more than
@@ -322,19 +314,17 @@ impl OpenedStep {
         if let Some(Err(side)) = self.sewn(index) {
             return Some(side);
         }
-        let id = entity_of(self.source.bodies.get(index)?)?;
-        self.parsed_source()?.unsure_side(id)
+        let id = entity_of(self.source().bodies.get(index)?)?;
+        self.parsed_source().unsure_side(id)
     }
     /// What the faces of a body say of their marks that closes only once it is sewn.
     fn sewn(&self, index: usize) -> Option<&healing::Sided> {
-        let native = self.native_admission.as_deref()?;
-        let mut bodies = native.bodies().iter();
-        bodies.find(|body| body.source_index() == index)?.sided()
+        self.found(index)?.sided.as_ref()
     }
     /// Takes a body for surfaces where nothing says for sure what is material.
     fn without_guesses(mut self) -> Self {
         for index in 0..self.bodies.len() {
-            if !matches!(self.bodies[index].storage, Storage::Tolerant(_)) {
+            if !matches!(self.bodies[index].storage, Storage::Tolerant) {
                 continue;
             }
             if let Some(refusal) = self.unsure_side(index).map(UnsureSide::refusal) {
@@ -346,20 +336,18 @@ impl OpenedStep {
     }
     /// Whether nothing has looked yet if the marks of a body say where its faces lie.
     pub(super) fn sides_unread(&self, index: usize) -> bool {
-        let body = self.source.bodies.get(index);
+        let body = self.source().bodies.get(index);
         self.sewn(index).is_none()
-            && self
-                .parsed_source()
-                .zip(body.and_then(entity_of))
-                .is_some_and(|(parsed, id)| parsed.sides_unread(id))
+            && body
+                .and_then(entity_of)
+                .is_some_and(|id| self.parsed_source().sides_unread(id))
     }
     /// The faces of a body that the file marks the wrong way round. They were turned as
     /// they lie before anything was read from them.
     pub fn turned_faces(&self, index: usize) -> &[crate::geometry_source::TurnedFace] {
-        let body = self.source.bodies.get(index);
-        self.parsed_source()
-            .zip(body.and_then(entity_of))
-            .map_or(&[], |(parsed, id)| parsed.turned_faces(id))
+        let body = self.source().bodies.get(index);
+        body.and_then(entity_of)
+            .map_or(&[], |id| self.parsed_source().turned_faces(id))
     }
     /// Source solids followed by surface models, in original reader order.
     pub fn bodies(&self) -> &[BodyOutcome] {
@@ -383,10 +371,6 @@ impl OpenedStep {
     pub fn checked_upgrade_work_used(&self) -> u64 {
         self.checked_upgrade_work_used
     }
-    /// The reader's bodies and what it measured, for those that are not exact.
-    pub fn tolerant_admission(&self) -> Option<&admission::TolerantImport> {
-        self.native_admission.as_deref()
-    }
     /// How far the edges of a body are from its faces, as the opening or the step that
     /// made the body measured it, in the order of the body's edges. `None` for an
     /// exact body and for loose surfaces. It measures nothing.
@@ -395,39 +379,61 @@ impl OpenedStep {
     /// stored for the edge, which allows for the face and for what lies between the
     /// places looked at, nor one that a file states.
     pub fn gaps(&self, index: usize) -> Option<&[EdgeGap]> {
-        let (body, gaps) = (self.read(index)?, self.read(index)?.gaps());
-        (gaps.len() == body.definition().edges().len()).then_some(gaps)
+        self.within(index)?.gaps.as_deref()
     }
-    /// The reader's body that a body within a tolerance is kept as.
-    pub(super) fn read(&self, index: usize) -> Option<&admission::TolerantSolid> {
-        match self.bodies.get(index)?.storage {
-            Storage::Tolerant(body) => self.native_admission.as_deref()?.bodies().get(body),
-            _ => None,
+    /// What the reader found of a body.
+    pub(super) fn found(&self, index: usize) -> Option<&Found> {
+        self.bodies.get(index)?.found.as_deref()
+    }
+    /// [`Self::found`] of a body that is held within a tolerance.
+    fn within(&self, index: usize) -> Option<&Found> {
+        let tolerant = matches!(self.bodies.get(index)?.storage, Storage::Tolerant);
+        self.found(index).filter(|_| tolerant)
+    }
+    /// Whether a body is a solid or a sheet. `None` for loose surfaces.
+    pub(crate) fn kind(&self, index: usize) -> Option<BodyKind> {
+        match self.exact(index) {
+            Some((model, body)) => Some(model.body(body).kind),
+            None => Some(self.within(index)?.kind()),
         }
     }
     /// The largest tolerance of a body that is held within one.
     pub(crate) fn known_mm(&self, index: usize) -> Option<&Rational> {
-        Some(self.read(index)?.definition().maximum_tolerance_mm())
+        Some(&self.within(index)?.widest_mm)
+    }
+    /// How far a corner of any body was moved at most, in the file's own unit, for the note
+    /// of a file that is written from this one.
+    fn moved_note(&self) -> Option<f64> {
+        let found = self.bodies.iter().filter_map(|body| body.found.as_deref());
+        let moved = found.map(|found| &found.moved_mm).max()?;
+        let moved = (moved / self.source().mm_per_unit()).to_f64_nearest();
+        (moved > 0.0).then_some(moved)
     }
     /// The accuracy that the file states for its own lengths, in millimetres: the
     /// largest uncertainty of its 3D contexts. `None` where it states none.
     pub fn stated_accuracy_mm(&self) -> Option<Rational> {
-        self.parsed_source()?.stated_accuracy_mm()
+        self.parsed_source().stated_accuracy_mm()
     }
     /// Gives the bodies what a step measured of them.
     pub(super) fn set_gaps(&mut self, gaps: Vec<Vec<EdgeGap>>) {
-        if let Some(native) = self.native_admission.as_mut().and_then(Arc::get_mut) {
-            native.set_gaps(gaps);
+        for (body, gaps) in self.bodies.iter_mut().zip(gaps) {
+            if let Some(found) = &mut body.found {
+                Arc::make_mut(found).gaps = Some(gaps);
+            }
         }
     }
-    /// The reader's own version of a body that it does not take as the file wrote
-    /// it. What goes on from the body goes on from this.
-    pub(super) fn read_otherwise(
+    /// The faces of a body as the reader has them, where it does not take the body as the
+    /// file wrote it.
+    pub(crate) fn faces_as_read(
         &self,
         index: usize,
-    ) -> Option<(&admission::TolerantImport, usize)> {
-        let native = self.native_admission.as_deref();
-        read_otherwise(&self.source, native, index, self.bodies.get(index)?)
+        dec: &mut Decider,
+    ) -> Result<Option<StepFile>, Error> {
+        if !self.bodies[index].otherwise(&self.source().bodies[index]) {
+            return Ok(None);
+        }
+        let part = self.file.read_one(index, dec)?;
+        self.file.definition(&part, dec).map(Some)
     }
     pub(crate) fn repaired_faces(&self, index: usize) -> Option<&Arc<[crate::Face]>> {
         self.bodies.get(index)?.repaired_faces()
@@ -436,62 +442,56 @@ impl OpenedStep {
     /// Reopen reruns admission/healing; no healed-body codec is introduced.
     pub fn saved_controls(&self) -> super::ToleranceRecord {
         super::ToleranceRecord {
-            pose: self.parsed_source().and_then(ParsedStep::pose).cloned(),
+            pose: self.parsed_source().pose().cloned(),
             proved: self
                 .asked
                 .iter()
-                .map(|&index| self.source.bodies[index].name.clone())
+                .map(|&index| self.source().bodies[index].name.clone())
                 .collect(),
-            ..self.source.record()
+            ..self.source().record()
         }
     }
-    /// One body as the one solid model holds it, by the file's own geometry. It is
-    /// made when it is first asked for, and kept. A file can hold thousands of bodies
-    /// that nobody looks at, and one takes more room than all else kept of it. The
-    /// request that has it made pays for it.
+    /// One body as the one solid model holds it, by the file's own geometry. A body that is
+    /// not exact is written as its file is opened. An exact one is written when it is first
+    /// asked for, and so is one that the opening had no work left for: the request that has
+    /// it written pays for it.
     ///
     /// Its tolerances are those found when the file was opened. An edge has no copy on
     /// its faces, but where only a copy tells which part of a surface is meant.
-    pub fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
-        let asked = super::filled::Asked {
-            as_listed: false,
-            ..super::filled::Asked::DRAWN
-        };
-        self.made(&self.bodies[index].solid, index, asked, dec)
+    pub fn solid(&self, index: usize, dec: &mut Decider) -> Result<&Filled, Error> {
+        self.made(&self.bodies[index].solid, index, OPENED, dec)
     }
 
     /// [`Self::solid`] for an edit, which needs each edge's copy on its faces and the gap
     /// between the two. The copies take most of the time and the room.
-    pub fn followed(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
-        let asked = super::filled::Asked::KEPT;
-        self.made(&self.bodies[index].followed, index, asked, dec)
+    pub fn followed(&self, index: usize, dec: &mut Decider) -> Result<&Filled, Error> {
+        self.made(&self.bodies[index].followed, index, Asked::KEPT, dec)
     }
 
     fn made<'a>(
         &'a self,
-        kept: &'a OnceLock<Arc<super::Filled>>,
+        kept: &'a OnceLock<Arc<Filled>>,
         index: usize,
-        asked: super::filled::Asked<'_>,
+        asked: Asked<'_>,
         dec: &mut Decider,
-    ) -> Result<&'a super::Filled, Error> {
+    ) -> Result<&'a Filled, Error> {
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
-        let read = match self.bodies[index].storage {
-            Storage::Tolerant(body) => self.native_admission.as_deref().zip(Some(body)),
-            _ => self.read_otherwise(index),
-        };
-        let stated = self
-            .parsed_source()
-            .and_then(|parsed| parsed.recorded_tolerance(self.source.mm_per_unit()));
-        let asked = super::filled::Asked {
+        let stated = self.file.stated();
+        let asked = Asked {
             stated: stated.as_ref(),
             ..asked
         };
-        let made = match read {
-            Some((import, body)) => import.filled_with(body, asked, dec),
-            None => self.filled_from_source(index, asked, dec),
-        }?;
+        let body = &self.bodies[index];
+        let declared = &self.source().bodies[index];
+        let made = if matches!(body.storage, Storage::Tolerant) || body.otherwise(declared) {
+            let part = self.file.read_one(index, dec)?;
+            self.file.fill(&part.draft, asked, dec)?
+        } else {
+            let declared = declared.materialize(dec)?;
+            self.file.fill(&declared, asked, dec)?
+        };
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
@@ -500,7 +500,7 @@ impl OpenedStep {
     pub fn exact(&self, index: usize) -> Option<(&Model, BodyId)> {
         match &self.bodies.get(index)?.storage {
             Storage::Certified { model, body } => Some((model, *body)),
-            Storage::Tolerant(_) | Storage::Source => None,
+            Storage::Tolerant | Storage::Source => None,
         }
     }
 
@@ -523,54 +523,9 @@ impl OpenedStep {
     /// The name of the product that a solid of the file is the shape of. Finding that reads
     /// the whole file, however small the body, so it is done once.
     pub(super) fn product_of(&self, solid: u64, dec: &mut Decider) -> Option<String> {
-        let parsed = self.parsed_source()?;
+        let parsed = self.parsed_source();
         let products = (self.products).get_or_init(|| crate::assembly::Tree::read(parsed, dec));
         products.product_of(parsed.source_graph(), solid)
-    }
-
-    /// What the file measures its angles in. Finding that reads the whole file, however
-    /// many bodies there are.
-    fn angles(
-        &self,
-        parsed: &crate::geometry_source::ParsedStep,
-        dec: &mut Decider,
-    ) -> Result<&AngleUnit, Error> {
-        if let Some(angles) = self.angles.get() {
-            return Ok(angles);
-        }
-        let (_, _, contexts) = parsed.native_inventory(dec)?;
-        let angles = admission::source_angles(&contexts)?;
-        Ok(self.angles.get_or_init(|| angles))
-    }
-
-    /// A body as its file declares it, before any repair.
-    fn filled_from_source(
-        &self,
-        index: usize,
-        asked: super::filled::Asked<'_>,
-        dec: &mut Decider,
-    ) -> Result<super::Filled, Error> {
-        let parsed = self
-            .parsed_source()
-            .ok_or_else(|| Refusal::new("tolerant.open", "the file's own geometry was not kept"))?;
-        let angles = self.angles(parsed, dec)?;
-        let body = self.source.bodies()[index].materialize(dec)?;
-        super::filled::fill(parsed, self.source.mm_per_unit(), angles, &body, asked, dec)
-    }
-
-    /// Access one body's actual representation without an implicit promotion.
-    pub fn body(&self, index: usize) -> Option<BodyView<'_>> {
-        let outcome = self.bodies.get(index)?;
-        Some(match &outcome.storage {
-            Storage::Certified { model, body } => BodyView::Certified { model, body: *body },
-            Storage::Tolerant(body) => BodyView::Tolerant {
-                import: self.native_admission.as_deref()?,
-                body: *body,
-            },
-            Storage::Source => BodyView::Surfaces {
-                source: &self.source.bodies[index],
-            },
-        })
     }
 }
 
@@ -604,10 +559,9 @@ pub fn open_step_placed(
 ) -> Result<OpenedStep, Error> {
     guarded(|| {
         let before = current_operation_work().used;
-        let (parsed, source, angles) =
-            admission::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
+        let file = reading::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
         let read_work_used = current_operation_work().used.saturating_sub(before);
-        open_prepared(step, parsed, source, angles, read_work_used, dec)
+        open_prepared(step, file, read_work_used, dec)
     })
 }
 
@@ -616,121 +570,81 @@ fn guarded<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     catallax_numbers::guard(run).unwrap_or_else(|fault| Err(fault.into()))
 }
 
+/// How opening a file writes a body to the model.
+const OPENED: Asked<'static> = Asked {
+    as_listed: false,
+    ..Asked::DRAWN
+};
+
 fn open_prepared(
     step: &StepId,
-    parsed: Arc<ParsedStep>,
-    source: Arc<TolerantFile>,
-    angles: AngleUnit,
+    file: FileSource,
     read_work_used: u64,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
     let _verdicts = crate::intersect::verdict_scope();
-    let mut opened = admit_prepared(step, parsed, source, angles, read_work_used, dec)?;
-    opened.proved = crate::intersect::passed();
-    Ok(opened)
-}
-
-fn admit_prepared(
-    step: &StepId,
-    parsed: Arc<ParsedStep>,
-    source: Arc<TolerantFile>,
-    angles: AngleUnit,
-    read_work_used: u64,
-    dec: &mut Decider,
-) -> Result<OpenedStep, Error> {
-    dec.charge_work(source.bodies.len() as u64 + 1)?;
-    let mut bodies: Vec<_> = source
-        .bodies
-        .iter()
-        .map(|_| BodyOutcome::retained())
-        .collect();
+    let mut opened = OpenedStep::unread(file, step.clone());
+    let (file, bodies) = (&opened.file, &mut opened.bodies);
+    dec.charge_work(bodies.len() as u64 + 1)?;
     let before = current_operation_work().used;
-    let mut native = admission::admit(
-        Arc::clone(&parsed),
-        Arc::clone(&source),
-        angles.clone(),
-        &vec![true; bodies.len()],
-        dec,
-    )?;
+    let reading = reading::read(file, &vec![true; bodies.len()], dec)?;
     dec.check_deadline_if_set()?;
-    let native_admission_work_used = current_operation_work().used.saturating_sub(before);
-    for body in native.bodies() {
-        bodies[body.source_index()].changes = body.changes().to_vec();
+    let reading_work = current_operation_work().used.saturating_sub(before);
+    for part in &reading.parts {
+        bodies[part.index].read(part);
     }
     let before = current_operation_work().used;
-    let read = Read {
-        source: &source,
-        parsed: Some(&parsed),
-        native: Some(&native),
+    let more = || {
+        make_exact(file, &reading, bodies, step, dec);
+        write_solids(file, &reading, bodies, dec);
     };
-    let exact = || make_exact(read, &native, &mut bodies, step, dec);
     if operation_budget_active() {
         // A file whose solid cannot be read any more is of no use. Reading it goes
         // over the same faces and edges once more and works out less.
-        optional_work_leaving(native_admission_work_used, exact);
+        optional_work_leaving(reading_work, more);
     } else {
         let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
-        reservation.run(exact);
+        reservation.run(more);
     }
-    let checked_upgrade_work_used = current_operation_work().used.saturating_sub(before);
-    // An exact body has no use for the reader's, unless it was built from that.
-    let measured: Vec<bool> = (bodies.iter().enumerate())
-        .map(|(index, body)| {
-            matches!(body.storage, Storage::Source)
-                || read_otherwise(&source, Some(&native), index, body).is_some()
-        })
-        .collect();
-    native.keep(&measured);
-    for (index, failure) in native.body_failures() {
-        bodies[index].refusal = Some(failure.error.clone());
-        bodies[index].first_blocker = Some(failure.stage);
+    for (index, outcome) in bodies.iter_mut().enumerate() {
+        outcome.within_tolerance();
+        if let (Storage::Source, Some(failure)) = (&outcome.storage, reading.failures.get(&index)) {
+            outcome.refusal = Some(failure.error.clone());
+            outcome.first_blocker = Some(failure.stage);
+        }
     }
-    for (index, body) in native.bodies().iter().enumerate() {
-        let outcome = &mut bodies[body.source_index()];
+    opened.read_work_used = read_work_used;
+    opened.native_admission_work_used = reading_work;
+    opened.checked_upgrade_work_used = current_operation_work().used.saturating_sub(before);
+    opened.proved = crate::intersect::passed();
+    Ok(opened.without_guesses())
+}
+
+/// Writes each body that is not exact to the one solid model, as far as the work and the
+/// time go. One that is left out is read again once somebody asks for it, and whoever asks
+/// is told why a body cannot be written.
+fn write_solids(
+    file: &FileSource,
+    reading: &Reading,
+    bodies: &mut [BodyOutcome],
+    dec: &mut Decider,
+) {
+    let stated = file.stated();
+    let asked = Asked {
+        stated: stated.as_ref(),
+        ..OPENED
+    };
+    for part in &reading.parts {
+        let outcome = &mut bodies[part.index];
         if matches!(outcome.storage, Storage::Certified { .. }) {
             continue;
         }
-        outcome.storage = Storage::Tolerant(index);
-        outcome.tier = tolerant_tier(body);
-    }
-    Ok(OpenedStep {
-        source,
-        source_graph: Some(parsed),
-        bodies,
-        native_admission: measured.contains(&true).then(|| Arc::new(native)),
-        read_work_used,
-        native_admission_work_used,
-        checked_upgrade_work_used,
-        angles: OnceLock::from(angles),
-        products: OnceLock::new(),
-        proved: Vec::new(),
-        step: step.clone(),
-        asked: Default::default(),
-    }
-    .without_guesses())
-}
-
-/// The reader's own version of a body that it does not take as the file wrote it:
-/// it may have joined, split, moved or turned round something, and it takes closed
-/// shells for a solid whatever the file declares.
-fn read_otherwise<'a>(
-    source: &TolerantFile,
-    native: Option<&'a admission::TolerantImport>,
-    index: usize,
-    outcome: &BodyOutcome,
-) -> Option<(&'a admission::TolerantImport, usize)> {
-    let native = native?;
-    let mut bodies = native.bodies().iter();
-    let slot = bodies.position(|body| body.source_index() == index)?;
-    let solid = native.bodies()[slot].kind() == BodyKind::Solid;
-    let undeclared = solid && !source.bodies[index].declared_solid;
-    (undeclared || !outcome.changes.is_empty()).then_some((native, slot))
-}
-
-fn tolerant_tier(body: &admission::TolerantSolid) -> Tier {
-    match body.kind() {
-        BodyKind::Surface => Tier::SurfaceBody,
-        _ => Tier::TolerantSolid,
+        if current_operation_work().exhausted || dec.check_deadline().is_err() {
+            return;
+        }
+        if let Ok(solid) = file.fill(&part.draft, asked, dec) {
+            outcome.solid = OnceLock::from(Arc::new(solid));
+        }
     }
 }
 
@@ -738,18 +652,18 @@ fn tolerant_tier(body: &admission::TolerantSolid) -> Tier {
 /// first, so that a costly body takes nothing from the others wherever its file
 /// puts it. A body that is not exact by then is left as it is.
 fn make_exact(
-    read: Read<'_>,
-    native: &admission::TolerantImport,
+    file: &FileSource,
+    reading: &Reading,
     bodies: &mut [BodyOutcome],
     step: &StepId,
     dec: &mut Decider,
 ) {
-    let mut edges = vec![usize::MAX; bodies.len()];
-    for body in native.bodies() {
-        edges[body.source_index()] = body.counts().edges;
+    let mut parts: Vec<Option<&Part>> = vec![None; bodies.len()];
+    for part in &reading.parts {
+        parts[part.index] = Some(part);
     }
     let mut order: Vec<usize> = (0..bodies.len()).collect();
-    order.sort_by_key(|&index| edges[index]);
+    order.sort_by_key(|&index| parts[index].map_or(usize::MAX, |part| part.edges));
     // What an attempt gave back it has spent all the same.
     let spent = || {
         let work = current_operation_work();
@@ -761,11 +675,11 @@ fn make_exact(
             return;
         }
         let before = spent();
-        let edges = Some(edges[index]).filter(|edges| *edges < usize::MAX);
-        let size = OPENING_SHARE_OF_EDGE * edges.unwrap_or(0) as u64;
+        let part = parts[index];
+        let size = OPENING_SHARE_OF_EDGE * part.map_or(0, |part| part.edges) as u64;
         let share = (OPENING_SHARE + size).min(left);
         let outcome = &mut bodies[index];
-        match build_exact(read, index, outcome, step, Some(share), dec) {
+        match build_exact(file, part, index, outcome, step, Some(share), dec) {
             Ok(exact) => exact.replace(outcome),
             Err(unproved) => unproved.note(outcome),
         }
@@ -800,6 +714,12 @@ impl Exact {
             model: Arc::new(self.model),
             body: self.built.body,
         };
+        // An exact body is on its own faces. Its solid was within the tolerance.
+        if let Some(found) = &mut outcome.found {
+            Arc::make_mut(found).gaps = None;
+        }
+        outcome.solid = OnceLock::new();
+        outcome.followed = OnceLock::new();
     }
 }
 
@@ -830,15 +750,6 @@ impl Unproved {
     }
 }
 
-/// A file as it was read: its bodies as they are written, its graph, and what the
-/// reader made of the bodies.
-#[derive(Clone, Copy)]
-struct Read<'a> {
-    source: &'a TolerantFile,
-    parsed: Option<&'a ParsedStep>,
-    native: Option<&'a admission::TolerantImport>,
-}
-
 /// The source entity that declares a body.
 fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
     body.name.strip_prefix('#')?.parse().ok()
@@ -849,40 +760,37 @@ fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
 /// look at, for the work or because it closes only once it is sewn, is looked at here as
 /// it is about to be built.
 fn sure(
-    read: Read<'_>,
+    file: &FileSource,
     index: usize,
-    changed: Option<(&admission::TolerantImport, usize)>,
+    changed: Option<&Part>,
     dec: &mut Decider,
 ) -> Result<(), Unproved> {
-    let body = &read.source.bodies[index];
-    let (Some(parsed), Some(id)) = (read.parsed, entity_of(body)) else {
+    let (body, parsed) = (&file.declared.bodies[index], &file.parsed);
+    let Some(id) = entity_of(body) else {
         return Ok(());
     };
     if let Some(side) = parsed.unsure_side(id) {
         return Err(side.refusal().into());
     }
-    match changed.and_then(|(native, slot)| native.bodies()[slot].sided()) {
+    match changed.and_then(|part| part.found.sided.as_ref()) {
         Some(Err(side)) => return Err(side.refusal().into()),
         Some(Ok(())) => return Ok(()),
         None => {}
     }
-    let solid = changed.map_or(body.declared_solid, |(native, slot)| {
-        native.bodies()[slot].kind() == BodyKind::Solid
-    });
+    let solid = changed.map_or(body.declared_solid, |part| part.found.closed);
     if !solid || !parsed.sides_unread(id) {
         return Ok(());
     }
-    let scale = &read.source.mm_per_unit;
     let written;
     let built = match changed {
-        Some((native, slot)) => native.bodies()[slot].definition(),
+        Some(part) => &part.draft,
         None => {
             written = body.materialize(dec)?;
             written.as_ref()
         }
     };
-    let angles = parsed.retained_body(id, scale).angles()?;
-    let Some(sides) = super::edit::sides_of(built, parsed, scale, &angles, dec)? else {
+    let scale = &file.declared.mm_per_unit;
+    let Some(sides) = super::edit::sides_of(built, parsed, scale, &file.angles, dec)? else {
         return Ok(());
     };
     if let Some(own) = sides.unsure {
@@ -901,16 +809,18 @@ fn sure(
 pub(super) const TURNED: &str =
     "the file marks it the wrong way round, and it was not put right while the file was opened";
 
-/// Builds one body exactly, for no more than `share` where there is one.
+/// Builds one body exactly, for no more than `share` where there is one. `part` is what
+/// the reader has of it, where that is still at hand.
 fn build_exact(
-    read: Read<'_>,
+    file: &FileSource,
+    part: Option<&Part>,
     index: usize,
     outcome: &BodyOutcome,
     step: &StepId,
     share: Option<u64>,
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
-    let build = |dec: &mut Decider| build_defined(read, index, outcome, step, dec);
+    let build = |dec: &mut Decider| build_defined(file, part, index, outcome, step, dec);
     let Some(share) = share else {
         return build(dec);
     };
@@ -931,21 +841,21 @@ fn build_exact(
 }
 
 fn build_defined(
-    read: Read<'_>,
+    file: &FileSource,
+    part: Option<&Part>,
     index: usize,
     outcome: &BodyOutcome,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
-    let Read { source, native, .. } = read;
     let moved = outcome.changes.iter().filter_map(|change| match change {
         healing::HealingChange::CornerPlaced {
             distance_upper_mm, ..
         } => Rational::parse(distance_upper_mm).ok(),
         _ => None,
     });
-    let scale = &source.mm_per_unit;
-    let recorded = read.parsed.and_then(|parsed| parsed.recorded_moved(scale));
+    let declared = &file.declared;
+    let recorded = file.parsed.recorded_moved(&declared.mm_per_unit);
     if let Some(moved) = moved.chain(recorded).max() {
         // Its flats meet exactly now, which proves nothing of where the part has them.
         let far = moved.to_f64_nearest();
@@ -960,11 +870,19 @@ fn build_defined(
             left: false,
         });
     }
-    let changed = read_otherwise(source, native, index, outcome);
-    sure(read, index, changed, dec)?;
+    let again;
+    let changed = match part {
+        _ if !outcome.otherwise(&declared.bodies[index]) => None,
+        Some(part) => Some(part),
+        None => {
+            again = file.read_one(index, dec)?;
+            Some(&again)
+        }
+    };
+    sure(file, index, changed, dec)?;
     let definition: StepFile = match changed {
-        Some((native, slot)) => native.checked_definition(slot, dec)?,
-        None => source.one_body(index, dec)?.definition(dec)?,
+        Some(part) => file.exact_definition(part, dec)?,
+        None => declared.one_body(index, dec)?.definition(dec)?,
     };
     let mut model = Model::new();
     let built = crate::build::build_file_until(&mut model, &definition, Some(step), dec.deadline());
@@ -1026,25 +944,25 @@ pub fn reopen(
             maximum_mm: parse(&controls.maximum_mm)?,
         };
         let pose = controls.pose.clone().unwrap_or_else(Pose::identity);
-        let (parsed, source, angles) =
-            admission::prepare_placed(bytes, &controls.source_sha256, options, &pose, dec)?;
+        let file = reading::prepare_placed(bytes, &controls.source_sha256, options, &pose, dec)?;
+        let source = &file.declared;
         if source.bodies.len() != controls.bodies.len()
             || source
                 .bodies
                 .iter()
                 .zip(&controls.bodies)
                 .any(|(body, saved)| body.name != saved.name)
-            || !super::matches_record(&source, controls, dec)?
+            || !super::matches_record(source, controls, dec)?
         {
             return Err(super::invalid(
                 "saved source controls differ from the immutable source inventory",
             ));
         }
         let read_work_used = current_operation_work().used.saturating_sub(before);
-        let mut opened = open_prepared(step, parsed, source, angles, read_work_used, dec)?;
+        let mut opened = open_prepared(step, file, read_work_used, dec)?;
         for name in &controls.proved {
             let index = opened
-                .source
+                .source()
                 .bodies
                 .iter()
                 .position(|body| body.name == *name);
@@ -1096,28 +1014,32 @@ mod tests {
         }
     }
 
-    /// Making a body is part of the work of the request that asks for it first. One that
-    /// cannot pay leaves nothing behind, and one that can does not pay twice.
+    /// Opening a file writes its bodies as far as its work goes. Any other is part of the work
+    /// of the request that asks for it first. One that cannot pay leaves nothing behind, and
+    /// one that can does not pay twice.
     #[test]
     fn the_first_request_for_a_body_pays_for_it() {
         let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
-        let opened = open(text, n::DEFAULT_WORK);
-        let ask = |work| {
-            let ask = || opened.solid(0, &mut Decider::default()).map(|_| ());
-            with_operation_budget(work, ask)
-        };
-        let (poor, _) = ask(1);
-        assert_eq!(
-            Refusal::from(poor.unwrap_err()).code,
-            "numbers.operation-budget"
-        );
-        assert!(opened.bodies[0].solid.get().is_none());
-        let (first, work) = ask(n::DEFAULT_WORK);
-        first.unwrap();
-        assert!(work.used > 1, "{work:?}");
-        let (next, work) = ask(1);
-        next.unwrap();
-        assert_eq!(work.used, 0);
+        let whole = open(text, n::DEFAULT_WORK);
+        assert!(whole.exact(0).is_some());
+        let read = whole.read_work_used() + whole.native_admission_work_used();
+        let short = open(text, read + 50);
+        assert!(short.exact(0).is_none() && short.gaps(0).is_some());
+        for opened in [whole, short] {
+            let ask = |work| {
+                let ask = || opened.solid(0, &mut Decider::default()).map(|_| ());
+                with_operation_budget(work, ask)
+            };
+            let (poor, work) = ask(1);
+            assert!(poor.is_err() && work.exhausted, "{poor:?}");
+            assert!(opened.bodies[0].solid.get().is_none());
+            let (first, work) = ask(n::DEFAULT_WORK);
+            first.unwrap();
+            assert!(work.used > 1, "{work:?}");
+            let (next, work) = ask(1);
+            next.unwrap();
+            assert_eq!(work.used, 0);
+        }
     }
 
     /// The copies of the edges are most of a body's cost, and only edits read them.
@@ -1212,9 +1134,13 @@ mod tests {
                 options,
                 bodies: vec![body],
             };
+            let file = FileSource {
+                parsed: Arc::new(parsed),
+                declared: Arc::new(source),
+                angles,
+            };
             let step = StepId::new("source").unwrap();
-            let mut opened =
-                open_prepared(&step, Arc::new(parsed), Arc::new(source), angles, 0, dec).unwrap();
+            let mut opened = open_prepared(&step, file, 0, dec).unwrap();
             let answer = opened.prove(0, dec);
             assert!(!opened.bodies()[0].proof_left());
             (answer, opened.bodies()[0].tier())
@@ -1316,6 +1242,8 @@ mod tests {
         assert_eq!(opened.stated_accuracy_mm(), Rational::parse("0.005").ok());
         let gaps = opened.gaps(0).expect("a body within a tolerance");
         assert_eq!(gaps.len(), 12);
+        // Opening the file wrote it, as it is not exact.
+        assert!(opened.bodies[0].solid.get().is_some());
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
         let wide: Vec<_> = gaps
             .iter()

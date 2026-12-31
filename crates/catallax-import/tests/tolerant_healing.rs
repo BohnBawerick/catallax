@@ -738,7 +738,7 @@ fn an_ordered_wire_gap_is_joined_from_measured_endpoints_without_exact_incidence
     let opened = native_open(&split_wire_endpoint("0.000001"));
     assert_eq!(
         opened.bodies()[0].first_blocker(),
-        Some(tolerant::admission::NativeStage::ShellIncidence)
+        Some(tolerant::Stage::ShellIncidence)
     );
 }
 
@@ -766,7 +766,7 @@ fn an_over_cap_wire_gap_stays_unresolved_and_does_not_grow_tolerances() {
     let opened = native_open(&split_wire_endpoint("0.02"));
     assert_eq!(
         opened.bodies()[0].first_blocker(),
-        Some(tolerant::admission::NativeStage::WireConnection)
+        Some(tolerant::Stage::WireConnection)
     );
     assert!(opened.bodies()[0].changes().is_empty());
 }

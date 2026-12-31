@@ -503,7 +503,7 @@ fn a_bad_first_body_cannot_refuse_a_usable_later_sibling() {
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
     assert_eq!(
         opened.bodies()[0].first_blocker(),
-        Some(tolerant::admission::NativeStage::BodyBuild)
+        Some(tolerant::Stage::BodyBuild)
     );
     assert_eq!(opened.bodies()[1].tier(), Tier::ValidSolid);
     assert!(opened.exact(1).is_some());

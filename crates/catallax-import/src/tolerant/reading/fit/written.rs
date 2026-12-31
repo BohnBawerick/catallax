@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::geometry_source::{Curve as SourceCurve, Geometry, ParsedStep};
-use crate::tolerant::admission::Written;
 use crate::tolerant::native::{NativeUvCurve, PAST_BORDER, placed};
+use crate::tolerant::reading::Written;
 
 /// Checks that a body can be taken as it was written, under the tolerance its file
 /// records for all of it. Nothing is measured.
@@ -17,10 +17,10 @@ pub(in super::super) fn check_written_body(
     written: &Written,
     recorded_mm: &Rational,
     dec: &mut Decider,
-) -> Result<TolerantCounts, Error> {
-    context.stage = NativeStage::ManifoldIncidence;
+) -> Result<Counts, Error> {
+    context.stage = Stage::ManifoldIncidence;
     let counts = manifold(body, dec)?;
-    context.stage = NativeStage::CurveFit;
+    context.stage = Stage::CurveFit;
     let mut meter = Meter::default();
     let vertices = vertex_points(body)?;
     let active = active_edges(body);
@@ -49,7 +49,7 @@ pub(in super::super) fn check_written_body(
     }
     let recorded_mm = recorded_mm.clone().max(body.options.initial_mm.clone());
     let recorded = recorded_mm.to_f64_nearest();
-    context.stage = NativeStage::SurfaceFit;
+    context.stage = Stage::SurfaceFit;
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         dec.check_deadline()?;
         let entity = surface_entity(&context.reader, face, dec)?;
@@ -91,7 +91,7 @@ pub(in super::super) fn check_written_body(
             }
         }
     }
-    context.stage = NativeStage::ToleranceGrowth;
+    context.stage = Stage::ToleranceGrowth;
     for (edge, _) in std::iter::zip(&mut body.edges, active).filter(|(_, active)| *active) {
         edge.tolerance_mm = recorded_mm.clone();
     }

@@ -40,16 +40,17 @@ fn positive_x(solid: &DirectSolid) -> String {
 }
 fn max_x(solid: &DirectSolid) -> String {
     let mut dec = Decider::default();
-    let bytes = match solid.body() {
-        opened::BodyView::Certified { model, body } => {
-            let mut bytes = Vec::new();
-            catallax_step::write_step(model, &[body], &Default::default(), &mut dec, &mut bytes)
-                .unwrap();
-            bytes
-        }
-        opened::BodyView::Numerical(body) => write_fitted(body, None, &mut dec).unwrap().bytes,
-        opened::BodyView::Tolerant { .. } => solid.stated().expect("an edited body").bytes.clone(),
-        _ => panic!("material required"),
+    let bytes = if let Some(fitted) = solid.admission() {
+        write_fitted(fitted.body(), None, &mut dec).unwrap().bytes
+    } else if let Some(stated) = solid.stated() {
+        stated.bytes.clone()
+    } else {
+        let (opened, index) = solid.opened();
+        let (model, body) = opened.exact(index).expect("an exact body");
+        let mut bytes = Vec::new();
+        catallax_step::write_step(model, &[body], &Default::default(), &mut dec, &mut bytes)
+            .unwrap();
+        bytes
     };
     let file = catallax_import::read_step_with_decider(&bytes, &dec).unwrap();
     file.solids[0]
@@ -240,9 +241,7 @@ fn inherited_line_gap_is_bounded_and_reconstructed_before_step_export() {
                 .all(|repair| repair.error_upper_mm <= r("0.01"))
         );
         assert!(after.history()[0].vertex_repairs.is_empty());
-        let opened::BodyView::Numerical(body) = after.body() else {
-            panic!("numerical edit required")
-        };
+        let body = after.admission().expect("an edited solid is fitted").body();
         let file = write_fitted(body, None, &mut Decider::default()).unwrap();
         let emitted =
             catallax_import::read_step_with_decider(&file.bytes, &Decider::default()).unwrap();
@@ -330,7 +329,8 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
             soup.cylinder(["0", "0", "0"], 2, "4", "1", common::Caps::Both);
             let noisy = shift_vertex_points(&soup.finish(), [r("0.001"), r(tangent), r("0.0005")]);
             let before = imported(&noisy);
-            assert!(matches!(before.body(), opened::BodyView::Tolerant { .. }));
+            let (opened, index) = before.opened();
+            assert!(opened.exact(index).is_none() && opened.gaps(index).is_some());
             let wall = before
                 .faces()
                 .iter()
@@ -377,9 +377,7 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
                     if offset_error_upper_mm.is_zero() && intersection_error_upper_mm>&r("0")
                         && intersection_error_upper_mm<=&r("0.000000001")));
             }
-            let opened::BodyView::Numerical(body) = after.body() else {
-                panic!("numerical edit required")
-            };
+            let body = after.admission().expect("an edited solid is fitted").body();
             write_fitted(body, None, &mut Decider::default()).unwrap();
             assert_eq!(before.source_faces(), after.source_faces());
         }
@@ -589,9 +587,7 @@ fn edited(solid: &DirectSolid, edit: Edit) -> DirectSolid {
             &mut Decider::default(),
         )
         .unwrap();
-    let opened::BodyView::Numerical(body) = after.body() else {
-        panic!("numerical edit required")
-    };
+    let body = after.admission().expect("an edited solid is fitted").body();
     write_fitted(body, None, &mut Decider::default()).unwrap();
     after
 }

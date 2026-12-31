@@ -469,10 +469,10 @@ pub(crate) fn repair_native_topology(
     source: &TolerantBody,
     file: NativeSource<'_>,
     reader: &mut super::plain::PlainReader<'_>,
-    stage: &mut super::admission::NativeStage,
+    stage: &mut super::reading::Stage,
     dec: &mut Decider,
 ) -> Result<NativeTopologyRepair, Error> {
-    *stage = super::admission::NativeStage::BodyBuild;
+    *stage = super::reading::Stage::BodyBuild;
     let (mut decoded, mut unread) = source.materialize_readable(dec)?;
     leave_out_unread(&mut decoded, file.parsed, reader, &mut unread, dec)?;
     let source = &mut decoded;
@@ -506,7 +506,7 @@ pub(crate) fn repair_native_topology(
             faces: unread,
         });
     }
-    *stage = super::admission::NativeStage::WireConnection;
+    *stage = super::reading::Stage::WireConnection;
     wire::fix(0, source, &mut candidate, &mut plan, Some(reader), dec)?;
     if let Some(issue) = plan
         .issues
@@ -523,9 +523,9 @@ pub(crate) fn repair_native_topology(
     if file.parsed.recorded_tolerance(file.scale).is_none() {
         corners::place(&mut candidate, file, &mut plan, dec)?;
     }
-    *stage = super::admission::NativeStage::Sewing;
+    *stage = super::reading::Stage::Sewing;
     native_sewing::sew(0, &mut candidate, reader, &mut plan, dec)?;
-    *stage = super::admission::NativeStage::ShellIncidence;
+    *stage = super::reading::Stage::ShellIncidence;
     checks::shells(&mut candidate, &mut plan, dec)?;
     // A source that declares no solid may be a sheet. The incidence check that
     // follows refuses one no sheet can have.
@@ -549,7 +549,7 @@ pub(crate) fn repair_native_topology(
         .into());
     }
     let sided = put_right(&mut candidate, file, &mut plan, dec)?;
-    *stage = super::admission::NativeStage::ToleranceGrowth;
+    *stage = super::reading::Stage::ToleranceGrowth;
     for need in &plan.growth {
         candidate.options.maximum_mm = candidate
             .options

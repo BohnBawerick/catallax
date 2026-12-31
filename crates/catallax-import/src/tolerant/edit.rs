@@ -763,7 +763,7 @@ pub(crate) fn write_opened_part(
 /// file, and only where it is asked for.
 fn body_name(opened: &OpenedStep, index: usize, product: bool, dec: &mut Decider) -> solid::Name {
     let found = || {
-        let parsed = opened.parsed_source()?;
+        let parsed = opened.parsed_source();
         let id = opened.source().bodies()[index].name().strip_prefix('#')?;
         Some((parsed, id.parse::<u64>().ok()?))
     };
@@ -796,7 +796,7 @@ fn write_opened_as(
             role: Role::Imported { key: key.into() },
         }]
     };
-    let sheet = kind(opened, index) == Some(BodyKind::Surface);
+    let sheet = opened.kind(index) == Some(BodyKind::Surface);
     let (mut solid, _) = if sheet {
         whole_body(opened, index, true, &origin, dec)?
     } else {
@@ -840,7 +840,7 @@ pub fn weigh_opened(
     // accuracy of the other edges, each of which was measured, nor of their faces. One
     // that no gap explains says how near the shapes are to what they stand for, and holds
     // for all of them.
-    if let (Some(gaps), Some(read)) = (opened.gaps(index), opened.read(index)) {
+    if let (Some(gaps), Some(found)) = (opened.gaps(index), opened.found(index)) {
         let widest = |gap: &EdgeGap, corner: Option<Gap>| {
             let faces = gap.faces.iter().map(|face| face.widest);
             let all = faces.chain(corner).map(|gap| gap.gap_mm);
@@ -854,8 +854,7 @@ pub fn weigh_opened(
             let edges = &opened.followed(index, dec).map_err(from_import)?.edges;
             let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
             // How far healing took an edge is no gap any more, and counts still.
-            let healed = super::filled::healed(read.definition());
-            let healed = |gap: &EdgeGap| healed.get(&(true, gap.edge.as_str())).copied();
+            let healed = |gap: &EdgeGap| found.healed.get(&gap.edge).copied();
             let floor = n::tolerance::floor_minimum_mm().to_f64_nearest();
             for (edge, source) in solid.edges.iter_mut().zip(sources) {
                 // A corner that is off counts at the corner.
@@ -999,21 +998,13 @@ fn opened_body_named(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    if kind(opened, index) != Some(BodyKind::Solid) {
+    if opened.kind(index) != Some(BodyKind::Solid) {
         return Err(refuse(
             "tolerant.open",
             "the imported body is not a closed solid",
         ));
     }
     whole_body(opened, index, false, origin, dec)
-}
-
-/// What a body of an opened file is, where it was opened with a side to each edge.
-fn kind(opened: &OpenedStep, index: usize) -> Option<BodyKind> {
-    match opened.exact(index) {
-        Some((model, body)) => Some(model.body(body).kind),
-        None => Some(opened.read(index)?.kind()),
-    }
 }
 
 /// One body of an opened file, a solid or a `sheet`, with which edge of the model each

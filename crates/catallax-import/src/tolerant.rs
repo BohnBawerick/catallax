@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::numerical::ImportError as Error;
 
-/// Default sampled native B-reps, with measured per-entity tolerances and repairs.
-pub mod admission;
 /// Features on an opened body, within its stored tolerances.
 pub mod edit;
 mod filled;
@@ -28,6 +26,7 @@ pub mod native;
 /// Per-body admission with retained surface representations on solid refusal.
 pub mod opened;
 pub(crate) mod plain;
+pub(crate) mod reading;
 mod stored;
 mod tear;
 use crate::{
@@ -36,6 +35,7 @@ use crate::{
 };
 use catallax_topology::numerical::tolerance::{self, EntityKind};
 pub use filled::Filled;
+pub use reading::Stage;
 
 /// Initial numerical uncertainty and the maximum healing tolerance, in mm.
 /// These are topology controls, not a source-to-result deviation certificate.

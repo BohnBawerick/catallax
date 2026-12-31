@@ -1,6 +1,6 @@
 //! Source curves and surfaces read straight into binary64.
 //!
-//! The measuring pass of the reader (`admission::fit`) asks a carrier only for
+//! The measuring pass of the reader (`reading::fit`) asks a carrier only for
 //! points and for the nearest point to a point. This reads the
 //! file's numbers as doubles and hands them to the one evaluator there is
 //! ([`catallax_shapes::binary64`]): what is here is which form a file means, in

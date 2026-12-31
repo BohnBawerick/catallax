@@ -50,10 +50,10 @@ use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, Topology, rules,
 };
 use crate::mesh::bvh::Bvh;
-use crate::tolerant::admission;
 use crate::tolerant::gaps::EdgeGap;
-use crate::tolerant::opened::{BodyView, OpenedStep};
+use crate::tolerant::opened::OpenedStep;
 use crate::tolerant::plain::{Held, Meter, PlainReader, PlainSurface};
+use crate::tolerant::reading::{self, FileSource, Part};
 
 fn failed(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.gate", detail)
@@ -271,13 +271,9 @@ impl Kept {
         } else {
             BodyKind::Solid
         };
-        let of = |index: usize| match self.opened.body(index) {
-            Some(BodyView::Certified { model, body }) => model.body(body).kind == kind,
-            Some(BodyView::Tolerant { import, body }) => import.bodies()[body].kind() == kind,
-            _ => false,
-        };
-        (0..self.opened.bodies().len())
-            .all(|index| of(index) && self.opened.unsure_side(index).is_none())
+        (0..self.opened.bodies().len()).all(|index| {
+            self.opened.kind(index) == Some(kind) && self.opened.unsure_side(index).is_none()
+        })
     }
 }
 
@@ -312,36 +308,31 @@ fn judged_file<T>(
 /// faces was read from. The copies of the faces in `carried` are not read.
 pub(super) fn read_back(
     bytes: &[u8],
-    known: &admission::Written,
+    known: &reading::Written,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Kept), Refusal> {
     let sha256 = crate::sha256_hex(bytes);
-    let (native, held) =
-        admission::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
-    if let Some((_, failure)) = native.body_failures().next() {
+    let (file, reading, held) =
+        reading::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
+    if let Some(failure) = reading.failures.values().next() {
         return Err(super::from_import(failure.error.clone()));
     }
     // What the file says its edges and corners are off by at the most.
-    let stated = native
-        .parsed_source()
-        .recorded_tolerance(native.source().mm_per_unit())
+    let stated = file
+        .stated()
         .map_or(0.0, |recorded| recorded.to_f64_nearest());
     // Opening turned what lies the other way round, and another program may not.
-    if let Some(face) = native.parsed_source().first_turned() {
+    if let Some(face) = file.parsed.first_turned() {
         return Err(failed(format!(
             "face {face} of the written file is marked the wrong way round"
         )));
     }
-    let tolerance_mm = native
-        .bodies()
-        .iter()
-        .map(|body| body.definition().maximum_tolerance_mm().clone())
-        .max()
-        .unwrap_or_else(Rational::zero);
-    let mut opened = OpenedStep::of_native(native);
+    let widest = reading.parts.iter().map(|part| &part.found.widest_mm).max();
+    let tolerance_mm = widest.cloned().unwrap_or_else(Rational::zero);
+    let mut opened = OpenedStep::of_reading(&file, &reading, dec);
     let (solid, names, probes, gaps) = catallax_numbers::Ball::with_series_reciprocals(|| {
-        read_bodies(&opened, held, stated, carried, dec)
+        read_bodies(&file, &reading.parts, held, stated, carried, dec)
     })?;
     for e in &solid.edges {
         // Every edge was measured against its faces as it was read.
@@ -1962,7 +1953,8 @@ type Reread = (Solid, Vec<EntityId>, Vec<Probe>, Vec<Vec<EdgeGap>>);
 /// Every body of an opened result as one solid, each read from the file's own
 /// entities and measured, with the entity of each face in the order read.
 fn read_bodies(
-    opened: &OpenedStep,
+    file: &FileSource,
+    parts: &[Part],
     mut held: Held,
     stated: f64,
     carried: &BTreeSet<EntityId>,
@@ -1972,19 +1964,10 @@ fn read_bodies(
     let mut measured = Vec::new();
     let mut names = Vec::new();
     let mut probes = Vec::new();
-    for index in 0..opened.source().bodies().len() {
-        let Some(BodyView::Tolerant { import, body }) = opened.body(index) else {
-            return Err(failed(
-                "the written file did not open as a body with stored tolerances",
-            ));
-        };
-        let (parsed, scale, angles) = (
-            import.parsed_source(),
-            import.source().mm_per_unit(),
-            import.angles(),
-        );
-        let sheet = import.bodies()[body].kind() == BodyKind::Surface;
-        let body = import.bodies()[body].definition();
+    let (parsed, scale, angles) = (&*file.parsed, file.declared.mm_per_unit(), &file.angles);
+    for part in parts {
+        let sheet = !part.found.closed;
+        let body = &part.draft;
         let mut carriers = PlainReader::new(parsed, scale, angles);
         carriers.swap(std::mem::take(&mut held));
         // The writer gives angles in radians, and so do the copies it writes.

@@ -13,7 +13,7 @@ use super::geom::{
     dot, mul, norm, sub, unit,
 };
 use super::solid::{Edge, Read, Solid, Use, refuse};
-use crate::tolerant::admission::Written as Known;
+use crate::tolerant::reading::Written as Known;
 
 /// How the path of a use goes on from a pole, where the parameter that goes
 /// round has no value: along the shrunk side with the face on its left

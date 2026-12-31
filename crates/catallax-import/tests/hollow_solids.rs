@@ -7,7 +7,7 @@ use std::sync::Arc;
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::{EditSolid, write_fitted, write_opened};
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
 use catallax_import::{Surface, numerical::ImportError};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -55,9 +55,7 @@ fn moved(solid: &DirectSolid, flat: usize, distance: &str) -> Result<DirectSolid
 
 /// The faces of each shell, the outer one first.
 fn shells(solid: &DirectSolid) -> Vec<usize> {
-    let BodyView::Numerical(body) = solid.body() else {
-        panic!("an edited solid is fitted")
-    };
+    let body = solid.admission().expect("an edited solid is fitted").body();
     let [piece] = &body.pieces()[..] else {
         panic!("one piece")
     };
@@ -65,9 +63,7 @@ fn shells(solid: &DirectSolid) -> Vec<usize> {
 }
 
 fn saved(solid: &DirectSolid) -> Vec<u8> {
-    let BodyView::Numerical(body) = solid.body() else {
-        panic!("an edited solid is fitted")
-    };
+    let body = solid.admission().expect("an edited solid is fitted").body();
     let dec = &mut Decider::default();
     let file = write_fitted(body, None, dec).unwrap();
     file.bytes.clone()

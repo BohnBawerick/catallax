@@ -14,10 +14,11 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational};
 
-use super::{Error, NativeStage, TolerantBody, TolerantCounts, invalid};
+use super::{Error, Stage, TolerantBody, invalid};
 use crate::Surface;
 use crate::geometry_source::{AngleUnit, Topology, rules};
 use crate::tolerant::TolerantFace;
+use crate::tolerant::filled::holds;
 use crate::tolerant::gaps::{EdgeGap, Gap};
 use crate::tolerant::native::{NativeSample, sample_station, turn};
 use crate::tolerant::plain::{Meter, Place, PlainCurve, PlainReader, PlainSurface, Widest, widest};
@@ -31,14 +32,14 @@ pub(super) const STATIONS: usize = 16;
 pub(super) struct Context<'a> {
     pub(super) reader: PlainReader<'a>,
     angles: &'a AngleUnit,
-    pub(super) stage: NativeStage,
+    pub(super) stage: Stage,
 }
 impl<'a> Context<'a> {
     pub(super) fn new(reader: PlainReader<'a>, angles: &'a AngleUnit) -> Self {
         Self {
             reader,
             angles,
-            stage: NativeStage::BodyBuild,
+            stage: Stage::BodyBuild,
         }
     }
 }
@@ -125,7 +126,7 @@ impl Tolerances {
         let recorded = self.recorded;
         // What the file records stays as it is written there.
         let exact = |Width(width)| match &recorded {
-            Some((recorded, floor)) if width <= *floor => Ok(recorded.clone()),
+            Some((recorded, floor)) if holds(*floor, width) => Ok(recorded.clone()),
             _ => Rational::from_f64_exact(width).ok_or_else(|| {
                 invalid(
                     "import.tolerant-broken-geometry",
@@ -446,10 +447,10 @@ pub(super) fn check_body(
     body: &mut TolerantBody,
     recorded: Option<&Rational>,
     dec: &mut Decider,
-) -> Result<(TolerantCounts, Vec<EdgeGap>), Error> {
-    context.stage = NativeStage::ManifoldIncidence;
+) -> Result<(Counts, Vec<EdgeGap>), Error> {
+    context.stage = Stage::ManifoldIncidence;
     let counts = manifold(body, dec)?;
-    context.stage = NativeStage::CurveFit;
+    context.stage = Stage::CurveFit;
     let mut meter = Meter::default();
     let mut tolerances = Tolerances::of(body, recorded)?;
     let vertices = tolerances.points.clone();
@@ -478,7 +479,7 @@ pub(super) fn check_body(
         }
         edges.push(Some(read));
     }
-    context.stage = NativeStage::SurfaceFit;
+    context.stage = Stage::SurfaceFit;
     let initial = body.options.initial_mm.to_f64_nearest();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         dec.check_deadline()?;
@@ -562,7 +563,7 @@ pub(super) fn check_body(
         }
         tolerances.raise(face, width);
     }
-    context.stage = NativeStage::ToleranceGrowth;
+    context.stage = Stage::ToleranceGrowth;
     tolerances.commit(body)?;
     Ok((counts, gaps))
 }
@@ -651,7 +652,7 @@ fn closes_alone(
 /// Counts a body, and refuses edges and corners no solid or sheet can have. Every
 /// edge of a solid is used twice, in opposite directions. A body its source
 /// declares no solid may have edges used once, its boundary.
-fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Error> {
+fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<Counts, Error> {
     let mut closed = true;
     let mut active_edges = vec![false; body.edges.len()];
     let mut active_vertices = vec![false; body.vertices.len()];
@@ -752,7 +753,7 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
             }
         }
     }
-    Ok(TolerantCounts {
+    Ok(Counts {
         faces: face_count,
         edges: active_edges.into_iter().filter(|active| *active).count(),
         vertices: active_vertices.into_iter().filter(|active| *active).count(),

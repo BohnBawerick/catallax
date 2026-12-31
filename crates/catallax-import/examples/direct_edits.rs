@@ -159,25 +159,20 @@ fn main() {
         let mut dec = Decider::default();
         let mut files = Vec::new();
         for (name, solid) in [("before.step", &before), ("after.step", &after)] {
-            let bytes = match solid.body() {
-                tolerant::opened::BodyView::Certified { model, body } => {
-                    let mut bytes = Vec::new();
-                    let mut options = catallax_step::StepOptions::default();
-                    if approximate_source {
-                        options.product_name = "catallax approximate source repair".into();
-                    }
-                    catallax_step::write_step(model, &[body], &options, &mut dec, &mut bytes)?;
-                    bytes
+            let bytes = if let Some(fitted) = solid.admission() {
+                write_fitted(fitted.body(), None, &mut dec)?.bytes
+            } else if let Some(stated) = solid.stated() {
+                stated.bytes.clone()
+            } else if let Some((model, body)) = opened.exact(0) {
+                let mut bytes = Vec::new();
+                let mut options = catallax_step::StepOptions::default();
+                if approximate_source {
+                    options.product_name = "catallax approximate source repair".into();
                 }
-                tolerant::opened::BodyView::Numerical(body) => {
-                    let file = write_fitted(body, None, &mut dec)?;
-                    file.bytes.clone()
-                }
-                tolerant::opened::BodyView::Tolerant { .. } => match solid.stated() {
-                    Some(stated) => stated.bytes.clone(),
-                    None => write_opened(&opened, 0, &mut dec)?.bytes,
-                },
-                _ => unreachable!("the editor retains only admitted material"),
+                catallax_step::write_step(model, &[body], &options, &mut dec, &mut bytes)?;
+                bytes
+            } else {
+                write_opened(&opened, 0, &mut dec)?.bytes
             };
             std::fs::write(out.join(name), &bytes).unwrap();
             assert_eq!(std::fs::read(out.join(name)).unwrap(), bytes);
@@ -186,14 +181,11 @@ fn main() {
         Ok::<_, catallax_numbers::Refusal>(files)
     });
     let exports = exports.unwrap();
-    let tolerant::opened::BodyView::Numerical(material) = after.body() else {
-        unreachable!("edits are numerical")
-    };
     let admission = after.admission().expect("completed derivative admission");
     save(
         "report.json",
         &json!({"outcome":"exported","authority":"numerical","source_sha256":after.source_sha256(),
-        "tolerance_mm":material.options().tolerance_mm.to_string(),"work_limit":100_000_000,
+        "tolerance_mm":admission.body().options().tolerance_mm.to_string(),"work_limit":100_000_000,
         "open_work":open_work.used,"prepare_work":prepare_work,"edit_total_work":edit_work.used,
         "export_work":export_work.used,"exhausted":edit_work.exhausted||export_work.exhausted,
         "before_faces":before.faces().len(),"after_faces":after.faces().len(),

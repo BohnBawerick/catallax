@@ -331,7 +331,7 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
         let before = catallax_numbers::current_operation_work().used;
         let own = region(&read, face, flat_torn);
         let after = catallax_numbers::current_operation_work().used;
-        eprintln!("DBG region face={face} flat_torn={flat_torn} ok={} work_before={before} work_after={after} delta={} regions={regions:?}", own.is_some(), after - before, own.as_ref().map(|o| (o.flat, o.either)));
+        eprintln!("DBG region face={face} flat_torn={flat_torn} ok={} work_before={before} work_after={after} delta={} own={:?}", own.is_some(), after - before, own.as_ref().map(|o| (o.flat, o.either)));
         let Some(own) = own else {
             read.charge(dec)?;
             return Ok(unsure(

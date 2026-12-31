@@ -325,12 +325,17 @@ struct Seed {
     alone: bool,
 }
 
+/// The part of the chord target that a trim's chords may miss their trim by. A point of
+/// the face that is no further from such a chord can be on the trim itself. The triangle
+/// between the two then lies along the trim, across the face, and shows nothing.
+const ON_TRIM: f64 = 1.0 / 8.0;
+
 /// Adds a point to the face, and joins it along the creases it is on. None where a
-/// point is there, or a trim.
+/// point is there, or a trim no further away than `clear`.
 fn seed<F, E>(
     (cdt, creases): (&mut Cdt, &mut [Crease]),
-    uv: Uv,
-    position: P,
+    (uv, position): (Uv, P),
+    clear: f64,
     mesh: &mut PreviewMesh<F, E>,
     options: &PreviewOptions,
     dec: &mut Decider,
@@ -346,11 +351,25 @@ fn seed<F, E>(
                 return Ok(None);
             }
             let faces = [side, side.rev()].map(|side| side.face().as_inner());
-            faces.into_iter().flatten().next().map(|face| face.index())
+            faces.into_iter().flatten().next()
         }
-        PositionInTriangulation::OnFace(face) => Some(face.index()),
+        PositionInTriangulation::OnFace(face) => Some(cdt.face(face)),
         _ => None,
     };
+    if clear > 0.0
+        && let Some(face) = within
+        && face
+            .adjacent_edges()
+            .iter()
+            .filter(|side| on_trim(side))
+            .any(|side| {
+                let ends = side.vertices().map(|end| mesh.positions[end.data().mesh]);
+                off_chord(position, ends) <= clear
+            })
+    {
+        return Ok(None);
+    }
+    let within = within.map(|face| face.index());
     let index = push(mesh, position, options)?;
     let vertex = cdt
         .insert(Node { uv, mesh: index })
@@ -534,7 +553,14 @@ pub(super) fn seed_rectangles<F, E>(
                     && !creases.iter().any(|crease| crease.trimmed(uv, cdt))
                 {
                     seeded.take(uv);
-                    seed((&mut *cdt, &mut *creases), uv, point, mesh, options, dec)?;
+                    seed(
+                        (&mut *cdt, &mut *creases),
+                        (uv, point),
+                        target * ON_TRIM,
+                        mesh,
+                        options,
+                        dec,
+                    )?;
                 }
             }
             continue;
@@ -1395,7 +1421,7 @@ impl Filling {
             let uv = chart.on_grid(uv);
             let point = chart.position(uv, dec)?;
             let lines = (&mut *cdt, &mut *creases);
-            let Some(seed) = seed(lines, uv, point, mesh, options, dec)? else {
+            let Some(seed) = seed(lines, (uv, point), 0.0, mesh, options, dec)? else {
                 continue;
             };
             self.fresh.push(seed.vertex);

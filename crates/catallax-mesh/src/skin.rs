@@ -330,8 +330,15 @@ fn read_face(
         return Ok(None);
     }
     let tolerance = used().map(|row| row.tolerance).fold(SAME_MM, f64::max);
-    let edges: Vec<Vec<Xyz>> = used().map(|row| row.points.clone()).collect();
-    let chart = Chart::new(form, tolerance, &edges, dec)?;
+    let edges = loops.iter().flatten().map(|(id, edge)| {
+        let mut points = rows[*edge].points.clone();
+        if model.coedge(*id).sense == Sense::Reversed {
+            points.reverse();
+        }
+        points
+    });
+    let edges: Vec<Vec<Xyz>> = edges.collect();
+    let chart = Chart::new(form, tolerance, (face.sense, &edges), dec)?;
     let turn = if face.sense == Sense::Same { 1.0 } else { -1.0 };
     let normal = |uv| {
         let normal = form.normal(chart.wrap(uv));

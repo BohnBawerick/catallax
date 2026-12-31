@@ -82,6 +82,16 @@ struct Span {
 }
 
 impl Span {
+    fn new(form: &CurveForm, curve: CurveId, range: [f64; 2], along: bool, off: f64) -> Self {
+        Self {
+            curve,
+            range,
+            along,
+            gap: form.rounding(form.point(range[0])),
+            places: 0,
+            off,
+        }
+    }
     /// How far the edge may be from its copies as the file means them.
     fn wide(&self) -> f64 {
         self.gap + self.off
@@ -200,7 +210,7 @@ pub(super) fn fill_from(
     for (edge, used) in body.edges.iter().zip(used) {
         let opened = (asked.as_opened).then(|| edge.tolerance_mm().to_f64_nearest());
         spans.push(if used && !edge.degenerate {
-            let mut span = span(&mut model, source, &mut shapes, edge, &corners, dec)?;
+            let mut span = span(&mut model, source, &mut shapes, (body, edge), &corners, dec)?;
             let own = healed.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));
             span.gap = span.gap.max(opened.unwrap_or(0.0));
@@ -324,12 +334,14 @@ fn steps(uses: &[TolerantUse], orientation: bool, spans: &[Option<Span>]) -> Vec
     steps
 }
 
-/// An edge's curve, and the part of it between the edge's corners.
+/// An edge's curve, and the part of it between the edge's corners. Where they lie so far
+/// off the curve that it has nothing between them, the edge is the straight line from one
+/// to the other.
 fn span(
     model: &mut Model,
     source: &ParsedStep,
     shapes: &mut Shapes<'_, '_>,
-    edge: &super::TolerantEdge,
+    (body, edge): (&TolerantBody, &super::TolerantEdge),
     corners: &[V],
     dec: &mut Decider,
 ) -> Result<Span, Error> {
@@ -371,17 +383,24 @@ fn span(
         range = range.map(|t| t - by);
     }
     if range[0] >= range[1] {
-        return Err(broken(name, "an edge has no length on its curve"));
+        let far = std::iter::zip(feet, ends).map(|(foot, end)| length(sub(form.point(foot), end)));
+        let off = far.fold(off, f64::max);
+        let [from, to] = edge.vertices.map(|v| &body.vertices[v].source.point);
+        if from == to {
+            return Err(broken(name, "an edge has no length on its curve"));
+        }
+        let way = std::array::from_fn(|axis| &to[axis] - &from[axis]);
+        let line = super::stored::line(from, &way, dec)?;
+        let curve = model.geom_mut().add_curve(line.shape);
+        let form = form_of(model, curve, name, dec)?;
+        let mut range = [0.0; 2];
+        for (foot, end) in range.iter_mut().zip(ends) {
+            *foot = foot_of(form, end)
+                .ok_or_else(|| broken(name, "no point of its curve is near its end"))?;
+        }
+        return Ok(Span::new(form, curve, range, true, off));
     }
-    let gap = form.rounding(form.point(range[0]));
-    Ok(Span {
-        curve,
-        range,
-        along,
-        gap,
-        places: 0,
-        off,
-    })
+    Ok(Span::new(form, curve, range, along, off))
 }
 
 /// Where a curve comes nearest to an end of an edge on it. Most splines end where their

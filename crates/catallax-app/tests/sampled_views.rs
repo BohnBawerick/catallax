@@ -3,14 +3,15 @@
 //! solid reaches as far in every direction on the sheet as the body does.
 
 use catallax_app::views::{
-    DrawingCurve, VIEW_SAMPLED_MARK, Visibility, hidden_line_view, stroke_drawing,
+    DrawingCurve, PartDefinition, PartInstance, VIEW_SAMPLED_MARK, Visibility, assembly_drawing,
+    assembly_view, hidden_line_view, stroke_drawing,
 };
 use catallax_features::{EvaluationOutcome, evaluate_incremental_outcome};
 use catallax_import::tolerant::opened::open_step;
 use catallax_mesh::{PreviewOptions, preview_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
-use catallax_shapes::RVector3;
+use catallax_shapes::{Isometry, Pose, RVector3, Rotation};
 use catallax_topology::{BodyId, Model};
 
 #[allow(dead_code)]
@@ -185,4 +186,57 @@ fn every_outline_of_a_spline_body_is_drawn_solid() {
             }
         }
     }
+}
+
+/// The length of an instance's strokes of one visibility, in assembly coordinates.
+fn length(curves: &[Vec<[f64; 3]>]) -> f64 {
+    curves
+        .iter()
+        .flat_map(|points| points.windows(2))
+        .map(|p| {
+            (0..3)
+                .map(|k| (p[1][k] - p[0][k]).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        })
+        .sum()
+}
+
+#[test]
+fn a_part_behind_its_own_copy_is_hidden_by_it() {
+    let (model, body) = form();
+    let definitions = [PartDefinition {
+        model: &model,
+        body,
+    }];
+    let at = |x: i64| {
+        let turn = Rotation::from_quaternion(1.into(), 0.into(), 0.into(), 0.into()).unwrap();
+        let along = |x: i64| Rational::from_ratio(x, 1).unwrap();
+        PartInstance {
+            definition: 0,
+            placement: Isometry::from(&Pose::from_rational(
+                turn,
+                RVector3::new(along(x), along(0), along(0)),
+            )),
+        }
+    };
+    let [one, none] = [1, 0].map(|x| Rational::from_ratio(x, 1).unwrap());
+    let toward = RVector3::new(one, none.clone(), none);
+    let dec = &mut Decider::default();
+    let view = assembly_view(&definitions, &[at(0), at(100)], &toward, 20_000_000, dec).unwrap();
+    assert!(view.marks.iter().any(|mark| mark.code == VIEW_SAMPLED_MARK));
+    let view = view.value;
+    let drawn = assembly_drawing(&view, dec).unwrap().value;
+    let mut lengths = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    for (stroke, curve) in view.strokes.iter().zip(drawn) {
+        let hidden = usize::from(stroke.stroke.visibility == Visibility::Hidden);
+        assert_ne!(stroke.stroke.visibility, Visibility::Uncertain);
+        lengths[stroke.instance][hidden].push(points(curve.unwrap().curve));
+    }
+    let [far, near] = lengths.map(|each| each.map(|curves| length(&curves)));
+    assert!(near[0] > 1.0, "{near:?}");
+    // The far copy lies wholly behind the near one, outline on outline.
+    assert!(far[0] < 0.05 * near[0], "{far:?} {near:?}");
+    // By itself each shows the same.
+    assert_eq!(view.views[0].strokes.len(), view.views[1].strokes.len());
 }

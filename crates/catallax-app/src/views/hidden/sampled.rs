@@ -9,10 +9,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 use catallax_mesh::{PreviewOmission, PreviewOptions, preview_body};
-use catallax_numbers::{Answer, BoundKind, Decider, Mark, Rational, Real, Refusal};
+use catallax_numbers::{Answer, BoundKind, Decider, Mark, MarkLog, Rational, Real, Refusal};
 use catallax_shapes::{BSplineCurve, Curve, Line, Point3, PointDef, RVector3, Surface, Vector3};
 use catallax_topology::{BodyId, EdgeId, FaceId, Model, Sense};
 
+use super::super::parts::{DrawingPlacement, PartDefinition, PartInstance, edge_faces};
+use super::assembly::{AssemblyStroke, AssemblyView, InstanceView};
 use super::{HiddenLineView, StrokeSource, UnsupportedFace, ViewStroke, Visibility};
 
 /// Code of the mark a [`HiddenLineView`] carries when it was sampled from the body's
@@ -87,10 +89,12 @@ struct Sheet {
     cell: f64,
     cells: HashMap<(i64, i64), Vec<usize>>,
     flat: Vec<[V; 3]>,
+    /// The part each triangle is of.
+    owner: Vec<usize>,
 }
 
 impl Sheet {
-    fn new(d: V, positions: &[V], triangles: &[[usize; 3]], size: f64) -> Self {
+    fn new(d: V, positions: &[V], triangles: &[[usize; 3]], owner: Vec<usize>, size: f64) -> Self {
         let other = if d[2].abs() < 0.9 {
             [0.0, 0.0, 1.0]
         } else {
@@ -131,18 +135,20 @@ impl Sheet {
             cell,
             cells,
             flat,
+            owner,
         }
     }
 
-    /// Whether a triangle lies between `p` and the viewer by more than `clear`.
-    fn covered(&self, p: V, clear: f64) -> bool {
+    /// Whether a triangle of a part that `of` takes lies between `p` and the viewer by more
+    /// than `clear`.
+    fn covered(&self, p: V, clear: f64, of: impl Fn(usize) -> bool) -> bool {
         let [x, y, z] = [dot(p, self.u), dot(p, self.v), dot(p, self.d)];
         let key = (
             ((x - self.low[0]) / self.cell) as i64,
             ((y - self.low[1]) / self.cell) as i64,
         );
         self.cells.get(&key).is_some_and(|near| {
-            near.iter().any(|&k| {
+            near.iter().filter(|&&k| of(self.owner[k])).any(|&k| {
                 let [a, b, c] = self.flat[k];
                 let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
                 if area == 0.0 {
@@ -168,6 +174,17 @@ fn exact(p: V) -> Result<Point3, Refusal> {
     Ok(Point3::new(value(p[0])?, value(p[1])?, value(p[2])?))
 }
 
+/// A body's display mesh and the lines it may be drawn with, all in its own coordinates.
+struct Skin {
+    positions: Vec<V>,
+    triangles: Vec<[usize; 3]>,
+    runs: Vec<Run>,
+    unsupported: Vec<UnsupportedFace>,
+    size: f64,
+    /// How far the mesh and the body may be apart, twice over.
+    off: f64,
+}
+
 /// The view of `body` from the side that `direction` points to.
 pub(super) fn view(
     model: &Model,
@@ -175,8 +192,130 @@ pub(super) fn view(
     direction: &RVector3,
     dec: &mut Decider,
 ) -> Result<Answer<HiddenLineView>, Refusal> {
-    let d = unit([&direction.x, &direction.y, &direction.z].map(Rational::to_f64_nearest));
+    let d = along(direction);
     let mut marks = model.body(body).marks.clone();
+    let skin = skin(model, body, d, dec)?;
+    let owner = vec![0; skin.triangles.len()];
+    let sheet = Sheet::new(d, &skin.positions, &skin.triangles, owner, skin.size);
+    let mut scratch = model.clone();
+    let covered = |_: V, off: V| sheet.covered(off, 1e-9 * skin.size, |_| true);
+    let strokes = strokes(model, &skin, &covered, &mut scratch, dec)?;
+    marks.push(mark(skin.off)?);
+    Ok(Answer::with_marks(
+        HiddenLineView {
+            model: scratch,
+            strokes,
+            unsupported: skin.unsupported,
+        },
+        marks,
+    ))
+}
+
+fn along(direction: &RVector3) -> V {
+    unit([&direction.x, &direction.y, &direction.z].map(Rational::to_f64_nearest))
+}
+
+fn mark(off: f64) -> Result<Mark, Refusal> {
+    let bound = Rational::from_f64_exact(off)
+        .ok_or_else(|| Refusal::new("app.view-curve", "the chord is not a number"))?;
+    Ok(Mark::new(
+        VIEW_SAMPLED_MARK,
+        BoundKind::Distance,
+        bound,
+        "outlines, edges and visibility sampled from the display mesh, not proved",
+    ))
+}
+
+/// The view of several placed parts, each instance sampled by itself and hidden by all.
+pub(super) fn assembly(
+    definitions: &[PartDefinition],
+    instances: &[PartInstance],
+    direction: &RVector3,
+    dec: &mut Decider,
+) -> Result<Answer<AssemblyView>, Refusal> {
+    let d = along(direction);
+    let mut marks = MarkLog::new();
+    let mut skins = Vec::with_capacity(instances.len());
+    let mut positions: Vec<V> = Vec::new();
+    let mut triangles: Vec<[usize; 3]> = Vec::new();
+    let mut owner = Vec::new();
+    for (k, instance) in instances.iter().enumerate() {
+        let definition = definitions[instance.definition];
+        let placement = DrawingPlacement::new(&instance.placement, dec)?;
+        let m = placement.matrix;
+        // The view's direction as the part sees it.
+        let own: V = std::array::from_fn(|c| (0..3).map(|r| m[r][c] * d[r]).sum());
+        let skin = skin(definition.model, definition.body, own, dec)?;
+        let first = positions.len();
+        positions.extend(skin.positions.iter().map(|&p| placed(&placement, p)));
+        triangles.extend(skin.triangles.iter().map(|t| t.map(|i| i + first)));
+        owner.extend(std::iter::repeat_n(k, skin.triangles.len()));
+        marks.extend(&definition.model.body(definition.body).marks);
+        skins.push((placement, skin));
+    }
+    let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for p in &positions {
+        for i in 0..3 {
+            bounds[0][i] = bounds[0][i].min(p[i]);
+            bounds[1][i] = bounds[1][i].max(p[i]);
+        }
+    }
+    let size = far(bounds[0], bounds[1]);
+    let widest = skins.iter().map(|(_, skin)| skin.off).fold(0.0, f64::max);
+    let sheet = Sheet::new(d, &positions, &triangles, owner, size);
+    let mut views = Vec::with_capacity(instances.len());
+    let mut shown = Vec::with_capacity(instances.len());
+    let mut all = Vec::new();
+    for (k, (instance, (placement, skin))) in instances.iter().zip(&skins).enumerate() {
+        let definition = definitions[instance.definition];
+        let mut scratch = definition.model.clone();
+        let clear = 1e-9 * size;
+        // Its own part is asked from just off its surface. Another is asked from the
+        // surface itself and must be clearly nearer, so that two parts that touch do not
+        // hide the line where they meet.
+        let alone = |_: V, off: V| sheet.covered(placed(placement, off), clear, |of| of == k);
+        let among = |on: V, off: V| {
+            alone(on, off) || sheet.covered(placed(placement, on), widest, |of| of != k)
+        };
+        let own = strokes(definition.model, skin, &alone, &mut scratch, dec)?;
+        for stroke in strokes(definition.model, skin, &among, &mut scratch, dec)? {
+            let faces = match stroke.source {
+                StrokeSource::Edge(edge) => edge_faces(definition.model, edge).0,
+                StrokeSource::Contour(face) => vec![face],
+            };
+            all.push(AssemblyStroke {
+                instance: k,
+                faces,
+                stroke,
+            });
+        }
+        views.push(HiddenLineView {
+            model: scratch,
+            strokes: own,
+            unsupported: skin.unsupported.clone(),
+        });
+        shown.push(InstanceView {
+            view: k,
+            refused: None,
+            placement: *placement,
+        });
+    }
+    marks.push(mark(widest)?);
+    Ok(Answer::with_marks(
+        AssemblyView {
+            views,
+            instances: shown,
+            strokes: all,
+        },
+        marks,
+    ))
+}
+
+fn placed(placement: &DrawingPlacement, p: V) -> V {
+    std::array::from_fn(|r| dot(placement.matrix[r], p) + placement.translation[r])
+}
+
+fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Refusal> {
     // The size sets the chord, so a first mesh is made to learn it.
     let mut options = PreviewOptions {
         chord_tolerance: Rational::one(),
@@ -354,16 +493,33 @@ pub(super) fn view(
         runs.extend(run);
     }
 
-    let sheet = Sheet::new(d, positions, &triangles, size);
-    let step = size / STEPS;
     let widest = model
         .largest_tolerance(body)
         .map_or(0.0, |own| own.mm().to_f64_nearest());
-    // Off the surface by more than the mesh and the body may be apart.
-    let off = 2.0 * chord + widest;
-    let mut scratch = model.clone();
+    Ok(Skin {
+        positions: mesh.positions,
+        triangles,
+        runs,
+        unsupported,
+        size,
+        // Off the surface by more than the mesh and the body may be apart.
+        off: 2.0 * chord + widest,
+    })
+}
+
+/// The runs of a skin cut into visible and hidden strokes. `covered` is asked for a point
+/// of a run, both on the surface and just off it.
+fn strokes(
+    model: &Model,
+    skin: &Skin,
+    covered: &dyn Fn(V, V) -> bool,
+    scratch: &mut Model,
+    dec: &mut Decider,
+) -> Result<Vec<ViewStroke>, Refusal> {
+    let (size, off) = (skin.size, skin.off);
+    let step = size / STEPS;
     let mut strokes = Vec::new();
-    for run in runs {
+    for run in &skin.runs {
         // The run in pieces no longer than a step, each with whether it is hidden.
         let mut pieces: Vec<(V, V, bool)> = Vec::new();
         for pair in run.points.windows(2) {
@@ -382,7 +538,7 @@ pub(super) fn view(
                 pieces.push((
                     at(k as f64 / count as f64),
                     at((k + 1) as f64 / count as f64),
-                    sheet.covered(test, 1e-9 * size),
+                    covered(at(t), test),
                 ));
             }
         }
@@ -407,34 +563,11 @@ pub(super) fn view(
             } else {
                 Visibility::Visible
             };
-            strokes.push(stroke(
-                model,
-                &mut scratch,
-                &run,
-                &line,
-                visibility,
-                size,
-                dec,
-            )?);
+            strokes.push(stroke(model, scratch, run, &line, visibility, size, dec)?);
         }
     }
     strokes.sort_by_key(|s| s.source);
-    let bound = Rational::from_f64_exact(off)
-        .ok_or_else(|| Refusal::new("app.view-curve", "the chord is not a number"))?;
-    marks.push(Mark::new(
-        VIEW_SAMPLED_MARK,
-        BoundKind::Distance,
-        bound,
-        "outlines, edges and visibility sampled from the display mesh, not proved",
-    ));
-    Ok(Answer::with_marks(
-        HiddenLineView {
-            model: scratch,
-            strokes,
-            unsupported,
-        },
-        marks,
-    ))
+    Ok(strokes)
 }
 
 /// One piece of a run as a stroke: on the edge's own line or circle, on a line where it is

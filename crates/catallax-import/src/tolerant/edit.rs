@@ -760,7 +760,7 @@ pub fn write_fitted(
 
 /// [`write_fitted`] under another name than the body's own, where one is given.
 pub fn write_fitted_as(
-    body: &n::NumericalBody,
+    body: &n::Admission,
     name: &str,
     within: Option<&Rational>,
     dec: &mut Decider,

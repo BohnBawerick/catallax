@@ -25,9 +25,11 @@ jobs:
       matrix:
         include:
           - name: c000
-            sha: 7043468cf7bca8489ae6b0c8e128c5e47b410cfd
-          - name: c000
             sha: c94637f43cb883bab7a9746f273d196fd93d63f8
+          - name: c001
+            sha: b896a29572bb2d397fdaf0114c8d9180604a55af
+          - name: c002
+            sha: d5e4ba92af383ee01538a0576c26fca5bad02d51
           - name: c008
             sha: 1cd2593c88277fb3ed4e0357acbcf98f6ee0dede
           - name: c016
@@ -36,14 +38,12 @@ jobs:
             sha: 05a82f69efa166c8f6976b96051039e3cf205527
           - name: c032
             sha: 54fa36085e4ea77f8d82a5575fb91556fdd3fc8a
+          - name: c036
+            sha: c368900f4c4395bcf928ec08df1b34a9af150202
+          - name: c039
+            sha: c24dbd37b79194e9caae56a3c161485badde1b65
           - name: c040
             sha: 57a63bbfaf8ff4babda53fa3bfc852b405e55bd6
-          - name: c048
-            sha: 78fe34c28393d8ff1180e3baea31d5614099091f
-          - name: c056
-            sha: 38bf5a2233aeaa95f8f9b1b0aa463df5f6683765
-          - name: c064
-            sha: 914866f723ffbc3f662dfe057c6c52d6c943e39a
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,8 +62,16 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, statistics, subprocess, tempfile
-          part = os.path.abspath('tools/guard/parts/pole-ncone_t60_b0_cap.step')
-          rows = [json.loads(l) for l in open('tools/guard/list/pole-ncone_t60_b0_cap.jsonl') if l.strip()]
+          part_rel = 'tools/guard/parts/pole-ncone_t60_b0_cap.step'
+          list_rel = 'tools/guard/list/pole-ncone_t60_b0_cap.jsonl'
+          if not os.path.exists(list_rel):
+              for rel in (part_rel, list_rel):
+                  data = subprocess.check_output(['git', 'show', '7043468cf7bca8489ae6b0c8e128c5e47b410cfd:' + rel])
+                  open('/tmp/' + os.path.basename(rel), 'wb').write(data)
+              part_rel = '/tmp/' + os.path.basename(part_rel)
+              list_rel = '/tmp/' + os.path.basename(list_rel)
+          part = os.path.abspath(part_rel)
+          rows = [json.loads(l) for l in open(list_rel) if l.strip()]
           steps = {r['step']: r.get('do') for r in rows}
           chord = next(r['chord'] for r in rows if 'chord' in r)
           binary = os.path.abspath('target/release/examples/guard_probe')

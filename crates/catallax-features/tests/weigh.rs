@@ -32,13 +32,7 @@ fn weight(outcome: &EvaluationOutcome) -> Weight {
             let built = built.built();
             weigh_body(&built.model, built.result, WITHIN, dec)
         }
-        EvaluationOutcome::Model(built) => {
-            let (model, body) = built.admission().unwrap().solid();
-            weigh_body(model, body, WITHIN, dec)
-        }
-        EvaluationOutcome::Model(built) => {
-            weigh_body(built.model(), built.admission().unwrap(), WITHIN, dec)
-        }
+        EvaluationOutcome::Model(built) => weigh_body(built.model(), built.body(), WITHIN, dec),
         EvaluationOutcome::Tolerant(built) => {
             edit::weigh_opened(built.opened(), 0, WITHIN, dec).map(|found| found.0)
         }

@@ -450,7 +450,12 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
 
 /// The fitted outcome of a G2 fillet the exact builders refuse, and its one
 /// blend face's carrier.
-fn fitted(recipe: &Recipe) -> (std::sync::Arc<catallax_features::ModelBody>, usize) {
+fn fitted(
+    recipe: &Recipe,
+) -> (
+    std::sync::Arc<catallax_features::model_body::ModelBody>,
+    usize,
+) {
     let (outcome, work) = build(recipe);
     println!("{}: build work {work:?}", recipe.name);
     assert!(!work.exhausted, "{work:?}");
@@ -515,7 +520,7 @@ fn distance_to(points: &[[f64; 2]], p: [f64; 2]) -> f64 {
 /// Samples of the blend face's carrier and of its boundary curves, in world
 /// coordinates. The carrier's samples include its runs past the trims.
 fn carrier_and_boundary(
-    result: &catallax_features::ModelBody,
+    result: &catallax_features::model_body::ModelBody,
     blend: usize,
 ) -> (Vec<[f64; 3]>, Vec<Vec<[f64; 3]>>) {
     let face = &result.admission().unwrap().definition().faces[blend];

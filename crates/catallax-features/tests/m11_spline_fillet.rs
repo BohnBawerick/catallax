@@ -668,7 +668,7 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
     let cut_origins = cut.face_origins().clone();
     assert_eq!(body.topology_faults(), Vec::new());
     for (key, origins) in round.face_origins() {
-        assert_eq!(cut.face_origins().get(key), Some(&origins), "{key}");
+        assert_eq!(cut.face_origins().get(&key), Some(&origins), "{key}");
     }
     let made: Vec<&String> = cut
         .face_origins()

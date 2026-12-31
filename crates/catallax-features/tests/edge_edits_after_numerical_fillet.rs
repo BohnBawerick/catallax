@@ -190,8 +190,8 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<ModelBody> {
     assert_eq!(body.topology_faults(), Vec::new(), "{name}");
     for (key, origins) in rounded.face_origins() {
         assert_eq!(
-            edited.face_origins().get(key),
-            Some(origins),
+            edited.face_origins().get(&key),
+            Some(&origins),
             "{name}: {key}"
         );
     }
@@ -289,8 +289,8 @@ fn assert_untouched_faces(edited: &ModelBody, sites: &[EditSite]) {
         if changed {
             continue;
         }
-        let original = before.faces.iter().find(|face| &face.key == key).unwrap();
-        let kept = after.faces.iter().find(|face| &face.key == key).unwrap();
+        let original = before.faces.iter().find(|face| face.key == key).unwrap();
+        let kept = after.faces.iter().find(|face| face.key == key).unwrap();
         assert!(
             original.surface.same_definition(&kept.surface),
             "{key}: carrier"
@@ -321,7 +321,7 @@ fn assert_untouched_faces(edited: &ModelBody, sites: &[EditSite]) {
                     assert_eq!(a.position, b.position, "{location}: vertex position");
                 }
                 let native_at = |trim: &&catallax_topology::numerical::NumericalNativeTrim| {
-                    &trim.face == key && trim.boundary == boundary && trim.use_index == slot
+                    trim.face == key && trim.boundary == boundary && trim.use_index == slot
                 };
                 let a = source
                     .admission()
@@ -352,16 +352,21 @@ fn assert_untouched_faces(edited: &ModelBody, sites: &[EditSite]) {
 
 /// The faces of `edited` that `step` made, with the role each has.
 fn made<'a>(edited: &'a ModelBody, step: &str) -> Vec<(&'a str, &'a Role)> {
-    edited
-        .face_origins()
-        .iter()
-        .flat_map(|(key, origins)| {
-            origins
+    let model = edited.model();
+    let mut found: Vec<_> = model
+        .faces_of_body(edited.body())
+        .into_iter()
+        .flat_map(|face| {
+            let key = edited.face_key(face).expect("a fitted face has a key");
+            model
+                .face_origins(face)
                 .iter()
                 .filter(|origin| origin.step.as_str() == step)
-                .map(move |origin| (key.as_str(), &origin.role))
+                .map(move |origin| (key, &origin.role))
         })
-        .collect()
+        .collect();
+    found.sort_by_key(|(key, _)| *key);
+    found
 }
 
 /// The pocket's floor edge under its near wall: concave, 34 mm long, and

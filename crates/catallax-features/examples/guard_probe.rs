@@ -449,7 +449,7 @@ impl Part {
                     keep,
                 )
             }
-            Ok(EvaluationOutcome::Model(done)) => result(
+            Ok(EvaluationOutcome::Model(done)) if done.admission().is_some() => result(
                 &[Body {
                     view: BodyView::Numerical(done.admission().unwrap()),
                     solid: true,
@@ -507,7 +507,7 @@ impl Part {
         let mut found = match &done {
             Ok(done) => result(
                 &[Body {
-                    view: done.admission().unwrap(),
+                    view: done.body(),
                     solid: true,
                     of: done.stated().map(|stated| (&*stated.opened, 0)),
                 }],

@@ -15,10 +15,10 @@ pub(super) enum Fitted {
 }
 
 impl Fitted {
-    fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
+    fn face_origins(&self) -> BTreeMap<String, Vec<Origin>> {
         match self {
             Self::Numerical(evaluation) => evaluation.face_origins(),
-            Self::Tolerant(evaluation) => evaluation.face_origins(),
+            Self::Tolerant(evaluation) => evaluation.face_origins().clone(),
         }
     }
 }
@@ -40,7 +40,9 @@ pub(super) fn build(
         )
     });
     let evaluation = match outcome {
-        Some(EvaluationOutcome::Model(evaluation)) => Some(Fitted::Numerical(evaluation)),
+        Some(EvaluationOutcome::Model(evaluation)) if evaluation.admission().is_some() => {
+            Some(Fitted::Numerical(evaluation))
+        }
         Some(EvaluationOutcome::Tolerant(evaluation)) => Some(Fitted::Tolerant(evaluation)),
         Some(EvaluationOutcome::Model(_)) => return None,
         Some(EvaluationOutcome::Exact(_)) => return None,

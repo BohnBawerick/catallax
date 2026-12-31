@@ -196,7 +196,7 @@ fn assert_pattern_origins(
         let face = definition
             .faces
             .iter()
-            .find(|face| &face.key == key)
+            .find(|face| face.key == key)
             .unwrap_or_else(|| panic!("{pattern}: no face {key}"));
         for trim in face.loops.iter().flatten() {
             for vertex in definition.edges[trim.edge].vertices {
@@ -252,8 +252,8 @@ fn edited(name: &str, steps: Vec<Value>, tool: &str, [made, parts]: [usize; 2]) 
     assert_eq!(from_tool, made, "{name}: faces of the tool");
     for (key, origins) in rounded.face_origins() {
         assert_eq!(
-            edited.face_origins().get(key),
-            Some(origins),
+            edited.face_origins().get(&key),
+            Some(&origins),
             "{name}: {key}"
         );
     }

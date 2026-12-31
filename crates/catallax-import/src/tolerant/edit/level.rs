@@ -990,7 +990,9 @@ impl Level<'_> {
                 Join::Smooth
             } else if high * wall <= JOINED {
                 Join::Cross
-            } else if low * wall > JOINED {
+            } else if low * wall >= -JOINED {
+                // A band between the two that may come to nothing at an end, as where
+                // an edge runs out into a smooth face.
                 Join::Part(high)
             } else {
                 return Err(refuse(

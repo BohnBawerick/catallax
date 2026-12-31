@@ -196,7 +196,7 @@ fn assert_pattern_origins(
         let face = definition
             .faces
             .iter()
-            .find(|face| face.key == key)
+            .find(|face| face.key == *key)
             .unwrap_or_else(|| panic!("{pattern}: no face {key}"));
         for trim in face.loops.iter().flatten() {
             for vertex in definition.edges[trim.edge].vertices {

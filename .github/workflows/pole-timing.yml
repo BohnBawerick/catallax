@@ -24,10 +24,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: base
-            sha: 7043468cf7bca8489ae6b0c8e128c5e47b410cfd
           - name: landingbase
-            sha: d538c04dd3a85ab48f49a6b2c275481b1ed62af2
+            sha: d538c04dd09b9668e011b633286b7662b7b7e9e0
     steps:
       - uses: actions/checkout@v4
         with:

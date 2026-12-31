@@ -1570,7 +1570,10 @@ fn a_stadiums_tangent_continuation_is_refused_by_name() {
     };
     assert_eq!(refusal.code, "fillet.unsupported-g2-contact");
     assert!(
-        refusal.detail.contains("fillet.unsupported-end"),
+        refusal
+            .causes()
+            .iter()
+            .any(|cause| cause.code == "fillet.unsupported-end"),
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");

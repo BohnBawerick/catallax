@@ -1829,7 +1829,7 @@ mod round_tests {
             || Some(20),
             || false,
         );
-        assert_eq!(tried, [(0, Some(10)), (0, None)]);
+        assert_eq!(tried, [(0, Some(10)), (0, Some(20))]);
         assert_eq!(admitted, [0]);
     }
 

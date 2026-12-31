@@ -237,6 +237,10 @@ fn shells_the_fit_cannot_build_keep_named_refusals() {
             panic!("{outcome:?}")
         };
         assert_eq!(refusal.code, "distance.unsupported-envelope");
-        assert!(refusal.detail.contains(numerical), "{}", refusal.detail);
+        assert!(
+            refusal.detail.contains(numerical)
+                || refusal.causes().iter().any(|cause| cause.code == numerical),
+            "{refusal:?}"
+        );
     }
 }

@@ -1314,13 +1314,18 @@ impl Chart {
     }
 
     fn interiors_by(&self, mine: &[Side], first: usize) -> Vec<V> {
-        self.told(|exact| Some(self.inside(mine, exact, first)).filter(|found| !found.is_empty()))
-            .unwrap_or_default()
+        let some = |found: Vec<V>| Some(found).filter(|found| !found.is_empty());
+        self.told(|exact| some(self.inside(mine, exact, true, first)))
+            .unwrap_or_else(|| self.inside(mine, true, false, first))
     }
 
     /// The points, so many of them in the order of their room and the others in that
     /// of their paths.
-    fn inside(&self, mine: &[Side], exact: bool, first: usize) -> Vec<V> {
+    ///
+    /// Two boundaries nearer each other than the chords may be off have no order there,
+    /// and what the last of them goes to need not be what is past both. `alone` takes no
+    /// stretch from such a place.
+    fn inside(&self, mine: &[Side], exact: bool, alone: bool, first: usize) -> Vec<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
         let limits = self.limits;
         let n = mine.len();
@@ -1340,8 +1345,11 @@ impl Chart {
                 }
             };
             let inside = path.inside(&own);
+            // Whether the crossing is not at one place with the one before it, which may lie
+            // just before the start of the path, as one may lie just past its end.
+            let ordered = |k: usize| !alone || clear[k] >= 1.0;
             for (k, pair) in crossings.windows(2).enumerate() {
-                if clear[k + 1] >= 1.0 && inside[k + 1] {
+                if clear[k + 1] >= 1.0 && ordered(k) && ordered(k + 2) && inside[k + 1] {
                     consider(pair[0].at, pair[1].at);
                 }
             }
@@ -1349,6 +1357,7 @@ impl Chart {
             if open
                 && let Some(last) = crossings.last()
                 && clear[crossings.len()] >= 1.0
+                && ordered(crossings.len() - 1)
                 && inside[crossings.len()]
             {
                 consider(last.at, whole);

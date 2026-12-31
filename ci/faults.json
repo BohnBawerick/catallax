@@ -413,8 +413,8 @@
    "changes": [
     {
      "file": "crates/catallax-features/src/evaluate_tolerant.rs",
-     "find": "                    .map_or(first, |d| d.value().to_f64_nearest());\n",
-     "put": "                    .map_or(first, |d| if FAULT { first } else { d.value().to_f64_nearest() });\n"
+     "find": "                let size = [distance, other].map(|d| d.value().to_f64_nearest());\n",
+     "put": "                let size = [distance, if FAULT { distance } else { other }].map(|d| d.value().to_f64_nearest());\n"
     }
    ]
   },

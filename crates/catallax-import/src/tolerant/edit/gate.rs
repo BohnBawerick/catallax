@@ -2073,7 +2073,11 @@ pub(super) fn judge_read(
     result: Option<&Solid>,
     dec: &mut Decider,
 ) -> Result<(Judged, Option<Kept>, Option<Solid>), Refusal> {
-    judge_along(inputs, kind, None, result, dec)
+    let d = || catallax_numbers::current_operation_work().used;
+    eprintln!("DBG judge_read enter {}", d());
+    let out = judge_along(inputs, kind, None, result, dec);
+    eprintln!("DBG judge_read exit {} ok={}", d(), out.is_ok());
+    out
 }
 
 /// Judges one half of a body that a sheet parts: the body without its other

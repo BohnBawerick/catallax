@@ -527,7 +527,10 @@ impl EditSolid {
             .iter()
             .position(|face| face.origins.iter().any(own))
             .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        let dbg = || catallax_numbers::current_operation_work().used;
+        eprintln!("DBG move_flat enter {}", dbg());
         let given = push::Given::new(&self.solid, face, step, dec)?;
+        eprintln!("DBG move_flat given {}", dbg());
         // The one answer to whether a move has a result, for the move that was
         // asked for and for the one that a refusal offers.
         let whole = |by: f64, dec: &mut Decider| -> Result<Self, Refusal> {
@@ -548,13 +551,18 @@ impl EditSolid {
             given.moved(by, &judged, dec)
         };
         let start = current_operation_work().used;
+        eprintln!("DBG move_flat before whole {}", dbg());
         let built = whole(by, dec).map_err(|why| {
+            eprintln!("DBG move_flat whole err {} work {}", why.code, dbg());
             let work = current_operation_work();
             if work.exhausted || ["direct.no-change", "numbers.deadline"].contains(&why.code) {
                 return why;
             }
             let made = |by: f64, dec: &mut Decider| whole(by, dec).is_ok();
-            given.limited(by, why, work.used - start, &made, dec)
+            eprintln!("DBG move_flat limited start {}", dbg());
+            let lim = given.limited(by, why, work.used - start, &made, dec);
+            eprintln!("DBG move_flat limited end {}", dbg());
+            lim
         })?;
         let changed = push::changed(&self.solid, &built.solid)
             .into_iter()

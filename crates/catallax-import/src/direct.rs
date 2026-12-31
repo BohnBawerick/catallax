@@ -452,6 +452,8 @@ impl DirectSolid {
             let own = keys.and_then(|keys| keys.get(name));
             own.map_or(name, String::as_str).to_owned()
         };
+        let dbg = || catallax_numbers::current_operation_work().used;
+        eprintln!("DBG apply start {}", dbg());
         let solid = match &self.material {
             Some(Material::Sewn(sewn)) => {
                 let origins = |key: &str| {
@@ -472,8 +474,11 @@ impl DirectSolid {
             _ => None,
         };
         let own = |origin: &catallax_recipe::Origin| named(origin).as_deref() == Some(face);
+        eprintln!("DBG after of_opened {}", dbg());
         let (solid, changed) = solid.move_flat_face(&own, by, &step, dec)?;
+        eprintln!("DBG after move_flat_face {}", dbg());
         let made = solid.publish(dec)?;
+        eprintln!("DBG after publish {}", dbg());
         if made.opened.bodies().len() != 1 {
             return Err(bad(
                 "direct.move-face",

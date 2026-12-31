@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::model_body::{self, ModelBody};
-use std::sync::Arc;
 use catallax_recipe::{ElementId, Operation, Origin, PathSegment, Recipe, Role, Step, StepId};
 use catallax_shapes::PointDef;
 use catallax_topology::{Body, BodyId, BodyKind, Edge, Lump, Model, Shell, Vertex};
+use std::sync::Arc;
 
 /// A private fitted model awaiting numerical embedding and admission.
 /// Its geometry is a rational approximation, not an exact answer to the recipe.

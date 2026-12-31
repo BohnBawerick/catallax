@@ -384,7 +384,7 @@ fn publish_sweep_definition(
         Ok(swept) => swept,
         Err(error) => return Ok(refused(error.code, error.detail)),
     };
-    let solid = OneSolid {
+    let solid = Writable {
         model: swept.model(),
         body: swept.body(),
         tolerance_mm: swept.tolerance_mm(),
@@ -577,7 +577,7 @@ fn upper_mm(
 }
 
 /// One body of the model that a maker admitted, with what its manifest states.
-struct OneSolid<'a> {
+struct Writable<'a> {
     model: &'a catallax_topology::Model,
     body: catallax_topology::BodyId,
     tolerance_mm: &'a Rational,
@@ -585,7 +585,7 @@ struct OneSolid<'a> {
     deformation: Option<&'a DeformBounds>,
 }
 
-impl<'a> OneSolid<'a> {
+impl<'a> Writable<'a> {
     fn of(built: &'a ModelBody) -> Self {
         Self {
             model: built.model(),
@@ -612,7 +612,7 @@ fn publish_model(
     export_tolerance: Option<&Rational>,
     dec: &mut Decider,
 ) -> io::Result<Value> {
-    let solid = OneSolid::of(built);
+    let solid = Writable::of(built);
     let largest = widest_tolerance(solid.model, solid.body);
     let preflight = if StandIn::read_by_result(built.recipe()) {
         Err(stand_in_refusal())
@@ -636,7 +636,7 @@ fn publish_model(
 
 /// The file of a body of the model, checked before it is given out.
 fn publish_solid(
-    solid: &OneSolid<'_>,
+    solid: &Writable<'_>,
     result: &str,
     export_tolerance: Option<&Rational>,
     sweep: Option<SweepStages>,
@@ -1023,7 +1023,7 @@ fn publish_swept(
         Err(manifest) => return Ok(manifest),
     };
     publish_solid(
-        &OneSolid::of(&built.body),
+        &Writable::of(&built.body),
         recipe.result.as_str(),
         Some(tolerance),
         Some(SweepStages {

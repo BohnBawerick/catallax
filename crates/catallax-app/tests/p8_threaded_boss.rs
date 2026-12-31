@@ -82,9 +82,8 @@ fn the_thread_unites_with_its_boss() {
     // wall is cut along two meridians, so no edge is left a whole ring.
     assert_eq!(counts.faces, 170, "{counts:?}");
     assert_eq!(counts.ring_edges, 0, "{counts:?}");
-    let (file, step_work) = with_operation_budget(100_000_000, || {
-        body.body().publish(&mut Decider::default())
-    });
+    let (file, step_work) =
+        with_operation_budget(100_000_000, || body.body().publish(&mut Decider::default()));
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");
     // Drawing it once measured every triangle again in every round of
@@ -226,9 +225,8 @@ fn the_spring_unites_through_the_plate() {
     assert_eq!(counts.faces, 341, "{counts:?}");
     assert_eq!(counts.ring_edges, 0, "{counts:?}");
     assert_spring_junction(&body, 2.5 + 15.0);
-    let (file, step_work) = with_operation_budget(100_000_000, || {
-        body.body().publish(&mut Decider::default())
-    });
+    let (file, step_work) =
+        with_operation_budget(100_000_000, || body.body().publish(&mut Decider::default()));
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");
 }

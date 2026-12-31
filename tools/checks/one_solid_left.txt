@@ -1,6 +1,5 @@
 NumericalBody catallax-app/src/handover.rs
 NumericalBody catallax-app/src/lib.rs
-NumericalBody catallax-app/src/numerical_sweeps.rs
 NumericalBody catallax-app/src/outcome.rs
 NumericalBody catallax-app/tests/handover.rs
 NumericalBody catallax-app/tests/numerical.rs
@@ -21,8 +20,6 @@ NumericalBody catallax-features/src/fillet_rolling_body.rs
 NumericalBody catallax-features/src/fillet_rolling_corner_body.rs
 NumericalBody catallax-features/src/fillet_rolling_ring.rs
 NumericalBody catallax-features/src/fillet_rolling_vertex_body.rs
-NumericalBody catallax-features/src/general_sweep.rs
-NumericalBody catallax-features/src/general_sweep/recipe.rs
 NumericalBody catallax-features/src/hole/assembly.rs
 NumericalBody catallax-features/src/numerical.rs
 NumericalBody catallax-features/tests/boolean_after_numerical_fillet.rs

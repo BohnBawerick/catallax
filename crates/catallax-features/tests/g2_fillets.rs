@@ -823,7 +823,11 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
             ),
             (false, Err(BuildError::Geometry { refusal, .. })) => {
                 assert!(
-                    refusal.detail.contains("shapes.rational-atlas-unproven"),
+                    refusal.code == "shapes.rational-atlas-unproven"
+                        || refusal
+                            .causes()
+                            .iter()
+                            .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
                     "{refusal:?}"
                 );
             }
@@ -853,7 +857,11 @@ fn an_unselected_rotated_ring_keeps_the_stepped_band_walk_first() {
         };
         assert_eq!(step.as_str(), "round", "{refusal:?}");
         assert!(
-            refusal.detail.contains("shapes.rational-atlas-unproven"),
+            refusal.code == "shapes.rational-atlas-unproven"
+                || refusal
+                    .causes()
+                    .iter()
+                    .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
             "{refusal:?}"
         );
         let round = log
@@ -1570,7 +1578,10 @@ fn a_stadiums_tangent_continuation_is_refused_by_name() {
     };
     assert_eq!(refusal.code, "fillet.unsupported-g2-contact");
     assert!(
-        refusal.detail.contains("fillet.unsupported-end"),
+        refusal
+            .causes()
+            .iter()
+            .any(|cause| cause.code == "fillet.unsupported-end"),
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");

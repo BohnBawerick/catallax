@@ -100,6 +100,15 @@ pub enum ImportError {
     Numerical(Refusal),
 }
 
+impl ImportError {
+    /// Stable code for programs, without parsing the explanation.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Source(error) => error.code(),
+            Self::Numerical(refusal) => refusal.code,
+        }
+    }
+}
 impl From<ImportRefusal> for ImportError {
     fn from(value: ImportRefusal) -> Self {
         Self::Source(value)

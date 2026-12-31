@@ -249,7 +249,10 @@ fn naming_the_default_overflow_and_corner_builds_the_same_rim() {
     };
     assert!(
         refusal.code == "features.numerical-fillet-closure"
-            || refusal.detail.contains("features.numerical-fillet-closure"),
+            || refusal
+                .causes()
+                .iter()
+                .any(|cause| cause.code == "features.numerical-fillet-closure"),
         "{refusal:?}"
     );
 }

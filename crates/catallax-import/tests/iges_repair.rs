@@ -98,7 +98,7 @@ fn a_component_no_operation_repairs_is_refused_with_its_measured_gaps() {
     assert_eq!(component.faces, ["D15", "D31", "D47", "D63", "D79", "D95"]);
     assert!(matches!(
         &component.refusal,
-        Some(ImportRefusal::NotSolid { detail }) if detail.contains("do not meet exactly")
+        Some(ImportRefusal::NotSolid { detail, .. }) if detail.contains("do not meet exactly")
     ));
     assert!(component.movements.is_empty());
     // Both uses of the short segment stop 0.01 mm short of the corner.

@@ -172,6 +172,7 @@ impl Adapter<'_> {
             Topology::GeometricSet { .. } => {
                 return Err(ImportRefusal::NotSolid {
                     detail: format!("#{entity}: geometric set has no finite face topology"),
+                    refusal: None,
                 });
             }
             _ => return Err(invalid(entity, "expected a body declaration")),
@@ -481,9 +482,13 @@ impl Adapter<'_> {
 fn mapping_error(error: MappingError) -> ImportRefusal {
     match error {
         MappingError::Source(error) => error,
-        MappingError::Geometry(error) => ImportRefusal::NotSolid {
-            detail: format!("{}: {}", error.code, error.detail),
-        },
+        MappingError::Geometry(error) => {
+            let detail = error.detail.clone();
+            ImportRefusal::NotSolid {
+                detail,
+                refusal: Some(Box::new(error)),
+            }
+        }
     }
 }
 fn polygon_plane(id: EntityId, loops: &[FaceLoop]) -> Result<S, ImportRefusal> {

@@ -63,7 +63,7 @@ pub struct RepairRecord {
 
 /// Typed refusals of an import. None of these is an impossible-geometry claim
 /// unless named so.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum ImportRefusal {
     /// Not a readable Part 21 file.
@@ -77,6 +77,9 @@ pub enum ImportRefusal {
         entity: String,
         /// STEP type name, such as `"B_SPLINE_SURFACE_WITH_KNOTS"`.
         type_name: String,
+        /// The detailed refusal that produced this one, kept in process.
+        #[serde(skip)]
+        refusal: Option<Box<catallax_numbers::Refusal>>,
     },
     /// Length unit missing or not one of millimetre, inch, metre.
     UnknownUnit {
@@ -94,6 +97,9 @@ pub enum ImportRefusal {
     NotSolid {
         /// Why.
         detail: String,
+        /// The detailed refusal that produced this one, kept in process.
+        #[serde(skip)]
+        refusal: Option<Box<catallax_numbers::Refusal>>,
     },
     /// The repair policy the request gives is not valid.
     InvalidDecision {
@@ -134,4 +140,88 @@ pub enum ImportRefusal {
     },
     /// The work allowance ended first. Incomplete, not impossible.
     ResourceLimit,
+}
+
+impl std::fmt::Debug for ImportRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed { detail } => {
+                f.debug_struct("Malformed").field("detail", detail).finish()
+            }
+            Self::Unsupported {
+                entity, type_name, ..
+            } => f
+                .debug_struct("Unsupported")
+                .field("entity", entity)
+                .field("type_name", type_name)
+                .finish(),
+            Self::UnknownUnit { found } => {
+                f.debug_struct("UnknownUnit").field("found", found).finish()
+            }
+            Self::HashMismatch { expected, actual } => f
+                .debug_struct("HashMismatch")
+                .field("expected", expected)
+                .field("actual", actual)
+                .finish(),
+            Self::NotSolid { detail, .. } => {
+                f.debug_struct("NotSolid").field("detail", detail).finish()
+            }
+            Self::InvalidDecision { id, detail } => f
+                .debug_struct("InvalidDecision")
+                .field("id", id)
+                .field("detail", detail)
+                .finish(),
+            Self::ValidationFailed { id, detail } => f
+                .debug_struct("ValidationFailed")
+                .field("id", id)
+                .field("detail", detail)
+                .finish(),
+            Self::SelfIntersecting { solid, faces } => f
+                .debug_struct("SelfIntersecting")
+                .field("solid", solid)
+                .field("faces", faces)
+                .finish(),
+            Self::SelfIntersectionNotVerified {
+                solid,
+                faces,
+                reason,
+                ..
+            } => f
+                .debug_struct("SelfIntersectionNotVerified")
+                .field("solid", solid)
+                .field("faces", faces)
+                .field("reason", reason)
+                .finish(),
+            Self::ResourceLimit => f.write_str("ResourceLimit"),
+        }
+    }
+}
+
+impl ImportRefusal {
+    /// The detailed refusal carried by this import refusal, where one was
+    /// wrapped; its code and explanation stay available without parsing text.
+    pub fn refusal(&self) -> Option<&catallax_numbers::Refusal> {
+        match self {
+            Self::Unsupported { refusal, .. }
+            | Self::NotSolid { refusal, .. }
+            | Self::SelfIntersectionNotVerified { refusal, .. } => refusal.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Stable code for programs. The human message carries only the detail.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Malformed { .. } => "import.malformed",
+            Self::Unsupported { .. } => "import.unsupported",
+            Self::UnknownUnit { .. } => "import.unknown-unit",
+            Self::HashMismatch { .. } => "import.hash-mismatch",
+            Self::NotSolid { .. } => "import.not-solid",
+            Self::InvalidDecision { .. } => "import.invalid-decision",
+            Self::ValidationFailed { .. } => "import.validation-failed",
+            Self::SelfIntersecting { .. } => "import.self-intersecting",
+            Self::SelfIntersectionNotVerified { .. } => "import.self-intersection-not-verified",
+            Self::ResourceLimit => "import.resource-limit",
+        }
+    }
 }

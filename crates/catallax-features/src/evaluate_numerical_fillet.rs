@@ -1792,10 +1792,10 @@ impl Rounding<'_> {
 /// refusal before it in the detail.
 fn fitted_refusal(exact: Refusal, mut numerical: Refusal) -> Refusal {
     numerical.detail = format!(
-        "exact path refused {}: {}; numerical continuation refused {}: {}",
-        exact.code, exact.detail, numerical.code, numerical.detail
+        "exact path refused: {}; numerical continuation refused: {}",
+        exact.detail, numerical.detail
     );
-    numerical
+    numerical.with_cause(exact)
 }
 
 /// Keep the exact refusal code unless the fitted path proves a radius limit
@@ -1813,16 +1813,16 @@ fn both_refusals(mut exact: Refusal, numerical: Refusal) -> Refusal {
     }
     exact.detail = if exact.code == TOO_LARGE {
         format!(
-            "numerical continuation refused {}: {}; exact path refused {}: {}",
-            numerical.code, numerical.detail, exact.code, exact.detail
+            "numerical continuation refused: {}; exact path refused: {}",
+            numerical.detail, exact.detail
         )
     } else {
         format!(
-            "{}; numerical continuation refused {}: {}",
-            exact.detail, numerical.code, numerical.detail
+            "{}; numerical continuation refused: {}",
+            exact.detail, numerical.detail
         )
     };
-    exact
+    exact.with_cause(numerical)
 }
 
 /// Resumes from a matching exact prefix and evaluates the remaining recipe.
@@ -1911,8 +1911,10 @@ mod tests {
         assert_eq!(both.code, "shapes.rolling-envelope");
         assert_eq!(
             both.detail,
-            "no envelope; numerical continuation refused fillet.numerical-spine: no walk"
+            "no envelope; numerical continuation refused: no walk"
         );
+        assert_eq!(both.causes().len(), 1);
+        assert_eq!(both.causes()[0].code, "fillet.numerical-spine");
         // The rolling ball proved the limit: its code, the limit terminal.
         let rolled = both_refusals(
             refusal("fillet.unsupported-topology", "needs one closed ring"),
@@ -1920,9 +1922,10 @@ mod tests {
         );
         assert_eq!(rolled.code, limit);
         assert!(rolled.detail.starts_with(
-            "exact path refused fillet.unsupported-topology: needs one closed ring; numerical continuation refused"
+            "exact path refused: needs one closed ring; numerical continuation refused"
         ));
         assert!(rolled.detail.ends_with("; radius limit 4 mm"));
+        assert_eq!(rolled.causes()[0].code, "fillet.unsupported-topology");
         // Only the exact builders proved one: their code, the limit terminal.
         let exact = both_refusals(
             refusal(limit, "contact; radius limit 5 mm"),
@@ -1932,9 +1935,10 @@ mod tests {
         assert!(
             exact
                 .detail
-                .starts_with("numerical continuation refused fillet.numerical-chain: no chain;")
+                .starts_with("numerical continuation refused: no chain;")
         );
         assert!(exact.detail.ends_with("; radius limit 5 mm"));
+        assert_eq!(exact.causes()[0].code, "fillet.numerical-chain");
         assert_eq!(
             crate::fillet::radius_limit(&exact),
             Some(Rational::from_i64(5))

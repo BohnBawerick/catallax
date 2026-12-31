@@ -318,7 +318,9 @@ fn plain(error: &Error) -> String {
             "some of its faces pass through each other"
         }
         Error::Source(ImportRefusal::NotSolid { .. }) => "its faces do not close into a solid",
-        Error::Numerical(r) if r.detail.contains("shell.") => "its faces do not close into a solid",
+        Error::Numerical(r) if r.code == "import.tolerant-non-manifold" => {
+            "its faces do not close into a solid"
+        }
         _ => "its faces, edges and corners do not fit together",
     }
     .into()
@@ -457,6 +459,20 @@ mod tests {
     fn written_numbers_drop_binary_noise_only() {
         assert_eq!(StepText::numbers(&[3.0, 0.1 + 0.2, -0.0]), "(3.,0.3,0.)");
         assert_eq!(StepText::number(2.0f64.sqrt()), "1.4142135623730951");
+    }
+
+    #[test]
+    fn an_unclosed_topology_refusal_says_its_faces_do_not_close() {
+        let error = Error::Numerical(Refusal::new(
+            "import.tolerant-non-manifold",
+            "body 0 shell open or nonmanifold",
+        ));
+        assert_eq!(plain(&error), "its faces do not close into a solid");
+        let other = Error::Numerical(Refusal::new("import.tolerant-broken-topology", "other"));
+        assert_eq!(
+            plain(&other),
+            "its faces, edges and corners do not fit together"
+        );
     }
 
     #[test]

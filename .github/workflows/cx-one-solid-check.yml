@@ -1,10 +1,10 @@
 name: cx-one-solid-check
 
-# One scratch run. The lost-weights fix that asks the loops first, on main and on the head.
+# One scratch run. The torn path on careless fixtures and wavy blocks.
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-lw53
+      - scratch/cx-one-solid-check-torn
   workflow_dispatch:
 
 permissions:
@@ -12,21 +12,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: cx-one-solid-check-lw53
+  group: cx-one-solid-check-torn
   cancel-in-progress: true
 
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_BUILD_JOBS: "4"
-
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+  torn:
     runs-on: ubuntu-latest
-    timeout-minutes: 170
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,16 +37,16 @@ jobs:
         run: |
           chmod +x "$RUNNER_TEMP"/bins/*
           cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
-          cp tools/guard/public-parts.jsonl "$RUNNER_TEMP/kit/public-parts.jsonl"
-          mkdir -p "$RUNNER_TEMP/out"
-          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/check53.py" \
+          git fetch --no-tags --depth 1 origin 53cb7630ca0341284e9c901731dbb8621ad75b95
+          git checkout -f --detach 53cb7630ca0341284e9c901731dbb8621ad75b95
+          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/torn.py" \
             "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" "$RUNNER_TEMP/bins/diag-probe" \
-            "$RUNNER_TEMP/work" ${{ matrix.shard }} 6 "$RUNNER_TEMP/out/answers.jsonl"
+            "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" crates/catallax-features/tests/fixtures
           "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/cmp.py" \
             "$RUNNER_TEMP/out/answers.jsonl" "$RUNNER_TEMP/out/result.json" \
             7043468cf7bca8489ae6b0c8e128c5e47b410cfd 53cb7630ca0341284e9c901731dbb8621ad75b95
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: check-${{ matrix.shard }}
+          name: torn
           path: ${{ runner.temp }}/out

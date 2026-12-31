@@ -541,7 +541,9 @@ impl TolerantBody {
         }
         let unread = unread.into_iter().map(|(face, refusal)| {
             let kind = match refusal {
-                ImportRefusal::Unsupported { entity, type_name } => {
+                ImportRefusal::Unsupported {
+                    entity, type_name, ..
+                } => {
                     format!("{entity} is {type_name}")
                 }
                 refusal => format!("{refusal:?}"),

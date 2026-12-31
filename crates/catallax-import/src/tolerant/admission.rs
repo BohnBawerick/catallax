@@ -1203,9 +1203,9 @@ enum Tried<T> {
 /// last one.
 ///
 /// The plain round costs a little for each edge, and no body works on for ever in
-/// it. So there a body may spend half of what is left where that is more than an
-/// even share: a file of many small bodies and a few large ones would read each
-/// large one twice. The small ones come first there, so none of them goes short.
+/// it. A lone needed body among others is first tried with half of what is left,
+/// so that what it fitted while stopping is kept for a second try with the rest.
+/// The small ones come first there, so none of them goes short.
 ///
 /// In the other rounds a body takes at most its share, so the share of each body
 /// after it is no smaller: every body a pass tries may spend at least what the pass
@@ -1253,7 +1253,13 @@ fn over_rounds<T>(
         let mut to_give_back = left().map(|left| left.saturating_mul(GIVE_BACK).saturating_add(1));
         // Whether this pass shares the allowance; the last does not.
         let mut shared = true;
+        let mut passes = 0usize;
         while !waiting.is_empty() {
+            // A lone needed body among others is still tried first under half
+            // the allowance: a capped try keeps what it fitted, gives its work
+            // back, and the next pass may use all that is left.
+            let cap_lone =
+                *round == Round::Plain && passes == 0 && waiting.len() == 1 && bodies > 1;
             let mut stopped = Vec::new();
             let mut given_back = 0u64;
             // Whether a try in this pass got less than the request had left.
@@ -1274,7 +1280,8 @@ fn over_rounds<T>(
                     left().and_then(|left| {
                         let even = left.saturating_sub(given_back) / (waiting.len() - place) as u64;
                         let share = match round {
-                            Round::Plain => even.max(left / 2),
+                            Round::Plain if cap_lone => left / 2,
+                            Round::Plain => even,
                             Round::Recorded | Round::Measured => even,
                         };
                         if share < left {
@@ -1317,6 +1324,7 @@ fn over_rounds<T>(
             }
             shared = stopped.len() < waiting.len();
             waiting = stopped;
+            passes += 1;
         }
         if exhausted() {
             break;
@@ -1361,8 +1369,6 @@ pub(crate) fn admit(
             }
             AdmissionPolicy::Opening(needed) => needed,
         };
-        // Every body has its solid before the recorded pass, which can cost
-        // the whole allowance, spends any of it.
         let mut opened = run(&[Round::Plain], Some(needed), None, dec)?;
         if recorded_mm.is_some() && !catallax_numbers::current_operation_work().exhausted {
             let recorded = catallax_numbers::optional_work(|| {
@@ -1532,7 +1538,12 @@ fn admit_rounds(
                 {
                     return Err(invalid(
                         "import.tolerant-non-manifold",
-                        format!("{} {}: {}", issue.body, issue.scope, issue.code),
+                        format!(
+                            "{} {}: {}",
+                            issue.body,
+                            issue.scope,
+                            issue.code.replace('.', " ")
+                        ),
                     ));
                 }
                 evidence.warnings.push(NativeWarning {
@@ -1827,6 +1838,30 @@ mod round_tests {
         );
         assert_eq!(admitted, [2, 0, 1]);
         assert!(refusals.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_lone_plain_body_is_capped_before_its_second_try() {
+        let mut tried = Vec::new();
+        let (admitted, _) = over_rounds(
+            &[0, 1],
+            &[Round::Plain],
+            Some(&[true, false]),
+            |_, body, share| {
+                tried.push((body, share));
+                match share {
+                    Some(units) if units < 20 => Tried::Stopped {
+                        failure: refused("a share stop"),
+                        given_back: units,
+                    },
+                    _ => Tried::Admitted(body),
+                }
+            },
+            || Some(20),
+            || false,
+        );
+        assert_eq!(tried, [(0, Some(10)), (0, Some(20))]);
+        assert_eq!(admitted, [0]);
     }
 
     #[test]

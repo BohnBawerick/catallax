@@ -39,6 +39,7 @@ fn unsupported(what: &str) -> ImportRefusal {
     ImportRefusal::Unsupported {
         entity: "file".into(),
         type_name: what.into(),
+        refusal: None,
     }
 }
 

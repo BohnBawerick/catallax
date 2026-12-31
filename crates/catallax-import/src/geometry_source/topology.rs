@@ -48,6 +48,7 @@ pub(super) fn read(e: &Entity, id: EntityId) -> Result<Topology, ImportRefusal> 
         .ok_or_else(|| ImportRefusal::Unsupported {
             entity: format!("#{id}"),
             type_name: e.type_name().into(),
+            refusal: None,
         })?;
     let (a, n) = fields(e, kind, 1, id)?;
     Ok(match kind {
@@ -212,5 +213,6 @@ pub(super) fn placement_link(e: &Entity, id: EntityId) -> Result<PlacementLink, 
     Err(ImportRefusal::Unsupported {
         entity: format!("#{id}"),
         type_name: e.type_name().into(),
+        refusal: None,
     })
 }

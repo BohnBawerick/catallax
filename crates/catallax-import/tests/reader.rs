@@ -191,7 +191,10 @@ fn refuses_with_the_entity_name() {
     let text = box_step(BoxFixture::new(["1", "1", "1"]));
     let swapped = text.replace("PLANE('',", "B_SPLINE_SURFACE('',");
     let refusal = read_step(swapped.as_bytes()).unwrap_err();
-    let ImportRefusal::Unsupported { entity, type_name } = refusal else {
+    let ImportRefusal::Unsupported {
+        entity, type_name, ..
+    } = refusal
+    else {
         panic!("expected unsupported, got {refusal:?}");
     };
     assert!(entity.starts_with('#'));

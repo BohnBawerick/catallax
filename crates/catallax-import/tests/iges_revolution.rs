@@ -230,7 +230,7 @@ fn a_generatrix_off_its_axis_plane_is_refused_with_its_reason() {
 fn the_dome_refuses_strictly_with_its_measured_disagreement() {
     let refusal = read_iges(&case(DOME)).unwrap_err();
     assert!(
-        matches!(&refusal, ImportRefusal::Unsupported { entity, type_name }
+        matches!(&refusal, ImportRefusal::Unsupported { entity, type_name, .. }
             if entity == "D7" && type_name.contains("generatrix D5")
                 && type_name.contains("not equidistant")),
         "{refusal:?}"

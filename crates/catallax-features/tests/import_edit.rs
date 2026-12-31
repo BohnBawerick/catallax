@@ -161,7 +161,11 @@ fn contact_overlap_and_duplicate_material_refuse() {
         let error = evaluate_with_files(&recipe(text.as_bytes()), &files, &mut Decider::default())
             .unwrap_err();
         assert!(
-            error.to_string().contains("import.multisolid-separation"),
+            matches!(
+                &error,
+                catallax_features::BuildError::Geometry { refusal, .. }
+                    if refusal.code == "import.multisolid-separation"
+            ),
             "{error}"
         );
     }
@@ -344,7 +348,7 @@ fn mixed_direct_solids_and_replica_or_csg_refuse_the_whole_import() {
                 &format!("{definitions}ENDSEC;\nEND-ISO-10303-21;"),
             );
         assert!(
-            matches!(read_step(text.as_bytes()), Err(catallax_import::ImportRefusal::Unsupported { entity: key, type_name })
+            matches!(read_step(text.as_bytes()), Err(catallax_import::ImportRefusal::Unsupported { entity: key, type_name, .. })
             if key == "#902" && type_name == entity)
         );
         let files = ImportFiles::from([(sha256_hex(text.as_bytes()), text.as_bytes())]);
@@ -425,7 +429,11 @@ fn curved_contact_overlap_and_containment_refuse() {
         let error =
             evaluate_with_files(&recipe(&bytes), &files, &mut Decider::default()).unwrap_err();
         assert!(
-            error.to_string().contains("import.multisolid-separation"),
+            matches!(
+                &error,
+                catallax_features::BuildError::Geometry { refusal, .. }
+                    if refusal.code == "import.multisolid-separation"
+            ),
             "{offset}: {error}"
         );
     }

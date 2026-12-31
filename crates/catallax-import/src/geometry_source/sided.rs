@@ -54,6 +54,7 @@ impl UnsureSide {
     pub(crate) fn refusal(&self) -> ImportRefusal {
         ImportRefusal::NotSolid {
             detail: format!("face {}: {}", self.face, self.reason),
+            refusal: None,
         }
     }
 }

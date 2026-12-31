@@ -382,7 +382,11 @@ fn a_mesh_above_the_stated_limit_is_refused_in_both_kernels() {
     )
     .unwrap_err();
     assert!(
-        refused.to_string().contains("import.mesh-too-large"),
+        matches!(
+            &refused,
+            catallax_features::BuildError::Geometry { refusal, .. }
+                if refusal.code == "import.mesh-too-large"
+        ),
         "{refused}"
     );
 }
@@ -477,12 +481,11 @@ fn brep_mesh_work_is_charged_to_the_callers_allowance() {
         catallax_features::evaluate_with_files(&saved, &files, &mut Decider::default()).map(|_| ())
     });
     assert!(work.exhausted);
-    assert!(
-        refused
-            .unwrap_err()
-            .to_string()
-            .contains("numbers.operation-budget")
-    );
+    assert!(matches!(
+        &refused.unwrap_err(),
+        catallax_features::BuildError::Geometry { refusal, .. }
+            if refusal.code == "numbers.operation-budget"
+    ));
 }
 
 #[test]

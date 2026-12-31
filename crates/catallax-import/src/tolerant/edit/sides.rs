@@ -163,9 +163,9 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     let chart = read.chart(face);
     let loose = |edge: usize| read.solid.edges[edge].tol;
     // Two edges as near each other as they are loose cross here and there, and what a
-    // path tells of the two sides is chance. Where the loops cannot tell, a face with no
-    // width is taken as written; one whose loops do tell keeps their answer. A face whose
-    // path answers contradict each other is read by the clearest path.
+    // path tells of the two sides is chance. A face with no width whose path answers
+    // contradict one another is taken as written; a wider one is read by the clearest
+    // path. One whose paths tell keeps their answer.
     let thin = seams.is_empty() && !chart.open().is_empty() && without_width(read, own);
     let flat = || Region {
         wrong: vec![false; own.loops.len()],
@@ -175,8 +175,8 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     let Some((left, either, torn)) = chart.parted(&strands, &seams, &loose) else {
         return thin.then(flat);
     };
-    if torn {
-        return thin.then(flat);
+    if torn && thin {
+        return Some(flat());
     }
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {

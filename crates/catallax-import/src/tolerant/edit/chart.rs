@@ -1030,6 +1030,7 @@ impl Chart {
         // when two edges run beside each other, so that turning the loop over does not
         // turn the face.
         self.told(|exact| self.parted_by(strands, seams, &|_| 0.0, exact, false))
+            .map(|(left, either, _)| (left, either, torn))
             .or(Some((left, either, torn)))
     }
 

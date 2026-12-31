@@ -4,7 +4,7 @@ name: cx-one-solid-check
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-strips
+      - scratch/cx-one-solid-check-strips4
   workflow_dispatch:
 
 permissions:
@@ -20,6 +20,10 @@ env:
 
 jobs:
   strips:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -45,11 +49,11 @@ jobs:
           done
       - name: Draw them
         run: |
-          python3 -I "$RUNNER_TEMP/kit/strips.py" "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" "$RUNNER_TEMP/out"
+          python3 -I "$RUNNER_TEMP/kit/strips.py" "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" "$RUNNER_TEMP/out" ${{ matrix.part }} 4
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: strips-result
+          name: strips-result-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/out/strips.json
             ${{ runner.temp }}/out/files

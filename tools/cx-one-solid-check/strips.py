@@ -1,6 +1,6 @@
 """Thin C-shaped strips and closing rings, drawn as built and after save and reopen.
 
-usage: strips.py MAIN_PROBE HEAD_PROBE OUT_DIR
+usage: strips.py MAIN_PROBE HEAD_PROBE OUT_DIR [PART OF_PARTS]
 """
 import json, math, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -79,9 +79,14 @@ def main():
         print(name, flush=True)
         return row
 
+    chosen = cases()
+    if len(sys.argv) > 4:
+        chosen = chosen[int(sys.argv[4])::int(sys.argv[5])]
+    rows = []
     with ThreadPoolExecutor(2) as pool:
-        rows = list(pool.map(one, cases()))
-    (out / "strips.json").write_text(json.dumps(rows))
+        for row in pool.map(one, chosen):
+            rows.append(row)
+            (out / "strips.json").write_text(json.dumps(rows))
 
 
 if __name__ == "__main__":

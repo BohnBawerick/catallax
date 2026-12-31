@@ -397,3 +397,16 @@ fn every_body_of_a_document_is_made_exact_within_one_allowance() {
         assert_eq!(body.tier(), Tier::ValidSolid);
     }
 }
+
+/// Reading a file is charged by its length. A very large one is opened beside the
+/// allowance: one that reading alone would refuse opens with its body whole.
+#[test]
+fn a_file_too_long_for_a_request_opens_beside_its_allowance() {
+    let source = box_step(BoxFixture::new(["2", "3", "4"]));
+    // A comment adds length and nothing else.
+    let long = source.replace("DATA;", &format!("DATA;/*{}*/", " ".repeat(21_000_000)));
+    let (opened, work) = catallax_numbers::with_operation_budget(1_000_000, || open(&long));
+    assert_eq!(work.used, 0);
+    assert!(opened.bodies()[0].refusal().is_none());
+    assert!(!opened.bodies()[0].is_loose());
+}

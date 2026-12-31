@@ -20,7 +20,7 @@
 
 use catallax_numbers::{
     Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work, optional_work_leaving,
+    operation_budget_active, optional_work, optional_work_leaving, uncharged_memo,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -598,12 +598,26 @@ pub fn open_step_placed(
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
     guarded(|| {
-        let before = current_operation_work().used;
-        let file = reading::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
-        let read_work_used = current_operation_work().used.saturating_sub(before);
-        open_prepared(step, file, read_work_used, dec)
+        let open = || {
+            let before = current_operation_work().used;
+            let file = reading::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
+            let read_work_used = current_operation_work().used.saturating_sub(before);
+            open_prepared(step, file, read_work_used, dec)
+        };
+        // A file this large costs more to open than a request may spend on all it does,
+        // and what opening takes is bounded by the file itself. It is opened beside the
+        // allowance, which the steps on its bodies then have whole. The deadline still
+        // stops it.
+        if bytes.len() > LARGE_FILE {
+            uncharged_memo(open)
+        } else {
+            open()
+        }
     })
 }
+
+/// The size in bytes past which a file is opened beside the request's allowance.
+const LARGE_FILE: usize = 20_000_000;
 
 /// A file that fails an internal check is refused, and the caller keeps running.
 fn guarded<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {

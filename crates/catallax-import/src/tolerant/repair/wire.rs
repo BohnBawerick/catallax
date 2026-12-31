@@ -2,7 +2,6 @@
 //! between topology order and measured endpoint connection.
 use std::sync::Arc;
 
-use super::super::TolerantEdge;
 use super::super::plain::{Meter, PlainCurve, PlainReader};
 use super::*;
 
@@ -13,7 +12,7 @@ struct VertexJoin {
 }
 struct OrderedUse {
     original: usize,
-    coedge: TolerantUse,
+    coedge: DraftUse,
     reversed: bool,
 }
 
@@ -28,7 +27,7 @@ fn resolve(
         steps += 1;
         if steps > aliases.len() {
             return Err(failure(
-                "import.healing-topology",
+                "import.repair-topology",
                 "cyclic wire endpoint plan",
             ));
         }
@@ -38,8 +37,8 @@ fn resolve(
 }
 
 fn connection_plan(
-    body: &TolerantBody,
-    uses: &[TolerantUse],
+    body: &Draft,
+    uses: &[DraftUse],
     dec: &mut Decider,
 ) -> Result<Option<Vec<VertexJoin>>, Error> {
     let mut aliases = BTreeMap::new();
@@ -79,8 +78,8 @@ fn connection_plan(
 }
 
 fn reorder(
-    body: &TolerantBody,
-    uses: &[TolerantUse],
+    body: &Draft,
+    uses: &[DraftUse],
     dec: &mut Decider,
 ) -> Result<Option<Vec<OrderedUse>>, Error> {
     let mut remaining: Vec<_> = uses
@@ -124,27 +123,15 @@ fn reorder(
 }
 
 fn apply_join(
-    body_index: usize,
-    body: &mut TolerantBody,
+    body: &mut Draft,
     join: VertexJoin,
     plan: &mut Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
     let source = body.vertices[join.source].source.name.clone();
     let retained = body.vertices[join.retained].source.name.clone();
-    plan.measured(
-        body,
-        &format!("wire {source} -> {retained}"),
-        "ordered-adjacent-source-endpoint-gap",
-        &join.upper,
-    );
-    for name in [&source, &retained] {
-        plan.need(
-            body_index,
-            ToleranceEntity::Vertex(name.clone()),
-            join.upper.clone(),
-            "healing.measured-wire-endpoint-connection",
-        );
+    for vertex in [join.source, join.retained] {
+        plan.need_vertex(vertex, join.upper.clone());
     }
     for edge in &mut body.edges {
         for vertex in &mut edge.vertices {
@@ -164,7 +151,7 @@ fn apply_join(
             }
         }
     }
-    plan.changes.push(HealingChange::VerticesJoined {
+    plan.changes.push(Change::VerticesJoined {
         body: body.name.clone(),
         source,
         retained,
@@ -174,9 +161,8 @@ fn apply_join(
 }
 
 pub(super) fn fix(
-    body_index: usize,
-    source: &TolerantBody,
-    body: &mut TolerantBody,
+    source: &Draft,
+    body: &mut Draft,
     plan: &mut Plan,
     reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
@@ -187,10 +173,8 @@ pub(super) fn fix(
                 let boundary = &body.shells[s].faces[f].loops[b];
                 let name = body.shells[s].faces[f].name.clone();
                 if boundary.edges.is_empty() {
-                    if boundary.vertex.is_some() {
-                        plan.passed(body, &name, "wire.retained-vertex-loop");
-                    } else {
-                        plan.unresolved(body, &name, "wire.empty-boundary");
+                    if boundary.vertex.is_none() {
+                        plan.unresolved(&name, "wire.empty-boundary");
                     }
                     continue;
                 }
@@ -221,13 +205,13 @@ pub(super) fn fix(
                     &original
                 };
                 let Some(joins) = connection_plan(body, uses, dec)? else {
-                    plan.unresolved(body, &name, "wire.open-or-over-cap-connection");
+                    plan.unresolved(&name, "wire.open-or-over-cap-connection");
                     continue;
                 };
                 // All connections and final closure have been planned before the first
                 // write. Whole-body source/cap/topology checks still precede publication.
                 for join in joins {
-                    apply_join(body_index, body, join, plan, dec)?;
+                    apply_join(body, join, plan, dec)?;
                 }
                 let order: Vec<_> = ordered.iter().map(|item| item.original).collect();
                 let reversed_use_indices: Vec<_> = ordered
@@ -238,7 +222,7 @@ pub(super) fn fix(
                 if order.iter().enumerate().any(|(i, j)| i != *j)
                     || !reversed_use_indices.is_empty()
                 {
-                    plan.changes.push(HealingChange::WireReordered {
+                    plan.changes.push(Change::WireReordered {
                         body: body.name.clone(),
                         face: name.clone(),
                         boundary: b,
@@ -248,11 +232,10 @@ pub(super) fn fix(
                 }
                 body.shells[s].faces[f].loops[b].edges =
                     ordered.into_iter().map(|item| item.coedge).collect();
-                plan.passed(body, &name, "wire.closed-shared-vertex-walk");
             }
         }
     }
-    remove_edges_of_no_length(body_index, source, body, plan, reader, dec)?;
+    remove_edges_of_no_length(source, body, plan, reader, dec)?;
     Ok(())
 }
 
@@ -271,7 +254,7 @@ fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
 /// its vertices that the passes after this one check. `closed` is whether its ends
 /// are one vertex, which on a closed curve is a whole turn.
 fn curve_length(
-    edge: &TolerantEdge,
+    edge: &DraftEdge,
     ends: [&Vec3; 2],
     closed: bool,
     limit: &Rational,
@@ -345,9 +328,8 @@ fn line_length(
 /// follow find a surface's poles themselves, whether the file had an edge there
 /// or not. A loop of nothing else is that one point.
 fn remove_edges_of_no_length(
-    body_index: usize,
-    source: &TolerantBody,
-    body: &mut TolerantBody,
+    source: &Draft,
+    body: &mut Draft,
     plan: &mut Plan,
     mut reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
@@ -382,7 +364,7 @@ fn remove_edges_of_no_length(
                 }
                 // Two ends that were joined by now can be those of a rim, written
                 // apart, which is a whole turn. A rim has a face on either side.
-                let one = |edge: &TolerantEdge| edge.vertices[0] == edge.vertices[1];
+                let one = |edge: &DraftEdge| edge.vertices[0] == edge.vertices[1];
                 let closed = one(original) || one(&body.edges[index]) && incidence.len() > 1;
                 let squared = distance_squared(ends[0], ends[1], dec)?;
                 if compare(&squared, &minimum_squared, dec)?.is_gt() {
@@ -410,7 +392,6 @@ fn remove_edges_of_no_length(
         }
         if !safe {
             plan.unresolved(
-                body,
                 &name,
                 "wire.small-line-requires-curved-or-empty-boundary-analysis",
             );
@@ -425,7 +406,6 @@ fn remove_edges_of_no_length(
             )?;
             let upper = distance_upper(&squared, &body.options.maximum_mm, dec)?;
             apply_join(
-                body_index,
                 body,
                 VertexJoin {
                     source: removed,
@@ -449,16 +429,7 @@ fn remove_edges_of_no_length(
             }
         }
         let upper = distance_upper(&length, &minimum, dec)?;
-        plan.measured(
-            body,
-            &name,
-            match original.curve {
-                Curve::Line(..) => "complete-original-finite-line-length-before-removal",
-                _ => "complete-original-curve-extent-before-removal",
-            },
-            &upper,
-        );
-        plan.changes.push(HealingChange::SmallLineRemoved {
+        plan.changes.push(Change::SmallLineRemoved {
             body: body.name.clone(),
             edge: name,
             retained_vertex: body.vertices[retained].source.name.clone(),

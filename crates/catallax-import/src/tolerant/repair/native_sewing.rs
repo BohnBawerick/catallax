@@ -1,13 +1,11 @@
 //! Native sewing uses measured finite samples, never an exact-image claim.
-use std::sync::Arc;
-
-use super::super::native::{NativeCurve, NativeSample, sample_station};
+use super::super::native::{NativeSample, sample_station};
+use super::super::plain::{Meter, PlainReader};
 use super::{sewing, *};
 use crate::geometry_source::{AngleUnit, ParsedStep};
 
 const STATIONS: usize = 16;
 type Samples = [NativeSample; STATIONS + 1];
-type Curves = BTreeMap<u64, Arc<NativeCurve>>;
 
 /// A file, and how to read its lengths and angles.
 #[derive(Clone, Copy)]
@@ -35,11 +33,8 @@ fn point(value: &Vec3) -> Result<[f64; 3], Error> {
 }
 
 fn sample_edge(
-    parsed: &ParsedStep,
-    scale: &Rational,
-    angles: &AngleUnit,
-    curves: &mut Curves,
-    body: &TolerantBody,
+    reader: &mut PlainReader<'_>,
+    body: &Draft,
     edge_index: usize,
     dec: &mut Decider,
 ) -> Result<Samples, Error> {
@@ -48,32 +43,40 @@ fn sample_edge(
         point(&body.vertices[edge.vertices[0]].source.point)?,
         point(&body.vertices[edge.vertices[1]].source.point)?,
     ];
-    if let Some(entity) = edge.source_curve(parsed, dec)? {
-        let curve = match curves.entry(entity) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Arc::new(
-                NativeCurve::from_source(parsed, entity, scale, angles.clone(), dec)?,
-            )),
-        };
-        let a = curve.project(endpoints[0], dec)?;
-        let b = curve.project(endpoints[1], dec)?;
-        let range = curve.finite_range(
-            [a.location.parameters[0], b.location.parameters[0]],
-            edge.curve_same_sense,
-            edge.vertices[0] == edge.vertices[1],
-            dec,
-        )?;
-        let evaluate = |station: usize, dec: &mut Decider| {
-            let parameter = sample_station(range, station, STATIONS);
-            curve.sample(curve.location(parameter)?, dec)
-        };
-        let first = evaluate(0, dec)?;
-        let mut samples = [first; STATIONS + 1];
-        for (station, value) in samples.iter_mut().enumerate().skip(1) {
-            *value = evaluate(station, dec)?;
+    if let Some(entity) = edge.source_curve(reader.source(), dec)? {
+        let curve = reader.curve(entity, dec)?.ok_or_else(|| {
+            failure(
+                "import.tolerant-broken-geometry",
+                "the curve has no form that can be evaluated",
+            )
+        })?;
+        let closed = edge.vertices[0] == edge.vertices[1];
+        if closed && curve.period().is_none() && curve.limits().is_none() {
+            return Err(failure(
+                "import.tolerant-broken-geometry",
+                "closed edge has no finite or periodic source curve domain",
+            ));
         }
-        if edge.vertices[0] == edge.vertices[1] {
-            let last = samples[STATIONS];
+        let mut meter = Meter::default();
+        let ends = endpoints.map(|point| curve.project(point, &mut meter));
+        let range = curve.finite_range(ends, edge.curve_same_sense, closed, &mut meter);
+        let samples: Samples = std::array::from_fn(|station| {
+            let t = sample_station(range, station, STATIONS);
+            let (point_mm, uncertainty_mm) = curve.point(t, &mut meter);
+            NativeSample {
+                point_mm,
+                uncertainty_mm,
+            }
+        });
+        meter.charge(dec)?;
+        if (samples.iter()).any(|at| !(norm(&at.point_mm) + at.uncertainty_mm).is_finite()) {
+            return Err(failure(
+                "import.tolerant-broken-geometry",
+                "source carrier sample has non-finite coordinates",
+            ));
+        }
+        let [first, .., last] = samples;
+        if closed {
             let gap = distance(&first.point_mm, &last.point_mm)
                 + first.uncertainty_mm
                 + last.uncertainty_mm;
@@ -135,108 +138,92 @@ fn plainly_apart(a: &crate::Vec3, b: &crate::Vec3, cap: f64) -> bool {
 }
 
 pub(super) fn sew(
-    body_index: usize,
-    body: &mut TolerantBody,
-    source: Source<'_>,
-    curves: &mut Curves,
+    body: &mut Draft,
+    reader: &mut PlainReader<'_>,
     plan: &mut Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
-    let Source {
-        parsed,
-        scale,
-        angles,
-    } = source;
     let mut samples = BTreeMap::<usize, Samples>::new();
     let join_shells = !body.declared_solid;
-    sewing::sew_with(
-        body_index,
-        body,
-        plan,
-        dec,
-        true,
-        join_shells,
-        |body, a, b, dec| {
-            let cap = body.options.maximum_mm.to_f64_nearest();
-            let cap_squared =
-                arithmetic(&body.options.maximum_mm, &body.options.maximum_mm, '*', dec)?;
-            let left = &body.edges[a];
-            let right = &body.edges[b];
-            let mut result = None;
-            for reversed in [false, true] {
-                let mut gaps = [Rational::zero(), Rational::zero()];
-                let mut endpoints_fit = true;
-                for endpoint in 0..2 {
-                    let other = if reversed { 1 - endpoint } else { endpoint };
-                    let from = &body.vertices[left.vertices[endpoint]].source.point;
-                    let to = &body.vertices[right.vertices[other]].source.point;
-                    dec.charge_work(1)?;
-                    if plainly_apart(from, to, cap) {
-                        endpoints_fit = false;
-                        break;
-                    }
-                    gaps[endpoint] = distance_squared(from, to, dec)?;
-                    if compare(&gaps[endpoint], &cap_squared, dec)?.is_gt() {
-                        endpoints_fit = false;
-                        break;
-                    }
+    sewing::sew_with(body, plan, dec, true, join_shells, |body, a, b, dec| {
+        let cap = body.options.maximum_mm.to_f64_nearest();
+        let cap_squared = arithmetic(&body.options.maximum_mm, &body.options.maximum_mm, '*', dec)?;
+        let left = &body.edges[a];
+        let right = &body.edges[b];
+        let mut result = None;
+        for reversed in [false, true] {
+            let mut gaps = [Rational::zero(), Rational::zero()];
+            let mut endpoints_fit = true;
+            for endpoint in 0..2 {
+                let other = if reversed { 1 - endpoint } else { endpoint };
+                let from = &body.vertices[left.vertices[endpoint]].source.point;
+                let to = &body.vertices[right.vertices[other]].source.point;
+                dec.charge_work(1)?;
+                if plainly_apart(from, to, cap) {
+                    endpoints_fit = false;
+                    break;
                 }
-                if !endpoints_fit {
-                    continue;
+                gaps[endpoint] = distance_squared(from, to, dec)?;
+                if compare(&gaps[endpoint], &cap_squared, dec)?.is_gt() {
+                    endpoints_fit = false;
+                    break;
                 }
-                for edge in [a, b] {
-                    if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(edge) {
-                        entry.insert(sample_edge(parsed, scale, angles, curves, body, edge, dec)?);
-                    }
-                }
-                let first = &samples[&a];
-                let second = &samples[&b];
-                let mut maximum: f64 = 0.0;
-                for station in 0..=STATIONS {
-                    dec.charge_work(1)?;
-                    let other = if reversed {
-                        STATIONS - station
-                    } else {
-                        station
-                    };
-                    let residual = distance(&first[station].point_mm, &second[other].point_mm);
-                    maximum = maximum.max(
-                        residual
-                            + first[station].uncertainty_mm
-                            + second[other].uncertainty_mm
-                            + 16.0 * f64::EPSILON * residual.max(1.0),
-                    );
-                }
-                let maximum = Rational::from_f64_exact(maximum).ok_or_else(|| {
-                    failure(
-                        "import.native-sampling-range",
-                        "nonfinite native sew residual",
-                    )
-                })?;
-                if compare(&maximum, &body.options.maximum_mm, dec)?.is_gt() {
-                    continue;
-                }
-                if result.is_some() {
-                    return Ok(None);
-                }
-                result = Some(sewing::Match {
-                    other: b,
-                    reversed,
-                    gaps,
-                    check: "17-finite-native-curve-sample-correspondence",
-                    maximum_sample_mm: Some(maximum),
-                });
             }
-            Ok(result)
-        },
-    )?;
+            if !endpoints_fit {
+                continue;
+            }
+            for edge in [a, b] {
+                if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(edge) {
+                    entry.insert(sample_edge(reader, body, edge, dec)?);
+                }
+            }
+            let first = &samples[&a];
+            let second = &samples[&b];
+            let mut maximum: f64 = 0.0;
+            for station in 0..=STATIONS {
+                dec.charge_work(1)?;
+                let other = if reversed {
+                    STATIONS - station
+                } else {
+                    station
+                };
+                let residual = distance(&first[station].point_mm, &second[other].point_mm);
+                maximum = maximum.max(
+                    residual
+                        + first[station].uncertainty_mm
+                        + second[other].uncertainty_mm
+                        + 16.0 * f64::EPSILON * residual.max(1.0),
+                );
+            }
+            let maximum = Rational::from_f64_exact(maximum).ok_or_else(|| {
+                failure(
+                    "import.native-sampling-range",
+                    "nonfinite native sew residual",
+                )
+            })?;
+            if compare(&maximum, &body.options.maximum_mm, dec)?.is_gt() {
+                continue;
+            }
+            if result.is_some() {
+                return Ok(None);
+            }
+            result = Some(sewing::Match {
+                other: b,
+                reversed,
+                gaps,
+                check: "17-finite-native-curve-sample-correspondence",
+                maximum_sample_mm: Some(maximum),
+            });
+        }
+        Ok(result)
+    })?;
     if join_shells {
         merge_shells(body, plan, dec)?;
     }
     Ok(())
 }
 
-fn merge_shells(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
+fn merge_shells(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
     fn root(parents: &[usize], mut value: usize) -> usize {
         while parents[value] != value {
             value = parents[value];
@@ -261,7 +248,7 @@ fn merge_shells(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> 
     {
         return Ok(());
     }
-    let mut combined = BTreeMap::<usize, (super::super::TolerantShell, Vec<String>)>::new();
+    let mut combined = BTreeMap::<usize, (DraftShell, Vec<String>)>::new();
     for (index, shell) in std::mem::take(&mut body.shells).into_iter().enumerate() {
         dec.charge_work(shell.faces.len() as u64 + 1)?;
         let parent = root(&parents, index);
@@ -278,7 +265,7 @@ fn merge_shells(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> 
     }
     for (_, (shell, names)) in combined {
         if names.len() > 1 {
-            plan.changes.push(HealingChange::ShellsSewn {
+            plan.changes.push(Change::ShellsSewn {
                 body: body.name.clone(),
                 source_shells: names,
                 retained_shell: shell.name.clone(),

@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use super::*;
 use crate::geometry_source::Topology;
-use crate::tolerant::TolerantEdge;
 use crate::tolerant::plain::{Meter, PlainCurve, PlainReader, PlainSurface};
 use catallax_shapes::binary64::vector::{
     V as V3, add, cross, dot, length as norm, scaled, sub, unit,
@@ -49,13 +48,13 @@ struct Spot {
     ball: Option<(V3, f64)>,
 }
 
-/// Puts the corners of a body on the poles they were meant for, and names the edges drawn
+/// Puts the corners of a body on the poles they were meant for, and draws their edges
 /// anew.
 pub(crate) fn settle_corners(
-    body: &mut TolerantBody,
+    body: &mut Draft,
     reader: &mut PlainReader<'_>,
     dec: &mut Decider,
-) -> Result<Vec<String>, Error> {
+) -> Result<(), Error> {
     let mut spots: BTreeMap<usize, Spot> = BTreeMap::new();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         let mut surface = None;
@@ -103,7 +102,6 @@ pub(crate) fn settle_corners(
         }
         spots.retain(|corner, _| !kept.contains(corner));
     };
-    let mut names = Vec::new();
     for (index, curve) in drawn {
         let edge = &mut body.edges[index];
         edge.curve = curve;
@@ -111,7 +109,6 @@ pub(crate) fn settle_corners(
         edge.redrawn = true;
         // It counts along the file's curve.
         edge.source_range = None;
-        names.push(edge.name.clone());
     }
     for (corner, spot) in spots {
         let moved = norm(sub(place(body, corner), spot.place));
@@ -121,7 +118,7 @@ pub(crate) fn settle_corners(
             vertex.moved_mm = vertex.moved_mm.clone().max(moved);
         }
     }
-    Ok(names)
+    Ok(())
 }
 
 fn carrier(
@@ -143,7 +140,7 @@ fn carrier(
 
 /// The curve that an edge is on.
 fn followed(
-    edge: &TolerantEdge,
+    edge: &DraftEdge,
     reader: &mut PlainReader<'_>,
     dec: &mut Decider,
 ) -> Result<Option<Arc<PlainCurve>>, Error> {
@@ -155,9 +152,9 @@ fn followed(
 
 /// The pole that a corner of two edges of a face was meant for.
 fn meant(
-    body: &TolerantBody,
+    body: &Draft,
     corner: usize,
-    edges: [&TolerantEdge; 2],
+    edges: [&DraftEdge; 2],
     surface: &PlainSurface,
     reader: &mut PlainReader<'_>,
     dec: &mut Decider,
@@ -204,8 +201,8 @@ fn meant(
 /// The curve of an edge drawn to where its corners are put: the line or the meridian that
 /// the edge follows but for what its corners are off by.
 fn draw(
-    body: &TolerantBody,
-    edge: &TolerantEdge,
+    body: &Draft,
+    edge: &DraftEdge,
     spots: &BTreeMap<usize, Spot>,
     reader: &mut PlainReader<'_>,
     dec: &mut Decider,
@@ -285,7 +282,7 @@ fn meridian(
     Some(Curve::Circle(arc, Rational::from_f64_exact(radius)?))
 }
 
-fn place(body: &TolerantBody, corner: usize) -> V3 {
+fn place(body: &Draft, corner: usize) -> V3 {
     let point = &body.vertices[corner].source.point;
     point.each_ref().map(Rational::to_f64_nearest)
 }

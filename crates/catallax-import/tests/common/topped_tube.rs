@@ -1,6 +1,5 @@
-//! The square tube with a spline top, written to STEP: a file whose u/v
-//! curves the gap rule for imports reads. Shared by `check_once.rs` and by
-//! the import crate's own test of an edge's work cap.
+//! The square tube with a spline top, written to STEP: a file whose spline face
+//! has curves in its own parameters.
 #[path = "../../../catallax-topology/tests/common/tube.rs"]
 pub mod tube;
 
@@ -67,81 +66,28 @@ pub fn spline_topped_tube() -> Admission {
     n::build(definition, options(), &mut dec).unwrap()
 }
 
-/// The file with the first straight u/v curve of its spline face written another
-/// way: on control points these fractions of the way along the edge, as what `curve`
-/// makes of their list. Only the top has u/v curves, and a u/v point has two numbers.
-#[allow(dead_code)]
-pub fn with_uv_curve(text: &str, along: &[f64], curve: impl Fn(&str) -> String) -> String {
-    let entity = |id: &str| -> &str {
-        let start = format!("{id}=");
-        text.lines()
-            .find(|line| line.starts_with(&start))
-            .expect("an entity")
+/// The file with a curve that lies in the parameters of a face ending a tenth of its
+/// last span early. A point of such a curve has two numbers.
+pub fn with_a_short_uv_curve(text: &str) -> String {
+    let inside = |line: &&str| {
+        let first = line.split_once(",(").expect("controls").1;
+        let first = first.split([',', ')']).next().expect("a control");
+        let start = format!("{first}=CARTESIAN_POINT(");
+        let point = text.lines().find(|line| line.starts_with(&start));
+        point.expect("a point").matches(',').count() == 2
     };
-    let numbers = |id: &str| -> Vec<f64> {
-        let inner = entity(id).rsplit('(').next().expect("coordinates");
-        let inner = inner.split(')').next().expect("coordinates");
-        inner.split(',').map(|x| x.parse().unwrap()).collect()
+    let line = text
+        .lines()
+        .filter(|line| line.contains("=B_SPLINE_CURVE_WITH_KNOTS("))
+        .find(inside)
+        .expect("a curve in the parameters of a face");
+    let (head, tail) = line.rsplit_once("),.").expect("knots");
+    let (head, knots) = head.rsplit_once('(').expect("knots");
+    let mut knots: Vec<f64> = knots.split(',').map(|k| k.parse().unwrap()).collect();
+    let [.., before, last] = &mut knots[..] else {
+        panic!("a curve has two knots");
     };
-    // The writer gives a straight u/v curve as a line of two controls.
-    let (line, [start, end]) = text
-        .lines()
-        .filter_map(|line| {
-            Some((
-                line,
-                line.split_once("=B_SPLINE_CURVE_WITH_KNOTS('',1,(")?.1,
-            ))
-        })
-        .find_map(|(line, rest)| {
-            let (from, to) = rest.split_once(')')?.0.split_once(',')?;
-            let ends = [from, to].map(numbers);
-            ends.iter()
-                .all(|end| end.len() == 2)
-                .then_some((line, ends))
-        })
-        .expect("a straight u/v curve");
-    let next = text
-        .lines()
-        .filter_map(|line| {
-            line.strip_prefix('#')?
-                .split('=')
-                .next()?
-                .parse::<u64>()
-                .ok()
-        })
-        .max()
-        .expect("an entity")
-        + 1;
-    let (mut points, mut names) = (String::new(), Vec::new());
-    for (id, part) in (next..).zip(along) {
-        let [u, v] = [0, 1].map(|i| start[i] + part * (end[i] - start[i]));
-        points += &format!("#{id}=CARTESIAN_POINT('',({u:?},{v:?}));\n");
-        names.push(format!("#{id}"));
-    }
-    let id = line.split('=').next().expect("a name");
-    let made = curve(&format!("({})", names.join(",")));
-    text.replacen(line, &format!("{points}{id}={made};"), 1)
-}
-
-/// A straight u/v curve as a line of two controls over an interval of the caller's.
-#[allow(dead_code)]
-pub fn with_uv_curve_over(text: &str, knots: &str) -> String {
-    with_uv_curve(text, &[0.0, 1.0], |controls| {
-        format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',1,{controls},.UNSPECIFIED.,.F.,.F.,(2,2),({knots}),.UNSPECIFIED.)"
-        )
-    })
-}
-
-/// One straight u/v curve of the spline face, written again as a quadratic
-/// that traces the same segment at another speed: its middle control sits
-/// four tenths of the way along, so the copy lags its edge by up to a
-/// twentieth of the segment at the same parameter.
-#[allow(dead_code)]
-pub fn with_one_uv_curve_at_another_speed(text: &str) -> String {
-    with_uv_curve(text, &[0.0, 0.4, 1.0], |controls| {
-        format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',2,{controls},.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)"
-        )
-    })
+    *last -= 0.1 * (*last - *before);
+    let knots: Vec<String> = knots.iter().map(|k| format!("{k:?}")).collect();
+    text.replacen(line, &format!("{head}({}),.{tail}", knots.join(",")), 1)
 }

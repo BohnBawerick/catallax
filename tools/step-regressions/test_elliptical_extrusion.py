@@ -104,7 +104,7 @@ class EllipticalExtrusion(unittest.TestCase):
             subprocess.run(
                 ['cargo', 'test', '--release', '--locked', '-p', 'catallax-import',
                  '--test', 'native_tolerant', 'an_elliptic_wall_is_written_wherever_its_turn_starts'],
-                cwd=ROOT, env={**os.environ, 'CATALLAX_HEALING_EVIDENCE': str(output)}, check=True)
+                cwd=ROOT, env={**os.environ, 'CATALLAX_REPAIR_EVIDENCE': str(output)}, check=True)
             path = output / 'shifted-ellipse.step'
             joins = self.seam_joins(path)
             self.assertLess(max(max(pair) for pair in joins), 1e-10)
@@ -135,7 +135,7 @@ class EllipticalExtrusion(unittest.TestCase):
             subprocess.run(
                 ['cargo', 'test', '--release', '--locked', '-p', 'catallax-import',
                  '--test', 'native_tolerant', 'selected_elliptical_extrusion_export'],
-                cwd=ROOT, env={**os.environ, 'CATALLAX_HEALING_EVIDENCE': evidence},
+                cwd=ROOT, env={**os.environ, 'CATALLAX_REPAIR_EVIDENCE': evidence},
                 check=True,
             )
             for allowance in (20_000_000, 2**64 - 1):

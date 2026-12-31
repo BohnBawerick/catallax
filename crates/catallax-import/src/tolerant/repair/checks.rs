@@ -11,7 +11,7 @@ pub(super) fn project_line(
     let length = dot(direction, direction, dec)?;
     if length.is_zero() {
         return Err(failure(
-            "import.healing-degenerate-curve",
+            "import.repair-degenerate-curve",
             "line carrier has zero direction",
         ));
     }
@@ -29,7 +29,7 @@ fn plane_squared(point: &Vec3, plane: &Placement, dec: &mut Decider) -> Result<R
     let length = dot(&plane.axis, &plane.axis, dec)?;
     if length.is_zero() {
         return Err(failure(
-            "import.healing-degenerate-surface",
+            "import.repair-degenerate-surface",
             "plane carrier has zero normal",
         ));
     }
@@ -90,47 +90,36 @@ fn between(
     Ok(true)
 }
 
-// Validate the immutable source too. A carrier removed by sewing must never
-// escape its original incidence checks or acquire an unproved correspondence.
+/// Whether every edge and corner that was sewn away or taken out ended near enough to
+/// what stands for it now, over all the steps between the two.
 pub(super) fn source_geometry(
-    body_index: usize,
-    source: &TolerantBody,
-    candidate: &TolerantBody,
-    plan: &mut Plan,
+    source: &Draft,
+    candidate: &Draft,
+    plan: &Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
-    let (point_check, point_cause, plane_check, plane_cause) = (
-        "original-source-point-to-original-line-carrier",
-        "healing.original-source-vertex-incidence",
-        "original-finite-line-segment-to-original-plane",
-        "healing.original-source-finite-line-incidence",
-    );
-    // The log contains changes for every body. Prepay the complete visited span,
-    // including foreign-body entries rejected by the filter.
+    let cap = &source.options.maximum_mm;
     dec.charge_work(plan.changes.len() as u64)?;
-    let targets: BTreeMap<_, _> = plan
+    let targets: BTreeMap<&str, &str> = plan
         .changes
         .iter()
         .filter_map(|change| match change {
-            HealingChange::VerticesJoined {
-                body,
-                source: vertex,
-                retained,
-                ..
-            } if *body == source.name => Some((vertex.clone(), retained.clone())),
+            Change::VerticesJoined {
+                source, retained, ..
+            } => Some((source.as_str(), retained.as_str())),
             _ => None,
         })
         .collect();
-    for vertex in &source.vertices {
-        dec.charge_work(1)?;
-        let mut retained = vertex.source.name.as_str();
+    // Where a corner of the source is now.
+    let now = |name: &str, dec: &mut Decider| -> Result<Vec3, Error> {
+        let mut retained = name;
         let mut steps = 0;
         while let Some(next) = targets.get(retained) {
             dec.charge_work(1)?;
             steps += 1;
             if steps > candidate.vertices.len() {
                 return Err(failure(
-                    "import.healing-topology",
+                    "import.repair-topology",
                     "cyclic vertex correspondence",
                 ));
             }
@@ -139,313 +128,161 @@ pub(super) fn source_geometry(
         let index = *candidate
             .vertex_indices
             .get(retained)
-            .ok_or_else(|| failure("import.healing-topology", "unknown retained vertex"))?;
-        let current = &candidate.vertices[index].source.point;
-        if retained == vertex.source.name && *current == vertex.source.point {
-            continue;
-        }
-        let upper = distance_upper(
-            &distance_squared(&vertex.source.point, current, dec)?,
-            &source.options.maximum_mm,
+            .ok_or_else(|| failure("import.repair-topology", "unknown retained vertex"))?;
+        Ok(candidate.vertices[index].source.point.clone())
+    };
+    for vertex in &source.vertices {
+        dec.charge_work(1)?;
+        let current = now(&vertex.source.name, dec)?;
+        require_distance_cap(
+            &distance_squared(&vertex.source.point, &current, dec)?,
+            cap,
             dec,
         )?;
-        plan.measured(
-            source,
-            &format!("{} -> {retained}", vertex.source.name),
-            "original-source-point-to-final-shared-vertex",
-            &upper,
-        );
-        for name in [vertex.source.name.as_str(), retained] {
-            plan.need(
-                body_index,
-                ToleranceEntity::Vertex(name.into()),
-                upper.clone(),
-                "healing.measured-final-vertex-correspondence",
-            );
-        }
     }
     for edge in &source.edges {
         let Curve::Line(origin, direction) = &edge.curve else {
             continue;
         };
-        for (end, vertex) in edge.vertices.iter().enumerate() {
-            let point = &source.vertices[*vertex].source.point;
+        for vertex in edge.vertices {
+            let point = &source.vertices[vertex].source.point;
             let projection = project_line(point, origin, direction, dec)?;
-            let upper = distance_upper(
-                &distance_squared(point, &projection, dec)?,
-                &source.options.maximum_mm,
-                dec,
-            )?;
-            plan.measured(
-                source,
-                &format!("original {} endpoint {end}", edge.name),
-                point_check,
-                &upper,
-            );
-            plan.need(
-                body_index,
-                ToleranceEntity::Vertex(source.vertices[*vertex].source.name.clone()),
-                upper,
-                point_cause,
-            );
+            require_distance_cap(&distance_squared(point, &projection, dec)?, cap, dec)?;
         }
     }
-    for shell in &source.shells {
-        for face in &shell.faces {
-            let Surface::Plane(plane) = &face.surface else {
-                continue;
-            };
-            for boundary in &face.loops {
-                for coedge in &boundary.edges {
-                    let edge = &source.edges[coedge.edge];
-                    let Curve::Line(origin, direction) = &edge.curve else {
-                        continue;
-                    };
-                    let mut maximum = Rational::zero();
-                    for vertex in edge.vertices {
-                        let point = project_line(
-                            &source.vertices[vertex].source.point,
-                            origin,
-                            direction,
-                            dec,
-                        )?;
-                        let upper = distance_upper(
-                            &plane_squared(&point, plane, dec)?,
-                            &source.options.maximum_mm,
-                            dec,
-                        )?;
-                        if compare(&upper, &maximum, dec)?.is_gt() {
-                            maximum = upper;
-                        }
-                    }
-                    plan.measured(
-                        source,
-                        &format!("original {} on {}", edge.name, face.name),
-                        plane_check,
-                        &maximum,
-                    );
-                    plan.need(
-                        body_index,
-                        ToleranceEntity::Edge(edge.name.clone()),
-                        maximum,
-                        plane_cause,
-                    );
-                }
-            }
+    for face in source.shells.iter().flat_map(|shell| &shell.faces) {
+        let Surface::Plane(plane) = &face.surface else {
+            continue;
+        };
+        for usage in face.loops.iter().flat_map(|own| &own.edges) {
+            line_on_plane(source, &source.edges[usage.edge], plane, dec)?;
         }
     }
     dec.charge_work(plan.changes.len() as u64)?;
-    let sewn: Vec<_> = plan
-        .changes
-        .iter()
-        .filter_map(|change| match change {
-            HealingChange::EdgesSewn {
-                body,
+    for change in &plan.changes {
+        match change {
+            Change::EdgesSewn {
                 retained,
                 replaced,
                 reversed,
                 ..
-            } if *body == source.name => Some((retained.clone(), replaced.clone(), *reversed)),
-            _ => None,
-        })
-        .collect();
-    for (retained, replaced, reversed) in sewn {
-        let original = &source.edges[source.edge_indices[&replaced]];
-        let result = &candidate.edges[candidate.edge_indices[&retained]];
-        let (Curve::Line(old_origin, old_direction), Curve::Line(origin, direction)) =
-            (&original.curve, &result.curve)
-        else {
-            // Conics are sewn only with unchanged finite domains. A later
-            // transitive vertex join must not change either arc's endpoints.
-            charge_curve(&original.curve, dec)?;
-            charge_curve(&result.curve, dec)?;
-            if original.curve != result.curve
-                || (result.curve_same_sense ^ reversed) != original.curve_same_sense
-            {
-                return Err(failure(
-                    "import.healing-finite-correspondence",
-                    "sewn conic carrier or traversal changed",
-                ));
-            }
-            for end in 0..2 {
-                let old = &source.vertices[original.vertices[if reversed { 1 - end } else { end }]]
-                    .source
-                    .point;
-                let current = &candidate.vertices[result.vertices[end]].source.point;
-                if !distance_squared(old, current, dec)?.is_zero() {
-                    return Err(failure(
-                        "import.healing-finite-correspondence",
-                        "a later vertex join changed a sewn conic's finite domain",
-                    ));
+            } => {
+                let original = &source.edges[source.edge_indices[replaced]];
+                let result = &candidate.edges[candidate.edge_indices[retained]];
+                // Conics are sewn only with unchanged finite domains. A later vertex join
+                // must not change either arc's endpoints.
+                let lines = match (&original.curve, &result.curve) {
+                    (Curve::Line(a, along), Curve::Line(b, onward)) => {
+                        Some([(a, along), (b, onward)])
+                    }
+                    _ => None,
+                };
+                if lines.is_none() {
+                    charge_curve(&original.curve, dec)?;
+                    charge_curve(&result.curve, dec)?;
+                    if original.curve != result.curve
+                        || (result.curve_same_sense ^ reversed) != original.curve_same_sense
+                    {
+                        return Err(failure(
+                            "import.repair-finite-correspondence",
+                            "sewn conic carrier or traversal changed",
+                        ));
+                    }
+                }
+                for end in 0..2 {
+                    let old = original.vertices[if *reversed { 1 - end } else { end }];
+                    let old = &source.vertices[old].source.point;
+                    let current = &candidate.vertices[result.vertices[end]].source.point;
+                    let Some([(a, along), (b, onward)]) = lines else {
+                        if !distance_squared(old, current, dec)?.is_zero() {
+                            return Err(failure(
+                                "import.repair-finite-correspondence",
+                                "a later vertex join changed a sewn conic's finite domain",
+                            ));
+                        }
+                        continue;
+                    };
+                    let old = project_line(old, a, along, dec)?;
+                    let current = project_line(current, b, onward, dec)?;
+                    require_distance_cap(&distance_squared(&old, &current, dec)?, cap, dec)?;
                 }
             }
-            plan.passed(
-                source,
-                &replaced,
-                "original-conic-to-final-retained-conic-identical-finite-domain",
-            );
-            continue;
-        };
-        let mut maximum = Rational::zero();
-        for end in 0..2 {
-            let old = &source.vertices[original.vertices[if reversed { 1 - end } else { end }]]
-                .source
-                .point;
-            let current = &candidate.vertices[result.vertices[end]].source.point;
-            let a = project_line(old, old_origin, old_direction, dec)?;
-            let b = project_line(current, origin, direction, dec)?;
-            let upper = distance_upper(
-                &distance_squared(&a, &b, dec)?,
-                &source.options.maximum_mm,
-                dec,
-            )?;
-            plan.measured(
-                source,
-                &format!("{replaced} -> {retained} endpoint {end}"),
-                "original-finite-line-to-final-retained-line-endpoint-correspondence",
-                &upper,
-            );
-            if compare(&upper, &maximum, dec)?.is_gt() {
-                maximum = upper;
-            }
-        }
-        for name in [retained, replaced] {
-            plan.need(
-                body_index,
-                ToleranceEntity::Edge(name),
-                maximum.clone(),
-                "healing.measured-finite-source-line-correspondence",
-            );
-        }
-    }
-    dec.charge_work(plan.changes.len() as u64)?;
-    let collapsed: Vec<_> = plan
-        .changes
-        .iter()
-        .filter_map(|change| match change {
-            HealingChange::SmallLineRemoved {
-                body,
+            Change::SmallLineRemoved {
                 edge,
                 retained_vertex,
                 ..
-            } if *body == source.name => Some((edge.clone(), retained_vertex.clone())),
-            _ => None,
-        })
-        .collect();
-    for (name, vertex) in collapsed {
-        let edge = &source.edges[source.edge_indices[&name]];
-        let mut retained = vertex.as_str();
-        let mut steps = 0;
-        while let Some(next) = targets.get(retained) {
-            dec.charge_work(1)?;
-            steps += 1;
-            if steps > candidate.vertices.len() {
-                return Err(failure(
-                    "import.healing-topology",
-                    "cyclic collapsed-edge correspondence",
-                ));
+            } => {
+                let edge = &source.edges[source.edge_indices[edge]];
+                let point = now(retained_vertex, dec)?;
+                for vertex in edge.vertices {
+                    let end = &source.vertices[vertex].source.point;
+                    let end = match &edge.curve {
+                        Curve::Line(origin, direction) => {
+                            project_line(end, origin, direction, dec)?
+                        }
+                        _ => end.clone(),
+                    };
+                    require_distance_cap(&distance_squared(&end, &point, dec)?, cap, dec)?;
+                }
             }
-            retained = next;
+            _ => {}
         }
-        let point = &candidate.vertices[candidate.vertex_indices[retained]]
-            .source
-            .point;
-        let mut maximum = Rational::zero();
-        for endpoint in edge.vertices {
-            let end = &source.vertices[endpoint].source.point;
-            let end = match &edge.curve {
-                Curve::Line(origin, direction) => project_line(end, origin, direction, dec)?,
-                _ => end.clone(),
-            };
-            let upper = distance_upper(
-                &distance_squared(&end, point, dec)?,
-                &source.options.maximum_mm,
-                dec,
-            )?;
-            if compare(&upper, &maximum, dec)?.is_gt() {
-                maximum = upper;
-            }
-        }
-        plan.measured(
-            source,
-            &format!("removed {name} -> {retained}"),
-            "complete-original-finite-line-segment-to-final-retained-vertex",
-            &maximum,
-        );
-        plan.need(
-            body_index,
-            ToleranceEntity::Edge(name),
-            maximum.clone(),
-            "healing.measured-collapsed-line-correspondence",
-        );
-        plan.need(
-            body_index,
-            ToleranceEntity::Vertex(retained.into()),
-            maximum,
-            "healing.measured-collapsed-line-correspondence",
-        );
     }
     Ok(())
 }
 
-pub(super) fn faces(
-    body_index: usize,
-    body: &mut TolerantBody,
-    plan: &mut Plan,
+/// Refuses a straight edge that is farther than the cap from a flat that has it.
+fn line_on_plane(
+    body: &Draft,
+    edge: &DraftEdge,
+    plane: &Placement,
     dec: &mut Decider,
 ) -> Result<(), Error> {
-    let (point_check, point_cause, plane_check, plane_cause) = (
-        "point-to-retained-line-carrier",
-        "healing.measured-vertex-curve-incidence",
-        "complete-line-segment-between-projected-endpoints-to-plane",
-        "healing.measured-finite-line-plane-incidence",
-    );
+    let Curve::Line(origin, direction) = &edge.curve else {
+        return Ok(());
+    };
+    for vertex in edge.vertices {
+        let point = project_line(&body.vertices[vertex].source.point, origin, direction, dec)?;
+        require_distance_cap(
+            &plane_squared(&point, plane, dec)?,
+            &body.options.maximum_mm,
+            dec,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn faces(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
     let uses = usage(body, dec)?;
-    for (index, edge) in body
+    for (edge, _) in body
         .edges
         .iter()
-        .enumerate()
-        .filter(|(i, _)| !uses[*i].is_empty())
+        .zip(uses)
+        .filter(|(_, uses)| !uses.is_empty())
     {
         if let Curve::Line(origin, direction) = &edge.curve {
-            for (end, vertex) in edge.vertices.iter().enumerate() {
-                let point = &body.vertices[*vertex].source.point;
+            for vertex in edge.vertices {
+                let point = &body.vertices[vertex].source.point;
                 let projected = project_line(point, origin, direction, dec)?;
-                let upper = distance_upper(
+                require_distance_cap(
                     &distance_squared(point, &projected, dec)?,
                     &body.options.maximum_mm,
                     dec,
                 )?;
-                plan.measured(
-                    body,
-                    &format!("{} endpoint {end}", edge.name),
-                    point_check,
-                    &upper,
-                );
-                plan.need(
-                    body_index,
-                    ToleranceEntity::Vertex(body.vertices[*vertex].source.name.clone()),
-                    upper,
-                    point_cause,
-                );
             }
         } else {
-            plan.unresolved(
-                body,
-                &body.edges[index].name,
-                "edge.native-parameter-incidence-pending",
-            );
+            plan.unresolved(&edge.name, "edge.native-parameter-incidence-pending");
         }
     }
     for s in 0..body.shells.len() {
         for f in 0..body.shells[s].faces.len() {
             let face = body.shells[s].faces[f].clone();
             let Surface::Plane(plane) = &face.surface else {
-                plan.unresolved(body, &face.name, "face.finite-curved-embedding-pending");
+                plan.unresolved(&face.name, "face.finite-curved-embedding-pending");
                 continue;
             };
             if face.loops.len() > 1 {
-                plan.unresolved(body, &face.name, "face.inter-boundary-containment-pending");
+                plan.unresolved(&face.name, "face.inter-boundary-containment-pending");
             }
             let outer = outer_boundary(body, &face, plane, dec)?;
             for (b, boundary) in face.loops.iter().enumerate() {
@@ -456,7 +293,7 @@ pub(super) fn faces(
                         == endpoints(body, &boundary.edges[(i + 1) % boundary.edges.len()])[0];
                 }
                 if !closed {
-                    plan.unresolved(body, &face.name, "face.open-boundary");
+                    plan.unresolved(&face.name, "face.open-boundary");
                     continue;
                 }
                 if boundary.edges.len() < 3
@@ -465,7 +302,7 @@ pub(super) fn faces(
                         .iter()
                         .all(|u| matches!(body.edges[u.edge].curve, Curve::Line(..)))
                 {
-                    plan.unresolved(body, &face.name, "face.nonpolygonal-boundary-pending");
+                    plan.unresolved(&face.name, "face.nonpolygonal-boundary-pending");
                     continue;
                 }
                 let points: Vec<_> = boundary
@@ -473,40 +310,8 @@ pub(super) fn faces(
                     .iter()
                     .map(|u| body.vertices[endpoints(body, u)[0]].source.point.clone())
                     .collect();
-                for coedge in &boundary.edges {
-                    let edge = &body.edges[coedge.edge];
-                    let Curve::Line(origin, direction) = &edge.curve else {
-                        unreachable!()
-                    };
-                    let mut maximum = Rational::zero();
-                    for vertex in edge.vertices {
-                        let point = project_line(
-                            &body.vertices[vertex].source.point,
-                            origin,
-                            direction,
-                            dec,
-                        )?;
-                        let upper = distance_upper(
-                            &plane_squared(&point, plane, dec)?,
-                            &body.options.maximum_mm,
-                            dec,
-                        )?;
-                        if compare(&upper, &maximum, dec)?.is_gt() {
-                            maximum = upper;
-                        }
-                    }
-                    plan.measured(
-                        body,
-                        &format!("{} on {}", edge.name, face.name),
-                        plane_check,
-                        &maximum,
-                    );
-                    plan.need(
-                        body_index,
-                        ToleranceEntity::Edge(edge.name.clone()),
-                        maximum,
-                        plane_cause,
-                    );
+                for usage in &boundary.edges {
+                    line_on_plane(body, &body.edges[usage.edge], plane, dec)?;
                 }
                 let mut crossing = false;
                 for i in 0..points.len() {
@@ -534,7 +339,6 @@ pub(super) fn faces(
                 }
                 if crossing {
                     plan.unresolved(
-                        body,
                         &face.name,
                         "face.crossing-or-collinear-nonadjacent-boundaries",
                     );
@@ -550,7 +354,7 @@ pub(super) fn faces(
                     area = arithmetic(&area, &value, '+', dec)?;
                 }
                 if area.is_zero() {
-                    plan.unresolved(body, &face.name, "face.zero-projected-area");
+                    plan.unresolved(&face.name, "face.zero-projected-area");
                     continue;
                 }
                 let positive =
@@ -558,17 +362,12 @@ pub(super) fn faces(
                 let desired = outer.map(|outer| (outer == b) == face.same_sense);
                 if desired.is_some_and(|desired| positive != desired) {
                     body.shells[s].faces[f].loops[b].orientation = !boundary.orientation;
-                    plan.changes.push(HealingChange::BoundaryReversed {
+                    plan.changes.push(Change::BoundaryReversed {
                         body: body.name.clone(),
                         face: face.name.clone(),
                         boundary: b,
                     });
                 }
-                plan.passed(
-                    body,
-                    &face.name,
-                    "face.simple-nondegenerate-oriented-planar-line-boundary",
-                );
             }
         }
     }
@@ -582,8 +381,8 @@ pub(super) fn faces(
 /// so its projected area is the only largest. Otherwise none is known, and
 /// no bound's orientation is changed.
 fn outer_boundary(
-    body: &TolerantBody,
-    face: &super::super::TolerantFace,
+    body: &Draft,
+    face: &DraftFace,
     plane: &Placement,
     dec: &mut Decider,
 ) -> Result<Option<usize>, Error> {
@@ -644,11 +443,7 @@ fn outer_boundary(
 /// owners of an edge used more than twice belong together is not decided here:
 /// where that is still open in the end, and where nothing or everything goes, the
 /// shell stays as it is.
-fn leave_out_strays(
-    body: &mut TolerantBody,
-    plan: &mut Plan,
-    dec: &mut Decider,
-) -> Result<(), Error> {
+fn leave_out_strays(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
     if !body.declared_solid {
         return Ok(());
     }
@@ -701,7 +496,7 @@ fn leave_out_strays(
             .zip(stray)
             .partition::<Vec<_>, _>(|(_, stray)| *stray);
         shell.faces = kept.into_iter().map(|(face, _)| face).collect();
-        plan.changes.push(HealingChange::FacesLeftOut {
+        plan.changes.push(Change::FacesLeftOut {
             body: body.name.clone(),
             faces: left
                 .into_iter()
@@ -718,7 +513,7 @@ fn leave_out_strays(
 /// Takes a declared shell for as many as its shared edges make of it, where
 /// each of them closes. A file can write a solid's hollows, or its separate
 /// pieces, as the faces of one shell.
-fn separate(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
+fn separate(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
     let mut separated = Vec::with_capacity(body.shells.len());
     for shell in std::mem::take(&mut body.shells) {
         let edges = |face: usize| {
@@ -745,14 +540,14 @@ fn separate(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Resu
         let names: Vec<String> = (0..parts.len())
             .map(|index| super::super::shell_name(&shell.name, index))
             .collect();
-        plan.changes.push(HealingChange::ShellsSeparated {
+        plan.changes.push(Change::ShellsSeparated {
             body: body.name.clone(),
             source_shell: shell.name.clone(),
             shells: names.clone(),
         });
         let mut faces: Vec<_> = shell.faces.into_iter().map(Some).collect();
         for (name, part) in names.into_iter().zip(parts) {
-            separated.push(super::super::TolerantShell {
+            separated.push(DraftShell {
                 name,
                 declared_closed: shell.declared_closed,
                 faces: part
@@ -766,11 +561,7 @@ fn separate(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Resu
     Ok(())
 }
 
-pub(super) fn shells(
-    body: &mut TolerantBody,
-    plan: &mut Plan,
-    dec: &mut Decider,
-) -> Result<(), Error> {
+pub(super) fn shells(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
     leave_out_strays(body, plan, dec)?;
     separate(body, plan, dec)?;
     let uses = usage(body, dec)?;
@@ -793,7 +584,7 @@ pub(super) fn shells(
             if a == b {
                 if direction_a == direction_b {
                     closed = false;
-                    plan.unresolved(body, &body.shells[s].name, "shell.inconsistent-seam-use");
+                    plan.unresolved(&body.shells[s].name, "shell.inconsistent-seam-use");
                 }
             } else {
                 adjacent[a].push((b, direction_a == direction_b));
@@ -826,7 +617,7 @@ pub(super) fn shells(
                 }
             }
             if !consistent {
-                plan.unresolved(body, &body.shells[s].name, "shell.non-orientable-edge-uses");
+                plan.unresolved(&body.shells[s].name, "shell.non-orientable-edge-uses");
                 continue;
             }
             for index in component {
@@ -837,21 +628,19 @@ pub(super) fn shells(
         }
         let name = body.shells[s].name.clone();
         if closed {
-            plan.passed(body, &name, "shell.two-opposite-uses-per-active-edge");
         } else {
-            plan.unresolved(body, &name, "shell.open-or-nonmanifold");
+            plan.unresolved(&name, "shell.open-or-nonmanifold");
         }
         if components == 1 {
-            plan.passed(body, &name, "shell.connected-face-incidence");
         } else {
-            plan.unresolved(body, &name, "shell.multiple-face-components");
+            plan.unresolved(&name, "shell.multiple-face-components");
         }
     }
     Ok(())
 }
 
 fn reverse_face(
-    body: &mut TolerantBody,
+    body: &mut Draft,
     s: usize,
     f: usize,
     cause: &str,
@@ -864,7 +653,7 @@ fn reverse_face(
     for boundary in &mut face.loops {
         boundary.orientation = !boundary.orientation;
     }
-    plan.changes.push(HealingChange::FaceReversed {
+    plan.changes.push(Change::FaceReversed {
         body: body.name.clone(),
         face: face.name.clone(),
         cause: cause.into(),
@@ -872,16 +661,9 @@ fn reverse_face(
     Ok(())
 }
 
-pub(super) fn solid(
-    body: &mut TolerantBody,
-    plan: &mut Plan,
-    dec: &mut Decider,
-) -> Result<(), Error> {
-    // Conservatively prepay the full scan even if an own-body issue permits
-    // early termination; no cross-body metadata inspection is free.
-    dec.charge_work(plan.issues.len() as u64)?;
-    if plan.issues.iter().any(|issue| issue.body == body.name) {
-        plan.unresolved(body, &body.name, "solid.unresolved-prerequisites");
+pub(super) fn solid(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
+    if !plan.issues.is_empty() {
+        plan.unresolved(&body.name, "solid.unresolved-prerequisites");
         return Ok(());
     }
     let mut volume = Rational::zero();
@@ -894,7 +676,7 @@ pub(super) fn solid(
                     .map(|u| body.vertices[endpoints(body, u)[0]].source.point.clone())
                     .collect();
                 if points.len() < 3 {
-                    plan.unresolved(body, &body.name, "solid.volume-domain-pending");
+                    plan.unresolved(&body.name, "solid.volume-domain-pending");
                     return Ok(());
                 }
                 for i in 1..points.len() - 1 {
@@ -910,7 +692,7 @@ pub(super) fn solid(
         }
     }
     if volume.is_zero() {
-        plan.unresolved(body, &body.name, "solid.zero-oriented-polyhedral-volume");
+        plan.unresolved(&body.name, "solid.zero-oriented-polyhedral-volume");
         return Ok(());
     }
     if volume.sign() == catallax_numbers::Sign::Negative {
@@ -927,53 +709,7 @@ pub(super) fn solid(
             }
         }
     }
-    plan.passed(
-        body,
-        &body.name,
-        "solid.positive-oriented-polyhedral-volume",
-    );
     // Cross-face separation and a checked B-rep remain admission obligations.
-    plan.unresolved(body, &body.name, "solid.cross-face-validity-pending");
+    plan.unresolved(&body.name, "solid.cross-face-validity-pending");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use catallax_numbers::with_operation_budget;
-
-    #[test]
-    fn unrelated_body_change_and_issue_visits_consume_the_callers_work() {
-        let body = TolerantBody::new("#1", true, &Default::default());
-        let mut changes = Plan::default();
-        for _ in 0..1024 {
-            changes.changes.push(HealingChange::VerticesJoined {
-                body: "#2".into(),
-                source: "#3".into(),
-                retained: "#4".into(),
-                distance_upper_mm: "0".into(),
-            });
-        }
-        let (result, work) = with_operation_budget(512, || {
-            source_geometry(0, &body, &body, &mut changes, &mut Decider::default())
-        });
-        assert!(work.exhausted);
-        assert!(matches!(result, Err(Error::Numerical(r)) if r.code == "numbers.operation-budget"));
-
-        let mut issues = Plan::default();
-        for _ in 0..1024 {
-            issues.issues.push(HealingIssue {
-                body: "#2".into(),
-                scope: "#3".into(),
-                code: "unresolved".into(),
-            });
-        }
-        let mut candidate = body.clone();
-        let (result, work) = with_operation_budget(512, || {
-            solid(&mut candidate, &mut issues, &mut Decider::default())
-        });
-        assert!(work.exhausted);
-        assert!(matches!(result, Err(Error::Numerical(r)) if r.code == "numbers.operation-budget"));
-        assert_eq!(candidate, body);
-    }
 }

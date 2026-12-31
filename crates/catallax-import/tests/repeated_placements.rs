@@ -141,10 +141,7 @@ fn open(source: &[u8]) -> Arc<opened::OpenedStep> {
     assert!(!work.exhausted);
     let opened = result.unwrap();
     for index in 0..opened.bodies().len() {
-        assert!(!matches!(
-            opened.body(index),
-            Some(opened::BodyView::Surfaces { .. }) | None
-        ));
+        assert!(!opened.bodies()[index].is_loose());
     }
     opened.into()
 }
@@ -234,14 +231,8 @@ fn incomplete_source_document_refuses_without_exporting_a_sibling() {
     });
     assert!(!work.exhausted);
     let opened = result.unwrap();
-    assert!(!matches!(
-        opened.body(0),
-        Some(opened::BodyView::Surfaces { .. }) | None
-    ));
-    assert!(matches!(
-        opened.body(1),
-        Some(opened::BodyView::Surfaces { .. })
-    ));
+    assert!(!opened.bodies()[0].is_loose());
+    assert!(opened.bodies()[1].is_loose());
     let refusal = opened
         .export_step_document(&mut Decider::default())
         .unwrap_err();
@@ -264,10 +255,7 @@ fn an_orphan_representation_does_not_establish_source_document_coverage() {
     let opened = result.unwrap();
     assert_eq!(opened.bodies().len(), 4);
     for index in 0..4 {
-        assert!(!matches!(
-            opened.body(index),
-            Some(opened::BodyView::Surfaces { .. }) | None
-        ));
+        assert!(!opened.bodies()[index].is_loose());
     }
     let refusal = opened
         .export_step_document(&mut Decider::default())

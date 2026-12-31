@@ -1,9 +1,11 @@
 //! Check once (roadmap item 3.0A step 5; Checkpoint 2 decisions, section 4.1
 //! item 5): "Reopening trusts the tolerance recorded at export."
 //!
-//! Each test writes a numerical body to STEP and opens the file again. The
-//! same bytes with the stamp's first word changed are the control: a file
-//! that records nothing is measured, as every import is (rule T3).
+//! Each test writes a numerical body to STEP and opens the file again. No
+//! edge or corner of it then has a smaller tolerance than the file records,
+//! and only one with a wider gap has a larger one. The same bytes with the
+//! stamp's first word changed are the control: a file that records nothing
+//! gives each its own.
 #[path = "../../catallax-topology/tests/common/analytic.rs"]
 mod fixture;
 #[path = "common/topped_tube.rs"]
@@ -11,20 +13,13 @@ mod topped_tube;
 use catallax_import::{
     recorded::recorded_tolerance,
     sha256_hex,
-    tolerant::{
-        admission::{TolerantImport, import_step},
-        healing::HealingChange,
-        opened::{BodyView, OpenedStep, open_step},
-    },
+    tolerant::opened::{OpenedStep, Tier, open_step},
 };
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_topology::numerical::{self as n, Admission, NumericalOptions};
 use fixture::{q, quarter};
-use topped_tube::{
-    spline_topped_tube, unstamped, with_one_uv_curve_at_another_speed, with_uv_curve,
-    with_uv_curve_over, written,
-};
+use topped_tube::{spline_topped_tube, unstamped, with_a_short_uv_curve, written};
 
 fn options() -> NumericalOptions {
     NumericalOptions {
@@ -47,77 +42,6 @@ fn open(bytes: &[u8]) -> (OpenedStep, OperationWork) {
     (opened.unwrap(), work)
 }
 
-/// The measured native import, which reads a file's u/v curves.
-fn measured(bytes: &[u8]) -> (TolerantImport, OperationWork) {
-    let (import, work) = with_operation_budget(100_000_000_000, || {
-        import_step(
-            bytes,
-            &sha256_hex(bytes),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    (import.unwrap(), work)
-}
-
-/// The file with each straight edge written as a spline on [0, 1]. The
-/// measured import reads a line in its own length, and a spline in the file's
-/// parameter, which the file's u/v curves share.
-fn with_spline_edges(text: &str) -> String {
-    let entity = |id: &str| -> &str {
-        let start = format!("{id}=");
-        text.lines()
-            .find(|line| line.starts_with(&start))
-            .expect("an entity")
-    };
-    let arguments = |line: &str| -> Vec<String> {
-        let inner = line.split_once("',").expect("a name").1;
-        inner
-            .split([',', '(', ')', ';'])
-            .filter(|part| !part.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    let numbers = |id: &str| -> Vec<f64> {
-        arguments(entity(id))
-            .iter()
-            .map(|number| number.parse().unwrap())
-            .collect()
-    };
-    let mut next = text
-        .lines()
-        .filter_map(|line| line.strip_prefix('#')?.split('=').next()?.parse().ok())
-        .max()
-        .unwrap_or(0u64);
-    let mut out = String::new();
-    for line in text.lines() {
-        if let Some((id, _)) = line.split_once("=LINE(") {
-            let [from, vector] = &arguments(line)[..] else {
-                panic!("{line}")
-            };
-            let start = numbers(from);
-            // A line of two coordinates is a u/v curve.
-            if start.len() == 3 {
-                let [direction, length] = &arguments(entity(vector))[..] else {
-                    panic!("{vector}")
-                };
-                let (along, length) = (numbers(direction), length.parse::<f64>().unwrap());
-                let end: Vec<f64> = (0..3).map(|i| start[i] + length * along[i]).collect();
-                next += 1;
-                out.push_str(&format!(
-                    "#{next}=CARTESIAN_POINT('',({:?},{:?},{:?}));\n\
-                     {id}=B_SPLINE_CURVE_WITH_KNOTS('edge',1,({from},#{next}),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n",
-                    end[0], end[1], end[2]
-                ));
-                continue;
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
 /// The quarter cylinder with one of its side planes ten nanometres off the
 /// edges that bound it. With every face on its edges the written file is
 /// exact; this one has a real gap, so it opens with its tolerance.
@@ -135,16 +59,28 @@ fn gapped_quarter() -> Admission {
     n::build(definition, options(), &mut Decider::default()).unwrap()
 }
 
-/// The tolerances of the one body of a file, as it opens, and what it recorded.
-fn stored(bytes: &[u8]) -> (Vec<f64>, Option<Rational>) {
-    let (opened, _) = open(bytes);
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a body with a gap: {:?}", opened.bodies()[0]);
-    };
-    let held = import.evidence().tolerances.iter();
-    let held: Vec<f64> = held.map(|entity| entity.tolerance_mm).collect();
+/// The tolerances of the edges and corners of an opened file's one body.
+fn held(opened: &OpenedStep) -> Vec<Rational> {
+    let body = &opened.bodies()[0];
+    assert_eq!(body.tier(), Tier::TolerantSolid, "{:?}", body.refusal());
+    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+    let model = &solid.model;
+    let edges = model.edges_of_body(solid.body).into_iter();
+    let corners = model.vertices_of_body(solid.body).into_iter();
+    let edges = edges.map(|edge| model.edge(edge).tolerance.as_ref());
+    let corners = corners.map(|corner| model.vertex(corner).tolerance.as_ref());
+    let held: Vec<_> = edges
+        .chain(corners)
+        .map(|own| own.expect("a tolerance").mm().clone())
+        .collect();
     assert!(!held.is_empty());
-    (held, import.bodies()[body].recorded_tolerance_mm().cloned())
+    held
+}
+
+/// Those of a file, in millimetres.
+fn stored(bytes: &[u8]) -> Vec<f64> {
+    let held = held(&open(bytes).0);
+    held.iter().map(Rational::to_f64_nearest).collect()
 }
 
 #[test]
@@ -153,8 +89,7 @@ fn an_analytic_file_is_reopened_with_the_tolerance_it_records() {
     assert!(recorded > q("0.00001"), "{recorded}");
     reopened_at(&bytes, &recorded, "the quarter");
     // Without its record the file is measured, and states the gap it has.
-    let (held, record) = stored(&unstamped(&bytes));
-    assert_eq!(record, None);
+    let held = stored(&unstamped(&bytes));
     assert!(held.iter().any(|mm| (1e-5..2e-5).contains(mm)), "{held:?}");
 }
 
@@ -164,322 +99,26 @@ fn a_file_with_a_spline_face_is_reopened_with_the_tolerance_it_records() {
     let (bytes, recorded) = written(&body);
     assert!(recorded > q("0.000001"), "{recorded}");
 
-    let (opened, work) = open(&bytes);
-    let Some(BodyView::Tolerant {
-        import,
-        body: index,
-    }) = opened.body(0)
-    else {
-        panic!(
-            "the tube opens as a native tolerant body: {:?}, {:?}",
-            opened.bodies()[0].tier(),
-            opened.first_refusal()
-        );
-    };
-    let solid = &import.bodies()[index];
-    assert_eq!(solid.recorded_tolerance_mm(), Some(&recorded));
-    let evidence = import.evidence();
-    // Every vertex, edge and face holds the recorded tolerance, and no
-    // residual was measured against it.
-    let held = recorded.to_f64_nearest();
-    assert!(!evidence.tolerances.is_empty());
-    for entity in &evidence.tolerances {
-        assert_eq!(entity.tolerance_mm.to_bits(), held.to_bits(), "{entity:?}");
-        assert_eq!(entity.samples, 0, "{entity:?}");
-    }
-    let checks: Vec<_> = evidence.sampled_checks.iter().map(|c| c.check).collect();
-    assert!(checks.contains(&"face.recorded-tolerance-written-uv"));
-    assert!(checks.contains(&"edge.recorded-tolerance"));
-    assert!(
-        checks
-            .iter()
-            .all(|check| check.contains("recorded-tolerance")),
-        "{checks:?}"
-    );
-    // The file's own u/v curves are the face copies: none was rebuilt.
-    assert!(evidence.native_trims.iter().all(|trim| !trim.reconstructed));
-    assert!(evidence.repairs.is_empty(), "{:?}", evidence.repairs);
-    assert!(
-        evidence
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "recorded-tolerance")
-    );
-
-    // The control is measured, and costs more.
-    let (control, spent) = measured(&unstamped(&bytes));
-    assert_eq!(control.bodies()[0].recorded_tolerance_mm(), None);
-    assert!(
-        control
-            .evidence()
-            .sampled_checks
-            .iter()
-            .any(|check| check.check == "face.native-uv-sampled-fit")
-    );
-    assert!(
-        opened.native_admission_work_used() < spent.used,
-        "recorded {} and measured {}",
-        opened.native_admission_work_used(),
-        spent.used
-    );
-    println!(
-        "spline-topped tube: native admission {} work with its record, {} measured; whole reopen {}",
-        opened.native_admission_work_used(),
-        spent.used,
-        work.used
-    );
+    reopened_at(&bytes, &recorded, "the tube");
+    assert!(open(&bytes).0.bodies()[0].changes().is_empty());
 }
 
-/// A record is used only where the reader can take the file's entities as
-/// they are written. Here the interval of the retained u/v curve is cut
-/// short by hand, so its edge runs a tenth of its length past it: far more
-/// than the recorded tolerance allows. The recorded pass refuses the body,
-/// says why, and the opening measures it as it does any import.
+/// The curves in the parameters of a face are not read, so one that does not
+/// go the whole way of its edge takes nothing from the record. Here one is
+/// cut short by hand.
 #[test]
-fn a_body_the_reader_cannot_take_as_written_is_measured() {
-    let body = spline_topped_tube();
-    let (bytes, _) = written(&body);
+fn a_file_with_a_short_curve_on_a_face_is_reopened_with_the_tolerance_it_records() {
+    let (bytes, recorded) = written(&spline_topped_tube());
     let text = std::str::from_utf8(&bytes).unwrap();
-    // One u/v curve of the spline face, with its interval cut from [0, 1]
-    // to [0, 0.9].
-    let cut = with_uv_curve_over(text, "0.,0.9").into_bytes();
+    let cut = with_a_short_uv_curve(text).into_bytes();
     assert_ne!(cut, bytes);
-    assert!(recorded_tolerance(&cut).is_some());
-
-    let (opened, _) = open(&cut);
-    let import = opened
-        .tolerant_admission()
-        .expect("the native admission ran");
-    let unused: Vec<_> = import
-        .evidence()
-        .warnings
-        .iter()
-        .filter(|warning| warning.code == "recorded-tolerance-unused")
-        .collect();
-    assert_eq!(unused.len(), 1, "{:?}", import.evidence().warnings);
-    assert!(
-        unused[0]
-            .detail
-            .contains("runs past the interval of its u/v curve"),
-        "{}",
-        unused[0].detail
-    );
-    // Whatever the measuring makes of the cut file, nothing in it
-    // holds the recorded tolerance.
-    assert!(
-        import
-            .bodies()
-            .iter()
-            .all(|solid| solid.recorded_tolerance_mm().is_none())
-    );
-    assert!(
-        import
-            .evidence()
-            .sampled_checks
-            .iter()
-            .all(|check| !check.check.contains("recorded-tolerance"))
-    );
-}
-
-/// A file that records nothing is an import, and its u/v curves are copies
-/// of its own (decision Q9: "Imports: geometric gap first; if the parametric
-/// gap is much larger, reparametrise instead of raising the tolerance").
-/// The native tolerant admission reads every edge use that carries one
-/// through the gap rule for imports, the code the numerical import runs.
-///
-/// The spline-topped tube as written has every u/v curve at its edge's
-/// speed, and the rule keeps them all. With one of them at another speed the
-/// same-parameter gap is tenths of a millimetre and the geometric gap is the
-/// micrometre the top is off its edges. That copy is given its edge's
-/// parameter. The edge's tolerance covers the micrometre and not the speed,
-/// and the trace is not rebuilt from the 3D curve.
-#[test]
-fn a_file_that_records_nothing_is_read_by_the_gap_rule_for_imports() {
-    let body = spline_topped_tube();
-    let (bytes, _) = written(&body);
-    let plain = with_spline_edges(std::str::from_utf8(&unstamped(&bytes)).unwrap());
-
-    let (import, _) = measured(plain.as_bytes());
-    let evidence = import.evidence();
-    assert!(!evidence.import_gaps.is_empty());
-    for row in &evidence.import_gaps {
-        assert!(row.kept, "{row:?}");
-        assert_ne!(row.outcome, "reparametrised", "{row:?}");
-        assert!(row.parametric_mm < 2e-6, "{row:?}");
-    }
-    assert!(
-        evidence
-            .native_trims
-            .iter()
-            .all(|trim| trim.reparametrised.is_none())
-    );
-    assert!(
-        evidence
-            .warnings
-            .iter()
-            .all(|warning| warning.code != "import-gap-rule-unread"),
-        "{:?}",
-        evidence.warnings
-    );
-
-    let stretched = with_one_uv_curve_at_another_speed(&plain).into_bytes();
-    let (import, work) = measured(&stretched);
-    assert_eq!(import.bodies().len(), 1);
-    let evidence = import.evidence();
-    let changed: Vec<_> = evidence
-        .import_gaps
-        .iter()
-        .filter(|row| row.outcome == "reparametrised")
-        .collect();
-    assert_eq!(changed.len(), 1, "{:?}", evidence.import_gaps);
-    let row = changed[0];
-    let geometric = row.geometric_mm.expect("a geometric reading");
-    let next = row
-        .reparametrised_mm
-        .expect("a copy in the edge's parameter");
-    println!(
-        "tube with one u/v curve at another speed: same-parameter {:.6e} mm stored, geometric {:.6e} mm, reparametrised {:.6e} mm stored, {} units; whole import {} work",
-        row.parametric_mm, geometric, next, row.work, work.used
-    );
-    assert!(row.kept, "{row:?}");
-    assert!(row.parametric_mm > 0.05, "{row:?}");
-    // The top is a micrometre off its edges: that is the geometric gap, and
-    // the new copy stores rule T4's tolerance of it.
-    assert!((0.9e-6..1.1e-6).contains(&geometric), "{row:?}");
-    assert!(next >= 1.1 * 0.9e-6 && next <= 1.21 * geometric, "{row:?}");
-
-    // The use holds the file's curve at its edge's parameter: no source
-    // PCURVE, and no trace rebuilt from the 3D curve.
-    let trim = evidence
-        .native_trims
-        .iter()
-        .find(|trim| {
-            trim.face == row.face
-                && trim.boundary == row.boundary
-                && trim.use_index == row.use_index
-        })
-        .expect("the use");
-    assert!(trim.reparametrised.is_some());
-    assert!(trim.source_pcurve.is_none());
-    assert!(!trim.reconstructed);
-    // Only uses the file gives no curve for have one made.
-    assert!(evidence.repairs.iter().all(|repair| matches!(
-        repair,
-        HealingChange::TraceRebuilt {
-            source_pcurve: None,
-            ..
-        }
-    )));
-    // The edge's tolerance covers the new copy's gap, and nothing of the
-    // tenths of a millimetre of speed.
-    let edge = evidence
-        .tolerances
-        .iter()
-        .find(|entity| entity.kind == "edge" && entity.entity == row.edge)
-        .expect("the edge");
-    assert!(edge.tolerance_mm >= next, "{edge:?}");
-    assert!(edge.tolerance_mm < 1e-5, "{edge:?}");
-}
-
-/// A file's u/v curve is kept as a use's face copy only where the gap rule
-/// read it (section 4.2 step 2: the geometric gap is read both ways before
-/// anything continues). One the rule does not read is never kept on the
-/// strength of the stations: its trace is rebuilt from the 3D curve.
-///
-/// Two controls on the unstamped tube. In the first, one u/v curve of the
-/// top is on an interval of its own, `[10, 11]`, off its edge's `[0, 1]`. In
-/// the second it is the same segment written as a polyline, which agrees
-/// with its edge at every station and which the rule has no reader for.
-///
-/// Only that use is rebuilt.
-#[test]
-fn a_file_uv_curve_the_gap_rule_does_not_read_is_never_kept() {
-    let body = spline_topped_tube();
-    let (bytes, _) = written(&body);
-    let plain = with_spline_edges(std::str::from_utf8(&unstamped(&bytes)).unwrap());
-    let shifted = with_uv_curve_over(&plain, "10.,11.");
-    let polyline = with_uv_curve(&plain, &[0.0, 1.0], |controls| {
-        format!("POLYLINE('',{controls})")
-    });
-    assert_ne!(shifted, plain);
-    assert_ne!(polyline, plain);
-
-    // As written, the import keeps the file's curves.
-    let (as_written, _) = measured(plain.as_bytes());
-    let as_written = as_written.evidence();
-    let kept_as_written = as_written
-        .native_trims
-        .iter()
-        .filter(|trim| trim.source_pcurve.is_some())
-        .count();
-    assert!(kept_as_written > 0);
-    assert_eq!(kept_as_written, as_written.import_gaps.len());
-
-    for (what, text, why) in [
-        (
-            "a shifted interval",
-            shifted,
-            "does not hold the edge's parameter range",
-        ),
-        ("a polyline", polyline, "neither a B-spline nor a line"),
-    ] {
-        let (import, _) = measured(text.as_bytes());
-        assert_eq!(import.bodies().len(), 1, "{what}");
-        let evidence = import.evidence();
-        let unread: Vec<_> = evidence
-            .warnings
-            .iter()
-            .filter(|warning| warning.code == "import-gap-rule-unread")
-            .collect();
-        assert!(
-            unread.iter().any(|warning| warning.detail.contains(why)),
-            "{what}: {:?}",
-            evidence.warnings
-        );
-        // Each unread use has a trace of this reader's own, and no file
-        // curve.
-        for warning in &unread {
-            let trim = evidence
-                .native_trims
-                .iter()
-                .find(|trim| warning.scope == format!("{}:{}", trim.face, trim.edge))
-                .unwrap_or_else(|| panic!("{what}: no use for {}", warning.scope));
-            assert!(trim.reconstructed, "{what}: {}", warning.scope);
-            assert!(trim.source_pcurve.is_none(), "{what}: {}", warning.scope);
-            assert!(trim.reparametrised.is_none(), "{what}: {}", warning.scope);
-        }
-        // Every file curve that was kept was read by the rule first, and
-        // fewer are kept than in the file as written.
-        let mut kept = 0;
-        for trim in &evidence.native_trims {
-            if trim.source_pcurve.is_none() {
-                continue;
-            }
-            kept += 1;
-            assert!(
-                evidence.import_gaps.iter().any(|row| row.kept
-                    && row.face == trim.face
-                    && row.boundary == trim.boundary
-                    && row.use_index == trim.use_index),
-                "{what}: {} on {} kept its file curve unread",
-                trim.edge,
-                trim.face
-            );
-        }
-        assert!(kept < kept_as_written, "{what}: {kept}");
-        // The rebuilt traces are measured: no edge is looser than the
-        // micrometre the top is off its edges allows.
-        for entity in &evidence.tolerances {
-            assert!(entity.tolerance_mm < 1e-5, "{what}: {entity:?}");
-        }
-    }
+    reopened_at(&cut, &recorded, "the cut tube");
 }
 
 /// Nothing binds the record to the geometry under it (owner ruling of 20
 /// November 2026: no binding and no fingerprint). A file whose wall was
-/// moved by hand after export still opens with the tolerance it records, as
-/// an XT file opens with the tolerances it stores. Without its stamp the
-/// same file is measured, and states the gap.
+/// moved by hand after export still opens. The edges of the wall then have
+/// the gap they have, and the others the tolerance the file records.
 #[test]
 fn nothing_binds_the_record_to_the_geometry_under_it() {
     let body = n::build(quarter(), options(), &mut Decider::default()).unwrap();
@@ -513,10 +152,14 @@ fn nothing_binds_the_record_to_the_geometry_under_it() {
         )
         .into_bytes();
     assert_ne!(moved, bytes);
-    reopened_at(&moved, &recorded, "the moved quarter");
-    let (held, record) = stored(&unstamped(&moved));
-    assert_eq!(record, None);
-    assert!(held.iter().any(|mm| *mm >= 1e-5), "{held:?}");
+    assert_eq!(recorded_tolerance(&moved), Some(recorded.clone()));
+    assert!(recorded < q("0.00001"), "{recorded}");
+    let found = held(&open(&moved).0);
+    assert!(found.contains(&recorded), "{found:?}");
+    assert!(found.iter().all(|mm| *mm >= recorded), "{found:?}");
+    let wide = |held: Vec<f64>| held.iter().any(|mm| (1e-5..2e-5).contains(mm));
+    assert!(wide(found.iter().map(Rational::to_f64_nearest).collect()));
+    assert!(wide(stored(&unstamped(&moved))));
 }
 
 /// Every tolerance of a body reopened from a file, which must all be the one
@@ -524,10 +167,8 @@ fn nothing_binds_the_record_to_the_geometry_under_it() {
 fn reopened_at(bytes: &[u8], recorded: &Rational, what: &str) {
     let read = recorded_tolerance(bytes).unwrap_or_else(|| panic!("{what}: no record"));
     assert_eq!(&read, recorded, "{what}");
-    let (held, record) = stored(bytes);
-    assert_eq!(record.as_ref(), Some(recorded), "{what}");
-    let recorded = recorded.to_f64_nearest().to_bits();
-    assert!(held.iter().all(|mm| mm.to_bits() == recorded), "{what}");
+    let held = held(&open(bytes).0);
+    assert!(held.iter().all(|mm| mm == recorded), "{what}: {held:?}");
 }
 
 /// A file whose length unit is a metre holds the same numbers for lengths a
@@ -545,53 +186,26 @@ fn a_file_is_reopened_at_the_scale_of_its_length_unit() {
     let recorded = &plain * &q("1000");
     reopened_at(&in_metres(&bytes), &recorded, "the quarter");
 
-    // The native tolerant path.
     let (bytes, plain) = written(&spline_topped_tube());
     let recorded = &plain * &q("1000");
-    let (opened, _) = open(&in_metres(&bytes));
-    let import = opened
-        .tolerant_admission()
-        .expect("the native admission ran");
-    assert_eq!(import.bodies().len(), 1, "{:?}", opened.first_refusal());
-    assert_eq!(import.bodies()[0].recorded_tolerance_mm(), Some(&recorded));
+    reopened_at(&in_metres(&bytes), &recorded, "the tube");
 }
 
 /// SolidDraft's STEP export of the owner's pocket rim rounded at R2: 19
 /// faces, torus strips and fitted spline cuts. It records its tolerance.
 #[test]
-fn the_r2_rim_file_is_reopened_without_measuring_it_again() {
+fn the_r2_rim_file_is_reopened_at_little_cost() {
     let bytes =
         include_bytes!("../../catallax-mesh/tests/fixtures/reopened-rolling-ball-rim-r2.step");
     let read = recorded_tolerance(bytes).unwrap();
     assert_eq!(read, q("1e-7"));
 
     let (opened, work) = open(bytes);
-    let Some(BodyView::Tolerant {
-        import,
-        body: index,
-    }) = opened.body(0)
-    else {
-        panic!("the rim opens as a native tolerant body");
-    };
-    let solid = &import.bodies()[index];
-    assert_eq!(solid.recorded_tolerance_mm(), Some(&read));
-    assert_eq!(solid.counts().faces, 19);
-    let evidence = import.evidence();
-    assert!(
-        evidence
-            .sampled_checks
-            .iter()
-            .all(|check| check.check.contains("recorded-tolerance")),
-    );
-    assert!(evidence.repairs.is_empty());
-    assert!(
-        evidence
-            .tolerances
-            .iter()
-            .all(|entity| entity.tolerance_mm.to_bits() == 1e-7f64.to_bits())
-    );
-    // Measured, this file's native admission took 1,082,165,753 work units
-    // and the whole reopening 1,085,655,229 (main at 945f2504a).
+    assert!(held(&opened).iter().all(|mm| *mm == read));
+    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+    assert_eq!(solid.model.counts(solid.body).faces, 19);
+    assert!(opened.bodies()[0].changes().is_empty());
+    // An earlier reader took 1,085,655,229 units to measure this file.
     println!(
         "R2 rim: reopened in {} work, native admission {}",
         work.used,

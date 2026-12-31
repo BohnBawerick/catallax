@@ -31,7 +31,7 @@ pub(crate) fn exact_sqrt(value: &Real) -> Real {
 }
 
 pub(crate) fn validate(value: &Real, dec: &mut Decider) -> Result<(), Refusal> {
-    if value.as_rational().is_none() {
+    if !value.is_rational() {
         if value.is_known_defined() {
             dec.check_deadline()?;
         } else {

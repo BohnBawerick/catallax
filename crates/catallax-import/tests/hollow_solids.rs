@@ -7,7 +7,7 @@ use std::sync::Arc;
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::{EditSolid, write_fitted, write_opened};
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
 use catallax_import::{Surface, numerical::ImportError};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -55,9 +55,7 @@ fn moved(solid: &DirectSolid, flat: usize, distance: &str) -> Result<DirectSolid
 
 /// The faces of each shell, the outer one first.
 fn shells(solid: &DirectSolid) -> Vec<usize> {
-    let BodyView::Numerical(body) = solid.body() else {
-        panic!("an edited solid is fitted")
-    };
+    let body = solid.admission().expect("an edited solid is fitted").body();
     let [piece] = &body.pieces()[..] else {
         panic!("one piece")
     };
@@ -65,9 +63,7 @@ fn shells(solid: &DirectSolid) -> Vec<usize> {
 }
 
 fn saved(solid: &DirectSolid) -> Vec<u8> {
-    let BodyView::Numerical(body) = solid.body() else {
-        panic!("an edited solid is fitted")
-    };
+    let body = solid.admission().expect("an edited solid is fitted").body();
     let dec = &mut Decider::default();
     let file = write_fitted(body, None, dec).unwrap();
     file.bytes.clone()
@@ -75,9 +71,9 @@ fn saved(solid: &DirectSolid) -> Vec<u8> {
 
 fn exact_volume(source: &[u8]) -> f64 {
     let opened = open(source);
-    let Some(BodyView::Certified { model, body }) = opened.body(0) else {
-        panic!("{:?}", opened.first_refusal())
-    };
+    let (model, body) = opened
+        .exact(0)
+        .unwrap_or_else(|| panic!("{:?}", opened.first_refusal()));
     let measured = volume(model, body, &Accuracy::default(), &mut Decider::default()).unwrap();
     measured.value.lo.to_f64_nearest()
 }
@@ -253,9 +249,7 @@ fn a_hollow_written_among_the_faces_of_one_shell_is_found() {
     faces.extend(f.block(OTHER, &|p| p, false));
     faces.extend(f.block([[6.; 3], [8.; 3]], &|p| p, true));
     let opened = open(&f.solid(&faces));
-    let Some(BodyView::Tolerant { .. }) = opened.body(0) else {
-        panic!("{:?}", opened.first_refusal())
-    };
+    assert!(opened.gaps(0).is_some(), "{:?}", opened.first_refusal());
     let saved = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     let text = String::from_utf8_lossy(&saved.bytes);
     let count = |kind: &str| text.matches(kind).count();

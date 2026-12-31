@@ -10,25 +10,28 @@ use std::f64::consts::PI;
 
 use broken::{Chance, WAYS, broken, right};
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::admission::import_step;
-use catallax_import::tolerant::{Filled, ToleranceOptions};
+use catallax_import::tolerant::{Filled, opened::open_step};
 use catallax_numbers::Decider;
+use catallax_recipe::StepId;
 use step_file::{DOWN, File, P, X, Y, Z};
 
 const O: P = [0.; 3];
 
 fn read(bytes: &[u8], what: &str) -> Filled {
     let mut dec = Decider::default();
-    let imported = import_step(
+    let step = StepId::new("file").unwrap();
+    let opened = open_step(
         bytes,
         &sha256_hex(bytes),
-        ToleranceOptions::default(),
+        &step,
+        Default::default(),
         &mut dec,
     )
     .unwrap_or_else(|error| panic!("{what}: {error:?}"));
-    imported
-        .filled(0, &mut dec)
+    let solid = opened.followed(0, &mut dec);
+    solid
         .unwrap_or_else(|error| panic!("{what}: {error:?}"))
+        .clone()
 }
 
 /// The volume of a sound solid and how many pieces it has.

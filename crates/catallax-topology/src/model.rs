@@ -2,6 +2,7 @@
 
 use im::{OrdMap, Vector};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use catallax_recipe::{EdgeName, Origin, VertexName};
 use catallax_shapes::{Arena, CurveKind, GeomStore, SurfaceKind};
@@ -51,7 +52,7 @@ pub struct TopologyFault {
 }
 
 /// Topology over a geometry store. Write-once.
-#[derive(Clone, Debug, Default, catallax_numbers::Transfer)]
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct Model {
     geom: GeomStore,
     vertices: Arena<Vertex>,
@@ -91,6 +92,41 @@ pub struct Model {
     #[cfg(feature = "work-span")]
     #[transfer(skip)]
     span: catallax_numbers::work_span::Entries,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        // An empty map holds a whole node of its own, and a file may hold thousands of
+        // bodies. Copies of one empty model share those nodes until something is added.
+        static EMPTY: LazyLock<Model> = LazyLock::new(|| Model {
+            geom: GeomStore::default(),
+            vertices: Arena::new(),
+            edges: Arena::new(),
+            coedges: Arena::new(),
+            loops: Arena::new(),
+            faces: Arena::new(),
+            shells: Arena::new(),
+            lumps: Arena::new(),
+            bodies: Arena::new(),
+            edge_coedges: Vector::new(),
+            coedge_owners: Vector::new(),
+            face_origins: OrdMap::new(),
+            edge_constructions: OrdMap::new(),
+            blend_bases: OrdMap::new(),
+            edge_ranges: OrdMap::new(),
+            traces: OrdMap::new(),
+            body_checks: OrdMap::new(),
+            placements: OrdMap::new(),
+            chart_expansions: OrdMap::new(),
+            face_expansions: OrdMap::new(),
+            journal: None,
+            incidence: incidence::Incidences::default(),
+            watch: catallax_numbers::Watch::default(),
+            #[cfg(feature = "work-span")]
+            span: catallax_numbers::work_span::Entries::default(),
+        });
+        EMPTY.clone()
+    }
 }
 
 impl Model {
@@ -653,6 +689,19 @@ impl Model {
         }
         let resolved = shared.keys().map(|v| (*v, first(&shared, *v)));
         Ok(resolved.collect())
+    }
+
+    /// The largest tolerance that a body's faces, edges and vertices store. `None` for a
+    /// body whose every entity is exact.
+    pub fn largest_tolerance(&self, b: BodyId) -> Option<&crate::Tolerance> {
+        let faces = self.faces_of_body(b).into_iter();
+        let edges = self.edges_of_body(b).into_iter();
+        let vertices = self.vertices_of_body(b).into_iter();
+        faces
+            .filter_map(|face| self.face(face).tolerance.as_ref())
+            .chain(edges.filter_map(|edge| self.edge(edge).tolerance.as_ref()))
+            .chain(vertices.filter_map(|vertex| self.vertex(vertex).tolerance.as_ref()))
+            .max()
     }
 
     /// Vertices of a body in the fixed order of the piece description.

@@ -143,7 +143,7 @@ fn sweep(circle: &Placement, forward: bool, [from, to]: [V; 2]) -> f64 {
 
 /// A body's corners and where the edges of each meet.
 struct Meetings<'b> {
-    body: &'b TolerantBody,
+    body: &'b Draft,
     corners: Vec<V>,
     limit: f64,
     /// The edges at each corner, once one is asked for.
@@ -151,7 +151,7 @@ struct Meetings<'b> {
 }
 
 impl<'b> Meetings<'b> {
-    fn new(body: &'b TolerantBody) -> Self {
+    fn new(body: &'b Draft) -> Self {
         let corners = body.vertices.iter();
         Self {
             body,
@@ -196,7 +196,7 @@ impl<'b> Meetings<'b> {
 }
 
 /// The corners that are on the wrong side of a neighbour, and where they go.
-pub(super) fn passed(body: &TolerantBody, dec: &mut Decider) -> Result<Places, Error> {
+pub(super) fn passed(body: &Draft, dec: &mut Decider) -> Result<Places, Error> {
     let mut places = Places::new();
     let mut meetings = Meetings::new(body);
     let reach = 4.0 * meetings.limit;

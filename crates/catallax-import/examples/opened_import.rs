@@ -6,7 +6,7 @@
 //! Observer metadata, serialization and disk I/O are outside numerical work;
 //! process time is bounded.
 
-use catallax_import::tolerant::edit::{write_fitted, write_opened};
+use catallax_import::tolerant::edit::write_opened;
 use std::{
     io::{self, Write},
     path::Path,
@@ -16,12 +16,12 @@ use catallax_import::{
     sha256_hex,
     tolerant::{
         self,
-        opened::{self, BodyView, OpenedStep},
+        opened::{self, OpenedStep},
     },
 };
 use catallax_numbers::{Decider, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
-use catallax_topology::{BodyKind, numerical::DEFAULT_WORK};
+use catallax_topology::{BodyId, BodyKind, Model, numerical::DEFAULT_WORK};
 use serde_json::{Value, json};
 
 fn error(error: &tolerant::Error) -> Value {
@@ -36,32 +36,45 @@ fn emit(value: &Value) {
     io::stdout().flush().unwrap();
 }
 
+/// The model that a body is in, and where. `None` where only its surfaces were read.
+fn solid<'a>(
+    opened: &'a OpenedStep,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<Option<(&'a Model, BodyId)>, tolerant::Error> {
+    if opened.bodies()[index].is_loose() {
+        return Ok(None);
+    }
+    if let Some(exact) = opened.exact(index) {
+        return Ok(Some(exact));
+    }
+    let solid = opened.solid(index, dec)?;
+    Ok(Some((&solid.model, solid.body)))
+}
+
 fn bodies(opened: &OpenedStep) -> Vec<Value> {
     opened.bodies().iter().enumerate().map(|(index, outcome)| {
         let source = &opened.source().bodies()[index];
-        let (proof, counts, exportable) = match opened.body(index).unwrap() {
-            BodyView::Certified { model, body } => {
-                let c = model.counts(body);
-                ("certified", json!({"faces":c.faces,"edges":c.edges,"vertices":c.vertices}), true)
+        let made = solid(opened, index, &mut Decider::default());
+        let counts = match &made {
+            Ok(Some((model, body))) => {
+                let c = model.counts(*body);
+                json!({"faces":c.faces,"edges":c.edges,"vertices":c.vertices})
             }
-            BodyView::Numerical(body) => {
-                let c = body.counts();
-                ("numerical", json!({"faces":c.faces,"edges":c.edges,"vertices":c.vertices}), true)
-            }
-            BodyView::Tolerant { import, body } => {
-                let c = import.bodies()[body].counts();
-                ("native_sampled", json!({"faces":c.faces,"edges":c.edges,"vertices":c.vertices}), true)
-            }
-            BodyView::Surfaces { .. } => ("retained_source_surfaces", Value::Null, false),
+            _ => Value::Null,
+        };
+        let proof = if outcome.is_loose() {
+            "retained_source_surfaces"
+        } else if opened.exact(index).is_some() {
+            "certified"
+        } else {
+            "native_sampled"
         };
         json!({"body":index,"source_body":source.name(),"declared_solid":source.declared_solid(),
             "tier":outcome.tier(),"approximate":outcome.approximate(),"proof":proof,
-            "checked_brep_counts":counts,"exportable":exportable,
-            "source_entity_inventory":if source.declaration().is_some() {Value::Null} else {json!({"faces":source.shells().iter().map(|s|s.faces.len()).sum::<usize>(),"edges":source.edges().len(),"vertices":source.vertices().len()})},
-            "first_blocker":outcome.first_blocker().and_then(|stage| {
-                opened.tolerant_admission().and_then(|native| native.body_failure(index))
-                    .map(|failure| json!({"stage":stage,"refusal":error(&failure.error),
-                        "resource_limited":failure.resource_limited(),"work_used":failure.work_used}))
+            "checked_brep_counts":counts,"exportable":!outcome.is_loose(),
+            "first_blocker":outcome.first_blocker().map(|stage| {
+                json!({"stage":stage,"refusal":outcome.refusal().map(error)})
             }),
             "proof_left":outcome.proof_left(),
             "checked_refusal":outcome.checked_refusal().map(error),
@@ -87,40 +100,27 @@ fn export(
     index: usize,
     dec: &mut Decider,
 ) -> Result<Option<(Vec<u8>, Value)>, Refusal> {
-    match opened.body(index).unwrap() {
-        BodyView::Certified { model, body } => {
-            let mut bytes = Vec::new();
-            let mut options = catallax_step::StepOptions::default();
-            if opened.bodies()[index].approximate() {
-                options.product_name = "catallax approximate source repair".into();
-            }
-            catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
-            Ok(Some((
-                bytes,
-                json!({"bodies":[index], "kind":
-                if model.body(body).kind == BodyKind::Solid { "solid" } else { "surface" }}),
-            )))
+    // Only surfaces were read, so there is no checked STEP authority. Retained input
+    // bytes are separate from a body export.
+    let Some((model, body)) = solid(opened, index, dec)? else {
+        return Ok(None);
+    };
+    let kind = match model.body(body).kind {
+        BodyKind::Solid => "solid",
+        _ => "surface",
+    };
+    let bytes = if opened.exact(index).is_some() {
+        let mut bytes = Vec::new();
+        let mut options = catallax_step::StepOptions::default();
+        if opened.bodies()[index].approximate() {
+            options.product_name = "catallax approximate source repair".into();
         }
-        BodyView::Numerical(body) => {
-            let file = write_fitted(body, None, dec)?;
-            Ok(Some((
-                file.bytes.clone(),
-                json!({"bodies":[index],"kind":
-                if body.kind() == BodyKind::Surface { "surface" } else { "solid" }}),
-            )))
-        }
-        BodyView::Tolerant { import, body } => {
-            let file = write_opened(opened, index, dec)?;
-            Ok(Some((
-                file.bytes,
-                json!({"bodies":[index],"kind":
-                if import.bodies()[body].kind() == BodyKind::Surface { "surface" } else { "solid" }}),
-            )))
-        }
-        // No exact/numerical B-rep was admitted, so there is no checked STEP
-        // authority. Retained input bytes are separate from a body export.
-        BodyView::Surfaces { .. } => Ok(None),
-    }
+        catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
+        bytes
+    } else {
+        write_opened(opened, index, dec)?.bytes
+    };
+    Ok(Some((bytes, json!({"bodies":[index],"kind":kind}))))
 }
 
 fn save_export(out: &Path, name: &str, bytes: &[u8], mut record: Value) -> Result<Value, Refusal> {
@@ -215,7 +215,6 @@ fn run(
         json!({"stage":"export","outcome":if refusal.is_none()&&!export_work.exhausted {"complete"} else {"refused"},
         "source_sha256":actual,"open":checkpoint,"files":files,"failed_body":failed_body,"refusal":refusal,
         "work_used":export_work.used,"work_exhausted":export_work.exhausted,"work_limit":limit,
-        "native_evidence":opened.tolerant_admission().map(|native|native.evidence()),
         "complete_source_body_bound_established":false}),
     )
 }

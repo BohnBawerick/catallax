@@ -61,7 +61,7 @@ impl ParsedStep {
 
     /// Serialize the parsed file with `changes` in place of its own entities and `written`
     /// after them, not input bytes. The evidence travels in ignored report comments; no
-    /// exact authority is inferred. `moved` is how far healing moved a corner of a body, in
+    /// exact authority is inferred. `moved` is how far repair moved a corner of a body, in
     /// the file's length unit.
     pub(crate) fn write_step_graph(
         &self,

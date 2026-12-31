@@ -8,9 +8,9 @@ mod step_file;
 use std::f64::consts::{FRAC_PI_4, PI};
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::admission::import_step;
-use catallax_import::tolerant::{Filled, ToleranceOptions};
+use catallax_import::tolerant::{Filled, opened::open_step};
 use catallax_numbers::Decider;
+use catallax_recipe::StepId;
 use step_file::{DOWN, File, P, X, Y, Z};
 
 const O: P = [0.; 3];
@@ -18,17 +18,20 @@ const BACK: P = [0., -1., 0.];
 
 fn read(bytes: &[u8], what: &str) -> Filled {
     let mut dec = Decider::default();
-    let imported = import_step(
+    let step = StepId::new("file").unwrap();
+    let opened = open_step(
         bytes,
         &sha256_hex(bytes),
-        ToleranceOptions::default(),
+        &step,
+        Default::default(),
         &mut dec,
     )
     .unwrap_or_else(|error| panic!("{what}: {error:?}"));
-    assert_eq!(imported.bodies().len(), 1, "{what}");
-    imported
-        .filled(0, &mut dec)
+    assert_eq!(opened.bodies().len(), 1, "{what}");
+    let solid = opened.followed(0, &mut dec);
+    solid
         .unwrap_or_else(|error| panic!("{what}: {error:?}"))
+        .clone()
 }
 
 /// The volume of the solid a file writes, once the model has passed every check.

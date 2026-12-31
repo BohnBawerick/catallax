@@ -10,7 +10,7 @@ use catallax_features::{
 };
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::weigh_opened;
-use catallax_import::tolerant::opened::{BodyView, open_step};
+use catallax_import::tolerant::opened::open_step;
 use catallax_measure::weigh::WITHIN;
 use catallax_mesh::PreviewOptions;
 use catallax_numbers::Decider;
@@ -129,11 +129,11 @@ fn edited(source: &[u8], steps: &[Value]) -> Result<[f64; 2], String> {
     let opened = OpenedFiles::from([(sha256, Arc::new(opened))]);
     match evaluate_outcome_with_opened(&recipe, None, &files, &opened, dec) {
         Ok(EvaluationOutcome::Tolerant(done)) => {
-            let Some(BodyView::Tolerant { import, body }) = done.opened().body(0) else {
+            if done.opened().gaps(0).is_none() {
                 return Err("no approximate body".into());
-            };
+            }
             let options = PreviewOptions::default();
-            let drawn = drawing::of_opened(import, body, &options, dec);
+            let drawn = drawing::of_opened(done.opened(), 0, &options, dec);
             drawn
                 .and_then(|mesh| mesh.closed())
                 .and_then(|()| weigh_opened(done.opened(), 0, WITHIN, dec))

@@ -2544,6 +2544,7 @@ fn evaluate_uncached(
     }
     match &x.node.expr {
         Expr::Rational(r) => {
+            let r = &*r.value();
             w.ball(p, true)?;
             w.exact(r, r, true)?;
             Ok(Ball::from_rational(r, p))
@@ -3013,7 +3014,7 @@ fn annihilator_uncached(
         return Ok(Some(p));
     }
     let p = match &x.node.expr {
-        Expr::Rational(r) => UPoly::new(vec![-r.as_ref(), Rational::one()]),
+        Expr::Rational(r) => UPoly::new(vec![-&*r.value(), Rational::one()]),
         Expr::Algebraic(a) => a.defining_polynomial(),
         Expr::Coordinate(root, axis) => {
             return system::coordinate_polynomial(root.system(), *axis, false, w);

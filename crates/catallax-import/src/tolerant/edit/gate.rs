@@ -50,10 +50,10 @@ use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, Topology, rules,
 };
 use crate::mesh::bvh::Bvh;
-use crate::tolerant::admission;
 use crate::tolerant::gaps::EdgeGap;
-use crate::tolerant::opened::{BodyView, OpenedStep};
+use crate::tolerant::opened::OpenedStep;
 use crate::tolerant::plain::{Held, Meter, PlainReader, PlainSurface};
+use crate::tolerant::reading::{self, FileSource};
 
 fn failed(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.gate", detail)
@@ -271,13 +271,9 @@ impl Kept {
         } else {
             BodyKind::Solid
         };
-        let of = |index: usize| match self.opened.body(index) {
-            Some(BodyView::Certified { model, body }) => model.body(body).kind == kind,
-            Some(BodyView::Tolerant { import, body }) => import.bodies()[body].kind() == kind,
-            _ => false,
-        };
-        (0..self.opened.bodies().len())
-            .all(|index| of(index) && self.opened.unsure_side(index).is_none())
+        (0..self.opened.bodies().len()).all(|index| {
+            self.opened.kind(index) == Some(kind) && self.opened.unsure_side(index).is_none()
+        })
     }
 }
 
@@ -312,36 +308,31 @@ fn judged_file<T>(
 /// faces was read from. The copies of the faces in `carried` are not read.
 pub(super) fn read_back(
     bytes: &[u8],
-    known: &admission::Written,
+    known: &reading::Written,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Kept), Refusal> {
     let sha256 = crate::sha256_hex(bytes);
-    let (native, held) =
-        admission::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
-    if let Some((_, failure)) = native.body_failures().next() {
+    let (file, reading, held) =
+        reading::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
+    if let Some(failure) = reading.failures.values().next() {
         return Err(super::from_import(failure.error.clone()));
     }
     // What the file says its edges and corners are off by at the most.
-    let stated = native
-        .parsed_source()
-        .recorded_tolerance(native.source().mm_per_unit())
+    let stated = file
+        .stated()
         .map_or(0.0, |recorded| recorded.to_f64_nearest());
     // Opening turned what lies the other way round, and another program may not.
-    if let Some(face) = native.parsed_source().first_turned() {
+    if let Some(face) = file.parsed.first_turned() {
         return Err(failed(format!(
             "face {face} of the written file is marked the wrong way round"
         )));
     }
-    let tolerance_mm = native
-        .bodies()
-        .iter()
-        .map(|body| body.definition().maximum_tolerance_mm().clone())
-        .max()
-        .unwrap_or_else(Rational::zero);
-    let mut opened = OpenedStep::of_native(native);
+    let widest = reading.parts.iter().map(|part| &part.found.widest_mm).max();
+    let tolerance_mm = widest.cloned().unwrap_or_else(Rational::zero);
+    let mut opened = OpenedStep::of_reading(&file, &reading, dec);
     let (solid, names, probes, gaps) = catallax_numbers::Ball::with_series_reciprocals(|| {
-        read_bodies(&opened, held, stated, carried, dec)
+        read_bodies(&file, &reading.parts, held, stated, carried, dec)
     })?;
     for e in &solid.edges {
         // Every edge was measured against its faces as it was read.
@@ -587,7 +578,7 @@ impl Flat {
 /// beyond what the file states, moves no point of the face that a person or a
 /// machine would tell, and is taken.
 fn copies(
-    body: &crate::tolerant::TolerantBody,
+    body: &crate::tolerant::draft::Draft,
     parsed: &ParsedStep,
     carriers: &mut PlainReader<'_>,
     stated: f64,
@@ -604,7 +595,7 @@ fn copies(
     // and the copies with the surface each is on.
     type Level = (EntityId, bool, Vec<(EntityId, EntityId)>);
     let mut levels: BTreeMap<EntityId, Vec<Level>> = BTreeMap::new();
-    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
             continue;
         };
@@ -619,8 +610,8 @@ fn copies(
             continue;
         };
         for usage in face.loops.iter().flat_map(|boundary| &boundary.edges) {
-            let e = &body.edges()[usage.edge];
-            let (Some(id), false) = (entity(&e.name), e.degenerate) else {
+            let e = &body.edges[usage.edge];
+            let Some(id) = entity(&e.name) else {
                 continue;
             };
             if let std::collections::btree_map::Entry::Vacant(slot) = levels.entry(id) {
@@ -680,7 +671,7 @@ fn copies(
             };
             // The stretch of the curve between the edge's two corners.
             let ends = e.vertices.map(|v| {
-                let p = body.vertices()[v]
+                let p = body.vertices[v]
                     .source
                     .point
                     .each_ref()
@@ -961,7 +952,7 @@ const ONE_POINT: f64 = 1e-9;
 /// point, by the edges' own curves in space: a reader has the corner as wide.
 fn corner_width(
     vertex: usize,
-    body: &crate::tolerant::TolerantBody,
+    body: &crate::tolerant::draft::Draft,
     parsed: &ParsedStep,
     carriers: &mut PlainReader<'_>,
     meter: &mut Meter,
@@ -969,14 +960,14 @@ fn corner_width(
 ) -> Result<f64, Refusal> {
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
-    let p = body.vertices()[vertex]
+    let p = body.vertices[vertex]
         .source
         .point
         .each_ref()
         .map(Rational::to_f64_nearest);
     let mut wide = 0.0f64;
-    for e in body.edges() {
-        if e.degenerate || !e.vertices.contains(&vertex) {
+    for e in &body.edges {
+        if !e.vertices.contains(&vertex) {
             continue;
         }
         let Some(edge) = entity(&e.name) else {
@@ -1041,7 +1032,7 @@ const WAY: u32 = 8;
 /// curves must be what is inside by the edges: the points returned are asked
 /// of the body read from the edges.
 fn outlines(
-    body: &crate::tolerant::TolerantBody,
+    body: &crate::tolerant::draft::Draft,
     parsed: &ParsedStep,
     carriers: &mut PlainReader<'_>,
     stated: f64,
@@ -1055,7 +1046,7 @@ fn outlines(
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 1e-3;
     let mut meter = Meter::default();
-    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
             continue;
         };
@@ -1102,9 +1093,9 @@ fn outlines(
         let mut whole = true;
         // Whether a use as the file lists it goes its edge's curve's way,
         // counting a boundary and a face that are turned round.
-        let ahead = |boundary: &crate::tolerant::TolerantLoop,
-                     listed: &crate::tolerant::TolerantUse| {
-            let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
+        let ahead = |boundary: &crate::tolerant::draft::DraftLoop,
+                     listed: &crate::tolerant::draft::DraftUse| {
+            let along = listed.forward == body.edges[listed.edge].curve_same_sense;
             (along == boundary.orientation) == face.same_sense
         };
         // Whether the last listed use of each edge goes the edge's way, and how
@@ -1113,7 +1104,7 @@ fn outlines(
         let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
-                let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
+                let along = listed.forward == body.edges[listed.edge].curve_same_sense;
                 closing.insert(listed.edge, along == boundary.orientation);
                 *used.entry(listed.edge).or_default() += 1;
             }
@@ -1132,14 +1123,11 @@ fn outlines(
                 } else {
                     count - 1 - n
                 }];
-                let usage = crate::tolerant::TolerantUse {
+                let usage = crate::tolerant::draft::DraftUse {
                     edge: listed.edge,
                     forward: listed.forward == boundary.orientation,
                 };
-                let e = &body.edges()[usage.edge];
-                if e.degenerate {
-                    continue;
-                }
+                let e = &body.edges[usage.edge];
                 let mut found: Vec<EntityId> = Vec::new();
                 let mut space = None;
                 if let Some(edge) = entity(&e.name)
@@ -1243,7 +1231,7 @@ fn outlines(
                 };
                 dec.charge_work(2)?;
                 let corners = e.vertices.map(|v| {
-                    body.vertices()[v]
+                    body.vertices[v]
                         .source
                         .point
                         .each_ref()
@@ -1961,7 +1949,8 @@ type Reread = (Solid, Vec<EntityId>, Vec<Probe>, Vec<Vec<EdgeGap>>);
 /// Every body of an opened result as one solid, each read from the file's own
 /// entities and measured, with the entity of each face in the order read.
 fn read_bodies(
-    opened: &OpenedStep,
+    file: &FileSource,
+    parts: &[reading::Part],
     mut held: Held,
     stated: f64,
     carried: &BTreeSet<EntityId>,
@@ -1971,19 +1960,10 @@ fn read_bodies(
     let mut measured = Vec::new();
     let mut names = Vec::new();
     let mut probes = Vec::new();
-    for index in 0..opened.source().bodies().len() {
-        let Some(BodyView::Tolerant { import, body }) = opened.body(index) else {
-            return Err(failed(
-                "the written file did not open as a body with stored tolerances",
-            ));
-        };
-        let (parsed, scale, angles) = (
-            import.parsed_source(),
-            import.source().mm_per_unit(),
-            import.angles(),
-        );
-        let sheet = import.bodies()[body].kind() == BodyKind::Surface;
-        let body = import.bodies()[body].definition();
+    let (parsed, scale, angles) = (&*file.parsed, file.declared.mm_per_unit(), &file.angles);
+    for part in parts {
+        let sheet = !part.found.closed;
+        let body = &part.draft;
         let mut carriers = PlainReader::new(parsed, scale, angles);
         carriers.swap(std::mem::take(&mut held));
         // The writer gives angles in radians, and so do the copies it writes.
@@ -2021,7 +2001,7 @@ fn read_bodies(
         for v in &mut solid.vertices {
             v.tol = 0.0;
         }
-        let mut gaps: Vec<EdgeGap> = (body.edges().iter())
+        let mut gaps: Vec<EdgeGap> = (body.edges.iter())
             .map(|edge| EdgeGap::unmeasured(&edge.name))
             .collect();
         let mut tell = |edge: usize, face: Option<usize>, gap| {
@@ -2033,7 +2013,7 @@ fn read_bodies(
         };
         solid.measure_told(&|_| true, &mut tell, dec)?;
         // A body whose faces are all copied from the one before is as it was.
-        let names = body.shells().iter().flat_map(|shell| &shell.faces);
+        let names = body.shells.iter().flat_map(|shell| &shell.faces);
         let mut ids = names.map(|face| entity(&face.name));
         let known = ids.all(|id| id.is_some_and(|id| carried.contains(&id)));
         if !solid.sheet && !known {

@@ -8,9 +8,13 @@ use std::sync::{Arc, OnceLock};
 use catallax_numbers::transfer::{self, Codec, Reader, Registry, Writer};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 
+use crate::spline_tools::RationalPoint;
 use crate::{Isometry, Point3, Pose, math};
+pub(crate) use controls::ControlNumber;
+use controls::Controls;
 
 mod area;
+mod controls;
 mod curve;
 mod surface;
 pub use curve::{BSplineCurve, BSplineCurveJet, PatchRow, SplineBoundary, SplineCurveParameter};
@@ -63,15 +67,17 @@ fn validate_axis(
     Ok(())
 }
 
-fn validate_controls(
-    controls: &[Point3],
-    weights: &[Real],
-    dec: &mut Decider,
-) -> Result<(Rational, bool), Refusal> {
+fn validate_points(points: &[Point3], dec: &mut Decider) -> Result<(), Refusal> {
+    points
+        .iter()
+        .try_for_each(|point| math::validate_point(point, dec))
+}
+
+/// The least weight, and whether all are the same.
+fn validate_weights(weights: &[Real], dec: &mut Decider) -> Result<(Rational, bool), Refusal> {
     let mut minimum: Option<Rational> = None;
-    for (point, weight) in controls.iter().zip(weights) {
+    for weight in weights {
         dec.check_deadline()?;
-        math::validate_point(point, dec)?;
         math::validate(weight, dec)?;
         math::positive(weight, "shapes.bspline-weight", dec)?;
         let lower = positive_weight_bound(weight, dec)?;
@@ -182,6 +188,11 @@ impl OffsetCoefficient for Real {
     }
 }
 
+/// The knot indices at which a nonzero span begins.
+fn spans(knots: &[Rational], degree: usize, count: usize) -> impl Iterator<Item = usize> + '_ {
+    (degree..count).filter(move |&i| knots[i] < knots[i + 1])
+}
+
 impl Net {
     fn derivative(&self, axis: usize) -> Option<Self> {
         let degree = self.degrees[axis];
@@ -221,8 +232,7 @@ impl Net {
     }
 
     fn spans(&self, axis: usize) -> impl Iterator<Item = usize> + '_ {
-        (self.degrees[axis]..self.count[axis])
-            .filter(move |&i| self.knots[axis][i] < self.knots[axis][i + 1])
+        spans(&self.knots[axis], self.degrees[axis], self.count[axis])
     }
 
     fn evaluate_span<P: DeBoorParameter>(
@@ -454,7 +464,7 @@ struct Data {
     degrees: [usize; 2],
     knots: [Arc<[Rational]>; 2],
     count: [usize; 2],
-    controls: Vec<Point3>,
+    controls: Controls,
     weights: Arc<[Real]>,
     weight_lower: Rational,
     constant_weight: bool,
@@ -466,44 +476,61 @@ struct Data {
 }
 
 /// A surface's homogeneous value net and its u, v, uu, uv and vv derivative
-/// nets. The derivative nets are made on first use, so a chart that is only
-/// ever placed or evaluated for position does not hold them: the exact atlas
-/// of a degree-five face keeps one carrier per cell, often hundreds of them.
-/// Each net is exact, so when it is made changes no value, and a surface read
-/// back makes them again when it needs them.
-#[derive(Debug)]
+/// nets, each made on first use. A chart that is only ever placed or evaluated
+/// for position does not hold the derivatives: the exact atlas of a degree-five
+/// face keeps one carrier per cell, often hundreds of them. One that is only
+/// drawn holds none. Each net is exact, so when it is made changes no value,
+/// and a surface read back makes them again when it needs them.
+#[derive(Default)]
 struct Jets {
-    value: Net,
+    // Filled from the start where it is not the controls times the weights.
+    value: OnceLock<Net>,
     derivatives: OnceLock<[Option<Net>; 5]>,
 }
 
-impl Jets {
-    fn new(value: Net) -> Self {
-        Self {
-            value,
-            derivatives: OnceLock::new(),
-        }
+// Which nets have been made is no part of the surface.
+impl std::fmt::Debug for Jets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
+impl Data {
+    fn spans(&self, axis: usize) -> impl Iterator<Item = usize> + '_ {
+        spans(&self.knots[axis], self.degrees[axis], self.count[axis])
+    }
+
+    fn value_net(&self) -> &Net {
+        // An uncharged memo on a shared surface: its fill is not counted.
+        self.jets.value.get_or_init(|| {
+            catallax_numbers::uncounted_memo(|| Net {
+                degrees: self.degrees,
+                knots: self.knots.clone(),
+                count: self.count,
+                controls: weighted(self.controls.points(), &self.weights),
+            })
+        })
     }
 
     /// Net `index` in value, u, v, uu, uv and vv order, or `None` where a
     /// derivative of degree zero vanishes.
-    fn get(&self, index: usize) -> Option<&Net> {
+    fn net(&self, index: usize) -> Option<&Net> {
         match index {
-            0 => Some(&self.value),
+            0 => Some(self.value_net()),
             _ => self.derivatives()[index - 1].as_ref(),
         }
     }
 
-    fn all(&self) -> [Option<&Net>; 6] {
-        std::array::from_fn(|index| self.get(index))
+    fn nets(&self) -> [Option<&Net>; 6] {
+        std::array::from_fn(|index| self.net(index))
     }
 
     fn derivatives(&self) -> &[Option<Net>; 5] {
-        // An uncharged memo on a shared surface: its fill is not counted.
-        self.derivatives.get_or_init(|| {
+        let value = self.value_net();
+        self.jets.derivatives.get_or_init(|| {
             catallax_numbers::uncounted_memo(|| {
-                let u = self.value.derivative(0);
-                let v = self.value.derivative(1);
+                let u = value.derivative(0);
+                let v = value.derivative(1);
                 let uu = u.as_ref().and_then(|n| n.derivative(0));
                 let uv = u.as_ref().and_then(|n| n.derivative(1));
                 let vv = v.as_ref().and_then(|n| n.derivative(1));
@@ -530,13 +557,22 @@ fn weighted(controls: &[Point3], weights: &[Real]) -> Vec<[Real; 4]> {
 }
 
 /// Writes the homogeneous controls of a spline: only that they are the
-/// products of its controls and weights, where they are.
+/// products of its controls and weights, where they are, as they always are
+/// in a net not made yet.
 fn write_homogeneous(
-    homogeneous: &Vec<[Real; 4]>,
-    controls: &[Point3],
+    net: Option<&Net>,
+    controls: &Controls,
     weights: &[Real],
     writer: &mut Writer<'_>,
 ) -> Result<(), Refusal> {
+    let Some(Net {
+        controls: homogeneous,
+        ..
+    }) = net
+    else {
+        return true.write(writer);
+    };
+    let controls = controls.points();
     let one = Rational::one();
     let follows = homogeneous.len() == controls.len()
         && homogeneous.iter().zip(controls.iter().zip(weights)).all(
@@ -560,16 +596,17 @@ fn write_homogeneous(
 }
 
 fn read_homogeneous(
-    controls: &[Point3],
+    controls: &Controls,
     weights: &[Real],
     reader: &mut Reader<'_>,
-) -> Result<Vec<[Real; 4]>, Refusal> {
+) -> Result<Option<Vec<[Real; 4]>>, Refusal> {
     let homogeneous = if bool::read(reader)? {
-        catallax_numbers::uncounted_memo(|| weighted(controls, weights))
+        None
     } else {
-        Vec::read(reader)?
+        Some(Vec::read(reader)?)
     };
-    if homogeneous.len() != controls.len() || controls.len() != weights.len() {
+    let made = homogeneous.as_ref().map_or(controls.len(), Vec::len);
+    if made != controls.len() || controls.len() != weights.len() {
         return Err(transfer::invalid("spline controls and weights differ"));
     }
     Ok(homogeneous)
@@ -586,24 +623,26 @@ impl Codec for Data {
         self.weights.write(writer)?;
         self.weight_lower.write(writer)?;
         self.constant_weight.write(writer)?;
-        let homogeneous = &self.jets.value.controls;
-        write_homogeneous(homogeneous, &self.controls, &self.weights, writer)
+        write_homogeneous(self.jets.value.get(), &self.controls, &self.weights, writer)
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let degrees = Codec::read(reader)?;
         let knots: [Arc<[Rational]>; 2] = Codec::read(reader)?;
         let count = Codec::read(reader)?;
-        let controls: Vec<Point3> = Codec::read(reader)?;
+        let controls: Controls = Codec::read(reader)?;
         let weights: Arc<[Real]> = Codec::read(reader)?;
         let weight_lower = Codec::read(reader)?;
         let constant_weight = Codec::read(reader)?;
-        let jets = Jets::new(Net {
-            degrees,
-            knots: knots.clone(),
-            count,
-            controls: read_homogeneous(&controls, &weights, reader)?,
-        });
+        let mut jets = Jets::default();
+        if let Some(controls) = read_homogeneous(&controls, &weights, reader)? {
+            jets.value = OnceLock::from(Net {
+                degrees,
+                knots: knots.clone(),
+                count,
+                controls,
+            });
+        }
         Ok(Self {
             degrees,
             knots,
@@ -619,7 +658,7 @@ impl Codec for Data {
 
     fn register(registry: &mut Registry) {
         registry.add::<Net>();
-        registry.add::<Vec<Point3>>();
+        registry.add::<Controls>();
         registry.add::<Arc<[Real]>>();
     }
 }
@@ -704,6 +743,32 @@ impl BSplineSurface {
         weights: Vec<Real>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        validate_points(&controls, dec)?;
+        Self::of_controls(degrees, knots, count, controls.into(), weights, dec)
+    }
+
+    /// The surface a file states: [`Self::new`] of short exact numbers, which are held
+    /// as they are until exact work asks for the points.
+    pub(crate) fn stated(
+        degrees: [usize; 2],
+        knots: [Vec<Rational>; 2],
+        count: [usize; 2],
+        controls: &[RationalPoint],
+        weights: Vec<Real>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let controls = Controls::stated(controls);
+        Self::of_controls(degrees, knots, count, controls, weights, dec)
+    }
+
+    fn of_controls(
+        degrees: [usize; 2],
+        knots: [Vec<Rational>; 2],
+        count: [usize; 2],
+        controls: Controls,
+        weights: Vec<Real>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         dec.check_deadline()?;
         let size = count[0]
             .checked_mul(count[1])
@@ -716,7 +781,7 @@ impl BSplineSurface {
         for axis in 0..2 {
             validate_axis(degrees[axis], &knots[axis], count[axis], dec)?;
         }
-        let (weight_lower, constant_weight) = validate_controls(&controls, &weights, dec)?;
+        let (weight_lower, constant_weight) = validate_weights(&weights, dec)?;
         Ok(Self::from_validated(
             degrees,
             knots.map(Arc::from),
@@ -732,18 +797,24 @@ impl BSplineSurface {
         degrees: [usize; 2],
         knots: [Arc<[Rational]>; 2],
         count: [usize; 2],
-        controls: Vec<Point3>,
+        controls: Controls,
         weights: Arc<[Real]>,
         weight_lower: Rational,
         constant_weight: bool,
     ) -> Self {
-        let net = Net {
-            degrees,
-            knots,
-            count,
-            controls: weighted(&controls, &weights),
-        };
-        Self::from_net(net, controls, weights, weight_lower, constant_weight)
+        Self {
+            data: Arc::new(Data {
+                degrees,
+                knots,
+                count,
+                controls,
+                weights,
+                weight_lower,
+                constant_weight,
+                jets: Jets::default(),
+                placed: Default::default(),
+            }),
+        }
     }
 
     fn from_net(
@@ -761,18 +832,21 @@ impl BSplineSurface {
                 degrees,
                 knots,
                 count,
-                controls,
+                controls: controls.into(),
                 weights,
                 weight_lower,
                 constant_weight,
-                jets: Jets::new(net),
+                jets: Jets {
+                    value: net.into(),
+                    derivatives: OnceLock::new(),
+                },
                 placed: Default::default(),
             }),
         }
     }
 
     pub(crate) fn value_net(&self) -> &Net {
-        &self.data.jets.value
+        self.data.value_net()
     }
 
     /// Tensor degrees, with no inference from control-point count.
@@ -789,7 +863,11 @@ impl BSplineSurface {
     }
     /// Exact controls in u-major, v-minor order.
     pub fn controls(&self) -> &[Point3] {
-        &self.data.controls
+        self.data.controls.points()
+    }
+    /// One control and its weight for a reader who does not keep them.
+    pub(crate) fn read_control(&self, at: usize) -> ([ControlNumber<'_>; 3], &Real) {
+        (self.data.controls.numbers(at), &self.data.weights[at])
     }
     /// Exact positive weights, one for a polynomial carrier.
     pub fn weights(&self) -> &[Real] {
@@ -838,8 +916,6 @@ impl BSplineSurface {
     /// Ordered nonzero span intervals in the selected parameter direction.
     pub fn spans(&self, axis: usize) -> impl Iterator<Item = [&Rational; 2]> {
         self.data
-            .jets
-            .value
             .spans(axis)
             .map(move |i| [&self.data.knots[axis][i], &self.data.knots[axis][i + 1]])
     }
@@ -847,7 +923,7 @@ impl BSplineSurface {
     /// Control indices of each nonzero tensor span, each in u-major order.
     /// Positive weights keep a span inside the convex hull of its own controls.
     pub(crate) fn span_controls(&self) -> impl Iterator<Item = Vec<usize>> + '_ {
-        let net = &self.data.jets.value;
+        let net = &self.data;
         let [p, q] = self.data.degrees;
         let columns = self.data.count[1];
         net.spans(0).flat_map(move |u| {
@@ -868,11 +944,11 @@ impl BSplineSurface {
             self.data.degrees,
             self.data.knots.clone(),
             self.data.count,
-            self.data
-                .controls
+            self.controls()
                 .iter()
                 .map(|p| pose.apply_point(p))
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             self.data.weights.clone(),
             self.data.weight_lower.clone(),
             self.data.constant_weight,
@@ -1056,7 +1132,7 @@ impl BSplineSurface {
             .degrees
             .map(|degree| Vec::with_capacity(degree + 1));
         for (index, output) in values.iter_mut().enumerate() {
-            *output = Some(match self.data.jets.get(index) {
+            *output = Some(match self.data.net(index) {
                 Some(net) => net.enclose([u, v], precision, dec, &mut workspace)?,
                 None => std::array::from_fn(|_| zero(precision)),
             });
@@ -1150,7 +1226,7 @@ mod tests {
         assert!(surface.data.jets.derivatives.get().is_some());
         // Nets made before any evaluation give the same enclosures.
         let early = patch(&mut dec);
-        early.data.jets.derivatives();
+        early.data.derivatives();
         let early = early.derivatives(&half, &half, &dec).unwrap();
         assert_eq!(format!("{early:?}"), format!("{late:?}"));
     }
@@ -1168,7 +1244,7 @@ mod tests {
         let surface = patch(&mut dec);
         let unmade = catallax_numbers::transfer::encode(&surface, &mut dec).unwrap();
         let made = patch(&mut dec);
-        made.data.jets.derivatives();
+        made.data.derivatives();
         assert_eq!(
             catallax_numbers::transfer::encode(&made, &mut dec).unwrap(),
             unmade

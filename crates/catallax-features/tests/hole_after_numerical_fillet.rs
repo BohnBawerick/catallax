@@ -163,7 +163,6 @@ fn a_bore_rim_is_rounded_after_the_hole() {
 /// The volume inside the display mesh of a result, to a thousandth of a
 /// millimetre of chord.
 fn volume(result: &TolerantEvaluation) -> f64 {
-    use catallax_import::tolerant::opened::BodyView;
     let opened = result.opened();
     let options = catallax_mesh::preview::PreviewOptions {
         chord_tolerance: catallax_numbers::Rational::parse("0.001").unwrap(),
@@ -171,10 +170,8 @@ fn volume(result: &TolerantEvaluation) -> f64 {
     };
     (0..opened.bodies().len())
         .map(|i| {
-            let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
-                panic!("a result is always a body with stored tolerances");
-            };
-            let mesh = drawing::of_opened(import, body, &options, &mut Decider::default()).unwrap();
+            assert!(opened.gaps(i).is_some());
+            let mesh = drawing::of_opened(opened, i, &options, &mut Decider::default()).unwrap();
             mesh.triangles
                 .iter()
                 .map(|t| {

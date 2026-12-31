@@ -137,16 +137,6 @@ fn rational_splines_keep_control_ids_weights_flags_and_knot_units() {
 }
 
 #[test]
-fn certified_view_preserves_the_existing_box_reader() {
-    let bytes = common::box_step(common::BoxFixture::new(["2", "3", "4"]));
-    let s = ParsedStep::read(bytes.as_bytes(), &mut Decider::default()).unwrap();
-    assert_eq!(
-        s.certified_view(&Decider::default()).unwrap(),
-        catallax_import::read_step(bytes.as_bytes()).unwrap()
-    );
-}
-
-#[test]
 fn source_byte_budget_is_checked_before_parsing() {
     let (result, work) =
         with_operation_budget(2, || ParsedStep::read(b"not STEP", &mut Decider::default()));

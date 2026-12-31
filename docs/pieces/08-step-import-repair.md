@@ -132,42 +132,23 @@ General spline trims and unproved supports remain unsupported certification cove
 
 `catallax_mesh::preview_body` draws an opened body from the model and returns an explicitly unproved `PreviewMesh`, with shared edge samples and trimmed faces; `PreviewMesh::named` keys it by STEP entities. It cannot supply a solid certificate, checked STEP or print mesh.
 
-### Tolerance-bearing source topology
+### What an opened body keeps
 
-`tolerant::read_step` retains the supported reader's source geometry in a shared vertex/edge graph without requiring exact incidence, loop order or solid closure.
-The returned `TolerantFile` is source topology awaiting healing and validity checks; it grants no solid admission or exact-model extraction.
-Each vertex and edge stores an individual numerical tolerance in millimetres.
-`ToleranceOptions` defaults to an initial 0.0000001 mm and a maximum 0.01 mm; callers may state other nonnegative initial values under a positive cap before reading.
-These controls describe local topological uncertainty, not a geometric movement or whole-body deviation certificate.
+An opened body is a body of the one solid model, whether or not it is exact. `OpenedStep::solid(index, dec)` gives it as a `tolerant::Filled`: the model, the body, and its faces and edges by their names in the file. `OpenedStep::followed` gives the same body with a copy of each edge on its faces, for an edit. Both read the file's own geometry and move nothing but what a repair says it moved.
 
-Growth follows [OCCT BRep_TVertex::UpdateTolerance](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingData/TKBRep/BRep/BRep_TVertex.lxx) and [BRep_TEdge::UpdateTolerance](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingData/TKBRep/BRep/BRep_TEdge.lxx): an entity's tolerance never decreases.
-Every actual increase records its source entity, before/after values and named cause.
-Growing an edge also grows either endpoint whose tolerance would otherwise be smaller, recording the triggering edge.
-The complete update is prepaid against the active work allowance before its first write, and a cap or work failure preserves the previous graph.
-An over-cap requirement refuses the update rather than clamping the recorded value below the requirement.
-Any tolerance growth explicitly marks the body as repaired; zero growth establishes neither validity nor exactness.
+Each corner and edge has a tolerance of its own, in millimetres: the widest gap that was measured there. Exact and within a tolerance are properties of the body and not two kinds of it. `OpenedStep::exact` gives the model a body was proved exactly in.
 
-The `catallax-import-tolerances/1` record saves controls, every current vertex/edge value and ordered growth history, scoped to the immutable source SHA-256 and body name.
-`tolerant::reopen` rereads those exact bytes and reproduces the changes, including endpoint propagation, then compares the complete record.
-Recognition retains the caller's Decider and deadline.
-Reopen prepays the complete saved inventory and history, including quadratic work for variable-length numeric text, before parsing it.
-Saved values use canonical integers or fractions; exponent notation is rejected before it can expand into a large integer.
-The replay compares current entity values and history with explicit work charges, without constructing a second full record.
-Changed or renumbered sources require separate correspondence and never inherit these bindings automatically.
-This storage API does not add geometry-reading families or assign body tiers.
+A side of a face where its surface runs to one point is a corner of the body and no edge, whether or not the file writes an edge there.
 
-### Transactional source healing
+`ToleranceOptions` holds two numbers: how far apart the ends of two edges may be and still be one corner, 0.0000001 mm where nothing else is said, and how far a repair may go, 0.01 mm.
 
-`tolerant::healing::heal` prepares a separate candidate from a `TolerantFile`.
-Its stages are sewing, wire, face, shell and solid, in that order for each body.
-The input graph and its immutable source SHA-256 remain available through `HealedFile::source`.
-`definition` exposes the derived source definition; it does not construct an admitted solid.
-`report` lists topology changes, measured local distances, checks actually passed and unresolved conditions.
-Any topology change or tolerance growth sets `approximate`, including an orientation-only repair. The marks of a file are put right before this ([the weight of any solid](../evidence/one-weight.md#method)), so healing turns only what its own sewing needs.
-Later admission and STEP consumers must preserve that mark.
+The `catallax-import-tolerances/1` record saves these two numbers, the SHA-256 of the file, the pose, the names of its bodies and which of them were proved exact. `tolerant::reopen` reads the same bytes again under the same numbers and refuses any others. Its numbers are integers or fractions; one with an exponent is refused before it can grow into a large integer. A record that also lists the corners, edges and repairs of each body, as an earlier version wrote it, opens too, and the lists are not read.
 
-The stage order follows [OCCT ShapeFix_Shape](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Shape.cxx), [ShapeFix_Wire](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Wire.cxx) and [BRepBuilderAPI_Sewing](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKTopAlgo/BRepBuilderAPI/BRepBuilderAPI_Sewing.cxx), with explicit candidate publication and the caller's cap.
-The implemented repair family is conservative:
+### Repairs
+
+What the file leaves open is repaired as a body is read, in five steps: edges are sewn, loops put in order, and faces, shells and the solid checked. The file itself is never changed. `BodyOutcome::changes` lists each repair, with how far it went. A body that was repaired says so in `approximate`, even where only the way round a face was turned. The marks of a file are put right before this ([the weight of any solid](../evidence/one-weight.md#method)), so a repair turns only what its own sewing needs.
+
+The order of the steps follows [OCCT ShapeFix_Shape](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Shape.cxx), [ShapeFix_Wire](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Wire.cxx) and [BRepBuilderAPI_Sewing](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKTopAlgo/BRepBuilderAPI/BRepBuilderAPI_Sewing.cxx).
 
 - A corner that only flats meet in, and that the file writes off them by less than the cap, goes where they meet. The flats stay, and the change names the corner and how far it went. An edge whose line misses that place is drawn anew from corner to corner. A file that writes its directions to five digits has such lines at every corner. The corner keeps how far it went. The weight's error, the tolerance that is told and a saved copy hold it, and nothing that asks what meets what does: the flats and their edges meet exactly now. Such a body is never exact, since the file does not say where the part has them. The body is then asked what whoever opens a saved copy asks, whether something sure can be said of its sides. If not, its corners stay where the file has them, with the lines between them: a slot 0.0001 mm above the floor of a pocket is above it by its corners, and may be below it by flats that lean by 0.001 mm.
 - A corner that lies past a neighbour on a circle, or past the seam of its face, goes where its edges meet, and so does every other corner of that body whose lines, circles, ellipses and hyperbolas say where it is. Otherwise the arc between the two corners goes round once too often, and a cone weighed twice what it holds. Where the edges say nothing of one of the two corners, both stay.
@@ -177,31 +158,9 @@ The implemented repair family is conservative:
 - Planar line boundaries receive finite segment crossing/touch and orientation checks. Shell checks find connected components and consistent opposite edge uses, reporting open, nonmanifold or nonorientable cases. A closed planar candidate may have its whole orientation reversed from its signed polyhedral volume.
 - The orientation check needs to know which bound is outer. A `FACE_OUTER_BOUND` says so. A lone `FACE_BOUND` is the outer boundary, as the reader and the strict build take it. Among several unmarked polygonal bounds the outer one is the only one of largest projected area. Where none is known, no bound is reversed.
 
-These operations retain source surfaces, line carriers, spline definitions and retained vertex coordinates.
-They change explicitly recorded topology uses and orientation, rather than refitting source geometry.
-Curved incidence, curved finite embedding, multiple-bound containment and cross-face validity remain named unresolved checks where the implementation cannot establish them.
-Positive signed volume alone never grants solid validity.
-A candidate with unresolved checks is available to the subsequent surface/solid tier consumer; this API itself assigns no tier.
+Surfaces, curves and the corners that stay are those of the file. No geometry is fitted again.
 
-Before publication, the healer checks every original vertex against its final retained target, every original line endpoint against its original carrier, and each original finite line interval against its incident source planes.
-It also measures replaced finite line intervals against the retained carrier and removed small lines against their final retained vertex.
-These final checks include source geometry removed from active uses, so sewing cannot hide a bad discarded carrier.
-All required local tolerance maxima and edge-to-endpoint propagation are gathered and checked against the cap before ledger updates.
-The ledger records committed increases; the separate measurements establish their geometric need.
-These checks do not establish complete trimmed-face or whole-body source deviation.
-
-Cap, topology, deadline or work refusal discards the complete private candidate, including earlier tentative repairs.
-The caller's source graph and tolerance ledger remain unchanged.
-`attempt` additionally returns the original typed refusal, failed stage/body and work spent on completed and partially failed stages, without exposing candidate geometry.
-Preparation, all five stages and publication share the active allowance; a standalone call installs the unchanged 20M allowance.
-Scans of cross-body change and issue logs prepay every potentially visited entry, including entries rejected by the body filter.
-The final deadline checkpoint runs after the result fields are constructed.
-`tolerant::reopen` also checks the deadline after its final saved-field comparison.
-
-`HealedFile::tolerances` describes the derived graph's entity values and history.
-The tolerance record alone cannot reconstruct topology changes; retaining the healing report and immutable source is required.
-The report is an observation of these repairs, not an independently trusted solid certificate or a new persisted application format.
-The [healer measurements](../archive/research/tolerant-import-healing/README.md) retain the actual fixtures and real-file outcomes.
+Before a repair is taken, every corner of the file is measured against the one that stands for it, every end of a line against its own line, and every line against the flats it lies in. That includes what sewing left out, so sewing cannot hide a bad curve. A repair that would go farther than the cap is not taken, and the body is read as the file has it.
 
 ### Opening a file
 
@@ -217,13 +176,13 @@ Running out of work costs a body its exactness, never the body. The file is pars
 
 ### Proving a body exact
 
-`BodyOutcome::proof_left` says that a body is not exact only because its proof was not carried to its end. `OpenedStep::prove(index, dec)` carries it there, on the caller's own allowance, and on success the body's view is `BodyView::Certified`. On a refusal the body stays as it was, and `checked_refusal` says why it is not exact. Where `proof_left` still holds after a refusal, a larger allowance may do it. The proof is the user's to ask for: no drawing, edit, measurement or export needs it.
+`BodyOutcome::proof_left` says that a body is not exact only because its proof was not carried to its end. `OpenedStep::prove(index, dec)` carries it there, on the caller's own allowance, and on success `OpenedStep::exact` gives the model of the body. On a refusal the body stays as it was, and `checked_refusal` says why it is not exact. Where `proof_left` still holds after a refusal, a larger allowance may do it. The proof is the user's to ask for: no drawing, edit, measurement or export needs it.
 
 `OpenedStep::saved_controls` names the bodies proved this way, and `tolerant::opened::reopen` proves them again. One that the allowance of the reopening does not reach stays within its tolerance.
 
 ### What a body is read from
 
-The opening retains the immutable parsed graph, source units and body declarations. Each body is decoded only when its construction begins. `TolerantBody::declaration` identifies a deferred root; its decoded shell, vertex and edge tables are then empty, not a claim of empty geometry. `materialize` decodes that body under the caller's allowance without changing the retained declaration.
+The opening keeps the parsed graph, its units and which bodies it declares. A body is read from the graph, written to the model and dropped again; only the model and what was measured stay. `Declaration::declaration` names the entity a body is read from.
 `open_step_placed` takes a pose as well. `ParsedStep::placed` turns and shifts every point and direction of the graph in exact arithmetic before a body is read, writes out the placement axes the file leaves to their defaults, and keeps parameter curves and the parents of replicas in their own frames. A pose is applied after the assembly placements below. No later stage knows of the pose. A coordinate that no decimal equals is kept as a fraction and rounded to binary64 only when a STEP file is written.
 
 ### Bodies in their assembly's place
@@ -240,28 +199,27 @@ A STEP file writes a part once and states apart from it where the part goes. Rea
 - The placing records are then taken out, because they would place the bodies twice. A file whose bodies are all in place already is read as it is.
 - A position that cannot be read, a usage whose records state two positions, and an assembly that contains itself, with or without a product above it, refuse the file and name the record.
 Each `BodyOutcome` reports `ValidSolid`, `RepairedSolid`, `TolerantSolid` or `SurfaceBody`, with an explicit approximation flag and actual refusal/check history.
-`BodyView` distinguishes an exact model, the reader's body with its measured tolerances (a solid or a sheet), and retained source surfaces. `BodyView::Numerical` is what a direct edit builds; no file opens as it.
-Neither the reader's body nor retained source surfaces expose an exact `Model`.
-The surface tier does not itself assert finite embedding, closure or material; the view and recorded checks determine the available operations.
+A direct edit gives a body of the same model.
+A body that is not exact has no exact model.
+The surface tier does not itself assert finite embedding, closure or material; the body and the recorded checks determine the available operations.
 
 The opening's reader takes the source's own forms in binary64: every elementary curve and surface, splines in any knot encoding, polylines, composites, extrusions, revolutions, offsets, replicas, trims and bounded surfaces. It checks the discrete topology and 17 stations on each edge use, and the widest gap between them is looked for as often as the forms of the edge and the face can differ. Every trace comes from the 3D curve: the surface's nearest point to each station, found by Newton's method, which on a spline starts in each span whose box of control points could hold a nearer point. A file's u/v curves are not read, so none is kept unmeasured. What binary64 loses is added to each distance, and those distances are the body's tolerances. They are measured and not proved, and the evidence says at how many points. No distance is too wide to state. The evidence names such a body with `binary64-pass`. The reader compiles no native carriers. See [every body opens](../evidence/open-every-body.md).
-Healing of a body on its own (`tolerant::healing`) uses cap-certified point/line and line/plane incidence.
-Wire ordering and connection, capped sewing, shell incidence, native curve/surface fits and boundary repairs operate on private body candidates. A refusal discards that candidate and its tentative evidence, not successful siblings. Native bodies retain stable `source_index` bindings. A body whose topology the reader changed stays marked approximate when it is proved exact. Refused stitches retain the original source surfaces; a checked surface proof cannot publish the refused candidate as a solid.
+Repairs work on a private copy of the body as it was read. A refusal drops that copy, and no other body with it. A body that was repaired stays marked approximate when it is proved exact.
 
 `BodyOutcome::refusal` says why the reader made neither a solid nor a sheet of a body. `checked_refusal` says why a body is not exact.
-`NativeBodyFailure` records the native attempt's first failing stage, original typed refusal and body work. Bodies that cannot start after request exhaustion are marked `request_limit`. Native admission shares the request's allowance between the bodies of each round. Each pass tries the bodies in source order. A body may spend an even share of the work left for the pass after subtracting the work earlier bodies gave back. A body that runs out of its share gives its work back and is tried again in the next pass. After a pass that ends no body, each remaining body may spend all that is left and gives it back if it runs out. A round switches to trying its remaining bodies without shares once it has given back more than four times its starting allowance. When a later round remains and another body could still be admitted in it, a body that runs out of all that is left gives that back too, so the later round still runs. So a body that never finishes does not end later bodies with `request_limit` ([evidence](../evidence/p12-curve-fit.md#fair-sharing-of-the-native-allowance)). Resource refusals are not geometry diagnoses. `BodyOutcome::first_blocker` and the census observer's per-body `first_blocker` describe the active blocker. `OpenedStep::tolerant_admission` holds the bodies that are not exact and what was measured of them.
+`BodyOutcome::first_blocker` names the step that stopped a body.
 
-Missing or inconsistent pcurves are reconstructed from the 3D curve, with vertex incidence measured separately. Plane projections preserve B-spline knots and weights; analytic conics preserve their angular parameterization, including reflected UV frames. Other traces use sampled adaptive UV reconstruction at the initial precision and refuse unresolved reconstruction rather than claiming a complete deviation bound. Wire reconnection first tries a unique existing vertex walk. Adjacent finite-curve crossings can be cut at a uniquely measured intersection within the sewing/repair cap; ambiguous crossings refuse. This is not a general nonadjacent-wire arrangement algorithm. Missing pole edges are inserted only after measuring a collapsed surface-parameter gap, with explicit topology, pcurve and repair records.
+The bodies of a file share the allowance of the request. Small bodies go first. A body may spend an even share of what is left for the pass, or half of all that is left where that is more. One that runs out gives its work back and is tried again in the next pass; after a pass that ends no body, each may spend all that is left ([evidence](../evidence/p12-curve-fit.md#fair-sharing-of-the-native-allowance)). Running out of work says nothing about the shape.
 
-Crossing candidates must identify the same finite parameter pair; equal XYZ at different parameters refuses rather than choosing a retraced subpath. Pole alignment remeasures changed final UV endpoints against both the 3D curve and topology vertex. Samples retain the final curve residual and a separate endpoint vertex residual; entity tolerances include both incidences. Recognized line previews use repaired endpoints in millimetres, not parameters of the original scaled STEP vector.
+A file's own curves in the parameters of a face are not read. The copy of an edge on its face is found from the edge. A loop out of order is put in order where its corners allow one way round only. Two edges of a loop that cross are cut where they do, if that is within the cap and there is one such place.
 
 Sphere charts bound latitude by a 96-bit interval enclosure of the angular quarter-period, matching the [canonical spherical parameter domain](https://occt3d.com/dev/doc/refman/html/class_geom___spherical_surface.html). Latitude is not a periodic sheet. At a collapsed chart direction, native projection can step along the remaining live parameter direction; the existing residual-decreasing line search and convergence threshold still decide acceptance. This prevents a bad source trace from rebuilding on an unrelated latitude branch or leaving projection stuck at a pole.
 
-Finite self-loop curves must have measured endpoint incidence and close within the initial entity tolerance before admission or sewing; a repeated topological vertex is not closure evidence. All assigned 3D angular contexts are resolved before interpreting source geometry. Disagreeing radians/degrees contexts refuse with `import.tolerant-ambiguous-units`; per-representation angular evaluation and export are not implemented.
+An edge from a corner to the same corner needs a curve that closes; one on an open curve is refused. All assigned 3D angular contexts are resolved before interpreting source geometry. Disagreeing radians/degrees contexts refuse with `import.tolerant-ambiguous-units`; per-representation angular evaluation and export are not implemented.
 
 `TolerantSolid` means these recorded local and topology checks passed. It does not establish whole-domain embedding, global self-intersection absence, outward material orientation or a complete source-to-body deviation bound. Natural edgeless faces must close both parameter directions, including collapsed pole rims; one closed spline direction does not cap an open tube.
 
-`TolerantImport` exposes immutable source declarations, native curve/surface evaluators, sampled UV trims, entity tolerances, repairs and checks. `OpenedStep::solid` gives any body as the one solid model, and `catallax_mesh::preview_body` samples its curves and surfaces in binary64 into an explicitly unproved display mesh; admission and fitting keep the enclosing `NativeSurface` and `NativeCurve`. The place of each sample of an edge on its face is found point by point along the edge, so a many-turn thread does not lose a turn; chords that bend away from their edge in a face's chart are split in both faces; and each drawn face is checked to cover its boundary once. How the display tells which part of a turning surface a face covers, opens it and checks its shell is in [the display note](../evidence/approximate-display.md). On a face with a retained native surface its chord and angle targets are measured on the carrier, so a vertex admitted off a face is drawn where it was admitted and does not drive refinement; a boundary sample farther from the carrier than the chord target plus the tolerance recorded for its edge and end vertices refuses the preview. `catallax_import::tolerant::edit::write_opened` writes one body of an opened file, a solid or an open sheet, with the one writer of bodies within a tolerance: in millimetres, in the place it has in its assembly, with nothing of its siblings. It reads its own file again and refuses one that is not the body it was given. A solid whose material side was not settled has no file of its own.
+`OpenedStep::solid` gives any body as the one solid model, and `catallax_mesh::preview_body` samples its curves and surfaces in binary64 into an explicitly unproved display mesh; admission and fitting keep the enclosing `NativeSurface` and `NativeCurve`. The place of each sample of an edge on its face is found point by point along the edge, so a many-turn thread does not lose a turn; chords that bend away from their edge in a face's chart are split in both faces; and each drawn face is checked to cover its boundary once. How the display tells which part of a turning surface a face covers, opens it and checks its shell is in [the display note](../evidence/approximate-display.md). On a face with a retained native surface its chord and angle targets are measured on the carrier, so a vertex admitted off a face is drawn where it was admitted and does not drive refinement; a boundary sample farther from the carrier than the chord target plus the tolerance recorded for its edge and end vertices refuses the preview. `catallax_import::tolerant::edit::write_opened` writes one body of an opened file, a solid or an open sheet, with the one writer of bodies within a tolerance: in millimetres, in the place it has in its assembly, with nothing of its siblings. It reads its own file again and refuses one that is not the body it was given. A solid whose material side was not settled has no file of its own.
 
 Whole documents hold their report in comments: concatenate the payloads of the ordered `CATALLAX_REPORT_JSON` comments and decode JSON to recover it; JSON slash escapes prevent source strings from terminating those ignored STEP comments. The file of one body states its tolerance in its `FILE_DESCRIPTION` and as an uncertainty, and holds no such report.
 

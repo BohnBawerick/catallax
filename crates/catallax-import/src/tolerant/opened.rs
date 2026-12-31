@@ -459,31 +459,15 @@ impl OpenedStep {
     /// Its tolerances are those found when the file was opened. An edge has no copy on
     /// its faces, but where only a copy tells which part of a surface is meant.
     pub fn solid(&self, index: usize, dec: &mut Decider) -> Result<&Filled, Error> {
-        self.made(&self.bodies[index].solid, index, OPENED, dec)
-    }
-
-    /// [`Self::solid`] for an edit, which needs each edge's copy on its faces and the gap
-    /// between the two. The copies take most of the time and the room.
-    pub fn followed(&self, index: usize, dec: &mut Decider) -> Result<&Filled, Error> {
-        self.made(&self.bodies[index].followed, index, Asked::KEPT, dec)
-    }
-
-    fn made<'a>(
-        &'a self,
-        kept: &'a OnceLock<Arc<Filled>>,
-        index: usize,
-        asked: Asked<'_>,
-        dec: &mut Decider,
-    ) -> Result<&'a Filled, Error> {
-        if let Some(solid) = kept.get() {
+        let body = &self.bodies[index];
+        if let Some(solid) = body.solid.get() {
             return Ok(solid);
         }
         let stated = self.file.stated();
         let asked = Asked {
             stated: stated.as_ref(),
-            ..asked
+            ..OPENED
         };
-        let body = &self.bodies[index];
         let declared = &self.source().bodies[index];
         let made = if matches!(body.storage, Storage::Tolerant) || body.otherwise(declared) {
             let part = self.file.read_one(index, dec)?;
@@ -492,6 +476,18 @@ impl OpenedStep {
             let draft = declared.draft(&self.source().options, dec)?;
             self.file.fill(&draft, asked, dec)?
         };
+        Ok(body.solid.get_or_init(|| Arc::new(made)))
+    }
+
+    /// [`Self::solid`] for an edit, which needs each edge's copy on its faces and the gap
+    /// between the two. The copies take most of the time and the room.
+    pub fn followed(&self, index: usize, dec: &mut Decider) -> Result<&Filled, Error> {
+        let kept = &self.bodies[index].followed;
+        if let Some(solid) = kept.get() {
+            return Ok(solid);
+        }
+        let solid = self.solid(index, dec)?;
+        let made = solid.followed(self.file.stated().as_ref(), dec)?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 

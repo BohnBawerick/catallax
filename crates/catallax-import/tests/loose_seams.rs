@@ -342,6 +342,15 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
                 _ => topped(lean, cone),
             });
             let [volume, error] = weight(&first);
+            let own = &first.bodies()[0];
+            eprintln!(
+                "LOOK {name} {:?} {:?} {:?} {:?} {:?} {volume} {error} {truth}",
+                own.tier(),
+                own.approximate(),
+                own.changes(),
+                own.moved(),
+                own.checked_refusal()
+            );
             assert!(
                 (volume - truth).abs() <= error + truth * lean,
                 "{name}: {volume}, not {truth}"

@@ -29,7 +29,11 @@ REPLACED = (
     "NumericalDefinition",
     "SplineSurfaceBody",
     "TolerantBody",
+    "TolerantFile",
     "TolerantImport",
+    "BodyView",
+    "HealedFile",
+    "HealingChange",
 )
 NAMED = re.compile(rf"\b(?:{'|'.join(REPLACED)})\b")
 
@@ -47,8 +51,6 @@ GOING = {
     "catallax-features/src/boolean_tolerant/operand.rs": "Operand",
     "catallax-import/src/numerical/analytic/constructed.rs": "SewnSurfaceBody",
     "catallax-import/src/recognize.rs": "Solid",
-    "catallax-import/src/tolerant.rs": "TolerantBody",
-    "catallax-import/src/tolerant/admission.rs": "TolerantSolid",
     "catallax-import/src/tolerant/edit.rs": "EditSolid",
     "catallax-import/src/tolerant/edit/solid.rs": "Solid",
 }

@@ -19,8 +19,8 @@ use catallax_shapes::binary64::vector::{V, dot, length, sub};
 use catallax_shapes::binary64::{CurveForm, Round, SurfaceForm};
 use catallax_shapes::{CurveId, Point3, PointDef, SurfaceId};
 use catallax_topology::{
-    Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, FaceId, Followed, Loop, LoopEdge, Lump,
-    Model, Sense, Shell, ShellId, Tolerance, Vertex, VertexId, follow_loop, widest_gap,
+    Body, BodyId, BodyKind, Coedge, CoedgeId, Edge, EdgeId, Face, FaceId, Followed, Loop, LoopEdge,
+    Lump, Model, Sense, Shell, ShellId, Tolerance, Vertex, VertexId, follow_loop, widest_gap,
 };
 
 use super::Error;
@@ -44,6 +44,9 @@ pub struct Filled {
     /// Each edge by its name in the file, in the file's order. One that is a point has
     /// no edge here.
     pub edges: Vec<(String, Option<EdgeId>)>,
+    /// How far each of those edges, or a face of it, may be from the file's own, in
+    /// millimetres.
+    pub(super) off: Vec<f64>,
 }
 
 /// Places in each smooth piece of an edge that it is compared with a flat face
@@ -140,9 +143,6 @@ struct Side {
 /// What to find of a body besides its corners, edges and faces.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Asked<'a> {
-    /// Whether each edge gets its copy on every face, and with it the gap
-    /// between the two. A body without them is read and never kept.
-    pub copies: bool,
     /// The tolerance that the file itself states, in millimetres. It is taken for
     /// every edge that is no farther off than it says.
     pub stated: Option<&'a Rational>,
@@ -156,18 +156,12 @@ pub(super) struct Asked<'a> {
 }
 
 impl Asked<'_> {
-    /// What a body needs to be kept.
-    pub const KEPT: Self = Self {
-        copies: true,
+    /// What a body needs that is read once and dropped.
+    pub const READ: Self = Self {
         stated: None,
         as_listed: false,
         as_opened: false,
         solid: None,
-    };
-    /// What a body needs that is read once and dropped.
-    pub const READ: Self = Self {
-        copies: false,
-        ..Self::KEPT
     };
     /// What a drawing needs, which reads the body and drops it.
     pub const DRAWN: Self = Self {
@@ -288,7 +282,7 @@ pub(super) fn fill_from(
             } else {
                 matches!(form, SurfaceForm::Round(_, Round::Plane))
             };
-            let copies = if asked.copies || wanted {
+            let copies = if wanted {
                 copies(&model, form, part, &steps, same, &mut spans, dec)?
             } else {
                 vec![None; steps.len()]
@@ -468,8 +462,7 @@ fn form_of<'a>(
         .ok_or_else(|| broken(name, "its curve has no parameters"))
 }
 
-/// The copies of a loop's edges on their face, and what they add to the gaps. A
-/// flat face needs none: an edge's copy there is its own foot.
+/// The copies of a loop's edges on their face, and what they add to the gaps.
 fn copies(
     model: &Model,
     surface: &SurfaceForm,
@@ -488,41 +481,227 @@ fn copies(
             forward: step.forward == span.along,
         });
     }
-    let found: Vec<(f64, u32, Option<Followed>)> =
-        if let SurfaceForm::Round(frame, Round::Plane) = surface {
-            let mut out = Vec::with_capacity(uses.len());
-            for on in &uses {
-                let breaks = on.curve.breaks(on.range);
-                dec.charge_work(1 + breaks.len() as u64 / 16)?;
-                let mut widest: f64 = 0.0;
-                let off = |t: f64| frame.local(on.curve.point(t))[2].abs();
-                for part in breaks.windows(2) {
-                    let part = [part[0], part[1]];
-                    widest = widest.max(widest_gap(off, part, FLAT_PLACES, widest));
-                }
-                let places = (breaks.len() as u32 - 1) * FLAT_PLACES;
-                out.push((widest, places, None));
-            }
-            out
-        } else {
-            follow_loop(surface, part, &uses, leftwards, dec)?
-                .into_iter()
-                .map(|copy| (copy.gap_mm, copy.places, Some(copy)))
-                .collect()
-        };
+    let found = follow(surface, part, &uses, leftwards, dec)?;
     let mut out = Vec::with_capacity(steps.len());
     for (step, (gap, places, copy)) in steps.iter().zip(found) {
         let span = spans[step.edge].as_mut().expect("a used edge");
-        let lost = surface.rounding(uses_point(model, span, dec)?);
-        span.gap = span.gap.max(gap + lost);
+        span.gap = span.gap.max(gap);
         span.places += places;
         out.push(copy);
     }
     Ok(out)
 }
 
-fn uses_point(model: &Model, span: &Span, dec: &mut Decider) -> Result<V, Error> {
-    Ok(form_of(model, span.curve, "edge", dec)?.point(span.range[0]))
+/// The copy of each edge of a loop on their face, with the gap between the two and at how
+/// many places it was measured. A flat face needs no copy: an edge's copy there is its
+/// own foot.
+fn follow(
+    surface: &SurfaceForm,
+    part: [Option<[f64; 2]>; 2],
+    uses: &[LoopEdge<'_>],
+    leftwards: bool,
+    dec: &mut Decider,
+) -> Result<Vec<(f64, u32, Option<Followed>)>, Refusal> {
+    let lost = |on: &LoopEdge<'_>| surface.rounding(on.curve.point(on.range[0]));
+    let SurfaceForm::Round(frame, Round::Plane) = surface else {
+        let copies = follow_loop(surface, part, uses, leftwards, dec)?;
+        return Ok(std::iter::zip(uses, copies)
+            .map(|(on, copy)| (copy.gap_mm + lost(on), copy.places, Some(copy)))
+            .collect());
+    };
+    let mut out = Vec::with_capacity(uses.len());
+    for on in uses {
+        let breaks = on.curve.breaks(on.range);
+        dec.charge_work(1 + breaks.len() as u64 / 16)?;
+        let mut widest: f64 = 0.0;
+        let off = |t: f64| frame.local(on.curve.point(t))[2].abs();
+        for part in breaks.windows(2) {
+            let part = [part[0], part[1]];
+            widest = widest.max(widest_gap(off, part, FLAT_PLACES, widest));
+        }
+        let places = (breaks.len() as u32 - 1) * FLAT_PLACES;
+        out.push((widest + lost(on), places, None));
+    }
+    Ok(out)
+}
+
+impl Filled {
+    /// The same body with each edge's copy on its faces. An edge that is farther from a
+    /// copy than its tolerance says gets a wider one, and so do its corners.
+    pub(super) fn followed(
+        &self,
+        stated: Option<&Rational>,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let old = &self.model;
+        let mut copies: BTreeMap<CoedgeId, Followed> = BTreeMap::new();
+        let mut gaps: BTreeMap<EdgeId, Reach> = BTreeMap::new();
+        for face in old.faces_of_body(self.body) {
+            dec.check_deadline()?;
+            let face = old.face(face);
+            let surface = old.geom().surface_form(face.surface, dec)?;
+            for ring in &face.loops {
+                let Loop::Coedges(ring) = old.loop_(*ring) else {
+                    continue;
+                };
+                // Where only a copy tells which part of the surface is meant, it is there
+                // already, and the gaps to it are in the tolerances.
+                if ring.iter().all(|own| old.trace(*own).is_some()) {
+                    continue;
+                }
+                let mut uses = Vec::with_capacity(ring.len());
+                for own in ring {
+                    let Coedge { edge, sense } = *old.coedge(*own);
+                    let (curve, range) = part_of(old, edge, dec)?;
+                    uses.push(LoopEdge {
+                        curve,
+                        range,
+                        forward: sense == old.edge(edge).sense,
+                    });
+                }
+                let found = follow(surface, [None; 2], &uses, face.sense == Sense::Same, dec)?;
+                for (own, (gap, places, copy)) in ring.iter().zip(found) {
+                    let widest = gaps.entry(old.coedge(*own).edge).or_default();
+                    *widest = (widest.0.max(gap), widest.1 + places);
+                    copies.extend(copy.map(|copy| (*own, copy)));
+                }
+            }
+        }
+
+        let mut corners: BTreeMap<VertexId, Reach> = BTreeMap::new();
+        let mut edges = BTreeMap::new();
+        for ((name, edge), off) in self.edges.iter().zip(&self.off) {
+            let Some(id) = *edge else { continue };
+            let mut edge = old.edge(id).clone();
+            if let Some((gap, places)) = gaps.get(&id) {
+                let apart = gap + off;
+                edge.tolerance = wider(name, edge.tolerance, (apart, *places), stated)?;
+                let (curve, [low, high]) = part_of(old, id, dec)?;
+                let ends = match edge.sense {
+                    Sense::Same => [low, high],
+                    Sense::Reversed => [high, low],
+                };
+                for (corner, t) in [edge.start, edge.end].into_iter().zip(ends) {
+                    let Some(corner) = corner else { continue };
+                    let at = old.geom().point(old.vertex(corner).point);
+                    let far = length(sub(curve.point(t), at.to_f64_nearest(dec)?));
+                    let (most, places) = corners.entry(corner).or_default();
+                    *most = most.max(apart + far);
+                    *places += 1;
+                }
+            }
+            edges.insert(id, edge);
+        }
+        self.copied(&edges, &corners, copies, stated)
+    }
+
+    /// The body once more in a model of its own, with these edges, corners and copies.
+    fn copied(
+        &self,
+        edges: &BTreeMap<EdgeId, Edge>,
+        corners: &BTreeMap<VertexId, Reach>,
+        mut copies: BTreeMap<CoedgeId, Followed>,
+        stated: Option<&Rational>,
+    ) -> Result<Self, Error> {
+        let old = &self.model;
+        let mut model = Model::new();
+        *model.geom_mut() = old.geom().clone();
+        let mut vertices = BTreeMap::new();
+        for id in old.vertices_of_body(self.body) {
+            let mut vertex = old.vertex(id).clone();
+            if let Some(reach) = corners.get(&id) {
+                vertex.tolerance = wider("vertex", vertex.tolerance, *reach, stated)?;
+            }
+            vertices.insert(id, model.add_vertex(vertex));
+        }
+        let mut made = BTreeMap::new();
+        for (id, edge) in edges {
+            let range = old.edge_range(*id).expect("written with its range").clone();
+            let [start, end] = [edge.start, edge.end].map(|corner| corner.map(|v| vertices[&v]));
+            let edge = Edge {
+                start,
+                end,
+                ..edge.clone()
+            };
+            made.insert(*id, model.add_ranged_edge(edge, range));
+        }
+        let mut faces = BTreeMap::new();
+        let mut lumps = Vec::new();
+        for lump in &old.body(self.body).lumps {
+            let mut shells = Vec::new();
+            for shell in &old.lump(*lump).shells {
+                let mut own = Vec::new();
+                for id in &old.shell(*shell).faces {
+                    let mut face = old.face(*id).clone();
+                    for ring in &mut face.loops {
+                        let copy = match old.loop_(*ring) {
+                            Loop::Vertex(corner) => Loop::Vertex(vertices[corner]),
+                            Loop::Coedges(uses) => {
+                                let uses = uses.iter().map(|id| {
+                                    let Coedge { edge, sense } = *old.coedge(*id);
+                                    let edge = made[&edge];
+                                    let coedge = Coedge { edge, sense };
+                                    let new = copies.remove(id).map(|copy| copy.trace);
+                                    match new.or_else(|| old.trace(*id).cloned()) {
+                                        Some(trace) => model.add_traced_coedge(coedge, trace),
+                                        None => model.add_coedge(coedge),
+                                    }
+                                });
+                                Loop::Coedges(uses.collect())
+                            }
+                        };
+                        *ring = model.add_loop(copy);
+                    }
+                    let new = model.add_face(face);
+                    faces.insert(*id, new);
+                    own.push(new);
+                }
+                shells.push(model.add_shell(Shell { faces: own }));
+            }
+            lumps.push(shells);
+        }
+        let solid = old.body(self.body).kind == BodyKind::Solid;
+        let body = add_body(&mut model, lumps, solid);
+        let named = |(name, id): &(String, FaceId)| (name.clone(), faces[id]);
+        let edge = |(name, id): &(String, Option<EdgeId>)| (name.clone(), id.map(|id| made[&id]));
+        Ok(Self {
+            model,
+            body,
+            faces: self.faces.iter().map(named).collect(),
+            moved: self.moved.clone(),
+            edges: self.edges.iter().map(edge).collect(),
+            off: self.off.clone(),
+        })
+    }
+}
+
+/// How far a corner or an edge must reach, in millimetres, and at how many places that was
+/// measured.
+type Reach = (f64, u32);
+
+/// The tolerance that something has, or a wider one where it does not hold what was
+/// measured since.
+fn wider(
+    name: &str,
+    own: Option<Tolerance>,
+    (mm, places): Reach,
+    stated: Option<&Rational>,
+) -> Result<Option<Tolerance>, Error> {
+    match own {
+        Some(own) if holds(own.mm().to_f64_nearest(), mm) => Ok(Some(own)),
+        _ => told(name, mm, places, stated).map(Some),
+    }
+}
+
+/// An edge's curve and the part of it that the edge is.
+fn part_of<'a>(
+    model: &'a Model,
+    edge: EdgeId,
+    dec: &mut Decider,
+) -> Result<(&'a CurveForm, [f64; 2]), Error> {
+    let curve = form_of(model, model.edge(edge).curve, "edge", dec)?;
+    let range = model.edge_range(edge).expect("written with its range");
+    Ok((curve, range.each_ref().map(Rational::to_f64_nearest)))
 }
 
 fn build(
@@ -613,6 +792,9 @@ fn build(
         ];
         edges.push(Some(model.add_ranged_edge(stored, range)));
     }
+    let off = (spans.iter())
+        .map(|span| span.as_ref().map_or(0.0, |span| span.off))
+        .collect();
     let (source, solid) = (body, asked.solid.unwrap_or(body.declared_solid));
     let (shells, faces) = faces_of(&mut model, body, &vertices, &edges, &sides);
     let order = if solid && !asked.as_listed && shells.len() > 1 {
@@ -644,6 +826,7 @@ fn build(
         edges: (source.edges.iter().zip(edges))
             .map(|(edge, made)| (edge.name.clone(), made))
             .collect(),
+        off,
     })
 }
 

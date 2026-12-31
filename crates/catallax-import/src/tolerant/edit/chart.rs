@@ -1090,7 +1090,9 @@ impl Chart {
                     from
                 };
                 let mut path = self.crossings(start, [to[0] + more[0], to[1] + more[1]], exact);
-                path.loosen(loose);
+                if std::env::var_os("CX_NO_LOOSEN").is_none() {
+                    path.loosen(loose);
+                }
                 let Some(found) = path.parts(&strand_of, seams, &told, !open.is_empty()) else {
                     continue;
                 };

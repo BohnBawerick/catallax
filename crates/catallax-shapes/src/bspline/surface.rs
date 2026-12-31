@@ -396,11 +396,7 @@ impl BSplineSurface {
         for (axis, tangent) in first.iter_mut().enumerate() {
             let mut derivative_span = span;
             derivative_span[axis] -= 1;
-            let net = self
-                .data
-                .jets
-                .get(axis + 1)
-                .expect("positive surface degrees");
+            let net = self.data.net(axis + 1).expect("positive surface degrees");
             let d = Self::rational_homogeneous_point(net, derivative_span, uv, dec)?;
             for (i, value) in tangent.iter_mut().enumerate() {
                 let correction = dec.exact_mul(&point[i], &d[3])?;

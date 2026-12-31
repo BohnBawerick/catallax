@@ -277,7 +277,7 @@ impl NumericalOptions {
 /// An editable numerical B-rep with its generating definition and actual checks.
 ///
 /// Later numerical consumers may rely on the retained definition, stable keys,
-/// stated tolerance, completed check records and ordered repair history. Each
+/// stated tolerance, completed check records and repairs. Each
 /// continuation rebuilds and rechecks a new body; failure leaves this body intact.
 /// No exact Incident facts are inferred from samples. The numerical build and
 /// continuation paths return this type with [`NumericalEvidence`], never an exact
@@ -297,8 +297,8 @@ impl NumericalOptions {
 /// - A missing coedge, crossing checked u/v polygon, reversed loop, missing trim,
 ///   unsupported carrier, or exhausted work refuses, even if other samples pass.
 /// - A vertex repair records its before/after positions and point displacement;
-///   no repair is an explicit empty history. Historical distances do not become
-///   a bound on the current body.
+///   no repair is an empty list. Earlier distances do not become a bound on the
+///   current body.
 ///
 /// For an edge use without a whole-range certificate, [`gap::measure`]
 /// searches for the largest distance between the 3D curve and its face copy
@@ -338,8 +338,8 @@ impl NumericalOptions {
 /// tolerance admission assigned to it, no face stores one, and
 /// [`Model::check`] is its checker ([`Self::topology_faults`]). This type is
 /// a view of that body together with what the model does not hold: the
-/// stable keys, the face copy of each edge use, the copy tags, the evidence
-/// and the history.
+/// stable keys, the face copy of each edge use, the copy tags and the
+/// evidence.
 ///
 /// ```compile_fail
 /// use catallax_numbers::Answer;
@@ -348,12 +348,8 @@ impl NumericalOptions {
 /// ```
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct NumericalBody {
-    source: NumericalDefinition,
-    source_native_trims: Vec<NumericalNativeTrim>,
-    source_sampled_carriers: BTreeSet<String>,
     sampled_carriers: BTreeSet<String>,
     native_trims: Vec<NumericalNativeTrim>,
-    history: Vec<NumericalHistory>,
     definition: NumericalDefinition,
     options: NumericalOptions,
     model: Model,
@@ -365,30 +361,7 @@ pub struct NumericalBody {
     import_gaps: Vec<ImportGapRow>,
 }
 
-/// A previous checked state. Its checks apply to this definition and tolerance only.
-#[derive(Clone, Debug, catallax_numbers::Transfer)]
-pub struct NumericalHistory {
-    /// The generating definition at this stage.
-    pub definition: NumericalDefinition,
-    /// Native parameter curves checked at this stage.
-    pub native_trims: Vec<NumericalNativeTrim>,
-    /// Numerical carriers admitted with sampled face-local checks.
-    pub sampled_carriers: BTreeSet<String>,
-    /// The controls used at this stage.
-    pub options: NumericalOptions,
-    /// The checks and cumulative repair history at this stage.
-    pub evidence: NumericalEvidence,
-}
-
 impl NumericalBody {
-    /// Original generating input, including endpoints removed by explicit sewing.
-    pub fn source_definition(&self) -> &NumericalDefinition {
-        &self.source
-    }
-    /// Earlier checked states in order. These checks do not describe the current body.
-    pub fn history(&self) -> &[NumericalHistory] {
-        &self.history
-    }
     /// Rechecks an edited definition under explicitly stated current controls.
     /// Prior checks and repairs remain historical; no old sample certifies this body.
     ///
@@ -756,17 +729,6 @@ impl NumericalBody {
         // input is reported with its absolute values.
         let growth = tolerance::growth_warnings(&previous.tolerances, &self.tolerances, dec)?;
         self.tolerances.warnings.extend(growth);
-        self.source = previous.source.clone();
-        self.source_native_trims = previous.source_native_trims.clone();
-        self.source_sampled_carriers = previous.source_sampled_carriers.clone();
-        self.history = previous.history.clone();
-        self.history.push(NumericalHistory {
-            definition: previous.definition.clone(),
-            native_trims: previous.native_trims.clone(),
-            sampled_carriers: previous.sampled_carriers.clone(),
-            options: previous.options.clone(),
-            evidence: previous.evidence.clone(),
-        });
         Ok(())
     }
 
@@ -2189,12 +2151,8 @@ fn build_inner_kind_on(
     }
     dec.check_deadline()?;
     Ok(NumericalBody {
-        source: definition.clone(),
-        source_native_trims: native_trims.clone(),
-        source_sampled_carriers: sampled_carriers.clone(),
         sampled_carriers,
         native_trims,
-        history: Vec::new(),
         definition,
         options,
         model,

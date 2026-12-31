@@ -51,7 +51,6 @@ fn skew_collar_builds_edits_saves_reopens_and_exports_with_native_names() {
             assert_eq!(body.kind(), catallax_topology::BodyKind::Solid);
             assert_eq!(body.topology_faults(), Vec::new());
             assert_eq!(body.options().tolerance_mm, q("1e-7"));
-            assert_eq!(body.history().len(), usize::from(label == "edited"));
             assert_eq!(
                 hole.source_faces().len() + hole.tool_faces().len(),
                 body.definition().faces.len()

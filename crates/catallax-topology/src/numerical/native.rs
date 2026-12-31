@@ -618,14 +618,6 @@ fn by_edge_key<'a>(
 }
 
 impl NumericalBody {
-    /// Original native parameter curves, including curves retained through edits.
-    pub fn source_native_trims(&self) -> &[NumericalNativeTrim] {
-        &self.source_native_trims
-    }
-    /// Original carriers declared numerical, retained through continuations.
-    pub fn source_sampled_carriers(&self) -> &BTreeSet<String> {
-        &self.source_sampled_carriers
-    }
     /// Current declared numerical carriers using sampled face-local checks.
     pub fn sampled_carriers(&self) -> &BTreeSet<String> {
         &self.sampled_carriers

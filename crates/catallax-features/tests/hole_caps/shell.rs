@@ -270,7 +270,6 @@ fn skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell() {
                 (6, 12, 8)
             );
             assert_eq!(body.native_trims().len(), 24);
-            assert_eq!(body.history().len(), usize::from(label == "edited"));
             let admitted = current_operation_work().used;
             let live = write_fitted(&body, None, &mut dec).unwrap();
             let exported = current_operation_work().used;
@@ -280,7 +279,6 @@ fn skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell() {
             assert_eq!(live.bytes, reopened.bytes);
             assert_eq!(restored.native_trims().len(), 24);
             assert_eq!(restored.options(), &options);
-            assert_eq!(restored.history().len(), body.history().len());
             let names = |body: &n::NumericalBody| {
                 body.definition()
                     .faces

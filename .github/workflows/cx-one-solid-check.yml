@@ -1,10 +1,10 @@
 name: cx-one-solid-check
 
-# One scratch run. The mirroring correction on weaving blocks, fixtures and unused public files.
+# One scratch run. The earlier head on the files the new one lost a step on.
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-mir
+      - scratch/cx-one-solid-check-attr
   workflow_dispatch:
 
 permissions:
@@ -12,85 +12,40 @@ permissions:
   actions: read
 
 concurrency:
-  group: cx-one-solid-check-mir
+  group: cx-one-solid-check-attr
   cancel-in-progress: true
 
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_BUILD_JOBS: "4"
-
 jobs:
-  build:
+  attribute:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          step-name: Set up Rust toolchain
-      - name: Fetch the head
-        run: git fetch --no-tags origin scratch/cx-lost-files-fix
-      - name: Keep the probe scripts
-        run: cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
       - uses: actions/download-artifact@v4
         with:
           name: bins
           path: ${{ runner.temp }}/earlier
           run-id: 52875904652
           github-token: ${{ github.token }}
-      - name: Build the head and the head that says where paths contradict
-        run: |
-          mkdir -p "$RUNNER_TEMP/bins"
-          cp "$RUNNER_TEMP/earlier/main-probe" "$RUNNER_TEMP/bins/main-probe"
-          git checkout -f --detach 0011ce9ac07932038c7d7b2364cb33feba1a16e1
-          cargo build --locked --release -p catallax-features --example guard_probe
-          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/head-probe"
-          python3 "$RUNNER_TEMP/kit/add_torn_log2.py"
-          cargo build --locked --release -p catallax-features --example guard_probe
-          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/diag-probe"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bins
-          path: ${{ runner.temp }}/bins
-          retention-days: 2
-          if-no-files-found: error
-
-  check:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
       - uses: actions/download-artifact@v4
         with:
           name: bins
-          path: ${{ runner.temp }}/bins
+          path: ${{ runner.temp }}/new
+          run-id: 52915128008
+          github-token: ${{ github.token }}
       - name: OpenCASCADE
         run: |
           python3 -m venv "$RUNNER_TEMP/ocp"
           "$RUNNER_TEMP/ocp/bin/pip" install cadquery-ocp==8.0.1.2.0
-      - name: Compare
+      - name: Run both heads
         run: |
-          chmod +x "$RUNNER_TEMP"/bins/*
+          chmod +x "$RUNNER_TEMP"/earlier/* "$RUNNER_TEMP"/new/*
           cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
-          cp tools/guard/public-parts.jsonl "$RUNNER_TEMP/kit/public-parts.jsonl"
-          git fetch --no-tags --depth 1 origin 0011ce9ac07932038c7d7b2364cb33feba1a16e1
-          git checkout -f --detach 0011ce9ac07932038c7d7b2364cb33feba1a16e1
-          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/check11.py" \
-            "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" "$RUNNER_TEMP/bins/diag-probe" \
-            "$RUNNER_TEMP/work" ${{ matrix.shard }} 4 "$RUNNER_TEMP/out" crates/catallax-features/tests/fixtures
-          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/cmp.py" \
-            "$RUNNER_TEMP/out/answers.jsonl" "$RUNNER_TEMP/out/result.json" 7043468cf7bca8489ae6b0c8e128c5e47b410cfd 0011ce9ac07932038c7d7b2364cb33feba1a16e1
+          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/attrib.py" "$RUNNER_TEMP/earlier/head-probe" \
+            "$RUNNER_TEMP/new/head-probe" "$RUNNER_TEMP/work" | tee "$RUNNER_TEMP/attrib.txt"
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: check-${{ matrix.shard }}
-          path: ${{ runner.temp }}/out
+          name: attrib
+          path: ${{ runner.temp }}/attrib.txt

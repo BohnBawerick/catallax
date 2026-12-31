@@ -69,7 +69,7 @@ pub mod step_assembly;
 pub use certified::{CertifiedApplicationBody, build_certified, certify_built};
 pub use outcome::EvaluatedApplicationOutcome;
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{collections::BTreeMap, fmt};
 
 use catallax_features::{
     BuildError, Built, EvaluationCheckpoint, ImportFiles, evaluate, evaluate_incremental,

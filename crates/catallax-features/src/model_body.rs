@@ -31,7 +31,11 @@ pub struct ModelBody {
     offset: Option<Arc<OffsetBounds>>,
     face_keys: BTreeMap<FaceId, String>,
     edge_keys: BTreeMap<EdgeId, String>,
-    /// The admission that proved the body edge by edge, with its records.
+    /// The checks of an admission that proved the body edge by edge.
+    evidence: Option<Arc<NumericalEvidence>>,
+    /// That admission, with its records. It holds a model of its own, so it
+    /// is not handed between threads.
+    #[transfer(skip)]
     admission: Option<Arc<Admission>>,
     /// The rolled strips, where the body has any. Not handed between threads.
     #[transfer(skip)]
@@ -49,6 +53,7 @@ impl ModelBody {
             offset: held.offset,
             face_keys: held.face_keys,
             edge_keys: held.edge_keys,
+            evidence: None,
             admission: None,
             strips: None,
         }
@@ -58,20 +63,23 @@ impl ModelBody {
     /// rolled strips.
     pub(crate) fn proved(self, admission: Admission, strips: Option<Arc<Provenance>>) -> Self {
         Self {
+            evidence: Some(Arc::new(admission.evidence().clone())),
             admission: Some(Arc::new(admission)),
             strips,
             ..self
         }
     }
 
-    /// The admission that proved the body edge by edge, where one did.
+    /// The admission that proved the body edge by edge, where one did. A body
+    /// that was handed between threads keeps only its checks
+    /// ([`Self::evidence`]).
     pub fn admission(&self) -> Option<&Admission> {
         self.admission.as_deref()
     }
 
     /// The checks of the admission, where it proved the body edge by edge.
     pub fn evidence(&self) -> Option<&NumericalEvidence> {
-        self.admission.as_deref().map(Admission::evidence)
+        self.evidence.as_deref()
     }
 
     /// The key a maker gave a face.

@@ -24,22 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: c009
-            sha: d81b25a2cc5cc72db3de00e5ae166eff2e353ed2
-          - name: c010
-            sha: dd7c2c9382de72da3e54ca4c60a9cf78b764aafb
-          - name: c011
-            sha: f9a855ab62bb072530fefd0764b996735e21d94a
-          - name: c012
-            sha: d87bf4beb21eca50b388a150a5c2e567b3af1876
-          - name: c013
-            sha: a401dfa1d4d880961d6d7910a317a6a78b5dfe18
-          - name: c014
-            sha: 9b6ff34d48d806a2fba2bc5c70428dbfa8fd3ce8
-          - name: c015
-            sha: eee386acc8e926b0cb20639376bfb1148a123bb8
-          - name: c016
-            sha: 12663ccd6dd375d93d471c0416bd621cb5ca7fed
+          - name: main
+            sha: d929117af
+          - name: fixed
+            sha: 9f1831e3ffb76a445cfba0278619d9ea11176dd7
     steps:
       - uses: actions/checkout@v4
         with:

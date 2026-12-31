@@ -7,7 +7,7 @@ use crate::model_body::{self, Apart, HeldModel, ModelBody};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
 use catallax_topology::{
     EdgeId, FaceId,
-    numerical::{CopyTag, NumericalBody, NumericalOptions, tolerance},
+    numerical::{Admission, CopyTag, NumericalOptions, tolerance},
 };
 
 /// Rule T1's floor for own fitted geometry built from an exact body: the
@@ -30,7 +30,7 @@ fn exact_floor(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Rationa
 /// two entities of `source` that share no topology, `L`, tightens the fit
 /// target to `L/100` where that is under the target.
 fn near_small_features(
-    source: &NumericalBody,
+    source: &Admission,
     eps: &Rational,
     target: Rational,
     dec: &mut Decider,
@@ -66,13 +66,13 @@ pub enum EvaluationOutcome {
 #[derive(Clone, Debug)]
 pub struct NumericalFilletEvaluation {
     recipe: Arc<Recipe>,
-    body: NumericalBody,
+    body: Admission,
     origins: BTreeMap<String, Vec<Origin>>,
     provenance: Option<Arc<Provenance>>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
-    pub fn body(&self) -> &NumericalBody {
+    pub fn body(&self) -> &Admission {
         &self.body
     }
     /// Authored controls retained for replay and parameter edits.
@@ -102,7 +102,7 @@ impl NumericalFilletEvaluation {
         ModelBody::new(self.recipe, held).proved(admitted.evidence().clone(), self.provenance)
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
-    pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
+    pub fn into_parts(self) -> (Admission, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
         (self.body, self.recipe, self.origins)
     }
 }

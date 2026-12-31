@@ -19,7 +19,7 @@ use catallax_import::{
 };
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
-use catallax_topology::numerical::{self as n, NumericalBody, NumericalOptions};
+use catallax_topology::numerical::{self as n, Admission, NumericalOptions};
 use fixture::{q, quarter};
 use topped_tube::{
     spline_topped_tube, unstamped, with_one_uv_curve_at_another_speed, with_uv_curve,
@@ -121,7 +121,7 @@ fn with_spline_edges(text: &str) -> String {
 /// The quarter cylinder with one of its side planes ten nanometres off the
 /// edges that bound it. With every face on its edges the written file is
 /// exact; this one has a real gap, so it opens with its tolerance.
-fn gapped_quarter() -> NumericalBody {
+fn gapped_quarter() -> Admission {
     let mut definition = quarter();
     let side = definition
         .faces

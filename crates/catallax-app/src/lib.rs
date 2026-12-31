@@ -25,25 +25,25 @@ mod outcome;
 /// Numerical results never enter the exact evaluation checkpoint. Export is separate.
 /// These producers never label their output exact or bounded. The shared generic
 /// result constructors still trust callers, who can explicitly mislabel a body
-/// or its sampled values. See [`NumericalBody`] for this guarantee's limits.
+/// or its sampled values. See [`Admission`] for this guarantee's limits.
 ///
 /// ```compile_fail
-/// use catallax_app::NumericalBody;
+/// use catallax_app::Admission;
 /// use catallax_features::EvaluationCheckpoint;
-/// fn promote(body: NumericalBody) -> EvaluationCheckpoint { body.into() }
+/// fn promote(body: Admission) -> EvaluationCheckpoint { body.into() }
 /// ```
 ///
 /// ```compile_fail
-/// use catallax_app::NumericalBody;
+/// use catallax_app::Admission;
 /// use catallax_numbers::Decider;
-/// fn export(body: NumericalBody) {
+/// fn export(body: Admission) {
 ///     catallax_step::write_step(&body, &[], &Default::default(),
 ///         &mut Decider::default(), &mut Vec::new()).unwrap();
 /// }
 /// ```
 pub use catallax_topology::numerical::{
-    NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions,
-    NumericalTrim, NumericalVertex, build as build_numerical,
+    Admission, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions, NumericalTrim,
+    NumericalVertex, build as build_numerical,
 };
 /// Numerical helical sweep builds, display and properties of their retained fits.
 pub mod numerical_sweeps;

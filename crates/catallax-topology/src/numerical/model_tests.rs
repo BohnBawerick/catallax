@@ -5,7 +5,7 @@
 use super::test_fixture::{q, quarter};
 use super::*;
 
-fn admitted() -> NumericalBody {
+fn admitted() -> Admission {
     build(
         quarter(),
         NumericalOptions::default(),
@@ -16,7 +16,7 @@ fn admitted() -> NumericalBody {
 
 /// The tolerance on each vertex and each edge of the body's model, in
 /// definition order, and how many of its faces store one.
-fn stored(body: &NumericalBody) -> (Vec<Option<Rational>>, Vec<Option<Rational>>, usize) {
+fn stored(body: &Admission) -> (Vec<Option<Rational>>, Vec<Option<Rational>>, usize) {
     let mm = |tolerance: &Option<Tolerance>| tolerance.as_ref().map(|t| t.mm().clone());
     (
         body.model
@@ -38,7 +38,7 @@ fn stored(body: &NumericalBody) -> (Vec<Option<Rational>>, Vec<Option<Rational>>
 }
 
 /// What the report states for each vertex and each edge, in definition order.
-fn reported(body: &NumericalBody) -> (Vec<Option<Rational>>, Vec<Option<Rational>>) {
+fn reported(body: &Admission) -> (Vec<Option<Rational>>, Vec<Option<Rational>>) {
     let of = |kind| {
         body.tolerances
             .entities
@@ -55,7 +55,7 @@ fn reported(body: &NumericalBody) -> (Vec<Option<Rational>>, Vec<Option<Rational
 
 /// What the model is to store: the report's value, or nothing for an edge
 /// that is re-tightened.
-fn expected(body: &NumericalBody) -> (Vec<Option<Rational>>, Vec<Option<Rational>>) {
+fn expected(body: &Admission) -> (Vec<Option<Rational>>, Vec<Option<Rational>>) {
     let (vertices, edges) = reported(body);
     let exact = retighten::exact_edges(body.definition());
     (
@@ -239,7 +239,7 @@ fn an_edge_with_a_tolerance_has_its_range_and_its_copy_on_the_wall() {
     );
     let mut dec = Decider::default();
     let record = catallax_numbers::transfer::encode(&source, &mut dec).unwrap();
-    let read: NumericalBody = catallax_numbers::transfer::decode(&record, &mut dec).unwrap();
+    let read: Admission = catallax_numbers::transfer::decode(&record, &mut dec).unwrap();
     assert_eq!(read.topology_faults(), Vec::new());
     for edge in source.model.edge_handles() {
         assert!(source.model.edge_range(edge).is_some());

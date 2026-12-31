@@ -41,7 +41,7 @@ fn wall(value: &str) -> Surface {
 }
 
 /// The largest measured edge-use record.
-fn largest_record(body: &n::NumericalBody) -> Rational {
+fn largest_record(body: &n::Admission) -> Rational {
     body.evidence()
         .checks()
         .iter()
@@ -133,7 +133,7 @@ fn a_chain_reports_absolute_tolerances_and_headroom_at_every_stage() {
     let cap = q("0.01");
     let mut dec = Decider::default();
     let mut body = n::build(quarter(), options("0.01"), &mut dec).unwrap();
-    let largest_edge = |body: &n::NumericalBody| {
+    let largest_edge = |body: &n::Admission| {
         body.tolerances()
             .entities
             .iter()
@@ -497,7 +497,7 @@ fn a_vertex_near_a_large_face_interior_is_a_pair() {
         .unwrap()
         .clone();
     assert!(apex >= q("0.0022"), "{apex}");
-    let face_pair = |body: &n::NumericalBody| {
+    let face_pair = |body: &n::Admission| {
         body.tolerances()
             .warnings
             .iter()

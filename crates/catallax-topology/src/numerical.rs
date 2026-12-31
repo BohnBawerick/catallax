@@ -275,7 +275,8 @@ impl NumericalOptions {
     }
 }
 
-/// An editable numerical B-rep with its generating definition and actual checks.
+/// A body that passed admission: a body of the model, with what the model does
+/// not say of it.
 ///
 /// Later numerical consumers may rely on the retained definition, stable keys,
 /// stated tolerance, completed check records and repairs. Each
@@ -344,11 +345,11 @@ impl NumericalOptions {
 ///
 /// ```compile_fail
 /// use catallax_numbers::Answer;
-/// use catallax_topology::numerical::NumericalBody;
-/// fn promote(body: NumericalBody) -> Answer<NumericalBody> { body.into() }
+/// use catallax_topology::numerical::Admission;
+/// fn promote(body: Admission) -> Answer<Admission> { body.into() }
 /// ```
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
-pub struct NumericalBody {
+pub struct Admission {
     sampled_carriers: BTreeSet<String>,
     record: record::Record,
     /// The definition and native trims, read back from the model when asked for.
@@ -364,13 +365,13 @@ pub struct NumericalBody {
     import_gaps: Vec<ImportGapRow>,
 }
 
-impl NumericalBody {
+impl Admission {
     /// Rechecks an edited definition under explicitly stated current controls.
     /// Prior checks and repairs remain historical; no old sample certifies this body.
     ///
     /// The retained native curves come from this body, not from the caller.
     /// Copy tags are kept only where both copies are unchanged; see
-    /// [`NumericalBody::rebuild_with_native_trims`].
+    /// [`Admission::rebuild_with_native_trims`].
     pub fn rebuild(
         &self,
         definition: NumericalDefinition,
@@ -957,7 +958,7 @@ const TOLERANCE_EXCEEDED: &str = "numbers.numerical-tolerance-exceeded";
 /// different speeds. Its face copy is given the parameter of its 3D curve,
 /// and the tolerance stored is that of the new copy's same-parameter gap; no
 /// tolerance is raised to cover a difference of parameter. See
-/// [`NumericalBody::import_gaps`] for what was read and done, and
+/// [`Admission::import_gaps`] for what was read and done, and
 /// `docs/archive/milestones/3.0A-import-gap-rule.md` for the method.
 ///
 /// Rule T3: where a stored tolerance is still over the cap, the face copies
@@ -987,7 +988,7 @@ pub fn admit_import(
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     admit_import_under(
         gap::Limits::default(),
         definition,
@@ -1005,7 +1006,7 @@ pub fn admit_import_under(
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     admit_import_kind_under(
         BodyKind::Solid,
         limits,
@@ -1027,7 +1028,7 @@ pub fn admit_import_kind_under(
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     // One allowance per edge for the whole admission.
     let mut accounts = edge_gap::Accounts::for_definition(&definition, limits);
     admit_import_on(kind, definition, native_trims, options, &mut accounts, dec)
@@ -1044,7 +1045,7 @@ fn admit_import_on(
     options: NumericalOptions,
     accounts: &mut edge_gap::Accounts,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     if options.tolerance_mm > tolerance::import_opt_in_limit_mm() {
         return Err(Refusal::new(
             "numerical.import-opt-in",
@@ -1119,7 +1120,7 @@ fn admit_on(
     options: NumericalOptions,
     accounts: &mut edge_gap::Accounts,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         build_inner_kind_on(
             kind,
@@ -1146,7 +1147,7 @@ fn admit_under_cap(
     options: NumericalOptions,
     accounts: &mut edge_gap::Accounts,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     match admit_on(
         kind,
         definition.clone(),
@@ -1187,7 +1188,7 @@ fn refit_under_cap(
     refusal: Refusal,
     accounts: &mut edge_gap::Accounts,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     let probe = admit_on(
         kind,
         definition.clone(),
@@ -1256,7 +1257,7 @@ fn use_slot(
 ///
 /// What is still checked is what makes the tables a body at all: the
 /// topology, each carrier's definition, and each loop's simple, oriented u/v
-/// walk. The boundary checks described on [`NumericalBody`] still apply.
+/// walk. The boundary checks described on [`Admission`] still apply.
 /// Admission uses recorded tolerances in place of gap measurements and skips
 /// rule T5's pair distance checks.
 ///
@@ -1271,7 +1272,7 @@ pub fn admit_recorded(
     options: NumericalOptions,
     recorded_mm: &Rational,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     if recorded_mm.sign() != Sign::Positive {
         return Err(bad("definition", "a recorded tolerance must be positive"));
     }
@@ -1309,12 +1310,12 @@ fn opt_in_refusal(mut refusal: Refusal) -> Refusal {
 /// Builds a numerical result under the caller's active work limit, or 20M work
 /// units when no limit is active. Point enclosures use 128 bits; a lower caller
 /// precision cap refuses. It never retries by increasing a tolerance or cap.
-/// See [`NumericalBody`] for the completed checks and their precise limits.
+/// See [`Admission`] for the completed checks and their precise limits.
 pub fn build(
     definition: NumericalDefinition,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         build_inner(
             definition,
@@ -1335,7 +1336,7 @@ pub fn build_surface(
     definition: NumericalDefinition,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     build_surface_with_native_trims(definition, Vec::new(), options, dec)
 }
 
@@ -1346,7 +1347,7 @@ pub fn build_surface_with_native_trims(
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     build_surface_with_sampled_carriers(definition, native_trims, BTreeSet::new(), options, dec)
 }
 
@@ -1357,7 +1358,7 @@ pub fn build_surface_with_sampled_carriers(
     sampled_carriers: BTreeSet<String>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         build_inner_kind(
             BodyKind::Surface,
@@ -1505,7 +1506,7 @@ fn build_inner(
     options: NumericalOptions,
     repairs: Vec<NumericalRepair>,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     build_inner_kind(
         BodyKind::Solid,
         definition,
@@ -1525,7 +1526,7 @@ fn build_inner_kind(
     options: NumericalOptions,
     repairs: Vec<NumericalRepair>,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     build_inner_kind_on(
         kind,
         definition,
@@ -1561,9 +1562,9 @@ fn build_inner_kind_on(
     repairs: Vec<NumericalRepair>,
     accounts: Option<&mut edge_gap::Accounts>,
     recorded: Option<&Rational>,
-    continuation: Option<(&NumericalBody, Option<&BooleanEdgeBounds<'_>>)>,
+    continuation: Option<(&Admission, Option<&BooleanEdgeBounds<'_>>)>,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     let mut own_accounts;
     let accounts = match accounts {
         Some(accounts) => accounts,
@@ -2161,7 +2162,7 @@ fn build_inner_kind_on(
         return Err(Refusal::new(fault.code, fault.detail));
     }
     dec.check_deadline()?;
-    Ok(NumericalBody {
+    Ok(Admission {
         sampled_carriers,
         record: record::Record::of(&definition, &native_trims),
         view: std::sync::OnceLock::new(),
@@ -2857,7 +2858,7 @@ pub fn sew(
     pairs: &[[usize; 2]],
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         precision_allowed(dec)?;
         if options.tolerance_mm.sign() != Sign::Positive {

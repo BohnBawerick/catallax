@@ -18,7 +18,7 @@ use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role, StepId};
-use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
+use catallax_topology::numerical::{Admission, tolerance::EntityKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -59,7 +59,7 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
     })
 }
 
-fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
+fn has_edge_certificate(body: &Admission, key: &str) -> bool {
     body.evidence().checks().iter().any(|check| {
         matches!(check, catallax_numbers::NumericalCheck::Passed { name, scope }
             if name == "edge.whole-range-gap" && scope == key)
@@ -68,7 +68,7 @@ fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
 
 /// The body as STEP, opened from its own bytes by the writer, then written to a
 /// file and read back.
-fn step(name: &str, body: &NumericalBody) -> usize {
+fn step(name: &str, body: &Admission) -> usize {
     let (written, export) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         let written = write_fitted(body, None, &mut dec)?;

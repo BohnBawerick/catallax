@@ -250,7 +250,7 @@ fn skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell() {
             tolerance_mm: q("1e-7"),
             vertex_tolerance_mm: None,
         };
-        let mut previous: Option<n::NumericalBody> = None;
+        let mut previous: Option<n::Admission> = None;
         for (label, diameter) in [("initial", "2"), ("edited", "3/2")] {
             let before = current_operation_work().used;
             let (definition, bindings) = fixture(&q(diameter), &options, &mut dec);
@@ -274,12 +274,12 @@ fn skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell() {
             let live = write_fitted(&body, None, &mut dec).unwrap();
             let exported = current_operation_work().used;
             let saved = transfer::encode(&body, &mut dec).unwrap();
-            let restored: n::NumericalBody = transfer::decode(&saved, &mut dec).unwrap();
+            let restored: n::Admission = transfer::decode(&saved, &mut dec).unwrap();
             let reopened = write_fitted(&restored, None, &mut dec).unwrap();
             assert_eq!(live.bytes, reopened.bytes);
             assert_eq!(restored.native_trims().len(), 24);
             assert_eq!(restored.options(), &options);
-            let names = |body: &n::NumericalBody| {
+            let names = |body: &n::Admission| {
                 body.definition()
                     .faces
                     .iter()

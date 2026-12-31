@@ -38,7 +38,7 @@ fn tag_circles(source: &mut n::NumericalDefinition, face: usize, tag: &CopyTag) 
 }
 
 /// The edge-surface records of one face's circle uses.
-fn circle_records(body: &n::NumericalBody, face: usize, record: &str) -> Vec<NumericalSample> {
+fn circle_records(body: &n::Admission, face: usize, record: &str) -> Vec<NumericalSample> {
     let definition = body.definition();
     let face = &definition.faces[face];
     body.evidence()
@@ -64,7 +64,7 @@ fn circle_records(body: &n::NumericalBody, face: usize, record: &str) -> Vec<Num
         .collect()
 }
 
-fn build(source: n::NumericalDefinition) -> Result<n::NumericalBody, catallax_numbers::Refusal> {
+fn build(source: n::NumericalDefinition) -> Result<n::Admission, catallax_numbers::Refusal> {
     n::build(
         source,
         n::NumericalOptions::default(),

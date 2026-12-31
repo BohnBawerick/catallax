@@ -284,7 +284,7 @@ fn two_loop_material_and_near_gap_sewing_stay_numerical() {
             record(
                 "near-gap",
                 format!(
-                    "N02 retained NumericalBody definition and NumericalEvidence (Rust debug, not a wire schema).\nResult category: numerical; no complete body bound or STEP authority.\n{:?}\n{:?}\n",
+                    "N02 retained Admission definition and NumericalEvidence (Rust debug, not a wire schema).\nResult category: numerical; no complete body bound or STEP authority.\n{:?}\n{:?}\n",
                     sewn.definition(),
                     sewn.evidence()
                 ),

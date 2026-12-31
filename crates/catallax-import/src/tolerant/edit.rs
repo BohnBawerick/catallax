@@ -162,7 +162,7 @@ impl EditSolid {
     /// Reads a body the numerical checks admitted, with its stored
     /// tolerances.
     pub fn of_numerical(
-        body: &n::NumericalBody,
+        body: &n::Admission,
         origins: &dyn Fn(&str) -> Vec<Origin>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
@@ -708,7 +708,7 @@ impl EditSolid {
 /// The file states no more than `within`, or than the body was admitted within where none
 /// is given, unless the body's own tolerances are wider.
 pub fn write_fitted(
-    body: &n::NumericalBody,
+    body: &n::Admission,
     within: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
@@ -1042,7 +1042,7 @@ pub fn write_iges<W: std::io::Write>(
 }
 
 fn numerical(
-    body: &n::NumericalBody,
+    body: &n::Admission,
     origins: &dyn Fn(&str) -> Vec<Origin>,
     within: &Rational,
     dec: &mut Decider,

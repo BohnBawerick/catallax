@@ -11,8 +11,8 @@ use catallax_shapes::{BSplineCurve, BSplineSurface, Circle, Curve, Cylinder, Poi
 use catallax_topology::{
     BodyId, EdgeId, FaceId, Loop, Model, Sense,
     numerical::{
-        self, NumericalBody, NumericalDefinition, NumericalEdge, NumericalNativeTrim,
-        NumericalOptions, NumericalVertex,
+        self, Admission, NumericalDefinition, NumericalEdge, NumericalNativeTrim, NumericalOptions,
+        NumericalVertex,
     },
 };
 
@@ -24,13 +24,13 @@ use super::{
 /// A numerical Hole body with the original face identities behind its names.
 #[derive(Clone, Debug)]
 pub struct NumericalHole {
-    body: NumericalBody,
+    body: Admission,
     source_faces: BTreeMap<String, FaceId>,
     tool_faces: BTreeSet<String>,
 }
 impl NumericalHole {
     /// Checked body, retaining its preset numerical tolerance and native curves.
-    pub fn body(&self) -> &NumericalBody {
+    pub fn body(&self) -> &Admission {
         &self.body
     }
     /// Output faces descended from each original stock face.
@@ -58,7 +58,7 @@ impl NumericalHole {
         })
     }
     /// Moves the checked body into a numerical result consumer.
-    pub fn into_body(self) -> NumericalBody {
+    pub fn into_body(self) -> Admission {
         self.body
     }
 }
@@ -775,7 +775,7 @@ struct Prepared {
 impl Prepared {
     fn admit(
         self,
-        previous: Option<&NumericalBody>,
+        previous: Option<&Admission>,
         dec: &mut Decider,
     ) -> Result<NumericalHole, Refusal> {
         let body = if let Some(previous) = previous {

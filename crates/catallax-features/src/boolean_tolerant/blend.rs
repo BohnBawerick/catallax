@@ -81,7 +81,7 @@ use catallax_shapes::{Point3, PointDef};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Sense, Shell,
     Vertex, VertexId,
-    numerical::{NumericalBody, tolerance},
+    numerical::{Admission, tolerance},
 };
 
 use super::geometry::{FLATTEST, Implicit, Path, V, cross, dot, mul, norm, point64, sub};
@@ -158,7 +158,7 @@ struct Source {
 
 impl Source {
     fn read(
-        source: &NumericalBody,
+        source: &Admission,
         origins: &dyn Fn(&str) -> Vec<Origin>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
@@ -903,7 +903,7 @@ fn clearance(
 /// that end at one vertex on a curvature-continuous patch: where no three
 /// selected edges do, that changes nothing, and where they do it refuses.
 pub(crate) fn blend(
-    source: &NumericalBody,
+    source: &Admission,
     edit: &Edit<'_>,
     selection: &EdgeSelection,
     curvature_corner: bool,

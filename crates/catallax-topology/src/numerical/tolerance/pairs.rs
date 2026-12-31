@@ -54,7 +54,7 @@ use crate::numerical::gap::{
 };
 use crate::numerical::predicate::{self, Stages};
 use crate::numerical::{
-    NumericalBody, NumericalDefinition, NumericalNativeTrim, analytic, native::Index,
+    Admission, NumericalDefinition, NumericalNativeTrim, analytic, native::Index,
 };
 
 /// Two entities that share no topology, closer than a reach.
@@ -82,7 +82,7 @@ const LEAST_POINTS: usize = 17;
 const POINTS_PER_DEGREE: usize = 3;
 
 /// Source: the 9 by 9 chart grid that admission samples on a numerical
-/// carrier (`NumericalBody`'s documentation). A face's u/v box is sampled on
+/// carrier (`Admission`'s documentation). A face's u/v box is sampled on
 /// it to seed the foot of a point on the face.
 const FACE_GRID: usize = 9;
 
@@ -1611,7 +1611,7 @@ pub(in crate::numerical) fn pair_rule_check(
 /// A short edge shows as its two end vertices; a sliver face as two of its
 /// edges.
 pub fn features_within(
-    body: &NumericalBody,
+    body: &Admission,
     reach_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<Vec<FeaturePair>, Refusal> {

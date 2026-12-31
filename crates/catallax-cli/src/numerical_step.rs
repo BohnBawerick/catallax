@@ -711,7 +711,7 @@ fn widest_tolerance(model: &catallax_topology::Model, body: catallax_topology::B
 
 /// The file of an admitted body, checked before it is given out.
 pub(crate) fn fitted_file(
-    body: &numerical::NumericalBody,
+    body: &numerical::Admission,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
     let (model, solid) = body.solid();
@@ -724,7 +724,7 @@ pub(crate) fn fitted_file(
 /// The tolerance a retained or saved body exports under. That is the
 /// tolerance the body declares. The explicit wrapper's tolerance caps it and
 /// never loosens it.
-fn capped_tolerance(body: &numerical::NumericalBody, wrapper: Option<&Rational>) -> Rational {
+fn capped_tolerance(body: &numerical::Admission, wrapper: Option<&Rational>) -> Rational {
     let declared = body.evidence().tolerance_mm();
     wrapper
         .filter(|wrapper| *wrapper < declared)
@@ -890,7 +890,7 @@ pub(crate) fn embedded_exact(
 
 /// Gives out the file of an exact body's fitted form, and says what it is.
 pub(crate) fn publish_embedded(
-    body: &numerical::NumericalBody,
+    body: &numerical::Admission,
     file: &Published,
     out: &Path,
 ) -> io::Result<Value> {
@@ -907,7 +907,7 @@ pub(crate) fn publish_embedded(
 }
 
 struct Admitted {
-    body: numerical::NumericalBody,
+    body: numerical::Admission,
     recipe_work: u64,
 }
 
@@ -1122,7 +1122,7 @@ fn admit_exact(
 }
 
 fn check_entity_tolerance(
-    body: &numerical::NumericalBody,
+    body: &numerical::Admission,
     tolerance: &Rational,
 ) -> Result<(), Refusal> {
     within_tolerance(&body.tolerances().largest_mm(), tolerance)

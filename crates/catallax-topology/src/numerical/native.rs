@@ -107,7 +107,7 @@ pub fn check_native_trim_geometry(
 
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
-    source: &'a NumericalBody,
+    source: &'a Admission,
     pub(super) mode: edge_proof::ProofMode,
     uses: EdgeUseBounds,
     bounds: BTreeMap<&'a str, Rational>,
@@ -543,7 +543,7 @@ pub fn build_with_native_trims(
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         build_inner(
             definition,
@@ -567,7 +567,7 @@ pub fn build_with_sampled_carriers(
     sampled_carriers: BTreeSet<String>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         build_inner(
             definition,
@@ -617,7 +617,7 @@ fn by_edge_key<'a>(
         .collect()
 }
 
-impl NumericalBody {
+impl Admission {
     /// Current declared numerical carriers using sampled face-local checks.
     pub fn sampled_carriers(&self) -> &BTreeSet<String> {
         &self.sampled_carriers
@@ -631,9 +631,9 @@ impl NumericalBody {
     /// A derived copy tag of the edit is kept only where this body shows both
     /// copies unchanged; every other one is reset and its use measured.
     /// The fitted fillet builder on the exact-source path resets the uses
-    /// it takes over and calls [`NumericalBody::rebuild_with_sampled_carriers`].
+    /// it takes over and calls [`Admission::rebuild_with_sampled_carriers`].
     /// Fillets and chamfers of numerical sources use
-    /// [`NumericalBody::rebuild_with_certified_edges`].
+    /// [`Admission::rebuild_with_certified_edges`].
     pub fn rebuild_with_native_trims(
         &self,
         definition: NumericalDefinition,
@@ -940,7 +940,7 @@ impl NumericalBody {
     /// ([`NumericalDefinition::reset_copy_tags`]) and tags only what it made,
     /// and the audit of section 4.4 checks each producer's rule. An edit that
     /// does not make both copies goes through
-    /// [`NumericalBody::rebuild_with_native_trims`], which keeps only tags it
+    /// [`Admission::rebuild_with_native_trims`], which keeps only tags it
     /// can show still hold.
     pub fn rebuild_with_sampled_carriers(
         &self,

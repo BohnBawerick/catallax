@@ -21,7 +21,7 @@ use catallax_recipe::StepId;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalPatch, Surface, Vector3,
 };
-use catallax_topology::numerical::{self as n, NumericalBody, NumericalDefinition};
+use catallax_topology::numerical::{self as n, Admission, NumericalDefinition};
 use cones::periodic as fixture;
 use std::f64::consts::PI;
 use tube::q;
@@ -33,11 +33,11 @@ fn within(tolerance: &str) -> n::NumericalOptions {
     }
 }
 
-fn admitted(definition: NumericalDefinition) -> NumericalBody {
+fn admitted(definition: NumericalDefinition) -> Admission {
     n::build(definition, Default::default(), &mut Decider::default()).unwrap()
 }
 
-fn written(body: &NumericalBody) -> Published {
+fn written(body: &Admission) -> Published {
     write_fitted(body, None, &mut Decider::default()).unwrap()
 }
 
@@ -59,7 +59,7 @@ fn read(file: &Published) -> (usize, f64, f64) {
 }
 
 #[track_caller]
-fn holds(name: &str, body: &NumericalBody, faces: usize, volume: f64) -> Published {
+fn holds(name: &str, body: &Admission, faces: usize, volume: f64) -> Published {
     let file = written(body);
     let (found, value, error) = read(&file);
     assert_eq!(found, faces, "{name}: faces");

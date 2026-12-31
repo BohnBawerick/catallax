@@ -456,7 +456,7 @@ impl DerivedCopyAudit {
 /// The audit is one pass over the body, so each edge has one work allowance
 /// for it, shared by the edge's derived uses (section 4.2 step 8).
 pub fn audit_derived_copies(
-    body: &NumericalBody,
+    body: &Admission,
     dec: &mut Decider,
 ) -> Result<Vec<DerivedCopyAudit>, Refusal> {
     let definition = body.definition();

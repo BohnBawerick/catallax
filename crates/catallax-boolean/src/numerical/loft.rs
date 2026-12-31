@@ -10,7 +10,7 @@ use catallax_numbers::{
 use catallax_shapes::{Plane, Point3, RationalPatch, SplineSupport, Surface, Vector3};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Face, FaceId, Loop, Lump, Model, Sense, Shell,
-    numerical::{NumericalBody, NumericalOptions},
+    numerical::{Admission, NumericalOptions},
 };
 
 use crate::BoolOp;
@@ -249,13 +249,8 @@ impl NumericalLoftSelection {
     pub fn admit_with(
         &self,
         dec: &mut Decider,
-        embed: impl FnOnce(
-            &Model,
-            BodyId,
-            NumericalOptions,
-            &mut Decider,
-        ) -> Result<NumericalBody, Refusal>,
-    ) -> Result<NumericalBody, Refusal> {
+        embed: impl FnOnce(&Model, BodyId, NumericalOptions, &mut Decider) -> Result<Admission, Refusal>,
+    ) -> Result<Admission, Refusal> {
         embed(
             &self.model,
             self.collection,

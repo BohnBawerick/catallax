@@ -76,8 +76,8 @@ const AT_POLE: f64 = 1e-6;
 /// other there.
 const TORN: usize = 8;
 
-/// How many paths the careful read tries before leaving a face to the main read.
-const TRIES: usize = 4;
+/// How many paths the careful read tries before taking its best one.
+const TRIES: usize = 8;
 
 /// The parameters that points lie within.
 fn boxed(points: &[Uv]) -> [Uv; 2] {
@@ -1080,8 +1080,8 @@ impl Chart {
             let mut best: Option<(f64, Vec<(usize, bool)>)> = None;
             let mut torn = 0;
             for k in 0..64 {
-                if careful && k >= TRIES && best.is_none() {
-                    return None;
+                if careful && k >= TRIES {
+                    break;
                 }
                 let to = self.spot(strands[s][k % strands[s].len()].0, k);
                 let from = if open.is_empty() {

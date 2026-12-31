@@ -388,6 +388,9 @@ fn span(
     let closes = || Ok::<_, Error>(form.period().is_some());
     let one = edge.vertices[0] == edge.vertices[1];
     let [start, end] = rules::edge_range(feet, along, one, &extent, closes)?;
+    // A curve that does not repeat goes from one corner to the other one way only, whatever
+    // the file says of it.
+    let along = start < end;
     let mut range = [start.min(end), start.max(end)];
     if form.limits().is_none() && form.period().is_some() {
         range = first_turn(range);
@@ -551,7 +554,7 @@ fn build(
         for (vertex, t) in edge.vertices.into_iter().zip(ends) {
             let off = length(sub(form.point(t), corners[vertex]));
             let (most, places) = reach[vertex].unwrap_or((floor, 0));
-            reach[vertex] = Some((most.max(span.apart().max(floor) + off), places + 1));
+            reach[vertex] = Some((most.max(span.apart() + off), places + 1));
         }
     }
     for side in &sides {

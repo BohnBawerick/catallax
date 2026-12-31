@@ -1433,7 +1433,7 @@ fn no_triangle_of_a_cut_ring_stands_on_its_edge() {
         });
         for i in 0..3 {
             let [from, to] = [corners[i], corners[(i + 1) % 3]];
-            let side = (triangle.face.clone(), from.min(to), from.max(to));
+            let side = (triangle.face, from.min(to), from.max(to));
             beside.entry(side).or_default().push(out);
         }
     }

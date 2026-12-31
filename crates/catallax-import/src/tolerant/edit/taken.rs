@@ -1909,7 +1909,7 @@ mod tests {
         for (basis, revolved) in [(turned, true), (pushed, false)] {
             for by in [2.5, -2.5] {
                 let form = SurfaceForm::Offset(Box::new(basis.clone()), by);
-                let taken = surface_of(&form, &place, None, &[]).expect("a surface");
+                let taken = surface_of(&form, &place, None, None, &[]).expect("a surface");
                 assert!(taken.fitted);
                 assert_eq!(
                     matches!(taken.shape, Surface::Revolution { .. }),

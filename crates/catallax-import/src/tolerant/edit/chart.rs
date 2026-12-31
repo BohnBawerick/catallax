@@ -873,7 +873,6 @@ impl Chart {
     }
 
     fn seen_by(&self, p: V, sides: &BTreeSet<Side>, exact: bool) -> Option<Option<Side>> {
-        let pieces: Vec<usize> = self.rows.keys().copied().collect();
         let own = self.uv(p, None, 0.0);
         // Past the apex is the other half of a cone, which no face is on.
         let limits = self.limits;

@@ -10,7 +10,7 @@ mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_body, preview_numerical_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_body};
 use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -450,7 +450,10 @@ fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {
         Some(BodyView::Tolerant { import, body }) => {
             drawing::of_opened(import, body, &options, dec)
         }
-        Some(BodyView::Numerical(body)) => preview_numerical_body(body, &options, dec),
+        Some(BodyView::Numerical(body)) => {
+            let (model, body) = body.solid();
+            drawing::of_model(model, body, &options, dec)
+        }
         _ => Err(Refusal::new(
             "test.opening",
             "neither approximate nor numerical",
@@ -675,7 +678,7 @@ fn wrong(part: &Part, opened_at: &[&str]) -> Vec<String> {
             ),
             Some(BodyView::Numerical(body)) => (
                 "numerical body",
-                seen(preview_numerical_body(body, &options, dec)),
+                seen(preview_body(body.solid().0, body.solid().1, &options, dec)),
             ),
             _ => panic!("{} is no solid", part.name),
         })

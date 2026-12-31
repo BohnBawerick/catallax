@@ -3544,11 +3544,11 @@ impl<'a> Given<'a> {
                 ),
             )
         };
-        let start = current_operation_work().used;
+        let search = std::cell::Cell::new(current_operation_work().used);
         let over = |tries: usize| {
             let work = current_operation_work();
             // No more than the move itself took, or little.
-            work.exhausted || (tries > 0 && work.used - start > spent.max(500_000))
+            work.exhausted || (tries > 0 && work.used - search.get() > spent.max(500_000))
         };
         // The search asks for the shape alone, which tells most of it.
         let (mut good, mut bad) = (0.0, by.abs());
@@ -3569,14 +3569,23 @@ impl<'a> Given<'a> {
             } else {
                 stops[stops.len() / 2]
             };
-            let works = once(
-                &self.lump,
-                self.face,
-                next * by.signum(),
-                &|_, _| Ok(()),
-                dec,
-            )
-            .is_ok();
+            let works = if k == 0 {
+                // A move that the whole check refuses even here has no distance
+                // to report; do not search the shape for one.  The search's own
+                // allowance is counted after this first whole check.
+                let works = made(next * by.signum(), dec);
+                search.set(current_operation_work().used);
+                works
+            } else {
+                once(
+                    &self.lump,
+                    self.face,
+                    next * by.signum(),
+                    &|_, _| Ok(()),
+                    dec,
+                )
+                .is_ok()
+            };
             if current_operation_work().exhausted {
                 break;
             }

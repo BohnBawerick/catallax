@@ -5614,6 +5614,75 @@ fn parted_faces_have_keys_of_their_own() {
     }
 }
 
+/// The search for a refused move's distance starts after the first whole check,
+/// so it still finds as much as main did on these three public parts.
+#[test]
+fn a_refused_move_offers_main_distance() {
+    let cases: [(&[u8], &str, &str, f64); 3] = [
+        (
+            include_bytes!("fixtures/refusal/lift-plate.step"),
+            "#1324",
+            "-78.620",
+            2.2,
+        ),
+        (
+            include_bytes!("fixtures/refusal/feather-blade.step"),
+            "#1541",
+            "-46.629",
+            43.7,
+        ),
+        (
+            include_bytes!("fixtures/refusal/valve-panel.step"),
+            "#1405",
+            "0.53",
+            0.513,
+        ),
+    ];
+    for (bytes, face, by, main) in cases {
+        let solid = direct(bytes);
+        let asked = Rational::parse(by).unwrap();
+        let edit = |distance_mm| Edit::OffsetFace {
+            face: face.into(),
+            distance_mm,
+        };
+        let dec = &mut Decider::default();
+        let refusal = solid
+            .clone()
+            .apply(
+                edit(asked.clone()),
+                Default::default(),
+                Default::default(),
+                dec,
+            )
+            .unwrap_err();
+        let catallax_import::numerical::ImportError::Numerical(refusal) = refusal else {
+            panic!("{refusal:?}");
+        };
+        assert_eq!(
+            refusal.code, "direct.move-face",
+            "{face} by {by}: {refusal:?}"
+        );
+        let offered = limit(&refusal.detail);
+        assert!(
+            offered + 1e-9 >= main,
+            "{face} by {by}: offered {offered}, main {main}: {}",
+            refusal.detail
+        );
+        let signed = if by.starts_with('-') {
+            -offered
+        } else {
+            offered
+        };
+        let made = solid.apply(
+            edit(Rational::parse(&format!("{signed}")).unwrap()),
+            Default::default(),
+            Default::default(),
+            dec,
+        );
+        assert!(made.is_ok(), "{face} by {signed}: {made:?}");
+    }
+}
+
 /// Every distance that a refusal offers has a result, and every refusal has the
 /// one code that a caller knows. The parts are blocks with bosses, pockets and
 /// holes at random places, some with an edge rounded or bevelled.

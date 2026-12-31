@@ -3,11 +3,10 @@
 use super::skins::{Bent, Meeting, NetSkin, RoundSkin, Straight, Threaded};
 use super::{Boundary, Carrier, Edge, Face, Jet, Path, Use, Uv, Way, refuse};
 use catallax_intersect::{CurveForm, curve_form};
-use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_numbers::{Decider, Real, Refusal};
 use catallax_shapes::binary64::vector::{V, cross, length, sub, unit};
 use catallax_shapes::binary64::{Conic, Frame, Net, Round, Strand, Tube};
 use catallax_shapes::{ConicArc, Curve, Point3, Surface, Vector3};
-use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use catallax_topology::{BodyId, Loop, Model, Sense};
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -533,53 +532,4 @@ fn met(
         }
         _ => Err(unread("an edge has a curve that is not weighed yet")),
     }
-}
-
-pub(super) fn numerical(
-    body: &NumericalBody,
-    dec: &mut Decider,
-) -> Result<Boundary<'static>, Refusal> {
-    let own = body.definition();
-    let place = |p: &[Rational; 3]| -> V { p.each_ref().map(Rational::to_f64_nearest) };
-    let mut out = Boundary::default();
-    let mut along = Vec::with_capacity(own.edges.len());
-    for edge in &own.edges {
-        dec.charge_work(4)?;
-        let [from, to] = edge.vertices;
-        let known = Known {
-            ends: Some([from, to].map(|v| place(&own.vertices[v].position))),
-            round: from == to,
-            same: edge.parameters[0] < edge.parameters[1],
-            tolerance: body
-                .stored_tolerance(EntityKind::Edge, &edge.key)
-                .map_or(0.0, |t| t.mm().to_f64_nearest()),
-        };
-        let (made, with) = plain(&edge.curve, &known, dec)?
-            .ok_or_else(|| unread("an edge has a curve that is not weighed yet"))?;
-        out.edges.push(made);
-        along.push(with);
-    }
-    for face in &own.faces {
-        dec.charge_work(4)?;
-        let (surface, off) = skin(&face.surface, dec)?;
-        out.faces.push(Face {
-            surface: Box::new(surface),
-            same: face.sense == Sense::Same,
-            loops_tell: matches!(face.surface, Surface::BSpline(_)),
-            loops: face
-                .loops
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|trim| Use {
-                            edge: trim.edge,
-                            forward: (trim.sense == Sense::Same) == along[trim.edge],
-                        })
-                        .collect()
-                })
-                .collect(),
-            tolerance: off,
-        });
-    }
-    Ok(out)
 }

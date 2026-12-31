@@ -1,37 +1,15 @@
 //! Cross-instance body adoption through the public byte API.
 
-use catallax_app::handover::{
-    read_body, read_model, read_numerical, write_body, write_model, write_numerical,
-};
+use catallax_app::handover::{read_body, read_model, write_body, write_model};
 use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
 use catallax_features::model_body::ModelBody;
 use catallax_features::{Built, evaluate};
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::Accuracy;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{RPoint3, RVector3};
-use catallax_topology::numerical::tolerance::EntityKind;
 use serde_json::{Value, json};
 
-/// Whether the body's model stores `expected` for the entity, or the entity
-/// is an edge re-tightened to exact, which stores nothing. A vertex is a
-/// rounded point and always stores its tolerance.
-fn stores_or_is_exact(
-    body: &catallax_app::NumericalBody,
-    kind: EntityKind,
-    key: &str,
-    expected: &Rational,
-) -> bool {
-    match body.stored_tolerance(kind, key) {
-        Some(stored) => stored.mm() == expected,
-        None => kind == EntityKind::Edge,
-    }
-}
-
-mod numerical_cases;
-#[path = "../../catallax-topology/tests/common/tube.rs"]
-mod numerical_tube;
 mod spline_parts;
 
 fn recipe(text: &str) -> Recipe {
@@ -233,62 +211,35 @@ fn spline_boolean_result() {
 }
 
 #[test]
-fn numerical_admission_tolerance_checks_and_history_survive() {
-    let source = catallax_app::build_numerical(
-        numerical_cases::fixture("0.001"),
-        Default::default(),
+fn fitted_admission_tolerance_and_checks_survive() {
+    let recipe = recipe(include_str!("fixtures/soliddraft-demo-boss-arc.json"));
+    let EvaluatedApplicationOutcome::Model(source) = build_incremental_with_files_without_display(
+        &recipe,
+        None,
+        &Default::default(),
         &mut Decider::default(),
     )
-    .unwrap();
-    let source = source
-        .rebuild(
-            source.definition().clone(),
-            source.options().clone(),
-            &mut Decider::default(),
-        )
-        .unwrap();
-    let bytes = write_numerical(&source, &mut Decider::default()).unwrap();
-    let imported = read_numerical(&bytes, &mut Decider::default()).unwrap();
+    .unwrap() else {
+        panic!("the exact builders refuse this round");
+    };
+    let bytes = write_model(&source, &mut Decider::default()).unwrap();
+    let imported = read_model(&bytes, &mut Decider::default()).unwrap();
     assert_eq!(
-        write_numerical(&imported, &mut Decider::default()).unwrap(),
+        write_model(&imported, &mut Decider::default()).unwrap(),
         bytes
     );
+    assert!(source.evidence().is_some());
     assert_eq!(source.evidence(), imported.evidence());
-    assert_eq!(source.options(), imported.options());
+    assert_eq!(source.tolerance_mm(), imported.tolerance_mm());
     assert_eq!(source.counts(), imported.counts());
-    assert_eq!(source.history().len(), imported.history().len());
-    assert_eq!(source.topology_faults(), Vec::new());
-    assert_eq!(imported.topology_faults(), Vec::new());
-    assert_eq!(source.tolerances(), imported.tolerances());
-    for entity in &source.tolerances().entities {
-        assert!(stores_or_is_exact(
-            &imported,
-            entity.kind,
-            &entity.key,
-            &entity.tolerance_mm
-        ));
-    }
-    let exported = |body: &catallax_app::NumericalBody| {
-        write_fitted(body, None, &mut Decider::default())
+    assert_eq!(imported.model().check(imported.body()), Vec::new());
+    let exported = |body: &catallax_features::model_body::ModelBody| {
+        body.publish(&mut Decider::default())
             .map(|file| file.bytes)
             .map_err(|refusal| (refusal.code, refusal.detail))
     };
     assert_eq!(exported(&source), exported(&imported));
     assert!(read_body(&bytes, &mut Decider::default()).is_err());
-
-    let planar = catallax_app::build_numerical(
-        numerical_tube::tube(),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let restored = read_numerical(
-        &write_numerical(&planar, &mut Decider::default()).unwrap(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let expected = exported(&planar).unwrap();
-    assert_eq!(exported(&restored).unwrap(), expected);
 }
 
 #[test]

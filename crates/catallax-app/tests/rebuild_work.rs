@@ -315,30 +315,41 @@ fn approximate_loft_fillet_reaches_the_ordinary_application_result() {
     });
     println!("ordinary numerical fillet request {work:?}");
     assert!(!work.exhausted, "{work:?}");
-    let EvaluatedApplicationOutcome::Numerical(result) = answer.unwrap() else {
+    let EvaluatedApplicationOutcome::Model(result) = answer.unwrap() else {
         panic!("finite numerical checks must not be promoted to an exact checkpoint");
     };
-    let body = result.body();
-    assert_eq!(body.kind(), catallax_topology::BodyKind::Solid);
-    let band = body
-        .definition()
-        .faces
+    let model = result.model();
+    assert_eq!(
+        model.body(result.body()).kind,
+        catallax_topology::BodyKind::Solid
+    );
+    let faces = model.faces_of_body(result.body());
+    let band = faces
         .iter()
         .find(|face| {
-            result.face_origins()[&face.key].iter().any(|origin| {
+            model.face_origins(**face).iter().any(|origin| {
                 origin.step.as_str() == "round"
                     && matches!(origin.role, catallax_recipe::Role::Blend { .. })
             })
         })
         .unwrap();
-    assert!(body.definition().faces.iter().all(|face| {
-        result
-            .face_origins()
-            .get(&face.key)
-            .is_some_and(|origins| !origins.is_empty())
-    }));
+    assert!(
+        faces
+            .iter()
+            .all(|face| !model.face_origins(*face).is_empty())
+    );
+    // The loft's sharp edges, each with the part of its curve that it is.
+    let loft = catallax_features::evaluate(&prefix, &mut Decider::default()).unwrap();
+    let (sharp, _) = catallax_features::numerical_embedding::definition_from_exact_model(
+        &loft.model,
+        loft.result,
+        "sharp loft".to_owned(),
+        &catallax_numbers::Rational::from_ratio(1, 1_000_000).unwrap(),
+        &mut Decider::default(),
+    )
+    .unwrap();
     let catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(atlas)) =
-        &band.surface
+        model.geom().surface(model.face(*band).surface)
     else {
         panic!("the numerical blend retains its fitted carrier");
     };
@@ -354,7 +365,7 @@ fn approximate_loft_fillet_reaches_the_ordinary_application_result() {
             .value
             .map(|coordinate| coordinate.mid().to_f64_nearest());
         let mut nearest = f64::INFINITY;
-        for edge in &body.source_definition().edges {
+        for edge in &sharp.edges {
             for i in 0..=32 {
                 let t = &edge.parameters[0]
                     + &((&edge.parameters[1] - &edge.parameters[0])

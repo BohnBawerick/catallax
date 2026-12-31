@@ -67,7 +67,7 @@ pub mod scene;
 pub mod soliddraft;
 pub mod step_assembly;
 pub use certified::{CertifiedApplicationBody, build_certified, certify_built};
-pub use outcome::{EvaluatedApplicationOutcome, NumericalApplicationBody};
+pub use outcome::EvaluatedApplicationOutcome;
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -593,10 +593,8 @@ pub fn build_with_opened_without_display(
                 ))
             }
             catallax_features::EvaluationOutcome::Numerical(body) => {
-                let (body, recipe, origins) = Arc::unwrap_or_clone(body).into_parts();
-                Ok(EvaluatedApplicationOutcome::Numerical(Arc::new(
-                    NumericalApplicationBody::new(body, recipe, origins),
-                )))
+                let body = Arc::unwrap_or_clone(body).into_model();
+                Ok(EvaluatedApplicationOutcome::Model(Arc::new(body)))
             }
             catallax_features::EvaluationOutcome::Tolerant(body) => {
                 Ok(EvaluatedApplicationOutcome::Tolerant(body))

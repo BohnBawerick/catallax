@@ -1,7 +1,4 @@
-NumericalBody catallax-app/src/handover.rs
 NumericalBody catallax-app/src/lib.rs
-NumericalBody catallax-app/src/outcome.rs
-NumericalBody catallax-app/tests/handover.rs
 NumericalBody catallax-app/tests/numerical.rs
 NumericalBody catallax-boolean/src/numerical/loft.rs
 NumericalBody catallax-cli/src/bounded.rs
@@ -36,11 +33,6 @@ NumericalBody catallax-import/tests/check_once.rs
 NumericalBody catallax-import/tests/common/topped_tube.rs
 NumericalBody catallax-import/tests/one_writer.rs
 NumericalBody catallax-import/tests/tolerant_healing.rs
-NumericalBody catallax-measure/src/weigh.rs
-NumericalBody catallax-measure/src/weigh/read.rs
-NumericalBody catallax-mesh/src/float/numerical.rs
-NumericalBody catallax-mesh/src/preview.rs
-NumericalBody catallax-mesh/src/preview/numerical.rs
 NumericalBody catallax-topology/src/numerical.rs
 NumericalBody catallax-topology/src/numerical/edge_gap.rs
 NumericalBody catallax-topology/src/numerical/edge_proof/tests.rs

@@ -2,9 +2,10 @@
 //! one, what the recipe answers with, and what a later warp reads back.
 
 use crate::OffsetBounds;
+use crate::boolean_tolerant::finite::Provenance;
 use crate::deform::DeformBounds;
 use catallax_import::tolerant::edit::{EditSolid, Published};
-use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
+use catallax_numbers::{Decider, MarkLog, NumericalEvidence, Rational, Real, Refusal};
 use catallax_recipe::{Origin, Recipe};
 use catallax_shapes::{Point3, PointDef};
 use catallax_topology::numerical::tolerance::BodyFrame;
@@ -30,6 +31,11 @@ pub struct ModelBody {
     offset: Option<Arc<OffsetBounds>>,
     face_keys: BTreeMap<FaceId, String>,
     edge_keys: BTreeMap<EdgeId, String>,
+    /// The checks of an admission that proved the body edge by edge.
+    evidence: Option<Arc<NumericalEvidence>>,
+    /// The rolled strips, where the body has any. Not handed between threads.
+    #[transfer(skip)]
+    strips: Option<Arc<Provenance>>,
 }
 
 impl ModelBody {
@@ -43,7 +49,48 @@ impl ModelBody {
             offset: held.offset,
             face_keys: held.face_keys,
             edge_keys: held.edge_keys,
+            evidence: None,
+            strips: None,
         }
+    }
+
+    /// The same body with the checks of an admission that proved it edge by
+    /// edge, and its rolled strips.
+    pub(crate) fn proved(
+        self,
+        evidence: NumericalEvidence,
+        strips: Option<Arc<Provenance>>,
+    ) -> Self {
+        Self {
+            evidence: Some(Arc::new(evidence)),
+            strips,
+            ..self
+        }
+    }
+
+    /// The checks of the admission, where it proved the body edge by edge.
+    pub fn evidence(&self) -> Option<&NumericalEvidence> {
+        self.evidence.as_deref()
+    }
+
+    /// The key a maker gave a face.
+    pub fn face_key(&self, face: FaceId) -> Option<&str> {
+        self.face_keys.get(&face).map(String::as_str)
+    }
+
+    /// The origins of every face, by the key its maker gave it.
+    pub fn face_origins(&self) -> BTreeMap<String, Vec<Origin>> {
+        self.face_keys
+            .iter()
+            .map(|(face, key)| (key.clone(), self.model.face_origins(*face).to_vec()))
+            .collect()
+    }
+
+    /// Stored rolling construction of a face, by its key, including its
+    /// numerical spine and rails. The fit's sampled error is not a certificate
+    /// for a section.
+    pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
+        self.strips.as_ref()?.strip(face)
     }
 
     /// The recipe the body was built from.
@@ -105,7 +152,7 @@ impl ModelBody {
     /// The STEP file of the body, written as every solid within a tolerance is,
     /// and opened from the written bytes.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
-        EditSolid::of_model(&self.model, self.body, dec)?.publish(dec)
+        EditSolid::of_model_within(&self.model, self.body, &self.tolerance_mm, dec)?.publish(dec)
     }
 }
 
@@ -390,6 +437,62 @@ pub(crate) fn hold(
         Apart::Carried,
         dec,
     )
+}
+
+impl HeldModel {
+    /// A body that an admission already gave its tolerances, taken as the
+    /// model holds it: nothing is measured again. `definition` is what it was
+    /// admitted from, whose entities the model holds in its order, and
+    /// `origins` names its faces by their keys there.
+    pub(crate) fn adopted(
+        (model, body): (&Model, BodyId),
+        definition: &NumericalDefinition,
+        floor_mm: Rational,
+        options: NumericalOptions,
+        origins: &BTreeMap<String, Vec<Origin>>,
+    ) -> Self {
+        let mut model = model.clone();
+        let mut vertex_ids = model.vertices_of_body(body);
+        let mut edge_ids = model.edges_of_body(body);
+        let mut face_ids = model.faces_of_body(body);
+        vertex_ids.sort_unstable();
+        edge_ids.sort_unstable();
+        face_ids.sort_unstable();
+        let mut places = BTreeMap::new();
+        for (id, face) in face_ids.iter().zip(&definition.faces) {
+            model.set_face_origins(*id, origins.get(&face.key).cloned().unwrap_or_default());
+            for (boundary, row) in face.loops.iter().enumerate() {
+                for (use_index, trim) in row.iter().enumerate() {
+                    places.insert(
+                        (*id, boundary, use_index),
+                        (trim.uv.clone(), trim.tag.clone()),
+                    );
+                }
+            }
+        }
+        Self {
+            vertex_keys: vertex_ids
+                .into_iter()
+                .zip(definition.vertices.iter().map(|vertex| vertex.key.clone()))
+                .collect(),
+            edge_keys: edge_ids
+                .into_iter()
+                .zip(definition.edges.iter().map(|edge| edge.key.clone()))
+                .collect(),
+            face_keys: face_ids
+                .into_iter()
+                .zip(definition.faces.iter().map(|face| face.key.clone()))
+                .collect(),
+            floor_mm,
+            options,
+            name: definition.name.clone(),
+            places,
+            deformation: None,
+            offset: None,
+            model,
+            body,
+        }
+    }
 }
 
 /// The source a warp reads: the body as a definition, its copies, its shells

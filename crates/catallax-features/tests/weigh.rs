@@ -2,7 +2,7 @@
 
 use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
 use catallax_import::tolerant::{edit, opened};
-use catallax_measure::weigh::{Measured, WITHIN, Weight, weigh_body, weigh_numerical};
+use catallax_measure::weigh::{Measured, WITHIN, Weight, weigh_body};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{FORMAT_V6, Recipe, StepId};
 use serde_json::{Value, json};
@@ -32,7 +32,10 @@ fn weight(outcome: &EvaluationOutcome) -> Weight {
             let built = built.built();
             weigh_body(&built.model, built.result, WITHIN, dec)
         }
-        EvaluationOutcome::Numerical(built) => weigh_numerical(built.body(), WITHIN, dec),
+        EvaluationOutcome::Numerical(built) => {
+            let (model, body) = built.body().solid();
+            weigh_body(model, body, WITHIN, dec)
+        }
         EvaluationOutcome::Model(built) => weigh_body(built.model(), built.body(), WITHIN, dec),
         EvaluationOutcome::Tolerant(built) => {
             edit::weigh_opened(built.opened(), 0, WITHIN, dec).map(|found| found.0)

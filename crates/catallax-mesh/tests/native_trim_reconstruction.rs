@@ -901,8 +901,9 @@ fn a_fitted_bore_is_covered_once_within_the_chord_target() {
         &mut Decider::default(),
     )
     .unwrap();
-    let view = catallax_mesh::preview_numerical_body(
-        &body,
+    let view = drawing::of_model(
+        body.solid().0,
+        body.solid().1,
         &PreviewOptions::default(),
         &mut Decider::default(),
     )
@@ -941,7 +942,7 @@ fn a_corner_off_its_faces_by_its_tolerance_draws_at_a_finer_chord() {
         chord_tolerance: Rational::parse("0.001").unwrap(),
         ..PreviewOptions::default()
     };
-    let view = catallax_mesh::preview_numerical_body(&body, &fine, dec).unwrap();
+    let view = drawing::of_model(body.solid().0, body.solid().1, &fine, dec).unwrap();
     assert_eq!(view.faces.len(), 5);
     assert_covered_once(&view, &|_, _| 0.0);
     let volume = volume(&view);

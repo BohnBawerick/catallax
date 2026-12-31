@@ -17,14 +17,8 @@ use catallax_import::{
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 
-use super::{numerical, preview_body};
-use crate::{
-    PreviewMesh, PreviewOptions,
-    float::{
-        DISPLAY_DESCRIPTION_VERSION, DisplayDescription, DisplayEdge, DisplayEdgeUse, DisplayFace,
-        DisplayFrame, DisplayLoop, DisplaySpline, DisplaySurface, DisplayTrimSample,
-    },
-};
+use super::preview_body;
+use crate::{PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];
 type Mesh = PreviewMesh<String, String>;
@@ -50,7 +44,6 @@ enum Form {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Route {
     Opened,
-    Fitted,
 }
 
 /// What bounds the face.
@@ -376,24 +369,6 @@ fn round() -> Vec<Weighted> {
         .collect()
 }
 
-/// The parameter of a quarter's rational arc at a part of its angle.
-fn arc_parameter(degrees: f64) -> f64 {
-    let quarter = (degrees / 90.0).floor();
-    let angle = (degrees - quarter * 90.0).to_radians();
-    let (mut low, mut high) = (0.0, 1.0);
-    for _ in 0..60 {
-        let t: f64 = (low + high) * 0.5;
-        let w = 0.5f64.sqrt();
-        let [a, b, c] = [(1.0 - t).powi(2), 2.0 * w * t * (1.0 - t), t * t];
-        if (b + c).atan2(a + b) < angle {
-            low = t;
-        } else {
-            high = t;
-        }
-    }
-    quarter + (low + high) * 0.5
-}
-
 /// STEP text for a few entities, numbered in the order they are added.
 #[derive(Default)]
 struct Step(Vec<String>);
@@ -603,203 +578,6 @@ fn step_text(cell: &Cell, flag: bool) -> String {
     text
 }
 
-/// The body as a fitted one is described to the drawing.
-fn description(cell: &Cell, flag: bool, chord: f64) -> DisplayDescription<String, String> {
-    let circles = cell.circles(flag);
-    let frame = DisplayFrame {
-        origin: [0.0; 3],
-        x: [1.0, 0.0, 0.0],
-        y: [0.0, 1.0, 0.0],
-        z: [0.0, 0.0, 1.0],
-    };
-    let mut result = DisplayDescription {
-        version: DISPLAY_DESCRIPTION_VERSION,
-        origin: [0.0; 3],
-        edges: Vec::new(),
-        faces: Vec::new(),
-    };
-    for (i, circle) in circles.iter().enumerate() {
-        let step = (chord / circle.radius).sqrt().min(TAU / 8.0);
-        let count = (TAU / step).ceil() as usize;
-        let mut points: Vec<P> = (0..count)
-            .map(|k| circle.at(k as f64 / count as f64))
-            .collect();
-        points.push(points[0]);
-        if !cell.along {
-            points.reverse();
-        }
-        result.edges.push(DisplayEdge {
-            edge: format!("rim-{i}"),
-            points,
-        });
-    }
-    // Every face runs an edge from its start, in its own direction.
-    let uses = |edge: usize, forward: bool, uv: &dyn Fn(f64) -> [f64; 2]| {
-        let count = result.edges[edge].points.len() - 1;
-        let samples = (0..=count).map(|k| DisplayTrimSample {
-            point: if forward == cell.along { k } else { count - k },
-            uv: {
-                let along = k as f64 / count as f64;
-                uv(if forward { along } else { 1.0 - along })
-            },
-        });
-        DisplayLoop {
-            uses: vec![DisplayEdgeUse {
-                edge,
-                samples: samples.collect(),
-            }],
-            vertex: None,
-        }
-    };
-    // The place of each rim's point in the chart of the turning face.
-    let place = |circle: usize, turn: f64| -> [f64; 2] {
-        let whole = match cell.rims {
-            Rims::Parallels(low, high) => {
-                let v = if cell.outline.pole(low) || circle == 1 {
-                    high
-                } else {
-                    low
-                };
-                let rim = &circles[circle];
-                let start = rim.start[1].atan2(rim.start[0]).to_degrees();
-                [start + 360.0 * turn * rim.axis[2], v]
-            }
-            // About the axis that has the face on its left it runs down the tube.
-            Rims::Meridians(low, high) => {
-                let sign = if circle == 0 { -1.0 } else { 1.0 };
-                [[low, high][circle], 360.0 * turn * sign]
-            }
-        };
-        if cell.form == Form::Plain {
-            let v = match cell.outline {
-                Outline::Line { radius, slope } if slope != 0.0 => whole[1] + radius / slope,
-                Outline::Line { .. } => whole[1],
-                Outline::Circle { .. } => whole[1] / 360.0,
-            };
-            [whole[0] / 360.0, v]
-        } else {
-            let v = match cell.outline {
-                Outline::Line { .. } => {
-                    let (ends, _, _) = profile(cell.outline, cell.rims);
-                    let [low, high] = [ends[0].0[1], ends[1].0[1]];
-                    (whole[1] - low) / (high - low)
-                }
-                Outline::Circle { major: 0.0, .. } => arc_parameter(whole[1] + 90.0),
-                Outline::Circle { .. } => arc_parameter(whole[1]),
-            };
-            [arc_parameter(whole[0]), v]
-        }
-    };
-    let (surface, periods) = match (cell.form, cell.outline) {
-        (Form::Plain, Outline::Line { radius, slope: 0.0 }) => (
-            DisplaySurface::Cylinder { frame, radius },
-            [Some(1.0), None],
-        ),
-        (Form::Plain, Outline::Line { radius, slope }) => (
-            DisplaySurface::Cone {
-                frame: DisplayFrame {
-                    origin: [0.0, 0.0, -radius / slope],
-                    ..frame
-                },
-                slope,
-            },
-            [Some(1.0), None],
-        ),
-        (Form::Plain, Outline::Circle { major: 0.0, minor }) => (
-            DisplaySurface::Sphere {
-                frame,
-                radius: minor,
-            },
-            [Some(1.0), None],
-        ),
-        (Form::Plain, Outline::Circle { major, minor }) => (
-            DisplaySurface::Torus {
-                frame,
-                major,
-                minor,
-            },
-            [Some(1.0); 2],
-        ),
-        _ => {
-            let (points, degree, knots) = profile(cell.outline, cell.rims);
-            let net = points
-                .iter()
-                .flat_map(|([r, z], v)| {
-                    round()
-                        .into_iter()
-                        .map(move |([x, y], w)| ([x * r, y * r, *z], v * w))
-                })
-                .collect::<Vec<_>>();
-            (
-                DisplaySurface::BSpline(DisplaySpline {
-                    degree: [2, degree],
-                    knots: [arc_knots(4), knots],
-                    size: [9, points.len()],
-                    points: net.iter().map(|(p, _)| *p).collect(),
-                    weights: Some(net.iter().map(|(_, w)| *w).collect()),
-                }),
-                [None; 2],
-            )
-        }
-    };
-    let turning = DisplayFace {
-        face: "turning".into(),
-        reversed: flag != cell.right,
-        surface,
-        bounds: [[0.0, 1.0]; 2],
-        periods,
-        loops: (0..circles.len())
-            .map(|i| uses(i, true, &|turn| place(i, turn)))
-            .collect(),
-    };
-    let mut faces = vec![turning];
-    if cell.closing() == Closing::Discs {
-        for (i, circle) in circles.iter().enumerate() {
-            let out = circle.axis.map(|v| -v);
-            let (x, y) = (circle.start, cross(out, circle.start));
-            let reach = circle.radius;
-            faces.push(DisplayFace {
-                face: format!("disc-{i}"),
-                reversed: false,
-                surface: DisplaySurface::Plane(DisplayFrame {
-                    origin: circle.centre,
-                    x,
-                    y,
-                    z: out,
-                }),
-                bounds: [[-reach, reach]; 2],
-                periods: [None; 2],
-                loops: vec![uses(i, false, &|turn| {
-                    let (sin, cos) = (turn * TAU).sin_cos();
-                    [reach * cos, -reach * sin]
-                })],
-            });
-        }
-    } else {
-        faces.push(DisplayFace {
-            face: "wall".into(),
-            reversed: !wall_flag(&circles),
-            surface: DisplaySurface::Cylinder {
-                frame,
-                radius: circles[0].radius,
-            },
-            bounds: [[0.0, 1.0]; 2],
-            periods: [Some(1.0), None],
-            loops: (0..2)
-                .map(|i| {
-                    uses(i, false, &|turn| {
-                        let rim = &circles[i];
-                        let start = rim.start[1].atan2(rim.start[0]) / TAU;
-                        [start + turn * rim.axis[2], rim.centre[2]]
-                    })
-                })
-                .collect(),
-        });
-    }
-    result.faces = faces;
-    result
-}
-
 /// The area of the first face and the volume a mesh encloses.
 fn measure(mesh: &Mesh) -> (f64, f64) {
     let corners = |vertices: [usize; 3]| vertices.map(|at| mesh.positions[at]);
@@ -862,12 +640,6 @@ impl Cell {
                 preview_body(&filled.model, filled.body, &options, dec)
                     .map(|mesh| mesh.named(&filled))
                     .map_err(|error| format!("{error:?}"))
-            }
-            Route::Fitted => {
-                let chord = options.chord_tolerance.to_f64_nearest();
-                numerical::pass(&description(self, flag, chord), (None, 0.0), &options, dec)
-                    .map_err(|error| format!("{error:?}"))?
-                    .ok_or_else(|| "left for a finer pass".into())
             }
         }
     }
@@ -984,11 +756,6 @@ fn cells(route: Route) -> Vec<Cell> {
     let mut cells = Vec::new();
     for (outline, rims) in shapes() {
         for form in [Form::Plain, Form::Revolved, Form::Spline] {
-            // A fitted body has no surface of revolution. Its splines stand for
-            // both.
-            if route == Route::Fitted && form == Form::Revolved {
-                continue;
-            }
             for &rims in &rims {
                 for n in 0..8 {
                     cells.push(Cell {
@@ -1013,7 +780,7 @@ fn cells(route: Route) -> Vec<Cell> {
 /// directions and flags, a different one from its neighbours. All else is drawn
 /// whole.
 fn usual(route: Route) -> Vec<Cell> {
-    let slow = |cell: &Cell| cell.form != Form::Plain && route != Route::Fitted && !cell.coarse;
+    let slow = |cell: &Cell| cell.form != Form::Plain && !cell.coarse;
     let mut cells = cells(route);
     let mut number = 0;
     cells.retain(|cell| {
@@ -1061,20 +828,13 @@ fn drawn_right(cells: &[Cell]) {
 fn every_turning_face_is_drawn_as_its_part_from_its_file() {
     drawn_right(&usual(Route::Opened));
 }
-#[test]
-fn every_turning_face_is_drawn_as_its_part_by_the_fitted_route() {
-    drawn_right(&usual(Route::Fitted));
-}
-
-/// The whole table, 1,400 cells: some minutes on eight cores.
+/// The whole table, 840 cells: some minutes on eight cores.
 #[test]
 #[ignore = "takes minutes; every_turning_face_* draw all but the slow cells"]
 fn every_cell_of_the_table_is_drawn_right() {
-    for (route, count) in [(Route::Opened, 840), (Route::Fitted, 560)] {
-        let cells = cells(route);
-        assert_eq!(cells.len(), count);
-        drawn_right(&cells);
-    }
+    let cells = cells(Route::Opened);
+    assert_eq!(cells.len(), 840);
+    drawn_right(&cells);
 }
 
 /// The table's own truths, where a hand calculation gives them.

@@ -182,6 +182,30 @@ impl EditSolid {
         })
     }
 
+    /// [`Self::of_model`] for a body admitted within `within` millimetres:
+    /// it states no more than that, unless an edge or a corner of it is wider.
+    pub fn of_model_within(
+        model: &Model,
+        body: BodyId,
+        within: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let edges = model.edges_of_body(body).into_iter();
+        let corners = model.vertices_of_body(body).into_iter();
+        let most = edges
+            .filter_map(|edge| model.edge(edge).tolerance.as_ref())
+            .chain(corners.filter_map(|corner| model.vertex(corner).tolerance.as_ref()))
+            .map(|tolerance| tolerance.mm())
+            .fold(within, |most, own| most.max(own))
+            .to_f64_nearest();
+        let origin = |face| model.face_origins(face).to_vec();
+        Ok(Self {
+            solid: taken::taken_within(model, body, &origin, most, dec)?,
+            kept: None,
+            copies: None,
+        })
+    }
+
     /// A drill's shape from a point along a direction. `None` where the
     /// bands have no length.
     /// The flat it starts with carries `start`.

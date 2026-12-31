@@ -1126,12 +1126,8 @@ fn checked_corpus_faces_stay_within_their_reported_bounds() {
                 eprintln!("{case}: tolerant outcome has no per-face exact display bound");
                 continue;
             }
-            Ok(EvaluatedApplicationOutcome::Numerical(_)) => {
-                eprintln!("{case}: numerical outcome has no per-face exact display bound");
-                continue;
-            }
             Ok(EvaluatedApplicationOutcome::Model(_)) => {
-                eprintln!("{case}: a form has no per-face exact display bound");
+                eprintln!("{case}: a fitted body has no per-face exact display bound");
                 continue;
             }
             Err(err) => {

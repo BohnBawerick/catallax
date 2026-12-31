@@ -171,7 +171,8 @@ fn check(name: &str, built: &Built, volume: f64) {
                 drawn(&catallax_mesh::preview_body(model, body, &options, dec).unwrap())
             }
             BodyView::Numerical(body) => {
-                drawn(&catallax_mesh::preview_numerical_body(body, &options, dec).unwrap())
+                let (model, body) = body.solid();
+                drawn(&catallax_mesh::preview_body(model, body, &options, dec).unwrap())
             }
             BodyView::Tolerant { import, body } => {
                 drawn(&drawing::of_opened(import, body, &options, dec).unwrap())

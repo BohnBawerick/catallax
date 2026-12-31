@@ -438,26 +438,15 @@ fn an_edited_body_is_saved_with_its_history() {
 
     let bytes = encode(&next, &mut dec).unwrap();
     let decoded: NumericalBody = decode(&bytes, &mut dec).unwrap();
-    assert_eq!(decoded.source_definition().name, "original quarter");
     assert_eq!(decoded.definition().name, "edited quarter");
-    let [previous] = decoded.history() else {
-        panic!("one previous admission must be retained");
+    let [trim] = decoded.native_trims() else {
+        panic!("one native trim must be retained");
     };
-    assert_eq!(previous.definition.name, "original quarter");
-    for (trims, expected) in [
-        (decoded.source_native_trims.as_slice(), &original),
-        (decoded.native_trims(), &edited),
-        (previous.native_trims.as_slice(), &original),
-    ] {
-        let [trim] = trims else {
-            panic!("one native trim must be retained");
-        };
-        assert_eq!(trim.face, expected.face);
-        assert_eq!(trim.edge, expected.edge);
-        assert_eq!(trim.boundary, expected.boundary);
-        assert_eq!(trim.use_index, expected.use_index);
-        assert!(trim.curve.same_definition(&expected.curve));
-    }
+    assert_eq!(trim.face, edited.face);
+    assert_eq!(trim.edge, edited.edge);
+    assert_eq!(trim.boundary, edited.boundary);
+    assert_eq!(trim.use_index, edited.use_index);
+    assert!(trim.curve.same_definition(&edited.curve));
     assert_eq!(decoded.counts(), next.counts());
     assert_eq!(decoded.tolerances().entities, next.tolerances().entities);
 }

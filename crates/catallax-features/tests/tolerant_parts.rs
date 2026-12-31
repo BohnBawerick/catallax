@@ -1379,6 +1379,22 @@ fn a_slit_ring_shows_its_walls_after_a_cut_at_the_slit() {
     }
 }
 
+/// A cut along the axis of a drilled hole leaves two lines that meet at the tip of its cone.
+/// Drawn from the tip, the one can be taken for the other, which never comes to its end.
+#[test]
+fn a_hole_cut_through_its_tip_is_drawn_in_little_time() {
+    let drilled = part(include_bytes!(
+        "../../../tools/guard/parts/walls-drilled.step"
+    ));
+    let steps = [
+        cube(["-6", "20", "5.6"], ["72", "24", "4.8"]),
+        boolean("cut", "subtract", "part", "tool"),
+    ];
+    let result = drilled.tolerant("a cut along a drilled hole", &steps);
+    let left = shown(result.opened());
+    assert!((left - 30_660.5).abs() < 0.3, "{left}");
+}
+
 /// Through the hollow side of a ring run lines that lie in its surface, and points along one
 /// are nearly in one line. No triangle between such points stands on its edge.
 #[test]

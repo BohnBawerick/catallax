@@ -469,7 +469,7 @@ pub(crate) fn traced_edge(model: &Model, id: EdgeId, chord: f64) -> Option<Vec<X
     }
     let options = DisplayOptions {
         chord_tolerance: chord,
-        max_edge_points: usize::MAX,
+        ..DisplayOptions::default()
     };
     let reader = edges::Reader {
         model,

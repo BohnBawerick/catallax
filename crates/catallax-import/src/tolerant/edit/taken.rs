@@ -1177,8 +1177,7 @@ fn as_marked(
                     tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
                         + if *fit { fitted::FIT } else { 0.0 },
                     moved: model.face_moved(*id).map_or(0.0, Rational::to_f64_nearest),
-                    // Its pieces are all of one body: none may run into another.
-                    body: 0,
+                    body: model.face_part(*id) as usize,
                 });
             }
         }

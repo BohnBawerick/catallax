@@ -45,6 +45,24 @@ impl Model {
         self.face_moves.insert(face, Arc::new(moved));
     }
 
+    /// Stores which of the solids of its body a face is of. The solids of a body
+    /// may run into each other, and only this says whose a hollow is.
+    pub fn set_face_part(&mut self, face: FaceId, part: u32) {
+        self.not_journaled("which solid a face is of");
+        self.face(face);
+        if part == 0 {
+            self.face_parts.remove(&face);
+        } else {
+            self.face_parts.insert(face, part);
+        }
+    }
+
+    /// Which of the solids of its body a face is of, counted from zero.
+    pub fn face_part(&self, face: FaceId) -> u32 {
+        self.face(face);
+        self.face_parts.get(&face).copied().unwrap_or(0)
+    }
+
     /// How far healing moved a corner of a face, where it did.
     pub fn face_moved(&self, face: FaceId) -> Option<&Rational> {
         self.face(face);

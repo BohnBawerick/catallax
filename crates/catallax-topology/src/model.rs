@@ -72,6 +72,7 @@ pub struct Model {
     // What is told of a body or a face of one with tolerances: see `told.rs`.
     pub(crate) body_facts: OrdMap<BodyId, std::sync::Arc<crate::BodyFacts>>,
     pub(crate) face_moves: OrdMap<FaceId, std::sync::Arc<catallax_numbers::Rational>>,
+    pub(crate) face_parts: OrdMap<FaceId, u32>,
     pub(crate) traces: OrdMap<CoedgeId, std::sync::Arc<crate::Trace>>,
     pub(crate) body_checks: OrdMap<BodyId, Vec<crate::BodyCheck>>,
     // Where a turned copy came from. It only makes later questions cheaper, so

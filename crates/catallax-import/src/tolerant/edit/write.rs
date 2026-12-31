@@ -1857,9 +1857,14 @@ pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), 
 pub(super) fn stored(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
     let paths = vec![None; solid.faces.len()];
     let mut as_is = solid.clone();
-    // The one solid has a cone from its tip up.
+    // The one solid has a cone from its tip up, and no ring that runs into itself.
     for i in 0..as_is.faces.len() {
-        if matches!(*as_is.faces[i].surface, Surface::Cone { slope, .. } if slope < 0.0) {
+        let other_form = match *as_is.faces[i].surface {
+            Surface::Cone { slope, .. } => slope < 0.0,
+            Surface::Torus { major, minor, .. } => major <= minor,
+            _ => false,
+        };
+        if other_form {
             as_is.faces[i].surface = std::sync::Arc::new(surface_written(&as_is, i));
         }
     }
@@ -1896,6 +1901,9 @@ fn tell(model: &mut Model, added: &super::model::Added, solid: &Solid) -> Result
         if face.moved > 0.0 {
             model.set_face_moved(*id, exact(face.moved)?);
         }
+        let part = u32::try_from(face.body)
+            .map_err(|_| Refusal::new("tolerant.geometry", "a body has too many solids"))?;
+        model.set_face_part(*id, part);
     }
     Ok(())
 }

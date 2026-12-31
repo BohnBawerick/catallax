@@ -458,7 +458,10 @@ impl Part {
                 &self.chord,
                 keep,
             ),
-            Err(catallax_features::BuildError::Geometry { refusal, .. }) => refused(refusal.code),
+            Err(catallax_features::BuildError::Geometry { refusal, .. }) => {
+                eprintln!("DETAIL {}: {}", refusal.code, refusal.detail);
+                refused(refusal.code)
+            }
             Err(catallax_features::BuildError::Recipe(_)) => refused("recipe"),
         };
         found["work"] = work.used.into();
@@ -496,7 +499,12 @@ impl Part {
                 &self.chord,
                 keep,
             ),
-            Err(error) => refused(&code(error)),
+            Err(error) => {
+                if let catallax_import::numerical::ImportError::Numerical(refusal) = &error {
+                    eprintln!("DETAIL {}: {}", refusal.code, refusal.detail);
+                }
+                refused(&code(error))
+            }
         };
         found["work"] = work.used.into();
         found

@@ -1512,13 +1512,21 @@ impl Solid {
                             .iter()
                             .map(|row| {
                                 if mirrors {
-                                    row.iter()
+                                    let mut out: Vec<Use> = row
+                                        .iter()
                                         .rev()
                                         .map(|u| Use {
                                             edge: u.edge,
                                             forward: !u.forward,
                                         })
-                                        .collect()
+                                        .collect();
+                                    // Turn every loop over, as the surface is, and start it
+                                    // where it started before, so a face taken as written
+                                    // still reads so.
+                                    if out.len() > 1 {
+                                        out.rotate_right(1);
+                                    }
+                                    out
                                 } else {
                                     row.clone()
                                 }

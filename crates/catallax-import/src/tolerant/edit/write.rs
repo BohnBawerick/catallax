@@ -3,10 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::binary64::Jet;
 use catallax_step::{MeasuredStepOptions, MeasuredStepReport, write_measured_step};
-use catallax_topology::{BodyId, Loop, Model};
+use catallax_topology::{BodyFacts, BodyId, Loop, Model};
 
 use super::boolean::JOIN;
 use super::geom::{
@@ -1846,8 +1846,66 @@ pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result
 pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
     let (solid, _) = ready(&longest_first(solid), true, dec)?;
     let mut model = Model::new();
-    let added = super::model::add(&mut model, &drawn(solid, dec)?, dec)?;
+    let drawn = drawn(solid, dec)?;
+    let added = super::model::add(&mut model, &drawn, dec)?;
+    tell(&mut model, &added, &drawn.solid)?;
     Ok((model, added.body))
+}
+
+/// The solid as a body of the one solid with the faces and edges it has: nothing is cut or
+/// joined for a file. What an edit takes is what it gets back.
+pub(super) fn stored(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
+    let paths = vec![None; solid.faces.len()];
+    let mut as_is = solid.clone();
+    // The one solid has a cone from its tip up, and no ring that runs into itself.
+    for i in 0..as_is.faces.len() {
+        let other_form = match *as_is.faces[i].surface {
+            Surface::Cone { slope, .. } => slope < 0.0,
+            Surface::Torus { major, minor, .. } => major <= minor,
+            _ => false,
+        };
+        if other_form {
+            as_is.faces[i].surface = std::sync::Arc::new(surface_written(&as_is, i));
+        }
+    }
+    let drawn = Drawn {
+        solid: as_is,
+        paths,
+        kept: true,
+    };
+    let mut model = Model::new();
+    let added = super::model::add(&mut model, &drawn, dec)?;
+    tell(&mut model, &added, solid)?;
+    Ok((model, added.body))
+}
+
+/// Stores on the model what the solid holds beside its shape.
+fn tell(model: &mut Model, added: &super::model::Added, solid: &Solid) -> Result<(), Refusal> {
+    let exact = |x: f64| {
+        Rational::from_f64_exact(x)
+            .ok_or_else(|| Refusal::new("tolerant.geometry", "a number of the solid has no value"))
+    };
+    let touches = (solid.touches.iter())
+        .map(|[x, y, z]| Ok([exact(*x)?, exact(*y)?, exact(*z)?]))
+        .collect::<Result<_, Refusal>>()?;
+    model.set_body_facts(
+        added.body,
+        BodyFacts {
+            touches,
+            unsure: solid.unsure.clone(),
+            solid_name: solid.name.solid.clone(),
+            product_name: solid.name.product.clone(),
+        },
+    );
+    for (id, face) in added.faces.iter().zip(&solid.faces) {
+        if face.moved > 0.0 {
+            model.set_face_moved(*id, exact(face.moved)?);
+        }
+        let part = u32::try_from(face.body)
+            .map_err(|_| Refusal::new("tolerant.geometry", "a body has too many solids"))?;
+        model.set_face_part(*id, part);
+    }
+    Ok(())
 }
 
 /// The solid with the first direction of each ellipse along its longer half. The one
@@ -1937,6 +1995,7 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     Ok(Drawn {
         solid,
         paths: found,
+        kept: false,
     })
 }
 
@@ -2124,6 +2183,95 @@ pub(super) fn is_round(surface: &Surface) -> bool {
 mod tests {
     use super::super::solid::{Edge, Face, Vertex};
     use super::*;
+
+    /// The one solid holds all that the edit solid holds beside its shape: a body that
+    /// goes there and back is the same body.
+    #[test]
+    fn what_is_told_of_a_body_comes_back_from_the_model() {
+        let dec = &mut Decider::default();
+        let band = crate::tolerant::edit::drill::DrillBand {
+            depth: [0.0, 10.0],
+            radius: [4.0, 4.0],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let mut solid =
+            crate::tolerant::edit::drill::solid([0.0; 3], [0.0, 0.0, 1.0], &[band]).unwrap();
+        solid.touches = vec![[4.0, 0.0, 2.5]];
+        solid.unsure = Some("its marks do not agree".to_owned());
+        solid.name = super::super::solid::Name {
+            solid: "pin".to_owned(),
+            product: "pin-17".to_owned(),
+        };
+        solid.faces[0].moved = 0.003;
+        let (model, id) = body(&solid, dec).unwrap();
+        let back = super::super::taken::taken(&model, id, &|_| Vec::new(), dec).unwrap();
+        assert_eq!(back.touches, solid.touches);
+        assert_eq!(back.unsure, solid.unsure);
+        assert_eq!(back.name, solid.name);
+        let moved = back
+            .faces
+            .iter()
+            .filter(|face| face.moved.total_cmp(&0.003).is_eq());
+        assert_eq!(moved.count(), 1);
+    }
+
+    /// Stored as it is, a body keeps its faces, edges and corners.
+    #[test]
+    fn a_stored_body_is_the_same_body() {
+        let dec = &mut Decider::default();
+        let band = |radius: f64, long: f64| crate::tolerant::edit::drill::DrillBand {
+            depth: [0.0, long],
+            radius: [radius, radius],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let rod = |at: V, radius: f64, long: f64| {
+            crate::tolerant::edit::drill::solid(at, [0.0, 0.0, 1.0], &[band(radius, long)]).unwrap()
+        };
+        let tube = crate::tolerant::edit::boolean::boolean(
+            &rod([0.0; 3], 8.0, 10.0),
+            &rod([0.0, 0.0, -5.0], 3.0, 20.0),
+            crate::tolerant::edit::boolean::Kind::Subtract,
+            dec,
+        )
+        .unwrap();
+        // Two bores across each other leave edges that are no line or circle.
+        let across = crate::tolerant::edit::drill::solid(
+            [-20.0, 0.0, 5.0],
+            [1.0, 0.0, 0.0],
+            &[band(2.0, 40.0)],
+        )
+        .unwrap();
+        let crossed = crate::tolerant::edit::boolean::boolean(
+            &tube,
+            &across,
+            crate::tolerant::edit::boolean::Kind::Subtract,
+            dec,
+        )
+        .unwrap();
+        for solid in [rod([0.0; 3], 4.0, 10.0), tube, crossed] {
+            let (model, id) = stored(&solid, dec).unwrap();
+            let back = super::super::taken::loaded(&model, id, dec).unwrap();
+            let counts = |s: &Solid| (s.faces.len(), s.edges.len(), s.vertices.len());
+            assert_eq!(counts(&back), counts(&solid));
+            let loops = |s: &Solid| -> Vec<Vec<usize>> {
+                (s.faces.iter())
+                    .map(|face| face.loops.iter().map(Vec::len).collect())
+                    .collect()
+            };
+            assert_eq!(loops(&back), loops(&solid));
+            // No corner moves, and nothing is looser than it was.
+            for (a, b) in solid.vertices.iter().zip(&back.vertices) {
+                let most = a.tol.max(1e-9) * (1.0 + 1e-9);
+                assert!(dist(a.p, b.p) <= 1e-12 && b.tol <= most, "{a:?} {b:?}");
+            }
+            for (a, b) in solid.edges.iter().zip(&back.edges) {
+                let most = a.tol.max(1e-9) * (1.0 + 1e-9);
+                assert!(b.tol <= most, "{:e} {:e}", a.tol, b.tol);
+            }
+        }
+    }
 
     /// A whole circle has its corner at its own start in the file, and keeps the way it
     /// goes. An arc, and an ellipse that is no circle, keep their curves.

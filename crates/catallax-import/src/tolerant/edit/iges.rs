@@ -78,6 +78,7 @@ fn drawn(solid: &Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     Ok(Drawn {
         solid,
         paths: found,
+        kept: false,
     })
 }
 

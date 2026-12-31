@@ -90,6 +90,28 @@ pub struct EditSolid {
     copies: Option<Vec<(std::sync::Arc<Solid>, geom::Map)>>,
 }
 
+/// A body as a recipe holds it between two steps: a body of the one solid. An edit reads
+/// its own copy from it and gives a new one back, so nothing outlives a step that the one
+/// solid does not hold.
+#[derive(Clone, Debug)]
+pub struct StoredSolid {
+    model: Model,
+    body: BodyId,
+    /// The file the body was judged in, as [`EditSolid`] has it.
+    kept: Option<std::sync::Arc<gate::Kept>>,
+}
+
+impl StoredSolid {
+    /// The body as an edit works with it.
+    pub fn load(&self, dec: &mut Decider) -> Result<EditSolid, Refusal> {
+        Ok(EditSolid {
+            solid: taken::loaded(&self.model, self.body, dec)?,
+            kept: self.kept.clone(),
+            copies: None,
+        })
+    }
+}
+
 /// The motion that moves nothing.
 const STILL: geom::Map = geom::Map {
     rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -183,6 +205,16 @@ impl EditSolid {
             solid: taken::taken(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
             kept: None,
             copies: None,
+        })
+    }
+
+    /// The body as it is held between two steps.
+    pub fn store(&self, dec: &mut Decider) -> Result<StoredSolid, Refusal> {
+        let (model, body) = write::stored(&self.solid, dec)?;
+        Ok(StoredSolid {
+            model,
+            body,
+            kept: self.kept.clone(),
         })
     }
 

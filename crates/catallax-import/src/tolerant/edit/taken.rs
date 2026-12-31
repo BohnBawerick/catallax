@@ -21,7 +21,8 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_shapes::binary64::{self, CurveForm, Round, SurfaceForm, Tube};
 use catallax_topology::{
-    BodyId, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, ToleranceBasis, VertexId,
+    BodyId, BodyKind, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, ToleranceBasis,
+    VertexId,
 };
 
 use super::geom::{
@@ -29,7 +30,7 @@ use super::geom::{
     dot, mul, norm, on_axis, sub, unit,
 };
 use super::roots::bisect;
-use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
+use super::solid::{Edge, Face, Name, Solid, Use, Vertex, refuse};
 use super::{fitted, swept};
 use crate::geometry_source::{RingPart, rules};
 
@@ -778,10 +779,13 @@ pub(super) fn taken_named(
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let mut read = as_marked(model, body, origin, dec)?;
     if !sheet {
-        return read.closed(dec);
+        let (mut solid, sources) = read.closed(dec)?;
+        told(&mut solid, model, body);
+        return Ok((solid, sources));
     }
     read.solid.sheet = true;
     read.measure(dec)?;
+    told(&mut read.solid, model, body);
     Ok((read.solid, read.sources))
 }
 
@@ -801,7 +805,69 @@ pub(super) fn taken_within(
     for tol in corners.chain(solid.edges.iter_mut().map(|e| &mut e.tol)) {
         *tol = tol.min(most);
     }
-    Ok(read.closed(dec)?.0)
+    let mut solid = read.closed(dec)?.0;
+    told(&mut solid, model, body);
+    Ok(solid)
+}
+
+/// A body as it was stored: nothing is measured again.
+pub(super) fn loaded(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Solid, Refusal> {
+    let origin = |face| model.face_origins(face).to_vec();
+    let mut read = as_marked(model, body, &origin, dec)?;
+    if model.body(body).kind != BodyKind::Surface {
+        read.solid
+            .check_closed()
+            .map_err(|why| unread(format!("the stored body is not closed: {why}")))?;
+    }
+    told(&mut read.solid, model, body);
+    read.solid.sheet = model.body(body).kind == BodyKind::Surface;
+    kept_splines(&mut read.solid, &read.sources, model, dec)?;
+    Ok(read.solid)
+}
+
+/// The spline edges of a stored body over the parameters they were stored with. A reader
+/// of a model takes a closed one from the foot of its corner, which may be a hair from
+/// there, and a kept body is not to move.
+fn kept_splines(
+    solid: &mut Solid,
+    sources: &[EdgeId],
+    model: &Model,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let geometry = model.geom();
+    for (edge, id) in solid.edges.iter_mut().zip(sources) {
+        let Some(range) = model.edge_range(*id) else {
+            continue;
+        };
+        let Some(form) = geometry.curve_form(model.edge(*id).curve, dec)? else {
+            continue;
+        };
+        if let Some(own) = curve_of(form)
+            && matches!(own.shape, Curve::Spline(_))
+        {
+            edge.curve = Arc::new(own.shape);
+            edge.range = [0, 1].map(|i| range[i].to_f64_nearest());
+        }
+    }
+    Ok(())
+}
+
+/// Takes what the model tells of a body beside its shape.
+fn told(solid: &mut Solid, model: &Model, body: BodyId) {
+    let Some(facts) = model.body_facts(body) else {
+        return;
+    };
+    for p in &facts.touches {
+        let p = [0, 1, 2].map(|i| p[i].to_f64_nearest());
+        if !solid.touches.contains(&p) {
+            solid.touches.push(p);
+        }
+    }
+    solid.unsure.clone_from(&facts.unsure);
+    solid.name = Name {
+        solid: facts.solid_name.clone(),
+        product: facts.product_name.clone(),
+    };
 }
 
 /// Takes the faces of a body that need not close, such as a sheet that a path sweeps.
@@ -1138,10 +1204,8 @@ fn as_marked(
                     origins: origin(*id),
                     tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
                         + if *fit { fitted::FIT } else { 0.0 },
-                    // Repair says this of the file's faces, not of the model's.
-                    moved: 0.0,
-                    // Its pieces are all of one body: none may run into another.
-                    body: 0,
+                    moved: model.face_moved(*id).map_or(0.0, Rational::to_f64_nearest),
+                    body: model.face_part(*id) as usize,
                 });
             }
         }

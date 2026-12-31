@@ -27,6 +27,9 @@ const LEAST: f64 = 1e-9;
 /// surface, for the faces that have paths.
 pub(super) struct Drawn {
     pub solid: Solid,
+    /// The solid is kept as it is, to be read back: every tolerance is stored as it
+    /// stands. A file's tolerances are measured, and hold what healing moved.
+    pub kept: bool,
     pub paths: Vec<Option<Vec<Vec<Trace>>>>,
 }
 
@@ -46,7 +49,7 @@ pub(super) struct Added {
 /// face's holds how far repair moved its corners too.
 pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result<Added, Refusal> {
     let solid = &drawn.solid;
-    let reach = Reach::of(solid, dec)?;
+    let reach = Reach::of(solid, drawn.kept, dec)?;
     let mut vertices: Vec<Option<VertexId>> = vec![None; solid.vertices.len()];
     let used = (solid.faces.iter()).flat_map(|face| {
         let ends = (face.loops.iter().flatten()).flat_map(|u| solid.edges[u.edge].ends);
@@ -57,7 +60,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
         if vertices[v].is_none() {
             let point = PointDef::Explicit(point(solid.vertices[v].p)?);
             let point = model.geom_mut().add_point(point);
-            let tolerance = Some(tolerance(reach.vertices[v])?);
+            let tolerance = Some(tolerance(reach.vertices[v], drawn.kept)?);
             vertices[v] = Some(model.add_vertex(Vertex { point, tolerance }));
         }
     }
@@ -78,7 +81,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
             sense: Sense::Same,
             start: vertices[edge.ends[0]],
             end: vertices[edge.ends[1]],
-            tolerance: Some(tolerance(reach.edges[used.edge])?),
+            tolerance: Some(tolerance(reach.edges[used.edge], drawn.kept)?),
         };
         let [low, high] = edge.range;
         let id = model.add_ranged_edge(stored, [number(low)?, number(high)?]);
@@ -133,12 +136,18 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
         for &v in face.points.iter().filter(|_| !face.loops.is_empty()) {
             loops.push(model.add_loop(Loop::Vertex(vertices[v].expect("a used vertex"))));
         }
-        let off = face.tol.max(face.moved);
+        let off = if drawn.kept {
+            face.tol
+        } else {
+            face.tol.max(face.moved)
+        };
         let stored = Face {
             surface,
             sense: sense(face.same),
             loops,
-            tolerance: (off > 0.0).then(|| tolerance(off)).transpose()?,
+            tolerance: (off > 0.0)
+                .then(|| tolerance(off, drawn.kept))
+                .transpose()?,
         };
         faces.push(model.add_named_face(stored, face.origins.clone()));
         ups.push(base);
@@ -191,9 +200,12 @@ struct Reach {
 }
 
 impl Reach {
-    fn of(solid: &Solid, dec: &mut Decider) -> Result<Self, Refusal> {
+    fn of(solid: &Solid, kept: bool, dec: &mut Decider) -> Result<Self, Refusal> {
         let mut vertices: Vec<f64> = solid.vertices.iter().map(|v| v.tol.max(LEAST)).collect();
         let mut edges: Vec<f64> = solid.edges.iter().map(|e| e.tol.max(LEAST)).collect();
+        if kept {
+            return Ok(Self { vertices, edges });
+        }
         for face in &solid.faces {
             let own = face.tol.max(face.moved);
             for &v in &face.points {
@@ -259,8 +271,14 @@ fn point(p: V) -> Result<Point3, Refusal> {
     exact(p).map(place)
 }
 
-fn tolerance(mm: f64) -> Result<Tolerance, Refusal> {
-    Tolerance::new(number(mm)?)
+/// A kept body states its own tolerances, and a reader adds no room to a stated one.
+fn tolerance(mm: f64, kept: bool) -> Result<Tolerance, Refusal> {
+    let mm = number(mm)?;
+    if kept {
+        Tolerance::stated(mm)
+    } else {
+        Tolerance::new(mm)
+    }
 }
 
 fn sense(same: bool) -> Sense {

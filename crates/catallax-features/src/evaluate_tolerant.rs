@@ -5,7 +5,7 @@
 
 use super::*;
 use catallax_import::tolerant::{
-    edit::{self, DrillBand, EditSheet, EditSolid, HoleStart},
+    edit::{self, DrillBand, EditSheet, EditSolid, HoleStart, StoredSolid},
     opened::OpenedStep,
 };
 use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
@@ -62,9 +62,16 @@ impl TolerantEvaluation {
 /// A body with stored tolerances, as later steps read it.
 #[derive(Clone)]
 pub(super) struct Edited {
-    solid: Arc<EditSolid>,
-    /// The opened file, while the body is still that file's own.
-    source: Option<Arc<OpenedStep>>,
+    kept: Kept,
+}
+
+/// What is kept of a step's body once the step is over: never the copy an edit works on.
+#[derive(Clone, Debug)]
+enum Kept {
+    /// A body of the one solid. An edit reads its own copy from it.
+    Stored(Arc<StoredSolid>),
+    /// The recipe's answer, written by the step that made it.
+    Answer(Arc<TolerantEvaluation>),
 }
 
 pub(super) fn from_edit(mut refusal: Refusal, step: &Step) -> Refusal {
@@ -125,7 +132,10 @@ impl numerical_fillet::Context {
         dec: &mut Decider,
     ) -> Result<Arc<EditSolid>, Refusal> {
         if let Some(found) = self.edits.get(id) {
-            return Ok(Arc::clone(&found.solid));
+            let Kept::Stored(body) = &found.kept else {
+                return Err(Refusal::new("tolerant.read", "no step reads the answer"));
+            };
+            return body.load(dec).map(Arc::new);
         }
         if let Some(source) = self.bodies.get(id) {
             let origins = |face: &str| source.face_origins().get(face).cloned().unwrap_or_default();
@@ -140,14 +150,24 @@ impl numerical_fillet::Context {
         Ok(Arc::new(solid.named(&self.name)))
     }
 
-    fn keep(&mut self, step: &Step, solid: EditSolid) {
-        self.edits.insert(
-            step.id.clone(),
-            Edited {
-                solid: Arc::new(solid),
-                source: None,
-            },
-        );
+    /// Keeps a step's body. The recipe's answer is written here, while the step still
+    /// has the copy it worked on; of any other body only the model is kept. `opened` is
+    /// the file of a part that is still that file's own.
+    fn keep(
+        &mut self,
+        step: &Step,
+        solid: &EditSolid,
+        opened: Option<&Arc<OpenedStep>>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let kept = match &self.answer {
+            Some((id, recipe)) if *id == step.id => {
+                Kept::Answer(Arc::new(written(solid, opened, recipe, dec)?))
+            }
+            _ => Kept::Stored(Arc::new(solid.store(dec)?)),
+        };
+        self.edits.insert(step.id.clone(), Edited { kept });
+        Ok(())
     }
 
     /// Builds a step on a part that is not exact. False hands the step on: it
@@ -237,13 +257,7 @@ impl numerical_fillet::Context {
             let (rows, shift) = rows(&Isometry::from(&map), dec)?;
             solid = solid.placed(rows, shift, &Origin::clone);
         }
-        self.edits.insert(
-            step.id.clone(),
-            Edited {
-                solid: Arc::new(solid),
-                source: whole.then(|| Arc::clone(opened)),
-            },
-        );
+        self.keep(step, &solid, whole.then_some(opened), dec)?;
         Ok(true)
     }
 
@@ -501,7 +515,8 @@ impl numerical_fillet::Context {
                 let map = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
                 let bounds =
                     crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-                crate::deform::warped(&self.edits[body].solid, &map, &bounds, dec)?
+                let source = self.solid_of(body, bodies, model, dec)?;
+                crate::deform::warped(&source, &map, &bounds, dec)?
             }
             Operation::Split {
                 target,
@@ -583,7 +598,7 @@ impl numerical_fillet::Context {
             }
             _ => return Ok(false),
         };
-        self.keep(step, built);
+        self.keep(step, &built, None, dec)?;
         Ok(true)
     }
 
@@ -596,40 +611,54 @@ impl numerical_fillet::Context {
         let Some(edited) = self.edits.remove(&recipe.result) else {
             return Ok(None);
         };
-        let recipe = Arc::new(recipe.clone());
-        if let Some(opened) = edited.source {
-            // Each face of the file by its own name. A face the opening joined
-            // from several of the file's, as a ball written in parts, has the
-            // names of all of them, and each is a face of the file.
-            let origins = edited
-                .solid
-                .origins()
-                .flatten()
-                .filter_map(|origin| match &origin.role {
-                    Role::Imported { key } => Some((key.clone(), vec![origin.clone()])),
-                    _ => None,
-                })
-                .collect();
-            return Ok(Some(TolerantEvaluation {
-                recipe,
-                opened,
-                origins,
-                tolerance_mm: Rational::from_f64_exact(edited.solid.tolerance_mm())
-                    .unwrap_or_else(Rational::zero),
-                touches: Vec::new(),
-                step: None,
-            }));
-        }
-        let published = edited.solid.publish(dec)?;
-        Ok(Some(TolerantEvaluation {
-            recipe,
-            opened: published.opened,
-            origins: published.origins,
-            tolerance_mm: published.tolerance_mm,
-            touches: published.touches,
-            step: Some(Arc::new(published.bytes)),
+        Ok(Some(match edited.kept {
+            Kept::Answer(answer) => Arc::unwrap_or_clone(answer),
+            // A later step was built too, and the answer is not the last.
+            Kept::Stored(body) => written(&body.load(dec)?, None, &Arc::new(recipe.clone()), dec)?,
         }))
     }
+}
+
+/// The answer of a recipe from the copy of its body: the file it was opened from where it
+/// is still that file's own, and a new file of it otherwise.
+fn written(
+    solid: &EditSolid,
+    opened: Option<&Arc<OpenedStep>>,
+    recipe: &Arc<Recipe>,
+    dec: &mut Decider,
+) -> Result<TolerantEvaluation, Refusal> {
+    let recipe = Arc::clone(recipe);
+    if let Some(opened) = opened {
+        // Each face of the file by its own name. A face the opening joined
+        // from several of the file's, as a ball written in parts, has the
+        // names of all of them, and each is a face of the file.
+        let origins = solid
+            .origins()
+            .flatten()
+            .filter_map(|origin| match &origin.role {
+                Role::Imported { key } => Some((key.clone(), vec![origin.clone()])),
+                _ => None,
+            })
+            .collect();
+        return Ok(TolerantEvaluation {
+            recipe,
+            opened: Arc::clone(opened),
+            origins,
+            tolerance_mm: Rational::from_f64_exact(solid.tolerance_mm())
+                .unwrap_or_else(Rational::zero),
+            touches: Vec::new(),
+            step: None,
+        });
+    }
+    let published = solid.publish(dec)?;
+    Ok(TolerantEvaluation {
+        recipe,
+        opened: published.opened,
+        origins: published.origins,
+        tolerance_mm: published.tolerance_mm,
+        touches: published.touches,
+        step: Some(Arc::new(published.bytes)),
+    })
 }
 
 /// The radius of a hole at its placement point.

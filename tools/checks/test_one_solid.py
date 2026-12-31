@@ -84,6 +84,7 @@ STAYS = {
     "catallax-import/src/direct.rs": ("a file's text with its edits", "DirectSolid"),
     "catallax-import/src/mesh/fit/mod.rs": ("a file made from a mesh", "FittedSolid"),
     "catallax-import/src/mesh/fit/solid.rs": ("regions of a mesh being fitted", "Solid"),
+    "catallax-import/src/tolerant/edit.rs": ("a body of the model between two steps", "StoredSolid"),
     "catallax-import/src/tolerant/opened/selected_step.rs": (
         "what was read of a body, in numbers",
         "SelectedStepBody",

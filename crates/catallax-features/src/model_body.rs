@@ -10,7 +10,7 @@ use catallax_recipe::{Origin, Recipe};
 use catallax_shapes::{Point3, PointDef};
 use catallax_topology::numerical::tolerance::BodyFrame;
 use catallax_topology::numerical::{
-    CopyTag, NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
+    CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
     NumericalOptions, NumericalTrim, NumericalVertex,
 };
 use catallax_topology::{
@@ -54,19 +54,17 @@ impl ModelBody {
         }
     }
 
-    /// A body that `admitted` proved edge by edge, taken as the model holds
-    /// it: nothing is measured again. `origins` names its faces by their keys.
-    pub(crate) fn admitted(
-        recipe: Arc<Recipe>,
-        admitted: &NumericalBody,
-        origins: &BTreeMap<String, Vec<Origin>>,
+    /// The same body with the checks of an admission that proved it edge by
+    /// edge, and its rolled strips.
+    pub(crate) fn proved(
+        self,
+        evidence: NumericalEvidence,
         strips: Option<Arc<Provenance>>,
     ) -> Self {
-        let held = HeldModel::admitted(admitted, origins);
         Self {
-            evidence: Some(Arc::new(admitted.evidence().clone())),
+            evidence: Some(Arc::new(evidence)),
             strips,
-            ..Self::new(recipe, held)
+            ..self
         }
     }
 
@@ -442,15 +440,18 @@ pub(crate) fn hold(
 }
 
 impl HeldModel {
-    /// An admitted body as it is, with the keys and places of its definition.
-    pub(crate) fn admitted(
-        admitted: &NumericalBody,
+    /// A body that an admission already gave its tolerances, taken as the
+    /// model holds it: nothing is measured again. `definition` is what it was
+    /// admitted from, whose entities the model holds in its order, and
+    /// `origins` names its faces by their keys there.
+    pub(crate) fn adopted(
+        (model, body): (&Model, BodyId),
+        definition: &NumericalDefinition,
+        floor_mm: Rational,
+        options: NumericalOptions,
         origins: &BTreeMap<String, Vec<Origin>>,
     ) -> Self {
-        let definition = admitted.definition();
-        let (model, body) = admitted.solid();
         let mut model = model.clone();
-        // The admitted model holds the definition's entities in its order.
         let mut vertex_ids = model.vertices_of_body(body);
         let mut edge_ids = model.edges_of_body(body);
         let mut face_ids = model.faces_of_body(body);
@@ -482,8 +483,8 @@ impl HeldModel {
                 .into_iter()
                 .zip(definition.faces.iter().map(|face| face.key.clone()))
                 .collect(),
-            floor_mm: admitted.tolerances().floor_mm.clone(),
-            options: admitted.options().clone(),
+            floor_mm,
+            options,
             name: definition.name.clone(),
             places,
             deformation: None,

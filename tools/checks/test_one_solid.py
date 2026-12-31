@@ -43,7 +43,6 @@ CALLS = re.compile(
 
 # Solids beside the Model that are still to go, by file. A line leaves with its type.
 GOING = {
-    "catallax-app/src/outcome.rs": "NumericalApplicationBody",
     "catallax-features/src/boolean_tolerant/operand.rs": "Operand",
     "catallax-iges/src/tolerant.rs": "Body",
     "catallax-import/src/numerical/analytic/constructed.rs": "SewnSurfaceBody",

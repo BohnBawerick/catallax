@@ -91,7 +91,15 @@ impl NumericalFilletEvaluation {
     /// The result as one body of the model: the admitted body as the model
     /// holds it, with its checks and rolled strips. Nothing is measured again.
     pub fn into_model(self) -> ModelBody {
-        ModelBody::admitted(self.recipe, &self.body, &self.origins, self.provenance)
+        let admitted = &self.body;
+        let held = HeldModel::adopted(
+            admitted.solid(),
+            admitted.definition(),
+            admitted.tolerances().floor_mm.clone(),
+            admitted.options().clone(),
+            &self.origins,
+        );
+        ModelBody::new(self.recipe, held).proved(admitted.evidence().clone(), self.provenance)
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
     pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {

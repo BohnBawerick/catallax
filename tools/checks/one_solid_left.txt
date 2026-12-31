@@ -1,7 +1,4 @@
-NumericalBody catallax-app/src/handover.rs
 NumericalBody catallax-app/src/lib.rs
-NumericalBody catallax-app/src/outcome.rs
-NumericalBody catallax-app/tests/handover.rs
 NumericalBody catallax-app/tests/numerical.rs
 NumericalBody catallax-boolean/src/numerical/loft.rs
 NumericalBody catallax-cli/src/bounded.rs

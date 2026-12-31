@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::binary64::Jet;
 use catallax_step::{MeasuredStepOptions, MeasuredStepReport, write_measured_step};
 use catallax_topology::{BodyFacts, BodyId, Loop, Model};

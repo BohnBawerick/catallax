@@ -1582,16 +1582,31 @@ pub(super) fn closes(
     tolerance: f64,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    Ok(gap_of_ends(carrier, along, tolerance, dec)?.is_some())
+    Ok(ends_apart(carrier, along, dec)?.is_some_and(|ends| ends.meet(tolerance)))
 }
 
-/// How far apart the two ends of an axis are at most, where the surface [`closes`] there.
-pub(super) fn gap_of_ends(
+/// The two ends of an axis.
+pub(super) struct Ends {
+    /// How far apart they are at most.
+    pub gap: f64,
+    /// How far the middle between them is from one of them at most.
+    size: f64,
+}
+
+impl Ends {
+    /// Whether the surface [`closes`] there.
+    pub fn meet(&self, tolerance: f64) -> bool {
+        let Self { gap, size } = *self;
+        gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0
+    }
+}
+
+/// The two ends of an axis, where they are nearer to each other than to what lies between.
+pub(super) fn ends_apart(
     carrier: &impl SurfaceSamples,
     (axis, limits): (usize, Limits),
-    tolerance: f64,
     dec: &mut Decider,
-) -> Result<Option<f64>, Refusal> {
+) -> Result<Option<Ends>, Refusal> {
     let Some([low, high]) = limits[axis] else {
         return Ok(None);
     };
@@ -1625,8 +1640,7 @@ pub(super) fn gap_of_ends(
             return Ok(None);
         }
     }
-    let meets = gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0;
-    Ok(meets.then_some(gap))
+    Ok(Some(Ends { gap, size }))
 }
 
 /// A boundary without the edges it runs out along to one of its nodes and straight

@@ -398,3 +398,26 @@ fn a_piece_that_reaches_into_another_is_no_hollow() {
     let filled = read(&f.hollowed(&outer, &[pin]), "pin");
     assert_eq!(filled.model.body(filled.body).lumps.len(), 2);
 }
+
+#[test]
+fn an_edge_that_its_corners_leave_no_length_runs_straight_between_them() {
+    // The post under this corner is a line of 4 mm. The corner is written beside its foot.
+    let mut f = File::default();
+    let faces = f.block([O, [2., 3., 4.]], &|p| p, true);
+    let bytes = String::from_utf8(f.solid(&faces)).unwrap();
+    let corner = "CARTESIAN_POINT('',(0.0,0.0,4.0))";
+    assert!(bytes.contains(corner));
+    let bytes = bytes.replacen(corner, "CARTESIAN_POINT('',(0.1,0.0,0.0))", 1);
+    let filled = read(bytes.as_bytes(), "a corner 4 mm off");
+    let model = &filled.model;
+    assert_eq!(model.faces_of_body(filled.body).len(), 6);
+    let edges = model.edges_of_body(filled.body);
+    assert_eq!(edges.len(), 12);
+    // It says how far it is from what the file has for it.
+    let far = edges
+        .iter()
+        .filter_map(|edge| model.edge(*edge).tolerance.as_ref());
+    let far = far.map(|tolerance| tolerance.mm().to_f64_nearest());
+    let far = far.fold(0.0, f64::max);
+    assert!((3.9..4.1).contains(&far), "{far}");
+}

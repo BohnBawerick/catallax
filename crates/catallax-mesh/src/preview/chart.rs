@@ -3,12 +3,12 @@ use std::borrow::Cow;
 
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::{CurveForm, SurfaceForm};
-use catallax_topology::face_region;
+use catallax_topology::{Sense, face_region};
 
 use super::{
     imported::SurfaceSamples,
     region::{Limits, distance, failure},
-    turning::gap_of_ends,
+    turning::ends_apart,
 };
 
 type P = [f64; 3];
@@ -110,12 +110,12 @@ pub(crate) struct Chart<'a> {
 }
 
 impl<'a> Chart<'a> {
-    /// For a face whose edges and corners are known to a tolerance, with the points that
-    /// each edge goes through.
+    /// For a face whose edges and corners are known to a tolerance, with its sense and the
+    /// points that each edge goes through as the face's loops go along it.
     pub fn new(
         form: &'a SurfaceForm,
         tolerance: f64,
-        edges: &[Vec<P>],
+        (sense, edges): (Sense, &[Vec<P>]),
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let limits = form
@@ -136,11 +136,15 @@ impl<'a> Chart<'a> {
                 continue;
             };
             // Sides that the form itself takes for one may be apart by a file's digits.
-            let allowed = turn.map_or(tolerance, |_| f64::INFINITY);
-            let gap = gap_of_ends(&chart, (axis, limits), allowed, dec)?;
-            if gap.is_some_and(|gap| gap > SAME_MM) && chart.slit(axis, edges, dec)? {
-                cut_surface(chart.form.to_mut(), axis);
-            } else if turn.is_some() || gap.is_some() {
+            let apart = ends_apart(&chart, (axis, limits), dec)?
+                .filter(|ends| turn.is_some() || ends.meet(tolerance));
+            let slit = match &apart {
+                Some(ends) if ends.gap > SAME_MM => chart.slit(axis, (sense, edges), dec)?,
+                _ => None,
+            };
+            if let Some(cut) = slit {
+                chart.form = Cow::Owned(cut);
+            } else if turn.is_some() || apart.is_some() {
                 *seam = Some([low, turn.unwrap_or(high - low)]);
             }
         }
@@ -148,37 +152,71 @@ impl<'a> Chart<'a> {
         Ok(chart)
     }
 
-    /// Whether the two ends of a parameter, which nearly meet, are the two sides of a slit:
-    /// the face has an edge along each of them, and not one that both share.
-    fn slit(&self, axis: usize, edges: &[Vec<P>], dec: &mut Decider) -> Result<bool, Refusal> {
+    /// The same surface with two ends along a parameter, where its two ends nearly meet and
+    /// are the two sides of a slit. `None` where they are one and the face goes on over them.
+    ///
+    /// Two sides of a slit each have an edge of the face, and not one that both share. After
+    /// a cut the face may keep only one of the two: it then stops at that edge, and none of
+    /// its edges goes over the join.
+    fn slit(
+        &self,
+        axis: usize,
+        (sense, edges): (Sense, &[Vec<P>]),
+        dec: &mut Decider,
+    ) -> Result<Option<SurfaceForm>, Refusal> {
         let Some(ends) = self.limits[axis] else {
-            return Ok(false);
+            return Ok(None);
         };
-        let mut along = [false; 2];
+        let mut form = (*self.form).clone();
+        cut_surface(&mut form, axis);
+        let cut = Self {
+            form: Cow::Borrowed(&form),
+            seams: [None; 2],
+            ..*self
+        };
+        let half = (ends[1] - ends[0]) / 2.0;
+        // Whether an edge lies along each end, whether the face is on the outer side of one,
+        // and whether an edge goes over the join.
+        let (mut along, mut outside, mut over) = ([false; 2], false, false);
+        let mut near = None;
         for edge in edges {
-            // Which end the edge has left. One that leaves both goes over the surface.
-            let (mut left, mut near) = ([false; 2], None);
-            for point in edge {
-                let (uv, _) = self.foot(*point, near, SAME_MM, dec)?;
+            // Which end the edge has left.
+            let mut left = [false; 2];
+            let mut feet: Vec<Uv> = Vec::with_capacity(edge.len());
+            for (at, point) in edge.iter().enumerate() {
+                let (uv, _) = cut.foot(*point, near, SAME_MM, dec)?;
                 near = Some(uv);
                 let [low, high] = ends.map(|end| {
                     let mut at = uv;
                     at[axis] = end;
-                    self.form.point(at)
+                    cut.form.point(at)
                 });
                 // Where the two meet, as at a pole, a point is on both.
                 let off = (distance(low, high) / 4.0).max(SAME_MM);
                 left[0] |= distance(*point, low) > off;
                 left[1] |= distance(*point, high) > off;
-                if left == [true; 2] {
-                    break;
+                if let Some(last) = feet.last()
+                    && (uv[axis] - last[axis]).abs() > half
+                {
+                    let from = edge[at - 1];
+                    let middle = std::array::from_fn(|i| (from[i] + point[i]) / 2.0);
+                    let (by, _) = cut.foot(middle, None, SAME_MM, dec)?;
+                    let [low, high] = [uv, *last].map(|uv| uv[axis]);
+                    over |= !(low.min(high)..=low.max(high)).contains(&by[axis]);
                 }
+                feet.push(uv);
             }
             if left[0] != left[1] {
-                along[usize::from(left[0])] = true;
+                let end = usize::from(left[0]);
+                along[end] = true;
+                // The face is to the left of its edges, with its own normal up.
+                let way = feet[feet.len() - 1][1 - axis] - feet[0][1 - axis];
+                let inwards = (axis == end) != (way > 0.0);
+                outside |= inwards != (sense == Sense::Same);
             }
         }
-        Ok(along == [true; 2])
+        let slit = along == [true; 2] || along != [false; 2] && !outside && !over;
+        Ok(slit.then_some(form))
     }
     pub fn periods(&self) -> [Option<f64>; 2] {
         self.seams.map(|seam| seam.map(|[_, width]| width))

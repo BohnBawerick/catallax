@@ -1132,11 +1132,11 @@ fn once<'a>(
             let mut fresh = None;
             if !kept.charts.contains_key(face) {
                 let points = |usage: &Use<'_, '_>| {
-                    let row = usage.row.iter();
-                    row.map(|(_, at)| mesh.positions[*at]).collect()
+                    let row = usage.travelled();
+                    row.map(|(_, at)| mesh.positions[at]).collect()
                 };
                 let edges: Vec<Vec<P>> = walks.iter().flatten().map(points).collect();
-                let mut chart = Chart::new(form, recorded, &edges, dec)?;
+                let mut chart = Chart::new(form, recorded, (stored.sense, &edges), dec)?;
                 chart.off = mm(stored.tolerance.as_ref());
                 fresh = Some(chart);
             }

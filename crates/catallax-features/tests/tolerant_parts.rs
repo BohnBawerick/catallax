@@ -1322,6 +1322,57 @@ fn a_slit_ring_shows_all_its_walls() {
     assert!((found - left - 8.0 * PI).abs() < 0.05, "{found}, {left}");
 }
 
+/// A cut takes one wall of the slit, or both, and the ring's round walls then stop at an
+/// edge along one side of the slit only.
+#[test]
+fn a_slit_ring_shows_its_walls_after_a_cut_at_the_slit() {
+    let ring = part(include_bytes!("fixtures/slit-ring.step"));
+    let before = shown(&ring.opened);
+    // The area between the two circles from their middle out to `half` on one side.
+    let under = |radius: f64, half: f64| {
+        (half * (radius * radius - half * half).sqrt() + radius * radius * (half / radius).asin())
+            / 2.0
+    };
+    let through = 16.0 * (under(10.0, 3.0) - under(6.0, 3.0));
+    let from_outside = 16.0 * (under(10.0, 1.5) - 7.5 * 1.5);
+    let cuts = [
+        (
+            "through the ring on x",
+            ["-12", "-3", "-2"],
+            ["8", "6", "12"],
+            through,
+        ),
+        (
+            "through the ring on y",
+            ["-3", "-12", "-2"],
+            ["6", "8", "12"],
+            through,
+        ),
+        (
+            "in its outside on x",
+            ["-10.5", "-1.5", "-1"],
+            ["3", "3", "10"],
+            from_outside,
+        ),
+        (
+            "in its outside on y",
+            ["-1.5", "-10.5", "-1"],
+            ["3", "3", "10"],
+            from_outside,
+        ),
+    ];
+    for (name, at, size, lost) in cuts {
+        let steps = [cube(at, size), boolean("cut", "subtract", "part", "tool")];
+        let result = ring.tolerant(name, &steps);
+        let left = shown(result.opened());
+        assert!(
+            (before - left - lost).abs() < 0.1,
+            "{name}: {before}, {left}, {lost}"
+        );
+        assert_eq!(open_edges(&result), 0, "{name}");
+    }
+}
+
 /// A tilted part of splines, drilled beside its spline walls: a result has the paths of its
 /// edges on its faces, and every face still reads without them.
 #[test]

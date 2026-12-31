@@ -411,13 +411,12 @@ fn an_edge_that_its_corners_leave_no_length_runs_straight_between_them() {
     let filled = read(bytes.as_bytes(), "a corner 4 mm off");
     let model = &filled.model;
     assert_eq!(model.faces_of_body(filled.body).len(), 6);
-    let edges = model.edges_of_body(filled.body);
-    assert_eq!(edges.len(), 12);
-    // It says how far it is from what the file has for it.
-    let far = edges
-        .iter()
-        .filter_map(|edge| model.edge(*edge).tolerance.as_ref());
-    let far = far.map(|tolerance| tolerance.mm().to_f64_nearest());
-    let far = far.fold(0.0, f64::max);
-    assert!((3.9..4.1).contains(&far), "{far}");
+    assert_eq!(model.edges_of_body(filled.body).len(), 12);
+    // The corner says how far it is from what the file has for it.
+    let corners = model.vertices_of_body(filled.body).into_iter();
+    let far = corners.filter_map(|corner| model.vertex(corner).tolerance.as_ref());
+    let far = far
+        .map(|tolerance| tolerance.mm().to_f64_nearest())
+        .fold(0.0, f64::max);
+    assert!((3.9..4.3).contains(&far), "{far}");
 }

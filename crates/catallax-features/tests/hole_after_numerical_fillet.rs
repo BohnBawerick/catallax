@@ -14,7 +14,6 @@ use catallax_features::{
     BuildError, EvaluationOutcome, TolerantEvaluation, evaluate_incremental_outcome,
     model_body::ModelBody,
 };
-use catallax_features::{EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation};
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::Decider;
 use catallax_recipe::{HolePart, Origin, Role};

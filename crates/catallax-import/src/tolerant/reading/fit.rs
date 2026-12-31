@@ -253,17 +253,6 @@ fn edge(
         })
         .collect();
     meter.charge(dec)?;
-    // What rounding alone may part the two is no gap: far from the origin it is more than
-    // the starting tolerance.
-    let [first, last] = [points[0].1, points[STATIONS].1];
-    let apart = norm(subtract(first.point_mm, last.point_mm));
-    let rounded = first.uncertainty_mm + last.uncertainty_mm;
-    if closed && apart > body.options.initial_mm.to_f64_nearest() + rounded {
-        return Err(invalid(
-            "import.tolerant-broken-topology",
-            format!("{}: its curve ends away from the one corner", edge.name),
-        ));
-    }
     Ok(Edge { curve, points })
 }
 

@@ -9,7 +9,7 @@ use std::f64::consts::{PI, TAU};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
-use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use step_file::{File, P, X, Y, Z, flag};
 
@@ -216,13 +216,25 @@ fn part(
     file.replace("FILE_DESCRIPTION((''),'2;1');", record).into()
 }
 
-/// Opens the one solid of a part.
-fn open(source: &[u8], what: &str) -> OpenedStep {
+fn open_within(source: &[u8], allowance: u64) -> (OpenedStep, OperationWork) {
     let step = StepId::new("part").unwrap();
-    let (opened, work) = with_operation_budget(20_000_000, || {
+    with_operation_budget(allowance, || {
         let dec = &mut Decider::default();
         open_step(source, &sha256_hex(source), &step, Default::default(), dec).unwrap()
-    });
+    })
+}
+
+/// Opens the one solid of a part with no work left for a proof, so that it says how far
+/// its edges are off.
+fn unproved(source: &[u8], what: &str) -> OpenedStep {
+    let whole = open(source, what);
+    let reading = whole.read_work_used() + whole.native_admission_work_used();
+    open_within(source, reading + 50).0
+}
+
+/// Opens the one solid of a part.
+fn open(source: &[u8], what: &str) -> OpenedStep {
+    let (opened, work) = open_within(source, 20_000_000);
     assert!(!work.exhausted, "{what}");
     let body = &opened.bodies()[0];
     assert_ne!(body.tier(), Tier::SurfaceBody, "{what}: {body:?}");
@@ -308,7 +320,7 @@ fn a_copy_on_a_turn_of_its_own_moves_no_edge() {
             let read = |copies: [f64; 4]| {
                 let what = format!("{kind:?} turned {turned} {arc:?} {same} {copies:?}");
                 let source = part(kind, turned, arc, (trim, same), copies, None);
-                (open(&source, &what), what)
+                (unproved(&source, &what), what)
             };
             let (own, _) = read([0.; 4]);
             for moved in 0..4 {

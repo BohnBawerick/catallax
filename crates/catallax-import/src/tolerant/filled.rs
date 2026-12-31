@@ -95,9 +95,13 @@ impl Span {
             off,
         }
     }
-    /// How far the edge may be from its copies as the file means them.
+    /// How far the edge is from its copies as the file means them.
+    fn apart(&self) -> f64 {
+        self.gap + self.off
+    }
+    /// How far it may be.
     fn wide(&self) -> f64 {
-        (self.gap + self.off).max(self.stated)
+        self.apart().max(self.stated)
     }
 }
 
@@ -547,7 +551,7 @@ fn build(
         for (vertex, t) in edge.vertices.into_iter().zip(ends) {
             let off = length(sub(form.point(t), corners[vertex]));
             let (most, places) = reach[vertex].unwrap_or((floor, 0));
-            reach[vertex] = Some((most.max(span.wide().max(floor) + off), places + 1));
+            reach[vertex] = Some((most.max(span.apart().max(floor) + off), places + 1));
         }
     }
     for side in &sides {

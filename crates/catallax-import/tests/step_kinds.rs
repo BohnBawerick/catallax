@@ -61,11 +61,16 @@ fn stated(opened: &OpenedStep) -> Result<(usize, f64), String> {
     ))
 }
 
+/// What the reader may state of a part drawn exactly. A curve in pieces and a surface in
+/// patches are kept as one spline within a millionth of them, and an edge between two such
+/// faces is that far from each.
+const STATED: f64 = 3e-6;
+
 fn opens_whole(what: &str, source: &[u8], faces: usize) {
     let opened = open(source);
     let (found, stated) = stated(&opened).unwrap_or_else(|why| panic!("{what}: {why}"));
     assert_eq!(found, faces, "{what}");
-    assert!(stated < 1e-6, "{what}: {stated}");
+    assert!(stated < STATED, "{what}: {stated}");
     write_opened(&opened, 0, &mut Decider::default())
         .unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
 }
@@ -376,7 +381,7 @@ fn every_surface_kind_opens() {
 fn measured(way: &Way, opened: &OpenedStep) -> Result<(f64, f64), String> {
     const STEPS: u32 = 64;
     let (faces, stated) = stated(opened)?;
-    if faces != way.faces || stated > 1e-6 {
+    if faces != way.faces || stated > STATED {
         return Err(format!("{faces} faces, {stated} mm"));
     }
     let dec = &mut Decider::default();

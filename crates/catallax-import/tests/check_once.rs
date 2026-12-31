@@ -19,7 +19,7 @@ use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_topology::numerical::{self as n, NumericalBody, NumericalOptions};
 use fixture::{q, quarter};
-use topped_tube::{spline_topped_tube, unstamped, with_uv_curve_over, written};
+use topped_tube::{spline_topped_tube, unstamped, with_a_short_uv_curve, written};
 
 fn options() -> NumericalOptions {
     NumericalOptions {
@@ -104,13 +104,13 @@ fn a_file_with_a_spline_face_is_reopened_with_the_tolerance_it_records() {
 }
 
 /// The curves in the parameters of a face are not read, so one that does not
-/// go the whole way of its edge takes nothing from the record. Here the
-/// interval of one is cut short by hand, from [0, 1] to [0, 0.9].
+/// go the whole way of its edge takes nothing from the record. Here one is
+/// cut short by hand.
 #[test]
 fn a_file_with_a_short_curve_on_a_face_is_reopened_with_the_tolerance_it_records() {
     let (bytes, recorded) = written(&spline_topped_tube());
     let text = std::str::from_utf8(&bytes).unwrap();
-    let cut = with_uv_curve_over(text, "0.,0.9").into_bytes();
+    let cut = with_a_short_uv_curve(text).into_bytes();
     assert_ne!(cut, bytes);
     reopened_at(&cut, &recorded, "the cut tube");
 }

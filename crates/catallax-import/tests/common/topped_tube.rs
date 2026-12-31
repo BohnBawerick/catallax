@@ -66,59 +66,28 @@ pub fn spline_topped_tube() -> NumericalBody {
     n::build(definition, options(), &mut dec).unwrap()
 }
 
-/// The file with the first straight u/v curve of its spline face written as a line of
-/// two controls over the interval `knots`. Only the top has u/v curves, and a u/v point
-/// has two numbers.
-pub fn with_uv_curve_over(text: &str, knots: &str) -> String {
-    let entity = |id: &str| -> &str {
-        let start = format!("{id}=");
-        text.lines()
-            .find(|line| line.starts_with(&start))
-            .expect("an entity")
+/// The file with a curve that lies in the parameters of a face ending a tenth of its
+/// last span early. A point of such a curve has two numbers.
+pub fn with_a_short_uv_curve(text: &str) -> String {
+    let inside = |line: &&str| {
+        let first = line.split_once(",(").expect("controls").1;
+        let first = first.split([',', ')']).next().expect("a control");
+        let start = format!("{first}=CARTESIAN_POINT(");
+        let point = text.lines().find(|line| line.starts_with(&start));
+        point.expect("a point").matches(',').count() == 2
     };
-    let numbers = |id: &str| -> Vec<f64> {
-        let inner = entity(id).rsplit('(').next().expect("coordinates");
-        let inner = inner.split(')').next().expect("coordinates");
-        inner.split(',').map(|x| x.parse().unwrap()).collect()
-    };
-    let arguments = |line: &str| -> [String; 2] {
-        let inner = line.split_once("',").expect("a name").1;
-        let (first, second) = inner.split_once(',').expect("two arguments");
-        [first, second.trim_end_matches(");")].map(str::to_owned)
-    };
-    let (line, start, vector) = text
+    let line = text
         .lines()
-        .filter(|line| line.contains("=LINE("))
-        .find_map(|line| {
-            let [from, vector] = arguments(line);
-            let start = numbers(&from);
-            (start.len() == 2).then_some((line, start, vector))
-        })
-        .expect("a straight u/v curve");
-    let [direction, size] = arguments(entity(&vector));
-    let (way, size) = (numbers(&direction), size.parse::<f64>().unwrap());
-    let next = text
-        .lines()
-        .filter_map(|line| {
-            line.strip_prefix('#')?
-                .split('=')
-                .next()?
-                .parse::<u64>()
-                .ok()
-        })
-        .max()
-        .expect("an entity")
-        + 1;
-    let (mut points, mut names) = (String::new(), Vec::new());
-    for (id, part) in (next..).zip([0.0, 1.0]) {
-        let [u, v] = [0, 1].map(|i| start[i] + part * size * way[i]);
-        points += &format!("#{id}=CARTESIAN_POINT('',({u:?},{v:?}));\n");
-        names.push(format!("#{id}"));
-    }
-    let id = line.split('=').next().expect("a name");
-    let controls = names.join(",");
-    let made = format!(
-        "B_SPLINE_CURVE_WITH_KNOTS('',1,({controls}),.UNSPECIFIED.,.F.,.F.,(2,2),({knots}),.UNSPECIFIED.)"
-    );
-    text.replacen(line, &format!("{points}{id}={made};"), 1)
+        .filter(|line| line.contains("=B_SPLINE_CURVE_WITH_KNOTS("))
+        .find(inside)
+        .expect("a curve in the parameters of a face");
+    let (head, tail) = line.rsplit_once("),.").expect("knots");
+    let (head, knots) = head.rsplit_once('(').expect("knots");
+    let mut knots: Vec<f64> = knots.split(',').map(|k| k.parse().unwrap()).collect();
+    let [.., before, last] = &mut knots[..] else {
+        panic!("a curve has two knots");
+    };
+    *last -= 0.1 * (*last - *before);
+    let knots: Vec<String> = knots.iter().map(|k| format!("{k:?}")).collect();
+    text.replacen(line, &format!("{head}({}),.{tail}", knots.join(",")), 1)
 }

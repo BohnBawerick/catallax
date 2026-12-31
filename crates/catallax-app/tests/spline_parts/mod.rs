@@ -185,7 +185,7 @@ pub fn exchange(name: &str, built: &ApplicationBody, iges: bool) {
     assert_eq!(opened.bodies().len(), lumps.len(), "{name}");
     let mut reopened = 0;
     for index in 0..opened.bodies().len() {
-        use catallax_import::tolerant::opened::{BodyView, Tier};
+        use catallax_import::tolerant::opened::Tier;
         let outcome = &opened.bodies()[index];
         eprintln!("{name}: reopened as {:?}, {work:?}", outcome.tier());
         assert_ne!(outcome.tier(), Tier::SurfaceBody, "{name}");
@@ -194,11 +194,13 @@ pub fn exchange(name: &str, built: &ApplicationBody, iges: bool) {
             "{name}: {:?}",
             outcome.refusal()
         );
-        reopened += match opened.body(index).unwrap() {
-            BodyView::Certified { model, body } => model.faces_of_body(body).len(),
-            BodyView::Numerical(body) => body.counts().faces,
-            BodyView::Tolerant { import, body } => import.bodies()[body].counts().faces,
-            BodyView::Surfaces { .. } => panic!("{name}: no solid"),
+        assert!(!outcome.is_loose(), "{name}: no solid");
+        reopened += match opened.exact(index) {
+            Some((model, body)) => model.faces_of_body(body).len(),
+            None => {
+                let dec = &mut Decider::default();
+                opened.solid(index, dec).unwrap().faces.len()
+            }
         };
     }
     assert!(

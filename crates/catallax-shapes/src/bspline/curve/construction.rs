@@ -74,7 +74,6 @@ impl BSplineCurve {
             data.weights,
             data.lower,
             data.constant,
-            None,
         ))
     }
 

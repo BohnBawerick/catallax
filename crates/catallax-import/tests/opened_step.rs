@@ -8,7 +8,7 @@ use catallax_import::{
     tolerant::{
         self,
         edit::write_opened,
-        opened::{self, BodyView, Tier},
+        opened::{self, Tier},
     },
 };
 use catallax_numbers::{Decider, with_operation_budget};
@@ -35,21 +35,17 @@ fn history(file: &opened::OpenedStep) -> serde_json::Value {
 
 fn checked_artifact(file: &opened::OpenedStep) -> ((usize, usize, usize), Vec<u8>) {
     let mut dec = Decider::default();
-    match file.body(0).unwrap() {
-        BodyView::Certified { model, body } => {
-            let counts = model.counts(body);
-            let mut bytes = Vec::new();
-            catallax_step::write_step(model, &[body], &Default::default(), &mut dec, &mut bytes)
-                .unwrap();
-            ((counts.faces, counts.edges, counts.vertices), bytes)
-        }
-        BodyView::Tolerant { import, body } => {
-            let counts = import.bodies()[body].counts();
-            let written = write_opened(file, 0, &mut dec).unwrap();
-            ((counts.faces, counts.edges, counts.vertices), written.bytes)
-        }
-        _ => panic!("a solid is required"),
-    }
+    let (counts, bytes) = if let Some((model, body)) = file.exact(0) {
+        let mut bytes = Vec::new();
+        catallax_step::write_step(model, &[body], &Default::default(), &mut dec, &mut bytes)
+            .unwrap();
+        (model.counts(body), bytes)
+    } else {
+        let solid = file.solid(0, &mut dec).unwrap();
+        let written = write_opened(file, 0, &mut dec).unwrap();
+        (solid.model.counts(solid.body), written.bytes)
+    };
+    ((counts.faces, counts.edges, counts.vertices), bytes)
 }
 
 #[test]
@@ -63,9 +59,7 @@ fn a_good_sibling_remains_solid_while_an_open_body_retains_all_five_faces() {
     assert_eq!(opened.bodies().len(), 2);
     assert_eq!(opened.bodies()[0].tier(), Tier::ValidSolid);
     assert!(!opened.bodies()[0].approximate());
-    let Some(BodyView::Certified { model, body }) = opened.body(0) else {
-        panic!("the good sibling must retain its certified body");
-    };
+    let (model, body) = opened.exact(0).expect("the good sibling stays exact");
     let mut names = model
         .faces_of_body(body)
         .into_iter()
@@ -86,12 +80,11 @@ fn a_good_sibling_remains_solid_while_an_open_body_retains_all_five_faces() {
     assert_eq!(names, expected);
     assert_eq!(opened.bodies()[1].tier(), Tier::SurfaceBody);
     // It was declared a solid, so the reader does not take it for a sheet.
-    let Some(BodyView::Surfaces { source }) = opened.body(1) else {
-        panic!("source surface representation required")
-    };
-    let source = source.materialize(&mut Decider::default()).unwrap();
-    assert_eq!(source.shells()[0].faces.len(), 5);
-    assert_ne!(opened.source().bodies()[0].name(), source.name());
+    assert!(opened.bodies()[1].is_loose());
+    let source = opened.source();
+    let declared = source.body_definition(1, &mut Decider::default()).unwrap();
+    assert_eq!(declared.named_faces().count(), 5);
+    assert_ne!(source.bodies()[0].name(), source.bodies()[1].name());
 }
 
 #[test]
@@ -128,7 +121,7 @@ fn admission_exhaustion_keeps_the_complete_prepaid_surface_representation() {
     assert_eq!(opened.source(), baseline.source());
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
     assert!(opened.first_refusal().is_some());
-    assert!(matches!(opened.body(0), Some(BodyView::Surfaces { .. })));
+    assert!(opened.bodies()[0].is_loose());
 }
 
 #[test]
@@ -261,9 +254,6 @@ fn a_placed_opening_replays_in_its_pose_and_the_identity_changes_nothing() {
             .fold(0.0, f64::max);
         assert!(apart < 1e-9, "{name}: {after:?} for {want:?}");
     }
-    // The older reader takes no pose, so it does not drop one either.
-    let older = tolerant::reopen(source.as_bytes(), &controls, &mut Decider::default());
-    assert!(older.is_err());
 }
 
 /// Whether a point is in space is said by what reaches it, not by how many
@@ -357,17 +347,16 @@ fn retained_surface_sewing_requires_closure_within_the_callers_cap() {
         assert_eq!(opened.bodies()[0].tier(), expected);
         assert!(!opened.source().bodies()[0].declared_solid());
         assert_eq!(
-            opened.source().bodies()[0]
-                .materialize(&mut Decider::default())
+            opened
+                .source()
+                .definition(&mut Decider::default())
                 .unwrap()
-                .shells()[0]
-                .faces
-                .len(),
+                .named_faces()
+                .count(),
             6
         );
-        assert!(opened.source().bodies()[0].tolerance_changes().is_empty());
         if expected == Tier::SurfaceBody {
-            assert!(matches!(opened.body(0), Some(BodyView::Tolerant { .. })));
+            assert!(opened.gaps(0).is_some());
             continue;
         }
         let (counts, exported) = checked_artifact(&opened);
@@ -381,7 +370,7 @@ fn retained_surface_sewing_requires_closure_within_the_callers_cap() {
         .unwrap();
         assert_eq!(replayed.bodies()[0].tier(), Tier::RepairedSolid);
         assert_eq!(history(&opened), history(&replayed));
-        if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+        if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
             std::fs::write(
                 std::path::Path::new(&folder).join("stitched-surface.step"),
                 &exported,

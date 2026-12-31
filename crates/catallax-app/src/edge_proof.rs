@@ -7,7 +7,6 @@ pub use catallax_topology::numerical::edge_proof::{
 };
 
 use crate::EvaluatedApplicationOutcome;
-use catallax_import::tolerant::opened::BodyView;
 
 /// Requests one whole-edge gap certificate per edge of a retained part.
 ///
@@ -33,8 +32,8 @@ pub fn prove_edge_gaps(
         }
         // Each body as it is held. A body with stored tolerances has its
         // edges measured at samples, so none of them has a whole-edge bound.
-        // An import that no step changed may hold bodies that opened exact
-        // or numerical, and those are proved as they are anywhere else. A
+        // An import that no step changed may hold bodies that opened exact,
+        // and those are proved as they are anywhere else. A
         // row says which body of the opened file its edge is in: each exact
         // body has a model of its own, and the handles of two may be equal.
         EvaluatedApplicationOutcome::Tolerant(part) => {
@@ -44,26 +43,14 @@ pub fn prove_edge_gaps(
             };
             let opened = part.opened();
             for index in 0..opened.bodies().len() {
-                let Some(view) = opened.body(index) else {
-                    continue;
-                };
                 let left = work_cap.saturating_sub(report.work);
-                let own = match view {
-                    BodyView::Certified { model, body } => {
-                        prove_edges(model, body, limit, left, cancel)
-                    }
-                    BodyView::Numerical(body) => {
-                        let (model, body) = body.solid();
-                        prove_edges(model, body, limit, left, cancel)
-                    }
-                    BodyView::Tolerant { import, body } => EdgeProofReport {
-                        edges: import.bodies()[body]
-                            .definition()
-                            .edges()
-                            .iter()
-                            .map(|edge| EdgeProof {
+                let own = match opened.exact(index) {
+                    Some((model, body)) => prove_edges(model, body, limit, left, cancel),
+                    None => EdgeProofReport {
+                        edges: (opened.gaps(index).unwrap_or_default().iter())
+                            .map(|gap| EdgeProof {
                                 body: index,
-                                edge: EdgeProofKey::Named(edge.name.clone()),
+                                edge: EdgeProofKey::Named(gap.edge.clone()),
                                 outcome: EdgeProofOutcome::CouldNotProve(
                                     EdgeProofFailure::Unsupported,
                                 ),
@@ -71,7 +58,6 @@ pub fn prove_edge_gaps(
                             .collect(),
                         work: 0,
                     },
-                    BodyView::Surfaces { .. } => continue,
                 };
                 report.edges.extend(
                     own.edges

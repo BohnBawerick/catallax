@@ -11,11 +11,12 @@ use catallax_features::{
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::{EditSolid, weigh_opened, write_fitted, write_opened};
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
 use catallax_measure::weigh::{WITHIN, weigh_body};
 use catallax_mesh::preview::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, current_operation_work, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
+use catallax_topology::{BodyId, Model, numerical::Admission};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -29,23 +30,33 @@ const LOOK: u64 = 100_000_000;
 
 /// One body as the screen and the file see it.
 struct Body<'a> {
-    view: BodyView<'a>,
+    form: Form<'a>,
     solid: bool,
-    /// The opened file it is a body of, and its place there.
-    of: Option<(&'a OpenedStep, usize)>,
+}
+
+enum Form<'a> {
+    Exact(&'a Model, BodyId),
+    /// As a direct edit builds one.
+    Fitted(&'a Admission),
+    /// Within a tolerance: the opened file it is a body of, and its place there.
+    Opened(&'a OpenedStep, usize),
+}
+
+fn form(opened: &OpenedStep, index: usize) -> Form<'_> {
+    match opened.exact(index) {
+        Some((model, body)) => Form::Exact(model, body),
+        None => Form::Opened(opened, index),
+    }
 }
 
 fn bodies(opened: &OpenedStep) -> Vec<Body<'_>> {
     (0..opened.bodies().len())
-        .filter_map(|i| {
-            let view = opened.body(i)?;
-            let solid = !matches!(view, BodyView::Surfaces { .. })
-                && opened.bodies()[i].tier() != Tier::SurfaceBody;
-            Some(Body {
-                view,
-                solid,
-                of: Some((opened, i)),
-            })
+        .map(|i| {
+            let body = &opened.bodies()[i];
+            Body {
+                form: form(opened, i),
+                solid: !body.is_loose() && body.tier() != Tier::SurfaceBody,
+            }
         })
         .collect()
 }
@@ -71,29 +82,26 @@ fn drawn<F: std::fmt::Debug, E: std::fmt::Debug>(
     }
 }
 
-fn draw(view: &BodyView<'_>, chord: &Rational) -> Result<Drawn, String> {
+fn draw(form: &Form<'_>, chord: &Rational) -> Result<Drawn, String> {
     let options = PreviewOptions {
         chord_tolerance: chord.clone(),
         angular_deviation: None,
         max_vertices: 1_000_000,
     };
     let dec = &mut Decider::default();
-    with_operation_budget(LOOK, || match view {
-        BodyView::Certified { model, body } => {
-            catallax_mesh::preview_body(model, *body, &options, dec)
-                .map(|m| drawn(m, |f| format!("{f:?}")))
-        }
-        BodyView::Numerical(body) => {
+    with_operation_budget(LOOK, || match form {
+        Form::Exact(model, body) => catallax_mesh::preview_body(model, *body, &options, dec)
+            .map(|m| drawn(m, |f| format!("{f:?}"))),
+        Form::Fitted(body) => {
             let (model, body) = body.solid();
             catallax_mesh::preview_body(model, body, &options, dec)
                 .map(|m| drawn(m, |f| format!("{f:?}")))
         }
-        BodyView::Tolerant { import, body } => {
-            let filled = import.filled_to_draw(*body, dec)?;
-            catallax_mesh::preview_body(&filled.model, filled.body, &options, dec)
-                .map(|m| drawn(m.named(&filled), String::clone))
+        Form::Opened(opened, index) => {
+            let solid = opened.solid(*index, dec)?;
+            catallax_mesh::preview_body(&solid.model, solid.body, &options, dec)
+                .map(|m| drawn(m.named(solid), String::clone))
         }
-        BodyView::Surfaces { .. } => unreachable!("only solids are drawn"),
     })
     .0
     .map_err(|e| e.code.to_owned())
@@ -184,7 +192,7 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
             continue;
         }
         all.solids += 1;
-        let mesh = draw(&body.view, chord);
+        let mesh = draw(&body.form, chord);
         let seen = mesh.as_ref().ok().map(measured);
         all.area += seen.map_or(0.0, |s| s.1);
         match (&mesh, seen) {
@@ -196,8 +204,8 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
         // shows for it. The drawing is no measure of the solid: one with a face left
         // out encloses anything. But where it is closed it has to enclose that much,
         // as nearly as it is drawn.
-        let (volume, within) = match &body.view {
-            BodyView::Certified { model, body } => {
+        let (volume, within) = match &body.form {
+            Form::Exact(model, body) => {
                 let dec = &mut Decider::default();
                 let found = with_operation_budget(LOOK, || {
                     catallax_measure::volume(model, *body, &Default::default(), dec)
@@ -210,26 +218,29 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
                     found.map_or(0.0, |[lo, hi]| hi - lo),
                 )
             }
-            view => {
+            form => {
                 all.exact = false;
-                let stored = match view {
-                    BodyView::Numerical(body) => body.options().tolerance_mm.to_f64_nearest(),
-                    BodyView::Tolerant { import, body } => import.bodies()[*body]
-                        .definition()
-                        .maximum_tolerance_mm()
-                        .to_f64_nearest(),
-                    _ => 0.0,
-                };
                 let dec = &mut Decider::default();
-                let weight = with_operation_budget(LOOK, || match (view, body.of) {
-                    (_, Some((opened, index))) => {
-                        weigh_opened(opened, index, WITHIN, dec).map(|(weight, _)| weight)
+                let stored = match form {
+                    Form::Fitted(body) => body.options().tolerance_mm.to_f64_nearest(),
+                    Form::Opened(opened, index) => {
+                        let solid = with_operation_budget(LOOK, || opened.solid(*index, dec)).0;
+                        solid
+                            .ok()
+                            .and_then(|solid| solid.model.largest_tolerance(solid.body))
+                            .map_or(0.0, |own| own.mm().to_f64_nearest())
                     }
-                    (BodyView::Numerical(body), None) => {
+                    Form::Exact(..) => unreachable!("it is above"),
+                };
+                let weight = with_operation_budget(LOOK, || match form {
+                    Form::Opened(opened, index) => {
+                        weigh_opened(opened, *index, WITHIN, dec).map(|(weight, _)| weight)
+                    }
+                    Form::Fitted(body) => {
                         let (model, body) = body.solid();
                         weigh_body(model, body, WITHIN, dec)
                     }
-                    _ => unreachable!("a body within a tolerance is one of an opened file"),
+                    Form::Exact(..) => unreachable!("it is above"),
                 })
                 .0
                 .ok()
@@ -275,23 +286,19 @@ fn saved(bodies: &[Body<'_>]) -> Result<Vec<Vec<u8>>, String> {
         .iter()
         .filter(|b| b.solid)
         .map(|body| {
-            with_operation_budget(LOOK, || match &body.view {
-                BodyView::Certified { model, body } => {
+            with_operation_budget(LOOK, || match &body.form {
+                Form::Exact(model, body) => {
                     let mut out = Vec::new();
                     catallax_step::write_step(model, &[*body], &Default::default(), dec, &mut out)
                         .map(|_| out)
                         .map_err(|e| e.code.to_owned())
                 }
-                BodyView::Numerical(body) => write_fitted(body, None, dec)
+                Form::Fitted(body) => write_fitted(body, None, dec)
                     .map(|f| f.bytes)
                     .map_err(|e| e.code.to_owned()),
-                BodyView::Tolerant { .. } => {
-                    let (opened, index) = body.of.expect("a body of an opened file");
-                    write_opened(opened, index, dec)
-                        .map(|f| f.bytes)
-                        .map_err(|e| e.code.to_owned())
-                }
-                BodyView::Surfaces { .. } => unreachable!("only solids are saved"),
+                Form::Opened(opened, index) => write_opened(opened, *index, dec)
+                    .map(|f| f.bytes)
+                    .map_err(|e| e.code.to_owned()),
             })
             .0
         })
@@ -327,7 +334,7 @@ fn exact_on_request(opened: &OpenedStep) -> bool {
     bodies(&opened)
         .iter()
         .filter(|body| body.solid)
-        .all(|body| matches!(body.view, BodyView::Certified { .. }))
+        .all(|body| matches!(body.form, Form::Exact(..)))
 }
 
 /// Opens what was saved and compares it with what was saved from.
@@ -438,12 +445,8 @@ impl Part {
                 let done = done.built();
                 result(
                     &[Body {
-                        view: BodyView::Certified {
-                            model: &done.model,
-                            body: done.result,
-                        },
+                        form: Form::Exact(&done.model, done.result),
                         solid: true,
-                        of: None,
                     }],
                     None,
                     &self.chord,
@@ -452,9 +455,8 @@ impl Part {
             }
             Ok(EvaluationOutcome::Model(done)) if done.admission().is_some() => result(
                 &[Body {
-                    view: BodyView::Numerical(done.admission().unwrap()),
+                    form: Form::Fitted(done.admission().unwrap()),
                     solid: true,
-                    of: None,
                 }],
                 None,
                 &self.chord,
@@ -462,12 +464,8 @@ impl Part {
             ),
             Ok(EvaluationOutcome::Model(done)) => result(
                 &[Body {
-                    view: BodyView::Certified {
-                        model: done.model(),
-                        body: done.body(),
-                    },
+                    form: Form::Exact(done.model(), done.body()),
                     solid: true,
-                    of: None,
                 }],
                 None,
                 &self.chord,
@@ -508,9 +506,11 @@ impl Part {
         let mut found = match &done {
             Ok(done) => result(
                 &[Body {
-                    view: done.body(),
+                    form: match done.stated() {
+                        Some(stated) => form(&stated.opened, 0),
+                        None => Form::Fitted(done.admission().expect("an edited body")),
+                    },
                     solid: true,
-                    of: done.stated().map(|stated| (&*stated.opened, 0)),
                 }],
                 // Within a tolerance the step wrote the file that the app keeps.
                 done.stated().map(|stated| stated.bytes.clone()),
@@ -549,9 +549,7 @@ fn reading(bytes: &[u8]) -> Value {
     };
     let found = bodies(&opened);
     let solids = found.iter().filter(|b| b.solid).count();
-    let exact = found
-        .iter()
-        .all(|b| matches!(b.view, BodyView::Certified { .. }));
+    let exact = found.iter().all(|b| matches!(b.form, Form::Exact(..)));
     let is = match solids {
         0 => "refused",
         _ if exact => "exact",
@@ -650,7 +648,7 @@ mod pick {
             .iter()
             .enumerate()
             .filter(|(_, b)| b.solid)
-            .filter_map(|(i, b)| draw(&b.view, chord).ok().map(|m| (i, m)))
+            .filter_map(|(i, b)| draw(&b.form, chord).ok().map(|m| (i, m)))
             .collect()
     }
 
@@ -717,7 +715,7 @@ mod pick {
             // own flat faces.
             let source =
                 DirectSolid::from_opened(opened.clone(), *body, &mut Decider::default()).ok();
-            let certified = matches!(opened.body(*body), Some(BodyView::Certified { .. }));
+            let certified = opened.exact(*body).is_some();
             let mut index = BTreeMap::<&str, usize>::new();
             let mut first = Vec::<[f64; 3]>::new();
             let mut sides = BTreeMap::<[[u64; 3]; 2], usize>::new();

@@ -43,7 +43,6 @@ pub struct ParsedStep {
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct SourceIdentity {
     sha256: String,
-    byte_len: u64,
     schemas: Vec<String>,
     schema_error: Option<String>,
     written_tolerance: Option<crate::recorded::WrittenTolerance>,
@@ -83,7 +82,6 @@ impl ParsedStep {
         Self::from_document(
             document,
             crate::sha256_hex(bytes),
-            bytes.len() as u64,
             crate::recorded::written_tolerance(bytes),
             dec,
         )
@@ -95,11 +93,10 @@ impl ParsedStep {
     pub(crate) fn from_document(
         document: crate::part21::Document,
         source_sha256: String,
-        byte_len: u64,
         written_tolerance: Option<crate::recorded::WrittenTolerance>,
         dec: &mut Decider,
     ) -> Result<Self, ImportRefusal> {
-        Self::as_written(document, source_sha256, byte_len, written_tolerance).in_place(dec)
+        Self::as_written(document, source_sha256, written_tolerance).in_place(dec)
     }
 
     /// A graph as it is written with every body where its assembly puts it, and every face
@@ -119,14 +116,12 @@ impl ParsedStep {
     fn as_written(
         document: crate::part21::Document,
         source_sha256: String,
-        byte_len: u64,
         written_tolerance: Option<crate::recorded::WrittenTolerance>,
     ) -> Self {
         Self {
             graph: Arc::new(document.graph),
             source: Arc::new(SourceIdentity {
                 sha256: source_sha256,
-                byte_len,
                 schemas: document.schemas,
                 schema_error: document.schema_error,
                 written_tolerance,
@@ -146,7 +141,7 @@ impl ParsedStep {
             schemas: Vec::new(),
             schema_error: None,
         };
-        Self::as_written(document, String::new(), 0, None)
+        Self::as_written(document, String::new(), None)
     }
 
     /// The file its bodies were placed from, when an assembly placed them and nothing
@@ -164,10 +159,6 @@ impl ParsedStep {
         &self.source.sha256
     }
 
-    pub(crate) fn byte_len(&self) -> u64 {
-        self.source.byte_len
-    }
-
     pub(crate) fn recorded_tolerance(
         &self,
         scale: &catallax_numbers::Rational,
@@ -178,7 +169,7 @@ impl ParsedStep {
             .in_millimetres(scale)
     }
 
-    /// How far healing had moved a corner of the part before the file was written.
+    /// How far repair had moved a corner of the part before the file was written.
     pub(crate) fn recorded_moved(
         &self,
         scale: &catallax_numbers::Rational,
@@ -307,11 +298,6 @@ impl ParsedStep {
             }
         }
         Ok((out, representations))
-    }
-
-    /// Existing exact-source recognition over the same parsed graph.
-    pub fn certified_view(&self, dec: &Decider) -> Result<crate::StepFile, ImportRefusal> {
-        crate::recognize::read_graph(&self.graph, dec)
     }
 
     /// Source representation items and their context reference.
@@ -452,19 +438,6 @@ impl RetainedGeometry {
     /// Millimetres per written Cartesian length unit.
     pub fn length_mm(&self) -> &catallax_numbers::Rational {
         &self.length_mm
-    }
-    /// This surface with its own parameters, in the angle unit of its model.
-    pub fn native_surface(
-        &self,
-        dec: &mut Decider,
-    ) -> Result<crate::tolerant::native::NativeSurface, crate::tolerant::Error> {
-        crate::tolerant::native::NativeSurface::from_source(
-            &self.source,
-            self.entity,
-            &self.length_mm,
-            self.angles()?,
-            dec,
-        )
     }
     /// The angle unit of its model.
     pub(crate) fn angles(&self) -> Result<AngleUnit, ImportRefusal> {

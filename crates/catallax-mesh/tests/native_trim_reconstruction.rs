@@ -10,7 +10,8 @@ mod drawing;
 #[allow(dead_code)]
 mod quarter;
 
-use catallax_import::{sha256_hex, tolerant};
+use catallax_import::sha256_hex;
+use catallax_import::tolerant::opened::{OpenedStep, open_step};
 use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions, Triangle};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 
@@ -166,26 +167,13 @@ impl Step {
     }
 }
 
-fn import(source: &str) -> tolerant::admission::TolerantImport {
-    let bytes = source.as_bytes();
-    let (import, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            bytes,
-            &sha256_hex(bytes),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    assert!(!work.exhausted);
-    import.unwrap()
+fn opened(source: &str) -> OpenedStep {
+    drawing::unproved(source.as_bytes())
 }
 
-fn preview(
-    import: &tolerant::admission::TolerantImport,
-    options: &PreviewOptions,
-) -> PreviewMesh<String, String> {
+fn preview(opened: &OpenedStep, options: &PreviewOptions) -> PreviewMesh<String, String> {
     let (preview, work) = with_operation_budget(100_000_000, || {
-        drawing::of_opened(import, 0, options, &mut Decider::default())
+        drawing::of_opened(opened, 0, options, &mut Decider::default())
     });
     assert!(!work.exhausted);
     preview.unwrap()
@@ -193,7 +181,6 @@ fn preview(
 
 /// Opens a file as the census does, and previews its one native body.
 fn open_and_preview(source: &str, options: &PreviewOptions) -> PreviewMesh<String, String> {
-    use catallax_import::tolerant::opened::{BodyView, open_step};
     let bytes = source.as_bytes();
     let (opened, work) = with_operation_budget(20_000_000, || {
         open_step(
@@ -206,14 +193,11 @@ fn open_and_preview(source: &str, options: &PreviewOptions) -> PreviewMesh<Strin
     });
     assert!(!work.exhausted);
     let opened = opened.unwrap();
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("the shape opens as a native body");
-    };
-    let (preview, work) = with_operation_budget(100_000_000, || {
-        drawing::of_opened(import, body, options, &mut Decider::default())
-    });
-    assert!(!work.exhausted);
-    preview.unwrap()
+    assert!(
+        opened.gaps(0).is_some(),
+        "the shape opens within a tolerance"
+    );
+    preview(&opened, options)
 }
 
 fn corners(mesh: &PreviewMesh<String, String>, triangle: &Triangle<String>) -> [P; 3] {
@@ -285,10 +269,10 @@ fn welded_digon(step: &mut Step, at: P) -> usize {
 fn a_welded_digon_with_no_area_draws_only_its_edge() {
     let mut step = Step::default();
     let digon = welded_digon(&mut step, [1.0, 2.0, 0.0]);
-    let import = import(&step.surfaces(&[digon], true));
+    let opened = opened(&step.surfaces(&[digon], true));
     let (view, work) = with_operation_budget(100_000_000, || {
         drawing::of_opened(
-            &import,
+            &opened,
             0,
             &PreviewOptions::default(),
             &mut Decider::default(),
@@ -562,8 +546,8 @@ fn a_flat_metre_cone_closes_at_its_declared_vertex() {
     let plane = step.plane([0.0, 0.0, rim_z], [0.0, 0.0, 1.0]);
     let disk_bound = step.bound(&[(edge, false)], true);
     let disk = step.face(&[disk_bound], plane, true);
-    let import = import(&step.solid(&[lateral, disk], true));
-    let view = preview(&import, &PreviewOptions::default());
+    let opened = opened(&step.solid(&[lateral, disk], true));
+    let view = preview(&opened, &PreviewOptions::default());
     assert_eq!(view.faces.len(), 2, "{:?}", view.faces);
     let name = format!("#{lateral}");
     let face = view.faces.iter().find(|face| face.face == name).unwrap();
@@ -630,13 +614,13 @@ fn a_round_rim_close_to_a_straight_hole_draws_the_plate() {
     let under_outer = step.bound(&[(rim, false)], true);
     let under_hole = step.bound(&back, false);
     let under = step.face(&[under_outer, under_hole], plane, false);
-    let import = import(&step.surfaces(&[plate, under], true));
+    let opened = opened(&step.surfaces(&[plate, under], true));
     // A coarse display: chords of the rim at its default sampling sag 0.24 mm.
     let options = PreviewOptions {
         chord_tolerance: Rational::parse("0.5").unwrap(),
         ..PreviewOptions::default()
     };
-    let view = preview(&import, &options);
+    let view = preview(&opened, &options);
     assert_eq!(view.faces.len(), 2, "{:?}", view.faces);
     let rim_points: std::collections::BTreeSet<usize> = view
         .edges
@@ -868,8 +852,8 @@ fn tapered_plugs_are_covered_once_within_the_chord_target() {
         let above = step.plane([0.0, 0.0, height], [0.0, 0.0, 1.0]);
         let above_bound = step.bound(&[(rims[1], true)], true);
         let above = step.face(&[above_bound], above, true);
-        let import = import(&step.solid(&[side, below, above], false));
-        let view = preview(&import, &PreviewOptions::default());
+        let opened = opened(&step.solid(&[side, below, above], false));
+        let view = preview(&opened, &PreviewOptions::default());
         let name = format!("#{side}");
         let away = |face: &str, p: P| {
             if face == name {
@@ -978,14 +962,8 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
     let ball = step.face(&[ball_bound], sphere, true);
     let faces = [pocket, ball];
     let source = step.solid(&faces, false);
-    let import = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let view = preview(&import, &PreviewOptions::default());
+    let opened = opened(&source);
+    let view = preview(&opened, &PreviewOptions::default());
     let name = format!("#{ball}");
     let farthest = assert_covered(&view, 0.01, &|face, p| {
         if face == name {
@@ -1012,16 +990,6 @@ fn flat_cut(step: &mut Step, centre: P, out: P, along: P, rim: f64) -> (usize, u
     let plane = step.plane(centre, out);
     let bound = step.bound(&[(edge, true)], true);
     (step.face(&[bound], plane, true), edge)
-}
-
-fn import_unlimited(source: &str) -> tolerant::admission::TolerantImport {
-    tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap()
 }
 
 /// Balls cut flat in so many places, so close together, that no meridian runs
@@ -1053,8 +1021,8 @@ fn a_ball_with_no_clear_meridian_opens_between_its_holes() {
         let holes = rims.len();
         let round = step.face(&rims, ball, true);
         faces.push(round);
-        let import = import_unlimited(&step.solid(&faces, false));
-        let view = preview(&import, &PreviewOptions::default());
+        let opened = opened(&step.solid(&faces, false));
+        let view = preview(&opened, &PreviewOptions::default());
         assert_eq!(view.faces.len(), holes + 1);
         let name = format!("#{round}");
         assert_covered(&view, 0.01, &|_, _| 0.0);
@@ -1144,8 +1112,8 @@ fn wedges_of_a_ball_from_pole_to_pole_draw_whole() {
         let bound = step.bound(&[(sides[1].0, true), (sides[0].0, false)], true);
         let round = step.face(&[bound], ball, true);
         faces.push(round);
-        let import = import(&step.solid(&faces, false));
-        let view = preview(&import, &PreviewOptions::default());
+        let opened = opened(&step.solid(&faces, false));
+        let view = preview(&opened, &PreviewOptions::default());
         assert_eq!(view.faces.len(), 3, "a wedge of {degrees} degrees");
         let name = format!("#{round}");
         assert_covered(&view, 0.01, &|_, _| 0.0);
@@ -1169,7 +1137,7 @@ fn wedges_of_a_ball_from_pole_to_pole_draw_whole() {
 
 /// The one body of a file, all of its faces drawn.
 fn drawn_whole(source: &str, options: &PreviewOptions) -> PreviewMesh<String, String> {
-    let view = preview(&import_unlimited(source), options);
+    let view = preview(&opened(source), options);
     assert!(view.omitted.is_empty(), "{:?}", view.omitted);
     assert_covered(&view, 1.0, &|_, _| 0.0);
     view
@@ -1468,12 +1436,7 @@ fn a_tall_tube_with_staggered_windows_opens() {
         }
         let side = step.face(&bounds, tube, true);
         let source = step.surfaces(&[side], false);
-        let options = PreviewOptions::default();
-        let (view, work) = with_operation_budget(100_000_000, || {
-            drawing::of_file(source.as_bytes(), &options, &mut Decider::default())
-        });
-        assert!(!work.exhausted);
-        let view = view.unwrap_or_else(|reason| panic!("{rows} by {around}: {reason:?}"));
+        let view = preview(&opened(&source), &PreviewOptions::default());
         let whole = std::f64::consts::TAU * radius * height;
         let expected = whole * (1.0 - 0.7 * 0.6);
         let drawn = area(&view, &format!("#{side}"));

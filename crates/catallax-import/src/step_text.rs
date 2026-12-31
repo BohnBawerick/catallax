@@ -9,7 +9,7 @@ use catallax_recipe::StepId;
 use crate::ImportRefusal;
 use crate::tolerant::{
     Error, ToleranceOptions,
-    opened::{BodyView, OpenedStep, Tier, open_step},
+    opened::{OpenedStep, Tier, open_step},
 };
 
 pub(crate) type Point = [f64; 3];
@@ -358,19 +358,19 @@ pub(crate) fn admit(step: &[u8], dec: &mut Decider) -> Result<Result<Admitted, S
     // The tolerant reader closes any gap by widening an edge's tolerance and
     // recording it. Past the import cap that is an open solid, not a checked one.
     for i in 0..opened.bodies().len() {
-        if let Some(BodyView::Tolerant { import, body }) = opened.body(i) {
-            let gap = import.bodies()[body].definition().maximum_tolerance_mm();
-            if *gap > ToleranceOptions::default().maximum_mm {
-                return Ok(Err(format!(
-                    "its faces and edges miss each other by up to {} mm",
-                    gap.to_f64_nearest()
-                )));
-            }
+        let Some(gap) = opened.known_mm(i) else {
+            continue;
+        };
+        if *gap > ToleranceOptions::default().maximum_mm {
+            return Ok(Err(format!(
+                "its faces and edges miss each other by up to {} mm",
+                gap.to_f64_nearest()
+            )));
         }
     }
     let takes_features = opened.bodies().len() == 1
         && !opened.bodies()[0].approximate()
-        && matches!(opened.body(0), Some(BodyView::Certified { .. }));
+        && opened.exact(0).is_some();
     Ok(Ok(Admitted {
         sha256,
         opened,

@@ -26,7 +26,7 @@ use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
-use super::opened::{BodyView, OpenedStep};
+use super::opened::OpenedStep;
 
 mod apart;
 mod blend;
@@ -708,7 +708,7 @@ impl EditSolid {
     }
 
     /// How far the body may be from the part it stands for, in millimetres: its largest
-    /// tolerance, or how far healing moved a corner of it where that is more.
+    /// tolerance, or how far repair moved a corner of it where that is more.
     pub fn tolerance_mm(&self) -> f64 {
         self.solid.known_to()
     }
@@ -801,7 +801,7 @@ pub(crate) fn write_opened_part(
 /// file, and only where it is asked for.
 fn body_name(opened: &OpenedStep, index: usize, product: bool, dec: &mut Decider) -> solid::Name {
     let found = || {
-        let parsed = opened.parsed_source()?;
+        let parsed = opened.parsed_source();
         let id = opened.source().bodies()[index].name().strip_prefix('#')?;
         Some((parsed, id.parse::<u64>().ok()?))
     };
@@ -834,7 +834,7 @@ fn write_opened_as(
             role: Role::Imported { key: key.into() },
         }]
     };
-    let sheet = kind(opened, index) == Some(BodyKind::Surface);
+    let sheet = opened.kind(index) == Some(BodyKind::Surface);
     let (mut solid, _) = if sheet {
         whole_body(opened, index, true, &origin, dec)?
     } else {
@@ -892,9 +892,7 @@ fn weigh_body(
     // accuracy of the other edges, each of which was measured, nor of their faces. One
     // that no gap explains says how near the shapes are to what they stand for, and holds
     // for all of them.
-    if let (Some(gaps), Some(BodyView::Tolerant { import, body })) =
-        (opened.gaps(index), opened.body(index))
-    {
+    if let (Some(gaps), Some(found)) = (opened.gaps(index), opened.found(index)) {
         let widest = |gap: &EdgeGap, corner: Option<Gap>| {
             let faces = gap.faces.iter().map(|face| face.widest);
             let all = faces.chain(corner).map(|gap| gap.gap_mm);
@@ -907,10 +905,8 @@ fn weigh_body(
         if (most..=ROOM * most).contains(&stated) {
             let edges = &opened.followed(index, dec).map_err(from_import)?.edges;
             let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
-            // How far healing took an edge is no gap any more, and counts still.
-            let body = import.bodies()[body].definition();
-            let healed = super::filled::healed(body);
-            let healed = |gap: &EdgeGap| healed.get(&(true, gap.edge.as_str())).copied();
+            // How far repair took an edge is no gap any more, and counts still.
+            let repaired = |gap: &EdgeGap| found.repaired.get(&gap.edge).copied();
             let floor = n::tolerance::floor_minimum_mm().to_f64_nearest();
             for (edge, source) in solid.edges.iter_mut().zip(sources) {
                 // A corner that is off counts at the corner.
@@ -918,7 +914,7 @@ fn weigh_body(
                     continue;
                 };
                 if let Some(gap) = widest(own, None) {
-                    let gap = gap.max(healed(own).unwrap_or(floor)).max(floor);
+                    let gap = gap.max(repaired(own).unwrap_or(floor)).max(floor);
                     edge.tol = edge.tol.min(1.1 * gap);
                 }
             }
@@ -938,18 +934,18 @@ fn weigh_body(
 /// is asked, as the reader puts them: an arc that goes round once too often makes right
 /// marks look wrong.
 pub(crate) fn sides_of(
-    body: &super::TolerantBody,
+    body: &super::draft::Draft,
     parsed: &crate::geometry_source::ParsedStep,
     mm_per_unit: &Rational,
     angles: &crate::geometry_source::AngleUnit,
     dec: &mut Decider,
 ) -> Result<Option<sides::Sides>, super::Error> {
-    let untangled = super::healing::untangled(body, parsed, mm_per_unit, dec)?;
+    let untangled = super::repair::untangled(body, parsed, mm_per_unit, dec)?;
     let body = untangled.as_ref().unwrap_or(body);
     let found = sides_as_drawn(body, parsed, mm_per_unit, angles, dec)?;
     if found.as_ref().is_some_and(|sides| sides.unsure.is_some()) {
         let mut straight = body.clone();
-        if super::healing::straighten(&mut straight, dec)?
+        if super::repair::straighten(&mut straight, dec)?
             && let Some(sides) = sides_as_drawn(&straight, parsed, mm_per_unit, angles, dec)?
             && sides.unsure.is_none()
         {
@@ -963,7 +959,7 @@ pub(crate) fn sides_of(
 }
 
 fn sides_as_drawn(
-    body: &super::TolerantBody,
+    body: &super::draft::Draft,
     parsed: &crate::geometry_source::ParsedStep,
     mm_per_unit: &Rational,
     angles: &crate::geometry_source::AngleUnit,
@@ -1054,22 +1050,13 @@ fn opened_body_named(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    if kind(opened, index) != Some(BodyKind::Solid) {
+    if opened.kind(index) != Some(BodyKind::Solid) {
         return Err(refuse(
             "tolerant.open",
             "the imported body is not a closed solid",
         ));
     }
     whole_body(opened, index, false, origin, dec)
-}
-
-/// What a body of an opened file is, where it was opened with a side to each edge.
-fn kind(opened: &OpenedStep, index: usize) -> Option<BodyKind> {
-    match opened.body(index)? {
-        BodyView::Certified { model, body } => Some(model.body(body).kind),
-        BodyView::Tolerant { import, body } => Some(import.bodies()[body].kind()),
-        _ => None,
-    }
 }
 
 /// One body of an opened file, a solid or a `sheet`, with which edge of the model each
@@ -1137,7 +1124,7 @@ pub struct IgesAppearance {
 }
 
 /// Writes every body of an opened file as IGES, with the widest of its stored
-/// tolerances, its measured gaps and what healing moved as the file's resolution. The
+/// tolerances, its measured gaps and what repair moved as the file's resolution. The
 /// geometry is written in binary64 as read, and the file says that its deviation is not
 /// established.
 pub fn write_iges<W: std::io::Write>(

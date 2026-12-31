@@ -15,7 +15,7 @@ use crate::numerical::{ImportError, SewnSurfaceBody};
 use crate::planar_arithmetic as a;
 use crate::tolerant::ToleranceOptions;
 use crate::tolerant::edit::EditSolid;
-use crate::tolerant::opened::{BodyView, OpenedStep};
+use crate::tolerant::opened::OpenedStep;
 use crate::{Curve, Face, Placement, Surface, Vec3, Vertex};
 
 mod removal;
@@ -266,30 +266,18 @@ impl DirectSolid {
             })
             .0;
         }
-        match opened.body(index) {
-            Some(BodyView::Certified { model, body })
-                if model.body(body).kind == catallax_topology::BodyKind::Solid => {}
-            Some(BodyView::Tolerant { import, body })
-                if import.bodies()[body].kind() == catallax_topology::BodyKind::Solid => {}
-            _ => {
-                return Err(bad(
-                    "direct.not-solid",
-                    "direct edits require an admitted imported solid",
-                ));
-            }
+        if opened.kind(index) != Some(catallax_topology::BodyKind::Solid) {
+            return Err(bad(
+                "direct.not-solid",
+                "direct edits require an admitted imported solid",
+            ));
         }
         let solid = source_solid(opened.source().body_definition(index, dec)?, dec)?;
         let faces: Arc<[Face]> = solid.faces.into();
         let current_faces = if let Some(repaired) = opened.repaired_faces(index) {
             Arc::clone(repaired)
-        } else if let Some((import, body)) = opened.tolerant_admission().and_then(|import| {
-            import
-                .bodies()
-                .binary_search_by_key(&index, |body| body.source_index())
-                .ok()
-                .map(|body| (import, body))
-        }) {
-            Arc::<[Face]>::from(source_solid(import.body_definition(body, dec)?, dec)?.faces)
+        } else if let Some(read) = opened.faces_as_read(index, dec)? {
+            Arc::<[Face]>::from(source_solid(read, dec)?.faces)
         } else {
             faces.clone()
         };
@@ -312,6 +300,10 @@ impl DirectSolid {
     pub fn source_sha256(&self) -> &str {
         &self.source.sha256
     }
+    /// The file that the edits started from, and which of its bodies they are of.
+    pub fn opened(&self) -> (&OpenedStep, usize) {
+        (&self.source.opened, self.source.body_index)
+    }
     /// Original source-scoped solid key.
     pub fn source_body_name(&self) -> &str {
         &self.source.body_name
@@ -325,24 +317,6 @@ impl DirectSolid {
     /// numbers were rounded.
     pub fn faces(&self) -> &[Face] {
         &self.faces
-    }
-    /// Original admitted material before editing. Afterwards numerical material,
-    /// or a body of an opened file within a tolerance it states, whichever kind
-    /// of view that file gives ([`Self::stated`]).
-    /// A repaired certified input retains its original repair marks and evidence.
-    pub fn body(&self) -> BodyView<'_> {
-        match &self.material {
-            Some(Material::Sewn(material)) => BodyView::Numerical(material.body()),
-            Some(Material::Stated(stated)) => stated
-                .opened
-                .body(0)
-                .expect("an edited body is the one of its file"),
-            None => self
-                .source
-                .opened
-                .body(self.source.body_index)
-                .expect("retained admitted source"),
-        }
     }
     /// Sewing, source-pair and finite reconstruction evidence for a derivative.
     /// The initial editor retains the original OpenedStep admission instead.

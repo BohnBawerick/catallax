@@ -10,7 +10,7 @@
 #[path = "common/prism.rs"]
 mod prism;
 
-use catallax_import::tolerant::opened::{self, BodyView};
+use catallax_import::tolerant::opened;
 use catallax_import::{ImportRefusal, Imported, apply, rebuild, sha256_hex};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -134,13 +134,10 @@ fn open_dome(source: &[u8]) -> Rational {
     });
     assert!(!work.exhausted);
     let opened = opened.unwrap();
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("an approximate solid: {:?}", opened.first_refusal())
-    };
-    let mut warnings = import.evidence().warnings.iter();
-    assert!(warnings.all(|warning| warning.code != "native-fit-unproved"));
-    let tolerance = import.bodies()[body].definition().maximum_tolerance_mm();
-    tolerance.clone()
+    assert!(opened.gaps(0).is_some(), "{:?}", opened.first_refusal());
+    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+    let own = solid.model.largest_tolerance(solid.body);
+    own.expect("an approximate solid").mm().clone()
 }
 
 const DOME: &str = include_str!("fixtures/rounded/swept-dome-off-its-axis.step");

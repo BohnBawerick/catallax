@@ -361,10 +361,10 @@ impl RationalSplineCurve {
             clamped = self.extracted(self.domain(), dec)?;
             &clamped
         };
-        BSplineCurve::new(
+        BSplineCurve::stated(
             source.degree,
             source.knots.clone(),
-            real_points(&source.controls),
+            &source.controls,
             source
                 .weights
                 .iter()
@@ -374,16 +374,6 @@ impl RationalSplineCurve {
             dec,
         )
     }
-}
-
-fn real_points(points: &[RationalPoint]) -> Vec<Point3> {
-    points
-        .iter()
-        .map(|p| {
-            let [x, y, z] = p.clone().map(Real::from_rational);
-            Point3::new(x, y, z)
-        })
-        .collect()
 }
 
 /// Exact u-major, v-minor tensor-product source surface. This is control data,
@@ -516,11 +506,11 @@ impl RationalSplineSurface {
             clamped = self.extracted(self.domain(), dec)?;
             &clamped
         };
-        BSplineSurface::new(
+        BSplineSurface::stated(
             source.degrees,
             source.knots.clone(),
             source.count,
-            real_points(&source.controls),
+            &source.controls,
             source
                 .weights
                 .iter()

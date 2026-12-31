@@ -154,7 +154,7 @@ impl Nets {
                 "spline area precision exceeds caller policy",
             ));
         }
-        let [p, u, v, uu, uv, vv] = surface.data.jets.all();
+        let [p, u, v, uu, uv, vv] = surface.data.nets();
         let third = |net: Option<&Net>, axis: usize| net.and_then(|n| n.derivative(axis));
         let nets = [
             p.cloned(),

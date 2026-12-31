@@ -122,7 +122,7 @@ fn admits_a_complete_embedded_patch_face_through_the_step_entry() {
 /// made of it, however small the gap, and the solid that opens states the gap.
 #[test]
 fn a_spline_edge_off_its_face_opens_with_the_gap_stated() {
-    use catallax_import::tolerant::opened::{BodyView, open_step};
+    use catallax_import::tolerant::opened::open_step;
     for (bow, middle) in [("0.001", 0.0005), ("0.1", 0.05)] {
         let bytes = spline_box(bow);
         assert!(matches!(
@@ -137,11 +137,11 @@ fn a_spline_edge_off_its_face_opens_with_the_gap_stated() {
             &mut catallax_numbers::Decider::default(),
         )
         .unwrap();
-        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-            panic!("{bow}: {:?}", opened.bodies()[0]);
-        };
-        let stated = import.bodies()[body].definition().maximum_tolerance_mm();
-        let stated = stated.to_f64_nearest();
+        let dec = &mut catallax_numbers::Decider::default();
+        let solid = opened.solid(0, dec).unwrap();
+        let stated = solid.model.largest_tolerance(solid.body);
+        let stated = stated.unwrap_or_else(|| panic!("{bow}: {:?}", opened.bodies()[0]));
+        let stated = stated.mm().to_f64_nearest();
         assert!((middle..1.01 * middle).contains(&stated), "{bow}: {stated}");
     }
 }

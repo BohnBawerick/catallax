@@ -8,6 +8,7 @@ use super::{
     roundings,
     vector::*,
 };
+use crate::bspline::ControlNumber;
 use crate::{BSplineCurve, BSplineSurface};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use std::sync::OnceLock;
@@ -44,7 +45,8 @@ pub(super) struct Group {
     /// Its first and last span each way.
     spans: [[usize; 2]; 2],
     slopes: OnceLock<Option<Box<Slopes>>>,
-    piece: OnceLock<Kept>,
+    // Few groups are searched down to it.
+    piece: OnceLock<Box<Kept>>,
 }
 
 impl Tree {
@@ -104,7 +106,7 @@ impl Tree {
             return None;
         }
         Some(if part == group.part {
-            Part::Kept(group.piece.get_or_init(|| Kept::new(made(part))))
+            Part::Kept(group.piece.get_or_init(|| Box::new(Kept::new(made(part)))))
         } else {
             Part::Loose(Box::new(Loose::new(made(part))))
         })
@@ -112,8 +114,8 @@ impl Tree {
 }
 
 pub(super) fn number(value: &Real, dec: &Decider) -> Result<f64, Refusal> {
-    match value.rational_ref() {
-        Some(value) => Ok(value.to_f64_nearest()),
+    match value.rational_f64() {
+        Some(value) => Ok(value),
         None => Ok(dec.enclose_at(value, 128)?.mid().to_f64_nearest()),
     }
 }
@@ -179,13 +181,15 @@ impl Net {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let knots = source.knots();
-        dec.charge_work((knots[0].len() + knots[1].len() + 4 * source.controls().len()) as u64)?;
-        let mut controls = Vec::with_capacity(source.controls().len());
-        for (i, (p, w)) in source.controls().iter().zip(source.weights()).enumerate() {
+        let [rows, columns] = source.control_count();
+        let count = rows * columns;
+        dec.charge_work((knots[0].len() + knots[1].len() + 4 * count) as u64)?;
+        let mut controls = Vec::with_capacity(count);
+        for i in 0..count {
             if i % 256 == 0 {
                 dec.check_deadline()?;
             }
-            controls.push(weighted([&p.x, &p.y, &p.z], w, origin, dec)?);
+            controls.push(weighted(source.read_control(i), origin, dec)?);
         }
         let [u, v] = knots.map(split);
         let [[ku, lu], [kv, lv]] = [u, v];
@@ -477,7 +481,9 @@ impl Net {
     pub(super) fn tree(&self) -> &Tree {
         self.tree.get_or_init(|| {
             let spans: [Vec<usize>; 2] = std::array::from_fn(|i| self.axis(i).spans().collect());
-            let mut groups = Vec::new();
+            // Every span each way, and every group that is halved on the way there.
+            let ends = spans[0].len() * spans[1].len();
+            let mut groups = Vec::with_capacity((2 * ends).saturating_sub(1));
             self.group(
                 &spans,
                 [[0, spans[0].len()], [0, spans[1].len()]],
@@ -650,17 +656,25 @@ pub(super) const SLACK: f64 = 1e-9;
 
 /// A control times its weight about an origin, each rounded once.
 fn weighted(
-    p: [&Real; 3],
-    w: &Real,
+    (point, w): ([ControlNumber<'_>; 3], &Real),
     origin: &[Rational; 3],
     dec: &Decider,
 ) -> Result<[f64; 4], Refusal> {
     let weight = number(w, dec)?;
+    let exact = w.rational_ref();
+    let plain = exact == Some(&Rational::one());
     let mut out = [0.0, 0.0, 0.0, weight];
-    for (x, value) in p.into_iter().enumerate() {
-        out[x] = match (value.rational_ref(), w.rational_ref()) {
-            (Some(value), Some(w)) => (&(value - &origin[x]) * w).to_f64_nearest(),
-            _ => (number(value, dec)? - origin[x].to_f64_nearest()) * weight,
+    for ((out, value), origin) in out.iter_mut().zip(point).zip(origin) {
+        let near = || match value {
+            ControlNumber::Short(value) => Ok(value.to_f64_nearest()),
+            ControlNumber::Real(value) => number(value, dec),
+        };
+        *out = if plain && origin.is_zero() {
+            near()?
+        } else if let Some((value, w)) = value.as_rational().zip(exact) {
+            (&(&value - origin) * w).to_f64_nearest()
+        } else {
+            (near()? - origin.to_f64_nearest()) * weight
         };
     }
     Ok(out)
@@ -684,11 +698,11 @@ impl Strand {
     ) -> Result<Self, Refusal> {
         dec.charge_work((source.knots().len() + 4 * source.control_count()) as u64)?;
         let mut controls = Vec::with_capacity(source.control_count());
-        for (i, (p, w)) in source.controls().zip(source.weights()).enumerate() {
+        for i in 0..source.control_count() {
             if i % 256 == 0 {
                 dec.check_deadline()?;
             }
-            controls.push(weighted([&p.x, &p.y, &p.z], w, origin, dec)?);
+            controls.push(weighted(source.read_control(i), origin, dec)?);
         }
         let [knots, low] = split(source.knots());
         let mut out = Self::new(source.degree(), knots, controls).ok_or_else(unread)?;

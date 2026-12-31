@@ -9,36 +9,13 @@ mod step_parts;
 #[path = "../../catallax-import/tests/common/step_ways.rs"]
 mod step_ways;
 
-use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::write_opened;
-use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 use catallax_mesh::{PreviewMesh, PreviewOptions};
-use catallax_numbers::{Decider, Rational, with_operation_budget};
-use catallax_recipe::{Number, Pose, StepId};
+use catallax_numbers::{Decider, Rational};
+use catallax_recipe::{Number, Pose};
 use step_file::{DOWN, File, X, Z};
 use step_parts::{drum_with, plate_with};
 use step_ways::ways;
-
-/// Opens in `pose` with no work left for a proof, so what opens is the
-/// tolerant solid.
-fn open(source: &[u8], pose: &Pose) -> OpenedStep {
-    let under = |allowance: u64| {
-        with_operation_budget(allowance, || {
-            opened::open_step_placed(
-                source,
-                &sha256_hex(source),
-                &StepId::new("way").unwrap(),
-                Default::default(),
-                pose,
-                &mut Decider::default(),
-            )
-            .unwrap()
-        })
-        .0
-    };
-    let whole = under(1_000_000);
-    under(whole.read_work_used() + whole.native_admission_work_used() + 50)
-}
 
 /// A volume and its centroid.
 type Bulk = (f64, [f64; 3]);
@@ -62,20 +39,17 @@ fn solid(preview: &PreviewMesh<String, String>) -> Bulk {
 
 /// The volume and centroid drawn, and the solid written back.
 fn drawn(source: &[u8], pose: &Pose) -> Result<(Bulk, Vec<u8>), String> {
-    let opened = open(source, pose);
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+    let opened = drawing::unproved_at(source, pose);
+    if opened.gaps(0).is_none() {
         return Err(format!("{:?}", opened.first_refusal()));
-    };
+    }
     let mut dec = Decider::default();
-    import
-        .compile_carriers(body, &mut dec)
-        .map_err(|refusal| format!("{refusal:?}"))?;
     let options = PreviewOptions {
         chord_tolerance: Rational::parse("0.005").unwrap(),
         angular_deviation: None,
         max_vertices: 100_000,
     };
-    let preview = drawing::of_opened(import, body, &options, &mut dec)
+    let preview = drawing::of_opened(&opened, 0, &options, &mut dec)
         .map_err(|refusal| format!("{refusal:?}"))?;
     if !preview.omitted.is_empty() {
         return Err(format!("left out {:?}", preview.omitted));

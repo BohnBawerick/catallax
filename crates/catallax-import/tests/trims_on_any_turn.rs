@@ -7,10 +7,9 @@ mod step_file;
 use std::f64::consts::{PI, TAU};
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::edit::write_opened;
-use catallax_import::tolerant::opened::{BodyView, Tier, open_step};
-use catallax_numbers::{Decider, with_operation_budget};
+use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
+use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use step_file::{File, P, X, Y, Z, flag};
 
@@ -211,10 +210,35 @@ fn part(
         ]
     };
     let file = String::from_utf8(std::mem::take(f).solid(&faces)).unwrap();
-    // The tolerance a saved part records: its copies are then read as written.
+    // The tolerance a saved part records.
     let record = "FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded \
                   tolerance;rounding_error_mm=0.0000001;recorded_tolerance_mm=0.000001'),'2;1');";
     file.replace("FILE_DESCRIPTION((''),'2;1');", record).into()
+}
+
+fn open_within(source: &[u8], allowance: u64) -> (OpenedStep, OperationWork) {
+    let step = StepId::new("part").unwrap();
+    with_operation_budget(allowance, || {
+        let dec = &mut Decider::default();
+        open_step(source, &sha256_hex(source), &step, Default::default(), dec).unwrap()
+    })
+}
+
+/// Opens the one solid of a part with no work left for a proof, so that it says how far
+/// its edges are off.
+fn unproved(source: &[u8], what: &str) -> OpenedStep {
+    let whole = open(source, what);
+    let reading = whole.read_work_used() + whole.native_admission_work_used();
+    open_within(source, reading + 50).0
+}
+
+/// Opens the one solid of a part.
+fn open(source: &[u8], what: &str) -> OpenedStep {
+    let (opened, work) = open_within(source, 20_000_000);
+    assert!(!work.exhausted, "{what}");
+    let body = &opened.bodies()[0];
+    assert_ne!(body.tier(), Tier::SurfaceBody, "{what}: {body:?}");
+    opened
 }
 
 #[test]
@@ -247,20 +271,15 @@ fn an_arc_and_its_copies_are_read_on_any_turn() {
                 for copies in [0., -1., 2.] {
                     let what = format!("{kind:?} turned {turned} {arc:?} {trim:?} {same} {copies}");
                     let source = part(kind, turned, arc, (trim, same), [copies; 4], None);
-                    let sha = sha256_hex(&source);
-                    let dec = &mut Decider::default();
-                    let (read, _) = with_operation_budget(20_000_000, || {
-                        import_step(&source, &sha, Default::default(), dec)
-                    });
-                    let read = read.unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
-                    assert!(
-                        read.bodies()[0].recorded_tolerance_mm().is_some(),
-                        "{what}: {:?}",
-                        read.evidence().warnings
-                    );
-                    let step = StepId::new("part").unwrap();
-                    let opened = open_step(&source, &sha, &step, Default::default(), dec).unwrap();
-                    assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody, "{what}");
+                    let opened = open(&source, &what);
+                    if opened.exact(0).is_some() {
+                        continue;
+                    }
+                    // Nothing in the part is farther off than the file says.
+                    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+                    let own = solid.model.largest_tolerance(solid.body);
+                    let recorded = Rational::parse("0.000001").unwrap();
+                    assert_eq!(own.map(|own| own.mm()), Some(&recorded), "{what}");
                 }
             }
         }
@@ -276,45 +295,19 @@ fn a_patch_is_cut_from_an_arc_on_any_turn() {
             for turns in [-1., 0., 2.] {
                 let what = format!("{kind:?} {arc:?} {turns}");
                 let source = part(kind, false, arc, (arc, true), [0.; 4], Some(turns));
-                let dec = &mut Decider::default();
-                let sha = sha256_hex(&source);
-                let step = StepId::new("part").unwrap();
-                let opened = open_step(&source, &sha, &step, Default::default(), dec).unwrap();
-                let Some(BodyView::Tolerant { .. }) = opened.body(0) else {
-                    panic!("{what}: {:?}", opened.first_refusal());
-                };
-                let saved = write_opened(&opened, 0, dec);
+                let opened = open(&source, &what);
+                assert!(opened.exact(0).is_none(), "{what}");
+                let saved = write_opened(&opened, 0, &mut Decider::default());
                 assert!(saved.is_ok(), "{what}: {saved:?}");
             }
         }
     }
 }
 
-/// Where the arc's own parameter runs along each copy of its sweep, in a file
-/// whose copies are read as written.
-fn arc_traces(source: &[u8], turned: bool, what: &str) -> Vec<f64> {
-    let sha = sha256_hex(source);
-    let read = import_step(source, &sha, Default::default(), &mut Decider::default());
-    let read = read.unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
-    assert!(
-        read.bodies()[0].recorded_tolerance_mm().is_some(),
-        "{what}: {:?}",
-        read.evidence().warnings
-    );
-    let trims = &read.evidence().native_trims;
-    let swept = &trims[0].face;
-    let trims = trims.iter().filter(|trim| trim.face == *swept);
-    trims
-        .flat_map(|trim| &trim.samples)
-        .map(|sample| sample.surface.parameters[usize::from(turned)])
-        .collect()
-}
-
-/// Each copy says for itself where it lies, whichever edge its loop starts
-/// with. A spline starts and ends in one place, and a copy there keeps to the
-/// side its face is on, whatever number the file gives it.
+/// An edge lies where its curve in space lies, on whatever turn the file puts its copies
+/// in the parameters of the faces.
 #[test]
-fn a_copy_on_a_turn_of_its_own_is_read_by_itself() {
+fn a_copy_on_a_turn_of_its_own_moves_no_edge() {
     let mut cases = vec![
         (Kind::Spline, true, [1., 3.]),
         (Kind::Circle, true, [-1.1, 1.1]),
@@ -327,7 +320,7 @@ fn a_copy_on_a_turn_of_its_own_is_read_by_itself() {
             let read = |copies: [f64; 4]| {
                 let what = format!("{kind:?} turned {turned} {arc:?} {same} {copies:?}");
                 let source = part(kind, turned, arc, (trim, same), copies, None);
-                (arc_traces(&source, turned, &what), what)
+                (unproved(&source, &what), what)
             };
             let (own, _) = read([0.; 4]);
             for moved in 0..4 {
@@ -335,11 +328,8 @@ fn a_copy_on_a_turn_of_its_own_is_read_by_itself() {
                     let mut copies = [rest; 4];
                     copies[moved] = turns;
                     let (found, what) = read(copies);
-                    let near = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-9;
-                    assert!(
-                        own.len() == found.len() && std::iter::zip(&own, &found).all(near),
-                        "{what}: {found:?}, not {own:?}"
-                    );
+                    assert!(own.gaps(0).is_some_and(|gaps| !gaps.is_empty()), "{what}");
+                    assert_eq!(found.gaps(0), own.gaps(0), "{what}");
                 }
             }
         }

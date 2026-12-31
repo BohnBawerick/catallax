@@ -1,9 +1,11 @@
 //! One-dimensional carriers, including exact views of clamped surface boundaries.
 
 use super::{
-    BSplineSurface, Net, bounds, de_boor, invalid, read_homogeneous, sole_control, validate_axis,
-    validate_controls, weighted, write_homogeneous, zero,
+    BSplineSurface, ControlNumber, Controls, Net, bounds, de_boor, invalid, read_homogeneous,
+    sole_control, validate_axis, validate_points, validate_weights, weighted, write_homogeneous,
+    zero,
 };
+use crate::spline_tools::RationalPoint;
 use crate::{Isometry, Point3, Pose, math};
 use catallax_numbers::transfer::{Codec, Reader, Registry, Writer};
 use catallax_numbers::{
@@ -47,28 +49,28 @@ impl SplineBoundary {
 }
 
 /// A curve's homogeneous value net and its first and second derivative nets,
-/// which are made on first use: see [`super::Jets`].
+/// each made on first use: see [`super::Jets`].
+#[derive(Default)]
 struct CurveNets {
-    value: Net,
+    value: OnceLock<Net>,
     derivatives: OnceLock<[Option<Net>; 2]>,
 }
 
-impl CurveNets {
-    fn new(value: Net) -> Self {
-        Self {
-            value,
-            derivatives: OnceLock::new(),
-        }
-    }
-
-    fn get(&self, order: usize) -> Option<&Net> {
-        let Some(index) = order.checked_sub(1) else {
-            return Some(&self.value);
-        };
-        // An uncharged memo on a shared curve: its fill is not counted.
-        self.derivatives.get_or_init(|| {
+impl Owned {
+    fn net(&self, order: usize) -> Option<&Net> {
+        // Uncharged memos on a shared curve: their fills are not counted.
+        let value = self.nets.value.get_or_init(|| {
             catallax_numbers::uncounted_memo(|| {
-                let first = self.value.derivative(0);
+                let controls = weighted(self.controls.points(), &self.weights);
+                curve_net(self.degree, self.knots.clone(), controls)
+            })
+        });
+        let Some(index) = order.checked_sub(1) else {
+            return Some(value);
+        };
+        self.nets.derivatives.get_or_init(|| {
+            catallax_numbers::uncounted_memo(|| {
+                let first = value.derivative(0);
                 let second = first.as_ref().and_then(|net| net.derivative(0));
                 [first, second]
             })
@@ -80,7 +82,7 @@ impl CurveNets {
 // Which nets have been made is no part of the curve.
 impl std::fmt::Debug for CurveNets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&self.value, f)
+        f.write_str("..")
     }
 }
 
@@ -88,7 +90,7 @@ impl std::fmt::Debug for CurveNets {
 struct Owned {
     degree: usize,
     knots: Arc<[Rational]>,
-    controls: Vec<Point3>,
+    controls: Controls,
     weights: Arc<[Real]>,
     lower: Rational,
     constant: bool,
@@ -118,20 +120,21 @@ impl Codec for Owned {
         self.weights.write(writer)?;
         self.lower.write(writer)?;
         self.constant.write(writer)?;
-        let homogeneous = &self.nets.value.controls;
-        write_homogeneous(homogeneous, &self.controls, &self.weights, writer)?;
+        write_homogeneous(self.nets.value.get(), &self.controls, &self.weights, writer)?;
         self.transport.write(writer)
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let degree = Codec::read(reader)?;
         let knots: Arc<[Rational]> = Codec::read(reader)?;
-        let controls: Vec<Point3> = Codec::read(reader)?;
+        let controls: Controls = Codec::read(reader)?;
         let weights: Arc<[Real]> = Codec::read(reader)?;
         let lower = Codec::read(reader)?;
         let constant = Codec::read(reader)?;
-        let homogeneous = read_homogeneous(&controls, &weights, reader)?;
-        let nets = CurveNets::new(curve_net(degree, knots.clone(), homogeneous));
+        let mut nets = CurveNets::default();
+        if let Some(homogeneous) = read_homogeneous(&controls, &weights, reader)? {
+            nets.value = curve_net(degree, knots.clone(), homogeneous).into();
+        }
         Ok(Self {
             degree,
             knots,
@@ -147,7 +150,7 @@ impl Codec for Owned {
 
     fn register(registry: &mut Registry) {
         registry.add::<Net>();
-        registry.add::<Vec<Point3>>();
+        registry.add::<Controls>();
         registry.add::<Arc<[Real]>>();
         registry.add::<Option<CurveTransport>>();
     }
@@ -352,12 +355,34 @@ impl BSplineCurve {
         weights: Vec<Real>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        validate_points(&controls, dec)?;
+        Self::of_controls(degree, knots, controls.into(), weights, dec)
+    }
+
+    /// The curve a file states: see [`BSplineSurface::stated`].
+    pub(crate) fn stated(
+        degree: usize,
+        knots: Vec<Rational>,
+        controls: &[RationalPoint],
+        weights: Vec<Real>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Self::of_controls(degree, knots, Controls::stated(controls), weights, dec)
+    }
+
+    fn of_controls(
+        degree: usize,
+        knots: Vec<Rational>,
+        controls: Controls,
+        weights: Vec<Real>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         dec.check_deadline()?;
         if controls.len() != weights.len() {
             return Err(invalid("curve control and weight counts differ"));
         }
         validate_axis(degree, &knots, controls.len(), dec)?;
-        let (lower, constant) = validate_controls(&controls, &weights, dec)?;
+        let (lower, constant) = validate_weights(&weights, dec)?;
         Ok(Self::from_validated(
             degree,
             knots.into(),
@@ -371,14 +396,22 @@ impl BSplineCurve {
     fn from_validated(
         degree: usize,
         knots: Arc<[Rational]>,
-        controls: Vec<Point3>,
+        controls: Controls,
         weights: Arc<[Real]>,
         lower: Rational,
         constant: bool,
         transport: Option<CurveTransport>,
     ) -> Self {
-        let net = curve_net(degree, knots, weighted(&controls, &weights));
-        Self::from_net(net, controls, weights, lower, constant, transport)
+        Self::of_nets(
+            degree,
+            knots,
+            controls,
+            weights,
+            lower,
+            constant,
+            CurveNets::default(),
+            transport,
+        )
     }
 
     fn from_net(
@@ -387,10 +420,35 @@ impl BSplineCurve {
         weights: Arc<[Real]>,
         lower: Rational,
         constant: bool,
+    ) -> Self {
+        let (degree, knots) = (net.degrees[0], net.knots[0].clone());
+        let nets = CurveNets {
+            value: net.into(),
+            derivatives: OnceLock::new(),
+        };
+        Self::of_nets(
+            degree,
+            knots,
+            controls.into(),
+            weights,
+            lower,
+            constant,
+            nets,
+            None,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the parts of the record")]
+    fn of_nets(
+        degree: usize,
+        knots: Arc<[Rational]>,
+        controls: Controls,
+        weights: Arc<[Real]>,
+        lower: Rational,
+        constant: bool,
+        nets: CurveNets,
         transport: Option<CurveTransport>,
     ) -> Self {
-        let degree = net.degrees[0];
-        let knots = net.knots[0].clone();
         Self {
             definition: Definition::Owned(Arc::new(Owned {
                 degree,
@@ -399,7 +457,7 @@ impl BSplineCurve {
                 weights,
                 lower,
                 constant,
-                nets: CurveNets::new(net),
+                nets,
                 transport,
                 placed: crate::rational_patch::Placed::default(),
             })),
@@ -573,14 +631,14 @@ impl BSplineCurve {
     }
     fn net(&self, order: usize) -> Option<&Net> {
         match &self.definition {
-            Definition::Owned(data) => data.nets.get(order),
+            Definition::Owned(data) => data.net(order),
             Definition::Boundary { surface, side } => {
                 let index = if side.axis() == 0 {
                     [0, 1, 3]
                 } else {
                     [0, 2, 5]
                 };
-                surface.data.jets.get(index[order])
+                surface.data.net(index[order])
             }
         }
     }
@@ -616,9 +674,18 @@ impl BSplineCurve {
     /// One exact control. Out-of-range indices are programming errors.
     pub fn control(&self, i: usize) -> &Point3 {
         match &self.definition {
-            Definition::Owned(d) => &d.controls[i],
+            Definition::Owned(d) => &d.controls.points()[i],
             Definition::Boundary { surface, side } => {
-                &surface.data.controls[Self::index(i, *side, surface.data.count)]
+                &surface.controls()[Self::index(i, *side, surface.data.count)]
+            }
+        }
+    }
+    /// One control and its weight for a reader who does not keep them.
+    pub(crate) fn read_control(&self, i: usize) -> ([ControlNumber<'_>; 3], &Real) {
+        match &self.definition {
+            Definition::Owned(d) => (d.controls.numbers(i), &d.weights[i]),
+            Definition::Boundary { surface, side } => {
+                surface.read_control(Self::index(i, *side, surface.data.count))
             }
         }
     }
@@ -871,7 +938,11 @@ impl BSplineCurve {
         let mut mapped = Self::from_validated(
             source.degree(),
             knots,
-            source.controls().map(|p| pose.apply_point(p)).collect(),
+            source
+                .controls()
+                .map(|p| pose.apply_point(p))
+                .collect::<Vec<_>>()
+                .into(),
             weights,
             lower.clone(),
             constant.is_some(),

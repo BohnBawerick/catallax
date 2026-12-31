@@ -10,9 +10,8 @@ mod step_file;
 
 use std::f64::consts::PI;
 
-use catallax_import::tolerant::admission::{self, NativeWarning};
 use catallax_import::tolerant::edit::{weigh_opened, write_opened};
-use catallax_import::tolerant::opened::{self, BodyView, Tier};
+use catallax_import::tolerant::opened::{self, Tier};
 use catallax_import::{ImportRefusal, Imported, apply, sha256_hex};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, with_operation_budget};
@@ -67,7 +66,22 @@ fn opens_certified(source: &[u8]) -> bool {
     if opened.bodies()[0].proof_left() {
         opened.prove(0, &mut Decider::default()).unwrap();
     }
-    matches!(opened.body(0), Some(BodyView::Certified { .. }))
+    opened.exact(0).is_some()
+}
+
+/// The faces, edges and vertices of a body within a tolerance, and its largest one.
+fn measured(opened: &opened::OpenedStep) -> ([usize; 3], f64) {
+    assert!(opened.gaps(0).is_some(), "{:?}", opened.first_refusal());
+    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+    let counts = solid.model.counts(solid.body);
+    let own = solid
+        .model
+        .largest_tolerance(solid.body)
+        .expect("a tolerance");
+    (
+        [counts.faces, counts.edges, counts.vertices],
+        own.mm().to_f64_nearest(),
+    )
 }
 
 const NUT_FLAT: f64 = 2.75;
@@ -228,16 +242,9 @@ fn a_nut_opens_as_a_solid_when_its_proofs_run_out() {
     };
     let opened = open(&nut);
     assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a tolerant nut");
-    };
-    let plain = |warning: &NativeWarning| warning.code == "binary64-pass";
-    assert!(import.evidence().warnings.iter().any(plain));
-    let solid = &import.bodies()[body];
-    let counts = solid.counts();
-    assert_eq!((counts.faces, counts.edges, counts.vertices), (11, 22, 16));
-    assert!(solid.definition().maximum_tolerance_mm().to_f64_nearest() < 1e-6);
-    assert_eq!(import.evidence().native_trims.len(), 44);
+    let (counts, stated) = measured(&opened);
+    assert_eq!(counts, [11, 22, 16]);
+    assert!(stated < 1e-6, "{stated}");
     // The body writes and reads back as the same nut.
     let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     assert_eq!(open(&written.bytes).bodies()[0].tier(), Tier::TolerantSolid);
@@ -248,11 +255,8 @@ fn a_nut_opens_as_a_solid_when_its_proofs_run_out() {
     let moved = text.replacen(&size, &format!("{:?},{NUT_FLAT:?}", 2.), 1);
     assert_ne!(moved, text);
     let opened = open(moved.as_bytes());
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a tolerant nut");
-    };
-    let stated = import.bodies()[body].definition().maximum_tolerance_mm();
-    assert!(stated.to_f64_nearest() > 0.1, "{stated}");
+    let (_, stated) = measured(&opened);
+    assert!(stated > 0.1, "{stated}");
 }
 
 fn open(source: &[u8]) -> opened::OpenedStep {
@@ -302,13 +306,9 @@ fn a_cone_cut_along_its_side_opens_as_a_solid() {
     ];
     let source = f.solid(&faces);
     let opened = open(&source);
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a tolerant solid: {:?}", opened.first_refusal());
-    };
-    let solid = &import.bodies()[body];
-    let counts = solid.counts();
-    assert_eq!((counts.faces, counts.edges, counts.vertices), (3, 3, 2));
-    assert!(solid.definition().maximum_tolerance_mm().to_f64_nearest() < 1e-6);
+    let (counts, stated) = measured(&opened);
+    assert_eq!(counts, [3, 3, 2]);
+    assert!(stated < 1e-6, "{stated}");
     let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     assert!(String::from_utf8_lossy(&written.bytes).contains("PARABOLA("));
     assert_ne!(open(&written.bytes).bodies()[0].tier(), Tier::SurfaceBody);
@@ -395,28 +395,14 @@ fn a_file_in_untyped_inches_with_a_latin_name_imports() {
     close(exact_volume(&source), 254f64.powi(3));
 }
 
-/// The tolerance a solid states is the widest gap along its whole edges, in
-/// an opening and in the measured import.
+/// The tolerance a solid states is the widest gap along its whole edges.
 #[test]
 fn an_edge_that_leaves_its_face_between_the_stations_says_by_how_much() {
     for off in [0.09, 0.3] {
         let source = cube_with_a_bump(off);
-        let opened = open(&source);
-        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-            panic!("a tolerant solid: {:?}", opened.first_refusal());
-        };
-        let measured = admission::import_step(
-            &source,
-            &sha256_hex(&source),
-            Default::default(),
-            &mut Decider::default(),
-        )
-        .unwrap();
-        for solid in [&import.bodies()[body], &measured.bodies()[0]] {
-            let stated = solid.definition().maximum_tolerance_mm().to_f64_nearest();
-            let gap = off * 2. / 3.;
-            assert!((gap - 1e-6..1.003 * gap).contains(&stated), "{stated}");
-        }
+        let (_, stated) = measured(&open(&source));
+        let gap = off * 2. / 3.;
+        assert!((gap - 1e-6..1.003 * gap).contains(&stated), "{stated}");
     }
 }
 
@@ -869,12 +855,9 @@ fn a_loop_of_two_edges_is_not_a_crossing() {
             f.face(top, &[vec![(high[0], true), (high[1], true)]], true),
         ];
         let source = f.solid(&faces);
-        let read = catallax_import::tolerant::admission::import_step(
-            &source,
-            &sha256_hex(&source),
-            Default::default(),
-            &mut Decider::default(),
-        );
-        assert_eq!(read.unwrap().bodies().len(), 1, "turned by {turn}");
+        let opened = open(&source);
+        assert_eq!(opened.bodies().len(), 1, "turned by {turn}");
+        let body = &opened.bodies()[0];
+        assert_ne!(body.tier(), Tier::SurfaceBody, "turned by {turn}: {body:?}");
     }
 }

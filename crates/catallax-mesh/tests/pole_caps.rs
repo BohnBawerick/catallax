@@ -1,17 +1,16 @@
 //! Balls cut by a flat whose rim passes through a pole of the ball or beside
 //! it, drawn as it opens, and again from the file each is
 //! saved as. Caps cut open from the rim to the pole, and cones split beside their
-//! point. Wedges of a ball, whose edges end at both poles.
+//! point. Wedges of a ball, whose edges end at both poles. And the low rounding of a hole.
 #[path = "common/drawing.rs"]
 mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::edit::write_opened;
-use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_body};
+use catallax_import::tolerant::opened;
+use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -196,23 +195,23 @@ fn opened(source: &[u8]) -> Result<Option<Drawn>, String> {
     })
     .0
     .unwrap();
-    match opened.body(0) {
-        Some(BodyView::Certified { .. }) => Ok(None),
-        Some(BodyView::Tolerant { import, body }) => {
-            let drawn = drawing::of_opened(import, body, &options(), dec)
-                .map_err(|refusal| format!("{refusal:?}"))?;
-            if !whole(&drawn) {
-                return Err(format!("not closed, left out {:?}", drawn.omitted));
-            }
-            let saved = write_opened(&opened, 0, dec);
-            let saved = saved.map(|saved| saved.bytes);
-            Ok(Some((
-                volume(&drawn),
-                saved.map_err(|refusal| refusal.code),
-            )))
-        }
-        _ => Err(format!("{:?}", opened.first_refusal())),
+    if opened.exact(0).is_some() {
+        return Ok(None);
     }
+    if opened.gaps(0).is_none() {
+        return Err(format!("{:?}", opened.first_refusal()));
+    }
+    let drawn = drawing::of_opened(&opened, 0, &options(), dec)
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    if !whole(&drawn) {
+        return Err(format!("not closed, left out {:?}", drawn.omitted));
+    }
+    let saved = write_opened(&opened, 0, dec);
+    let saved = saved.map(|saved| saved.bytes);
+    Ok(Some((
+        volume(&drawn),
+        saved.map_err(|refusal| refusal.code),
+    )))
 }
 
 #[test]
@@ -721,20 +720,14 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
         })
         .0
         .unwrap();
+        let loose = opened.bodies()[0].is_loose();
+        assert!(!loose, "{name}: {:?}", opened.first_refusal());
         for chord in ["0.64", "0.1", "0.01"] {
             let options = PreviewOptions {
                 chord_tolerance: Rational::parse(chord).unwrap(),
                 ..options()
             };
-            let found = match opened.body(0) {
-                Some(BodyView::Certified { model, body }) => {
-                    preview_body(model, body, &options, dec).map(|mesh| named(&mesh))
-                }
-                Some(BodyView::Tolerant { import, body }) => {
-                    drawing::of_opened(import, body, &options, dec)
-                }
-                _ => panic!("{name}: {:?}", opened.first_refusal()),
-            };
+            let found = drawing::of_opened(&opened, 0, &options, dec);
             // No triangle is further than the target from faces this size.
             let room = options.chord_tolerance.to_f64_nearest() * 300. + truth * 0.002;
             let room = room.min(truth * 0.25);
@@ -751,20 +744,6 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// The drawing of an exact solid, its faces by their numbers.
-fn named(mesh: &PreviewMesh) -> PreviewMesh<String, String> {
-    PreviewMesh {
-        positions: mesh.positions.clone(),
-        triangles: (mesh.triangles.iter())
-            .map(|triangle| Triangle {
-                vertices: triangle.vertices,
-                face: format!("{:?}", triangle.face),
-            })
-            .collect(),
-        ..PreviewMesh::default()
-    }
 }
 
 /// The part of the ball between two meridians `angle` apart. The further one is
@@ -920,9 +899,8 @@ fn a_corner_truly_beside_a_pole_is_not_taken_for_it() {
 }
 
 /// At a pole the copies do not say how far the loop turns: each may be written on
-/// a turn of its own, or not at all. The pass that measures a file and the one
-/// that takes it at the tolerance it records both ask the face. The edge at each
-/// pole then spans the wedge's own angle, once there and once back.
+/// a turn of its own, or not at all. So the face is asked, whether the file records a
+/// tolerance or not, and turns at either pole by the wedge's own angle.
 #[test]
 fn a_wedge_of_a_ball_turns_at_its_poles_by_its_own_angle() {
     let mut wrong = Vec::new();
@@ -950,35 +928,19 @@ fn a_wedge_of_a_ball_turns_at_its_poles_by_its_own_angle() {
                     continue;
                 }
                 let dec = &mut Decider::default();
-                let found = with_operation_budget(20_000_000, || {
-                    let bytes = source.as_bytes();
-                    import_step(bytes, &sha256_hex(bytes), Default::default(), dec)
-                })
-                .0
-                .unwrap();
-                let record = found.bodies()[0].recorded_tolerance_mm();
-                assert_eq!(record.is_some(), is_recorded);
+                let found = drawing::unproved(source.as_bytes());
+                let solid = found.solid(0, dec).unwrap();
+                let stated = solid.model.largest_tolerance(solid.body).unwrap().mm();
+                let stated = stated.to_f64_nearest();
+                assert!(!is_recorded || stated >= 1e-5, "{stated}");
                 let drawn = drawing::of_opened(&found, 0, &options(), dec).unwrap();
                 let volume = volume(&drawn);
-                let traces = found.evidence().native_trims.iter();
-                let mut spans: Vec<f64> = traces
-                    .filter(|trace| trace.edge.contains("/pole/"))
-                    .map(|trace| {
-                        let [from, to] = [0, trace.samples.len() - 1]
-                            .map(|at| trace.samples[at].surface.parameters[0]);
-                        to - from
-                    })
-                    .collect();
-                spans.sort_by(f64::total_cmp);
-                let turned = std::iter::zip(&spans, [-angle, angle])
-                    .all(|(span, angle)| (span - angle).abs() < 1e-6);
-                if spans.len() != 2
-                    || !turned
-                    || (volume / truth - 1.).abs() > 0.012
-                    || !drawn.omitted.is_empty()
+                // The edge at either pole is a corner.
+                let corners = solid.model.vertices_of_body(solid.body).len();
+                if corners != 3 || (volume / truth - 1.).abs() > 0.012 || !drawn.omitted.is_empty()
                 {
                     wrong.push(format!(
-                        "{angle} {turns:?} recorded {is_recorded}: turns {spans:?}, volume {volume}, not {truth}"
+                        "{angle} {turns:?} recorded {is_recorded}: {corners} corners, volume {volume}, not {truth}"
                     ));
                 }
             }
@@ -1009,10 +971,76 @@ fn a_rim_whose_ends_are_written_apart_goes_all_the_way_round() {
         ];
         let source = f.solid(&faces);
         let dec = &mut Decider::default();
-        let found = import_step(&source, &sha256_hex(&source), Default::default(), dec).unwrap();
+        let found = drawing::unproved(&source);
         let drawn = drawing::of_opened(&found, 0, &options(), dec).unwrap();
         let truth = PI * RADIUS * RADIUS * HEIGHT;
         assert!((volume(&drawn) / truth - 1.).abs() < 0.012, "{off}");
         assert!(drawn.omitted.is_empty(), "{off}");
     }
+}
+
+/// Round the mouth of a hole the face is hollow one way and full the other way. The two
+/// rims start at other places, so that no point of one is over a point of the other.
+#[test]
+fn the_low_rounding_of_a_hole_is_drawn_without_folds() {
+    const RING: f64 = 4.5212;
+    const ROUND: f64 = 0.254;
+    let (wide, tall) = (6., 1.);
+    let mut f = File::default();
+    let hole = RING - ROUND;
+    let rims = [(0., wide), (tall, wide), (0., hole), (tall - ROUND, hole)];
+    let [low, high, foot, neck] = rims.map(|(z, radius)| f.rim(z, radius));
+    let turned = 0.3f64;
+    let at = f.vertex([RING * turned.cos(), RING * turned.sin(), tall]);
+    let circle = f.on("CIRCLE", [[0., 0., tall], Z, X], &format!("{RING:?}"));
+    let mouth = f.edge(at, at, circle);
+    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
+    let top = f.on("PLANE", [[0., 0., tall], Z, X], "");
+    let [outer, inner] =
+        [wide, hole].map(|r| f.on("CYLINDRICAL_SURFACE", [[0.; 3], Z, X], &format!("{r:?}")));
+    let rounding = f.on(
+        "TOROIDAL_SURFACE",
+        [[0., 0., tall - ROUND], Z, X],
+        &format!("{RING:?},{ROUND:?}"),
+    );
+    let faces = [
+        (bottom, (low, false), (foot, true), true),
+        (top, (high, true), (mouth, false), true),
+        (outer, (low, true), (high, false), true),
+        (inner, (foot, false), (neck, true), false),
+        (rounding, (neck, false), (mouth, true), true),
+    ];
+    let faces = faces.map(|(on, one, two, same)| f.face(on, &[vec![one], vec![two]], same));
+    let source = f.solid(&faces);
+    let dec = &mut Decider::default();
+    let found = drawing::unproved(&source);
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.1").unwrap(),
+        ..options()
+    };
+    let drawn = drawing::of_opened(&found, 0, &options, dec).unwrap();
+    assert!(whole(&drawn), "{:?}", drawn.omitted);
+    let normals: Vec<P> = (drawn.triangles.iter())
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|v| drawn.positions[v]);
+            let side = |to: P| std::array::from_fn(|k| to[k] - a[k]);
+            cross(side(b), side(c))
+        })
+        .collect();
+    let mut sides = std::collections::BTreeMap::<_, Vec<usize>>::new();
+    for (index, triangle) in drawn.triangles.iter().enumerate() {
+        let [a, b, c] = triangle.vertices;
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            let side = (&triangle.face, from.min(to), from.max(to));
+            sides.entry(side).or_default().push(index);
+        }
+    }
+    let folded = sides.values().filter(|beside| {
+        let [one, two] = beside[..] else { return false };
+        (0..3)
+            .map(|k| normals[one][k] * normals[two][k])
+            .sum::<f64>()
+            < 0.
+    });
+    assert_eq!(folded.count(), 0);
 }

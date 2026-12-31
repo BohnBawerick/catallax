@@ -6,7 +6,7 @@ mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::{weigh_opened, write_opened};
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, open_step};
 use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
@@ -206,23 +206,21 @@ fn placed(entities: &BTreeMap<&str, &str>, id: &str) -> (P, P, Vec<f64>) {
     (o, z.map(|x| x / long(z)), sizes.collect())
 }
 
-/// How near a corner of a file comes to where its own ball or cone closes.
+/// How near a corner of a file comes to where its own cone closes.
 fn to_the_pole(file: &str) -> f64 {
     let entities = entities(file);
     let mut poles: Vec<P> = Vec::new();
     for (id, body) in &entities {
-        let ball = body.starts_with("SPHERICAL_SURFACE");
-        if ball || body.starts_with("CONICAL_SURFACE") {
+        if body.starts_with("CONICAL_SURFACE") {
             let (o, z, sizes) = placed(&entities, id);
-            let ends = match sizes[..] {
-                [.., r] if ball => vec![r, -r],
-                [.., r, angle] => vec![-r / angle.tan()],
-                _ => panic!("{body}"),
+            let [.., r, angle] = sizes[..] else {
+                panic!("{body}")
             };
-            poles.extend(ends.iter().map(|far| [0, 1, 2].map(|i| o[i] + far * z[i])));
+            let far = -r / angle.tan();
+            poles.push([0, 1, 2].map(|i| o[i] + far * z[i]));
         }
     }
-    assert!(!poles.is_empty(), "no ball and no cone");
+    assert!(!poles.is_empty(), "no cone");
     (entities.iter())
         .filter(|(_, body)| body.starts_with("VERTEX_POINT"))
         .map(|(id, _)| numbers(&entities, refs(&entities, id)[0]))
@@ -346,9 +344,9 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
                 (volume - truth).abs() <= error + truth * lean,
                 "{name}: {volume}, not {truth}"
             );
-            let Some(BodyView::Tolerant { .. }) = first.body(0) else {
+            if first.exact(0).is_some() {
                 continue;
-            };
+            }
             loose += 1;
             let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
             let bytes = saved.bytes;
@@ -359,7 +357,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
             assert!(off <= 1e-6, "{name}: a corner is {off} mm off its edges");
             // A ball may be written about another axis than it was read with, and then has
             // no corner at a pole.
-            if matches!(kind, "half ball" | "cone") {
+            if cone {
                 let off = to_the_pole(text);
                 assert!(
                     off <= 1e-6,
@@ -372,8 +370,13 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
                 "{name}: {again} once saved, was {volume}"
             );
         }
-        // An exact solid is written another way.
-        assert!(loose >= 3, "{kind}: {loose} opened within a tolerance");
+        // An exact solid is written another way. The ball and the flat alone say what half a
+        // ball is, wherever its seam ends.
+        if kind == "half ball" {
+            assert_eq!(loose, 0, "{kind}");
+        } else {
+            assert!(loose >= 3, "{kind}: {loose} opened within a tolerance");
+        }
     }
 }
 
@@ -382,9 +385,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
 #[test]
 fn a_seam_that_runs_beside_its_corners_keeps_its_curves() {
     let first = opened(&flattened(0.0, 2e-3));
-    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
-        panic!("an exact solid")
-    };
+    assert!(first.exact(0).is_none(), "an exact solid");
     let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
     let bytes = saved.bytes;
     let wrong = unplaced(std::str::from_utf8(&bytes).unwrap());
@@ -415,9 +416,7 @@ fn a_loose_corner_that_was_cut_beside_the_pole_stays_there() {
 #[test]
 fn a_loose_corner_of_edges_through_the_pole_goes_to_it() {
     let first = opened(&quarter(0.0, 0.0, 0.003));
-    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
-        panic!("an exact solid")
-    };
+    assert!(first.exact(0).is_none(), "an exact solid");
     let [volume, error] = weight(&first);
     let truth = PI * RADIUS.powi(3) / 3.0;
     assert!(
@@ -489,9 +488,7 @@ fn halved() -> Vec<u8> {
 #[test]
 fn a_ball_cut_through_its_poles_keeps_its_volume_once_saved() {
     let first = opened(&halved());
-    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
-        panic!("an exact solid")
-    };
+    assert!(first.exact(0).is_none(), "an exact solid");
     let [volume, error] = weight(&first);
     let truth = 2.0 * PI * RADIUS.powi(3) / 3.0;
     assert!(
@@ -522,9 +519,7 @@ fn a_ball_with_a_corner_beside_its_pole_is_written_about_another_axis() {
         (volume - truth).abs() <= error + 1e-4 * truth,
         "{volume}, not {truth}"
     );
-    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
-        panic!("an exact solid")
-    };
+    assert!(first.exact(0).is_none(), "an exact solid");
     let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
     let bytes = saved.bytes;
     let text = std::str::from_utf8(&bytes).unwrap();

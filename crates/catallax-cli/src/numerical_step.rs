@@ -6,7 +6,7 @@ use catallax_features::{
     BuildError, DeformBounds, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalHoleBuilt,
     OffsetBounds, StandIn, TolerantEvaluation, fitted_verdict, model_body::ModelBody,
 };
-use catallax_import::tolerant::edit::{EditSolid, Published, write_fitted};
+use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_numbers::{
     Decider, NumericalEvidence, OperationSpan, Rational, Refusal, Sign, current_operation_work,
 };
@@ -397,8 +397,8 @@ fn publish_sweep_definition(
         &solid,
         &definition.name,
         export_tolerance,
-        Some(SweepStages {
-            fitting: serde_json::to_value(swept.checks()).expect("finite sweep checks"),
+        Some(Stages {
+            sweep_fitting: serde_json::to_value(swept.checks()).expect("finite sweep checks"),
             recipe_work: current_operation_work().used,
             states_admission: export_tolerance.is_none(),
         }),
@@ -428,7 +428,6 @@ fn publish_saved_recipe(
     let admitted = Admitted {
         body,
         recipe_work: current_operation_work().used,
-        sweep_checks: Value::Null,
     };
     publish(
         admitted,
@@ -586,9 +585,9 @@ impl<'a> Writable<'a> {
     }
 }
 
-/// What the manifest of a sweep states besides.
-struct SweepStages {
-    fitting: Value,
+/// What a manifest states of the stages before the file.
+struct Stages {
+    sweep_fitting: Value,
     recipe_work: u64,
     states_admission: bool,
 }
@@ -628,7 +627,7 @@ fn publish_solid(
     solid: &Writable<'_>,
     result: &str,
     export_tolerance: Option<&Rational>,
-    sweep: Option<SweepStages>,
+    stages: Option<Stages>,
     out: &Path,
     dec: &mut Decider,
 ) -> io::Result<Value> {
@@ -654,11 +653,11 @@ fn publish_solid(
     deliver(out, &file.bytes)?;
     let counts = solid.model.counts(solid.body);
     let declared = solid.tolerance_mm.to_string();
-    let recipe_work = sweep
+    let recipe_work = stages
         .as_ref()
-        .map_or(admitted_work, |sweep| sweep.recipe_work);
-    let states_admission = sweep.as_ref().is_none_or(|sweep| sweep.states_admission);
-    let fitting = sweep.map_or(Value::Null, |sweep| sweep.fitting);
+        .map_or(admitted_work, |stages| stages.recipe_work);
+    let states_admission = stages.as_ref().is_none_or(|stages| stages.states_admission);
+    let fitting = stages.map_or(Value::Null, |stages| stages.sweep_fitting);
     let source = match solid.evidence {
         Some(evidence) => json!(crate::numerical_evidence_summary(evidence)),
         None => json!({"tolerance_mm":declared,"checks":[{
@@ -710,13 +709,13 @@ fn widest_tolerance(model: &catallax_topology::Model, body: catallax_topology::B
         .unwrap_or_else(Rational::zero)
 }
 
-/// The file of a fitted body ([`write_fitted`]), checked before it is given out.
+/// The file of an admitted body, checked before it is given out.
 pub(crate) fn fitted_file(
     body: &numerical::NumericalBody,
-    within: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
-    let file = write_fitted(body, within, dec)?;
+    let (model, solid) = body.solid();
+    let file = EditSolid::of_model(model, solid, dec)?.publish(dec)?;
     catallax_step::check_seams(&file.bytes)?;
     Ok(file)
 }
@@ -748,42 +747,28 @@ fn publish(
     dec: &mut Decider,
     publication: Publication,
 ) -> io::Result<Value> {
-    let Admitted {
-        body,
-        recipe_work,
-        sweep_checks,
-    } = admitted;
-    let admitted_work = current_operation_work().used;
-    let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
-    let file = fitted_file(&body, Some(tolerance), dec);
-    span.finish(dec, file.as_ref().err(), None);
-    let file = match file {
-        Ok(file) => file,
-        Err(error) => return Ok(refused(error.code, error.detail)),
+    let Admitted { body, recipe_work } = admitted;
+    let (model, solid) = body.solid();
+    let solid = Writable {
+        model,
+        body: solid,
+        tolerance_mm: &body.options().tolerance_mm,
+        offset: None,
+        deformation: None,
+        evidence: Some(body.evidence()),
     };
-    deliver(out, &file.bytes)?;
-    let counts = body.counts();
-    let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
-        "category":"approximate","marks":[],"refusal":null,
-        "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
-        "numerical":{"source":crate::numerical_evidence_summary(body.evidence()),
-            "written":written_summary(&file),
-            "sweep_fitting":sweep_checks,
-            "complete_body_bound":"unestablished"},
-        "step":{"file":"answer.step","category":"approximate","seams":"required",
-            "sha256":format!("{:x}",Sha256::digest(&file.bytes)),"bytes":file.bytes.len(),
-            "checks":FILE_CHECKS,"tolerance_mm":tolerance.to_string(),
-            "complete_body_bound":"unestablished"},
-        "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
-            "step_and_reread":current_operation_work().used-admitted_work}
-    });
-    if matches!(publication, Publication::New) {
-        manifest["numerical"]["admission"] = json!({
-            "verdict": "admitted",
-            "largest_entity_tolerance_mm": body.tolerances().largest_mm().to_string()
-        });
-    }
-    Ok(manifest)
+    publish_solid(
+        &solid,
+        result,
+        Some(tolerance),
+        Some(Stages {
+            sweep_fitting: Value::Null,
+            recipe_work,
+            states_admission: matches!(publication, Publication::New),
+        }),
+        out,
+        dec,
+    )
 }
 
 /// Whether every surface of `body` is one a STEP file has a form for: planes,
@@ -887,7 +872,7 @@ pub(crate) fn embedded_exact(
             },
             dec,
         )?;
-        let file = fitted_file(&embedded, None, dec)?;
+        let file = fitted_file(&embedded, dec)?;
         Ok((embedded, file))
     };
     let built = if catallax_numbers::operation_budget_active() {
@@ -923,7 +908,6 @@ pub(crate) fn publish_embedded(
 struct Admitted {
     body: numerical::NumericalBody,
     recipe_work: u64,
-    sweep_checks: Value,
 }
 
 impl Admitted {
@@ -932,7 +916,6 @@ impl Admitted {
         Self {
             body: built.into_hole().into_body(),
             recipe_work: current_operation_work().used - assembly,
-            sweep_checks: Value::Null,
         }
     }
 }
@@ -1001,8 +984,8 @@ fn publish_swept(
         &Writable::of(&built.body),
         recipe.result.as_str(),
         Some(tolerance),
-        Some(SweepStages {
-            fitting: serde_json::to_value(built.checks).expect("finite sweep checks"),
+        Some(Stages {
+            sweep_fitting: serde_json::to_value(built.checks).expect("finite sweep checks"),
             recipe_work,
             states_admission: matches!(publication, Publication::New),
         }),
@@ -1134,11 +1117,7 @@ fn admit_exact(
         Ok(body) => body,
         Err(error) => return Err(refused(error.code, error.detail)),
     };
-    Ok(Admitted {
-        body,
-        recipe_work,
-        sweep_checks: Value::Null,
-    })
+    Ok(Admitted { body, recipe_work })
 }
 
 fn check_entity_tolerance(

@@ -4,6 +4,10 @@
 //! with the tolerance stored on its entities.
 
 use super::*;
+
+#[path = "evaluate_tolerant/opened_steps.rs"]
+mod opened_steps;
+
 use catallax_import::tolerant::{
     edit::{self, DrillBand, EditSheet, EditSolid, HoleStart, StoredSolid},
     opened::OpenedStep,
@@ -274,18 +278,23 @@ impl numerical_fillet::Context {
         }
         match step.op {
             // The envelope of a field is not the body it stands for.
-            Operation::Boolean { .. } | Operation::Hole { .. } => {
+            Operation::Boolean { .. }
+            | Operation::Hole { .. }
+            | Operation::Shell { .. }
+            | Operation::Offset { .. } => {
                 return !StandIn::read_by_result(recipe);
             }
             Operation::Fillet { .. }
             | Operation::Chamfer { .. }
             | Operation::Pattern { .. }
             | Operation::Mirror { .. }
-            | Operation::Shell { .. }
-            | Operation::Offset { .. }
             | Operation::Draft { .. }
+            | Operation::Thicken { .. }
             | Operation::Split { .. }
             | Operation::ExtrudeTo { .. }
+            | Operation::ExtrudeNext { .. }
+            | Operation::Twist { .. }
+            | Operation::Bend { .. }
             | Operation::Fill { .. }
                 if !self.opened.is_empty() => {}
             _ => return false,
@@ -445,6 +454,17 @@ impl numerical_fillet::Context {
                 let ordered = distance.value() != other.value();
                 solid.blend(edges, edit::Blend::Bevel(size), ordered, &step.id, dec)?
             }
+            Operation::Thicken {
+                body,
+                faces,
+                thickness,
+                side,
+            } => {
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                let front = *side == catallax_recipe::ThickenSide::Front;
+                let thickness = thickness.value().to_f64_nearest();
+                solid.thicken(faces, thickness, front, &step.id, dec)?
+            }
             Operation::Pattern { body, layout } => {
                 crate::pattern_placement(layout, 0, angles, dec)?;
                 let source = self.solid_of(body, bodies, model, dec)?;
@@ -510,14 +530,34 @@ impl numerical_fillet::Context {
                     copy
                 }
             }
+            // A body that keeps its own definition is refitted from that, not here.
             Operation::Twist { body, .. } | Operation::Bend { body, .. }
-                if self.has_edited(body) =>
+                if self.has_edited(body) || !self.has(body) =>
             {
+                let source = self.solid_of(body, bodies, model, dec)?;
                 let map = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
                 let bounds =
                     crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-                let source = self.solid_of(body, bodies, model, dec)?;
                 crate::deform::warped(&source, &map, &bounds, dec)?
+            }
+            Operation::ExtrudeNext {
+                target,
+                profile,
+                direction,
+            } => {
+                let source = self.solid_of(target, bodies, model, dec)?;
+                let reach = reach(&source, dec)?;
+                let mut own = Model::default();
+                let (sweep, _) = crate::end_condition::face::swept_past(
+                    &mut own,
+                    &inputs.profiles[profile],
+                    direction.as_ref(),
+                    &reach,
+                    &step.id,
+                    dec,
+                )?;
+                let sweep = EditSolid::of_model(&own, sweep, dec)?;
+                opened_steps::up_to_next(&source, &sweep, &step.id, dec)?
             }
             Operation::Split {
                 target,

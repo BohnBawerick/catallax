@@ -17,7 +17,7 @@ controls and actual checks.
 `edited.step` is the approximate STEP from that replay, as the one writer of fitted
 solids writes it since December 2026. Runs of the example at `CATALLAX_THREADS=1`, `2`
 and `4` gave identical STEP bytes and identical `replay-summary.json` records,
-including 45,732 work units for parsing, source admission, edits, writing and the
+including 53,483 work units for parsing, source admission, edits, writing and the
 reading of the written bytes. The example's own test compares its file with this one.
 
 `raw-reference.json` records OCCT 8.0.1.2 reading these exact bytes with the raw

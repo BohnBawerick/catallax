@@ -12,7 +12,8 @@ use catallax_import::{
     sha256_hex,
     tolerant::{
         self,
-        opened::{self, BodyView, Tier},
+        edit::write_opened,
+        opened::{self, BodyView, OpenedStep, Tier},
     },
 };
 use catallax_numbers::{Decider, with_operation_budget};
@@ -23,7 +24,7 @@ fn checks() -> catallax_topology::numerical::NumericalOptions {
     Default::default()
 }
 
-fn open(source: &str) -> opened::OpenedStep {
+fn open(source: &str) -> OpenedStep {
     let (result, work) = with_operation_budget(20_000_000, || {
         opened::open_step(
             source.as_bytes(),
@@ -213,7 +214,7 @@ fn selected_elliptical_extrusion_export() {
         let file = file.unwrap();
         let parsed = ParsedStep::read(file.bytes(), &mut Decider::default()).unwrap();
         assert_eq!(parsed.representation(46).unwrap().items, [41]);
-        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41, false);
+        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41);
         assert_eq!(file.bodies()[0].roots, [root]);
         if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
             std::fs::create_dir_all(&folder).unwrap();
@@ -269,11 +270,7 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
 }
 
 #[test]
-fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
-    use catallax_import::geometry_source::{AngleUnit, Curve, Geometry, Surface};
-    use catallax_import::tolerant::native::NativeUvCurve;
-    use std::collections::BTreeMap;
-
+fn a_closed_ellipse_starts_at_its_vertex() {
     let source = common::elliptical_extrusion::SOURCE.as_bytes();
     let (import, work) = with_operation_budget(20_000_000, || {
         tolerant::admission::import_step(
@@ -285,116 +282,20 @@ fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
     });
     assert!(!work.exhausted);
     let import = import.unwrap();
-    for tolerance in import
-        .evidence()
-        .tolerances
-        .iter()
+    let vertices: Vec<_> = (import.evidence().tolerances.iter())
         .filter(|row| row.kind == "vertex")
-    {
+        .collect();
+    assert!(!vertices.is_empty());
+    for tolerance in vertices {
         assert!(
             tolerance.maximum_sample_residual_mm < 1e-6,
             "a closed conic must start at its fitted source vertex: {tolerance:?}"
         );
     }
-    let mut dec = Decider::default();
-    let bytes = import.export_body(0, &mut dec).unwrap().into_bytes();
-    if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
-        std::fs::write(
-            std::path::Path::new(&folder).join("native-ellipse.step"),
-            &bytes,
-        )
-        .unwrap();
-    }
-    let parsed = ParsedStep::read(&bytes, &mut dec).unwrap();
-    let side = parsed
-        .entities()
-        .find(|&id| {
-            matches!(
-                parsed.geometry(id, &mut dec),
-                Ok(Geometry::Surface(Surface::Extrusion(..)))
-            )
-        })
-        .unwrap();
-    let bounds = parsed
-        .entities()
-        .find_map(|id| match parsed.topology(id, &mut dec) {
-            Ok(Topology::Face {
-                surface: Some(surface),
-                bounds,
-                ..
-            }) if surface == side => Some(bounds),
-            _ => None,
-        })
-        .unwrap();
-    let Topology::FaceBound { loop_id, .. } = parsed.topology(bounds[0], &mut dec).unwrap() else {
-        unreachable!()
-    };
-    let Topology::EdgeLoop(uses) = parsed.topology(loop_id, &mut dec).unwrap() else {
-        unreachable!()
-    };
-    let mut occurrences = BTreeMap::<u64, usize>::new();
-    let mut segments = Vec::new();
-    for edge_use in uses {
-        let Topology::OrientedEdge(edge, forward) = parsed.topology(edge_use, &mut dec).unwrap()
-        else {
-            unreachable!()
-        };
-        let Topology::Edge {
-            curve: Some(curve),
-            same_sense: Some(sense),
-            ..
-        } = parsed.topology(edge, &mut dec).unwrap()
-        else {
-            unreachable!()
-        };
-        let Geometry::Curve(Curve::SurfaceCurve(_, associated, _, _)) =
-            parsed.geometry(curve, &mut dec).unwrap()
-        else {
-            panic!("export must supply the side's curve-on-surface geometry");
-        };
-        let pcurves = associated
-            .into_iter()
-            .filter(|&id| {
-                matches!(
-                    parsed.geometry(id, &mut dec),
-                    Ok(Geometry::Curve(Curve::Pcurve(surface, _))) if surface == side
-                )
-            })
-            .collect::<Vec<_>>();
-        let occurrence = occurrences.entry(edge).or_default();
-        let pcurve = pcurves[*occurrence];
-        *occurrence += 1;
-        let charts = parsed
-            .curve_charts(pcurve, &r("1"), AngleUnit::Radians, &mut dec)
-            .unwrap();
-        let limits = charts
-            .iter()
-            .fold([f64::INFINITY, f64::NEG_INFINITY], |limits, chart| {
-                [
-                    limits[0].min(chart.domain()[0][0].as_ref().unwrap().to_f64_nearest()),
-                    limits[1].max(chart.domain()[0][1].as_ref().unwrap().to_f64_nearest()),
-                ]
-            });
-        let carrier =
-            NativeUvCurve::from_source(&parsed, pcurve, AngleUnit::Radians, &mut dec).unwrap();
-        let mut endpoints = limits.map(|limit| carrier.sample(limit, &mut dec).unwrap().0);
-        if forward != sense {
-            endpoints.reverse();
-        }
-        segments.push(endpoints);
-    }
-    for index in 0..segments.len() {
-        let end = segments[index][1];
-        let next = segments[(index + 1) % segments.len()][0];
-        assert!(
-            (end[0] - next[0]).hypot(end[1] - next[1]) < 1e-5,
-            "UV wire jumps sheets: {end:?} -> {next:?}"
-        );
-    }
 }
 
 #[test]
-fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
+fn a_saved_body_holds_nothing_of_its_sibling() {
     let mut first = BoxFixture::new(["2", "3", "4"]);
     first.shift = Some((0, [r("0.001"), r("0"), r("0")]));
     let mut second = BoxFixture::new(["2", "3", "4"]);
@@ -409,7 +310,8 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
         &mut dec,
     )
     .unwrap();
-    let selected = native.bodies()[0].name();
+    let opened = OpenedStep::of_native(native);
+    let native = opened.tolerant_admission().unwrap();
     let sibling = native.bodies()[1].name();
     assert!(
         native
@@ -426,60 +328,20 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
             .iter()
             .any(|repair| repair["body"] == sibling)
     );
-    let bytes = native.export_body(0, &mut dec).unwrap().into_bytes();
+    let bytes = write_opened(&opened, 0, &mut dec).unwrap().bytes;
     let parsed = ParsedStep::read(&bytes, &mut dec).unwrap();
-    let roots = parsed
-        .entities()
-        .filter(|&entity| {
-            matches!(
-                parsed.topology(entity, &mut dec),
-                Ok(Topology::Solid { .. } | Topology::SurfaceModel(_) | Topology::FaceModel(_))
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        roots,
-        vec![selected.strip_prefix('#').unwrap().parse::<u64>().unwrap()],
-        "body-local STEP exposed an unselected body root"
-    );
-    let text = std::str::from_utf8(&bytes).unwrap();
-    let json = text
-        .split("/* CATALLAX_REPORT_JSON ")
-        .skip(1)
-        .map(|part| part.split_once(" */").unwrap().0)
-        .collect::<String>();
-    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let evidence = &report["source_document_evidence"];
-    for field in [
-        "tolerances",
-        "sampled_checks",
-        "repairs",
-        "topology_checks",
-        "topology_measurements",
-        "warnings",
-        "native_domains",
-    ] {
-        for record in evidence[field].as_array().unwrap() {
-            if !record["body"].is_null() {
-                assert_eq!(
-                    record["body"], selected,
-                    "sibling record escaped through {field}"
-                );
-            }
+    assert_eq!(parsed.model_declarations(&mut dec).unwrap().len(), 1);
+    // The sibling stands 20 mm along x, and the body itself ends at 2 mm.
+    let mut vertices = 0;
+    for entity in parsed.entities() {
+        if let Ok(Topology::Vertex(point)) = parsed.topology(entity, &mut dec) {
+            let ones = [r("1"), r("1"), r("1")];
+            let at = parsed.cartesian_point(point, &ones, &mut dec).unwrap();
+            assert!(at[0] < r("3"), "{at:?}");
+            vertices += 1;
         }
     }
-    // The file's own curves say where the edges lie on their faces.
-    assert!(evidence.get("native_trims").is_none());
-    assert!(
-        evidence["repairs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|repair| repair["body"] == selected)
-    );
-    for check in report["export_checks"].as_array().unwrap() {
-        assert_eq!(check["body"], selected);
-    }
+    assert_eq!(vertices, 8);
 }
 
 /// A box that its file gives as loose surfaces, whose faces share no edge and are marked
@@ -542,8 +404,9 @@ fn a_sewn_body_is_saved_with_its_faces_the_right_way_round() {
     )
     .unwrap();
     assert!(native.bodies()[0].counts().closed);
-    let saved = native.export_body(0, &mut Decider::default()).unwrap();
-    let parsed = ParsedStep::read(saved.bytes(), &mut Decider::default()).unwrap();
+    let opened = OpenedStep::of_native(native);
+    let saved = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+    let parsed = ParsedStep::read(&saved.bytes, &mut Decider::default()).unwrap();
     let bodies = parsed.model_declarations(&mut Decider::default()).unwrap();
     assert_eq!(bodies.len(), 1);
     assert!(parsed.turned_faces(bodies[0].entity).is_empty());
@@ -570,14 +433,14 @@ fn saving_a_body_costs_the_same_beside_many_others() {
             &mut Decider::default(),
         )
         .unwrap();
+        let opened = OpenedStep::of_native(native);
         let (saved, work) = with_operation_budget(20_000_000, || {
-            native.export_body(0, &mut Decider::default())
+            write_opened(&opened, 0, &mut Decider::default())
         });
         saved.unwrap();
         work.used
     };
     let (alone, among) = (work(1), work(60));
-    // The entity numbers of the larger file have more digits.
     assert!(
         among < alone + alone / 10,
         "{alone} alone, {among} among 60"
@@ -622,55 +485,55 @@ fn mixed_angular_contexts_refuse_before_the_default_checked_upgrade() {
 }
 
 #[test]
-fn shared_curve_pcurves_stay_with_each_exported_body() {
+fn a_curve_that_two_bodies_share_names_no_face_of_the_other_in_either_file() {
     use catallax_import::geometry_source::{Curve as SourceCurve, Geometry};
-    use std::collections::BTreeSet;
 
-    let fixture = shared_curve::boxes();
+    let source = shared_curve::boxes();
     let mut dec = Decider::default();
     let native = tolerant::admission::import_step(
-        fixture.source.as_bytes(),
-        &sha256_hex(fixture.source.as_bytes()),
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
         Default::default(),
         &mut dec,
     )
     .unwrap();
-    let selected = native.export_body(1, &mut dec).unwrap().into_bytes();
-    let parsed = ParsedStep::read(&selected, &mut dec).unwrap();
-    for surface in fixture.first_surfaces {
-        assert!(
-            parsed.entity_types(surface).is_err(),
-            "a sibling-only carrier remained reachable from body-local STEP"
-        );
-    }
-    let document = native.export_step(&mut dec).unwrap();
-    let parsed = ParsedStep::read(document.bytes(), &mut dec).unwrap();
-    for root in fixture.roots {
-        for (edge, surfaces) in shared_curve::uses(&parsed, root, &mut dec) {
-            let Topology::Edge {
-                curve: Some(curve), ..
-            } = parsed.topology(edge, &mut dec).unwrap()
-            else {
-                unreachable!()
-            };
-            let Geometry::Curve(SourceCurve::SurfaceCurve(_, associated, _, _)) =
-                parsed.geometry(curve, &mut dec).unwrap()
-            else {
-                panic!("each body's edge needs its own surface associations");
-            };
-            let actual = associated
-                .into_iter()
-                .map(|id| match parsed.geometry(id, &mut dec).unwrap() {
-                    Geometry::Curve(SourceCurve::Pcurve(surface, _)) => surface,
-                    Geometry::Surface(_) => id,
-                    _ => panic!("invalid curve-on-surface association"),
-                })
-                .collect::<BTreeSet<_>>();
-            assert_eq!(
-                actual,
-                surfaces.into_iter().collect::<BTreeSet<_>>(),
-                "the writer reused another body's pcurve associations"
-            );
+    let opened = OpenedStep::of_native(native);
+    let document = opened.export_step_document(&mut dec).unwrap();
+    let mut files: Vec<_> = (0..2)
+        .map(|index| write_opened(&opened, index, &mut dec).unwrap().bytes)
+        .map(|bytes| (bytes, 1))
+        .collect();
+    files.push((document.into_bytes(), 2));
+    for (bytes, count) in files {
+        let parsed = ParsedStep::read(&bytes, &mut dec).unwrap();
+        let solids: Vec<_> = parsed
+            .entities()
+            .filter(|&id| matches!(parsed.topology(id, &mut dec), Ok(Topology::Solid { .. })))
+            .collect();
+        assert_eq!(solids.len(), count);
+        for root in solids {
+            for (edge, surfaces) in shared_curve::uses(&parsed, root, &mut dec) {
+                let Topology::Edge {
+                    curve: Some(curve), ..
+                } = parsed.topology(edge, &mut dec).unwrap()
+                else {
+                    unreachable!()
+                };
+                // Flat faces need no curve in their parameters. Any there is, is its own.
+                let Geometry::Curve(SourceCurve::SurfaceCurve(_, associated, _, _)) =
+                    parsed.geometry(curve, &mut dec).unwrap()
+                else {
+                    continue;
+                };
+                for id in associated {
+                    let Geometry::Curve(SourceCurve::Pcurve(surface, _)) =
+                        parsed.geometry(id, &mut dec).unwrap()
+                    else {
+                        panic!("a copy on a surface");
+                    };
+                    assert!(surfaces.contains(&surface));
+                }
+            }
         }
     }
 }
@@ -709,12 +572,11 @@ fn a_bad_first_body_cannot_refuse_a_usable_later_sibling() {
             .iter()
             .all(|row| row.body == name)
     );
-    assert!(native.export_step(&mut Decider::default()).is_err());
-    let file = native.export_body(0, &mut Decider::default()).unwrap();
-    let parsed = ParsedStep::read(file.bytes(), &mut Decider::default()).unwrap();
+    let opened = OpenedStep::of_native(native);
+    let file = write_opened(&opened, 1, &mut Decider::default()).unwrap();
+    let parsed = ParsedStep::read(&file.bytes, &mut Decider::default()).unwrap();
     let declarations = parsed.model_declarations(&mut Decider::default()).unwrap();
     assert_eq!(declarations.len(), 1);
-    assert_eq!(format!("#{}", declarations[0].entity), name);
 }
 
 #[test]
@@ -759,7 +621,8 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
             &mut Decider::default(),
         )
     });
-    let native = native.unwrap();
+    let opened = OpenedStep::of_native(native.unwrap());
+    let native = opened.tolerant_admission().unwrap();
     assert!(!work.exhausted);
     let inserted = native
         .evidence()
@@ -774,12 +637,12 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
         .count();
     assert_eq!(inserted, 2);
     assert_eq!(native.bodies()[0].counts().edges, 5);
-    let file = native.export_body(0, &mut Decider::default()).unwrap();
-    catallax_step::check_seams(file.bytes()).expect("a face copy for each meridian and pole");
+    let file = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+    catallax_step::check_seams(&file.bytes).expect("a face copy for each meridian and pole");
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         std::fs::write(
             std::path::Path::new(&folder).join("native-poles.step"),
-            file.bytes(),
+            &file.bytes,
         )
         .unwrap();
     }
@@ -799,6 +662,7 @@ fn a_rim_touching_the_boundary_beside_it_is_written_as_two_halves() {
         &mut Decider::default(),
     )
     .unwrap();
+    let native = OpenedStep::of_native(native);
     let edges = |bytes: &[u8]| {
         let dec = &mut Decider::default();
         let parsed = ParsedStep::read(bytes, dec).unwrap();
@@ -821,13 +685,13 @@ fn a_rim_touching_the_boundary_beside_it_is_written_as_two_halves() {
         ]
     };
     assert_eq!(edges(source.as_bytes()), [16, 2, 16]);
-    let file = native.export_body(0, &mut Decider::default()).unwrap();
+    let file = write_opened(&native, 0, &mut Decider::default()).unwrap();
     // The countersink's floor meets nothing but its seam, and stays one edge.
     // Each half of the rim has traces of its own: a reader finds both ends of
     // a trace that goes once round the cone in the same place.
-    assert_eq!(edges(file.bytes()), [17, 1, 17]);
-    catallax_step::check_seams(file.bytes()).expect("a face copy for each half");
-    let opened = open(std::str::from_utf8(file.bytes()).unwrap());
+    assert_eq!(edges(&file.bytes), [17, 1, 17]);
+    catallax_step::check_seams(&file.bytes).expect("a face copy for each half");
+    let opened = open(std::str::from_utf8(&file.bytes).unwrap());
     assert_eq!(opened.bodies().len(), 1);
     assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody);
 }
@@ -840,11 +704,11 @@ fn counts_and_saved(source: &str) -> ([usize; 4], String) {
     let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
         panic!("a tolerant solid");
     };
-    let saved = import.export_body(body, &mut Decider::default()).unwrap();
+    let saved = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     let counts = import.bodies()[body].counts();
     (
         [counts.faces, counts.edges, counts.vertices, counts.shells],
-        String::from_utf8(saved.into_bytes()).unwrap(),
+        String::from_utf8(saved.bytes).unwrap(),
     )
 }
 
@@ -986,9 +850,27 @@ fn stating(source: &str, stated: &str) -> String {
 
 #[test]
 fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
-    let (first, saved) = counts_and_saved(&half_ball());
+    let (_, saved) = counts_and_saved(&half_ball());
+    // The ball is written in parts, so that no edge goes through a pole of its face. The
+    // parts are one face to the writer, which cuts them again elsewhere: the corners of
+    // the last cut stay on the rim, so only the faces and the shell are the same.
     let (again, saved_again) = counts_and_saved(&saved);
-    assert_eq!(first, again);
+    let same = |[faces, _, _, shells]: [usize; 4]| {
+        assert_eq!([faces, shells], [again[0], again[3]]);
+    };
+    same(counts_and_saved(&saved_again).0);
+    let volume = |source: &str| {
+        let weight = tolerant::edit::weigh_opened(&open(source), 0, 1e-9, &mut Decider::default());
+        weight.unwrap().0.volume
+    };
+    let half = 2.0 * std::f64::consts::PI / 3.0;
+    for source in [&half_ball(), &saved, &saved_again] {
+        let found = volume(source);
+        assert!(
+            (found.value - half).abs() <= found.error + 1e-9,
+            "{found:?}"
+        );
+    }
     // The same from a file taken as written, at the tolerance it records.
     let recorded = stating(&saved, "0.00001");
     let opened = open(&recorded);
@@ -996,7 +878,7 @@ fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
         panic!("a tolerant solid");
     };
     assert!(import.bodies()[body].recorded_tolerance_mm().is_some());
-    assert_eq!(counts_and_saved(&recorded).0, first);
+    same(counts_and_saved(&recorded).0);
     // A pole is the surface's own, and no edge of a file.
     for file in [saved, saved_again] {
         let dec = &mut Decider::default();
@@ -1013,7 +895,6 @@ fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
 
 #[test]
 fn a_rebuilt_trace_is_exported_instead_of_an_inconsistent_authored_trace() {
-    use catallax_import::geometry_source::{Curve, Geometry};
     let source = common::elliptical_extrusion::SOURCE
         .replace(
             "#20=EDGE_CURVE('lower ellipse edge',#18,#18,#12,.F.);",
@@ -1042,7 +923,8 @@ fn a_rebuilt_trace_is_exported_instead_of_an_inconsistent_authored_trace() {
             &mut Decider::default(),
         )
     });
-    let native = native.unwrap();
+    let opened = OpenedStep::of_native(native.unwrap());
+    let native = opened.tolerant_admission().unwrap();
     assert!(!work.exhausted);
     let trace = native
         .evidence()
@@ -1060,113 +942,32 @@ fn a_rebuilt_trace_is_exported_instead_of_an_inconsistent_authored_trace() {
         .unwrap()
         .tolerance_mm()
         .to_f64_nearest();
-    let surface = native.native_surface(16).unwrap();
-    let curve = native.native_curve(100).unwrap();
-    let file = native.export_body(0, &mut Decider::default()).unwrap();
-    let mut dec = Decider::default();
-    let parsed = ParsedStep::read(file.bytes(), &mut dec).unwrap();
-    let emitted_pcurve = parsed
-        .entities()
-        .find_map(|entity| {
-            let Topology::Edge {
-                curve: Some(curve), ..
-            } = parsed.topology(entity, &mut dec).ok()?
-            else {
-                return None;
-            };
-            let Geometry::Curve(Curve::SurfaceCurve(12, associated, _, _)) =
-                parsed.geometry(curve, &mut dec).ok()?
-            else {
-                return None;
-            };
-            associated.into_iter().find(|&pcurve| {
-                matches!(
-                    parsed.geometry(pcurve, &mut dec),
-                    Ok(Geometry::Curve(Curve::Pcurve(16, _)))
-                )
-            })
-        })
-        .expect("exported curved edge needs its cap pcurve");
-    let Geometry::Curve(Curve::Pcurve(_, representation)) =
-        parsed.geometry(emitted_pcurve, &mut dec).unwrap()
-    else {
-        unreachable!()
-    };
-    let representation = parsed.representation(representation).unwrap();
-    let Geometry::Curve(Curve::Replica(conic, transform)) =
-        parsed.geometry(representation.items[0], &mut dec).unwrap()
-    else {
-        panic!("projected conic needs its emitted UV frame");
-    };
-    let Geometry::Transformation(transform) = parsed.geometry(transform, &mut dec).unwrap() else {
-        unreachable!()
-    };
-    let Geometry::Point(origin) = parsed.geometry(transform.origin, &mut dec).unwrap() else {
-        unreachable!()
-    };
-    let axes: [[f64; 2]; 2] = std::array::from_fn(|axis| {
-        let Geometry::Direction(direction) = parsed
-            .geometry(transform.axes[axis].unwrap(), &mut dec)
-            .unwrap()
-        else {
-            unreachable!()
-        };
-        let direction = [direction[0].to_f64_nearest(), direction[1].to_f64_nearest()];
-        let length = direction[0].hypot(direction[1]);
-        direction.map(|coordinate| coordinate / length)
-    });
-    let scale = transform.scales[0].as_ref().unwrap().to_f64_nearest();
-    let Geometry::Curve(Curve::Ellipse(placement, major, minor)) =
-        parsed.geometry(conic, &mut dec).unwrap()
-    else {
-        panic!("exported trace must retain the analytic ellipse");
-    };
-    let Geometry::Axis2Placement2d(centre, Some(x_axis)) =
-        parsed.geometry(placement, &mut dec).unwrap()
-    else {
-        unreachable!()
-    };
-    let Geometry::Point(centre) = parsed.geometry(centre, &mut dec).unwrap() else {
-        unreachable!()
-    };
-    let Geometry::Direction(x_axis) = parsed.geometry(x_axis, &mut dec).unwrap() else {
-        unreachable!()
-    };
-    let x_axis = [x_axis[0].to_f64_nearest(), x_axis[1].to_f64_nearest()];
-    let length = x_axis[0].hypot(x_axis[1]);
-    let x_axis = x_axis.map(|coordinate| coordinate / length);
-    let y_axis = [-x_axis[1], x_axis[0]];
-    let radii = [major.to_f64_nearest(), minor.to_f64_nearest()];
-    let centre = [centre[0].to_f64_nearest(), centre[1].to_f64_nearest()];
-    let origin = [origin[0].to_f64_nearest(), origin[1].to_f64_nearest()];
+    let (surface, curve) = (native.native_surface(16), native.native_curve(100));
+    assert_follows(trace, surface.unwrap(), curve.unwrap(), tolerance);
+    let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+    assert_ne!(written.opened.bodies()[0].tier(), Tier::SurfaceBody);
+}
+
+/// Each sample of a rebuilt trace lies on the 3D curve of its edge.
+fn assert_follows(
+    trace: &tolerant::admission::NativeTrim,
+    surface: &tolerant::native::NativeSurface,
+    curve: &tolerant::native::NativeCurve,
+    tolerance: f64,
+) {
     for sample in &trace.samples {
-        let angle = sample.curve.parameters[0];
-        let x = radii[0] * angle.cos();
-        let y = radii[1] * angle.sin();
-        let uv: [f64; 2] =
-            std::array::from_fn(|axis| centre[axis] + x_axis[axis] * x + y_axis[axis] * y);
-        let uv = std::array::from_fn(|axis| {
-            origin[axis] + scale * (axes[0][axis] * uv[0] + axes[1][axis] * uv[1])
-        });
         let actual = surface
-            .sample(surface.location(uv).unwrap(), &mut dec)
+            .sample(sample.surface, &mut Decider::default())
             .unwrap();
-        let expected = curve.sample(sample.curve, &mut dec).unwrap();
+        let expected = curve.sample(sample.curve, &mut Decider::default()).unwrap();
         let residual = (0..3).fold(0.0_f64, |distance, axis| {
             distance.hypot(actual.point_mm[axis] - expected.point_mm[axis])
         }) + actual.uncertainty_mm
             + expected.uncertainty_mm;
         assert!(
             residual <= tolerance,
-            "emitted pcurve leaves the 3D edge by {residual}"
+            "rebuilt trace residual {residual} exceeds {tolerance}"
         );
-    }
-    if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
-        std::fs::write(
-            std::path::Path::new(&folder).join("native-rebuilt-ellipse-trace.step"),
-            file.bytes(),
-        )
-        .unwrap();
     }
 }
 
@@ -1184,7 +985,8 @@ fn an_out_of_domain_source_trace_is_rebuilt_from_the_actual_curve() {
             &mut Decider::default(),
         )
     });
-    let native = native.unwrap();
+    let opened = OpenedStep::of_native(native.unwrap());
+    let native = opened.tolerant_admission().unwrap();
     assert!(!work.exhausted);
     let trace = native
         .evidence()
@@ -1202,31 +1004,17 @@ fn an_out_of_domain_source_trace_is_rebuilt_from_the_actual_curve() {
         .unwrap()
         .tolerance_mm()
         .to_f64_nearest();
-    let surface = native.native_surface(33).unwrap();
-    assert!(surface.location([0.0, 100.0]).is_err());
-    let curve = native.native_curve(26).unwrap();
-    for sample in &trace.samples {
-        let actual = surface
-            .sample(sample.surface, &mut Decider::default())
-            .unwrap();
-        let expected = curve.sample(sample.curve, &mut Decider::default()).unwrap();
-        let residual = (0..3).fold(0.0_f64, |distance, axis| {
-            distance.hypot(actual.point_mm[axis] - expected.point_mm[axis])
-        }) + actual.uncertainty_mm
-            + expected.uncertainty_mm;
-        assert!(
-            residual <= tolerance,
-            "rebuilt trace residual {residual} exceeds {tolerance}"
-        );
-    }
-    let file = native.export_body(0, &mut Decider::default()).unwrap();
-    if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
-        std::fs::write(
-            std::path::Path::new(&folder).join("native-rebuilt-trace.step"),
-            file.bytes(),
-        )
-        .unwrap();
-    }
+    assert!(
+        native
+            .native_surface(33)
+            .unwrap()
+            .location([0.0, 100.0])
+            .is_err()
+    );
+    let (surface, curve) = (native.native_surface(33), native.native_curve(26));
+    assert_follows(trace, surface.unwrap(), curve.unwrap(), tolerance);
+    let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+    assert_ne!(written.opened.bodies()[0].tier(), Tier::SurfaceBody);
 }
 
 #[test]

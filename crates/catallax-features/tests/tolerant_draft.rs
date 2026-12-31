@@ -555,3 +555,23 @@ fn a_draft_that_has_no_shape_is_refused() {
     };
     assert_eq!(code(&walls, &beside), "draft.missing-neutral");
 }
+
+/// A face of a smooth form goes smoothly into its neighbours. The search for a corner once
+/// intersected two of those, which halves all over their contact and ran for many minutes.
+#[test]
+fn a_draft_of_a_smooth_form_ends_within_its_allowance() {
+    let recipe = Recipe::parse(include_str!("fixtures/form-draft.json")).unwrap();
+    let (result, work) = catallax_numbers::with_operation_budget(20_000_000, || {
+        catallax_features::evaluate_incremental_outcome(
+            &recipe,
+            None,
+            &Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted, "{work:?}");
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) = result else {
+        panic!("a wall that tilts away from faces that stay smooth has no answer");
+    };
+    assert_eq!(refusal.code, "tolerant.draft");
+}

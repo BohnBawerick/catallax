@@ -40,7 +40,7 @@
 //! writer less than the workers cost it on the parts measured so far.
 
 use crate::{
-    BudgetPolicy, Decider, DecisionStats, Rational, Real, UPoly,
+    BudgetPolicy, Decider, DecisionStats, OperationTask, Rational, Real, Refusal, UPoly,
     algebraic::AlgebraicRoot,
     decider::{Bracket, Work},
     structure::{Pairing, fingerprint},
@@ -1419,6 +1419,93 @@ pub fn scoped_try_collect<T: Send, E: Send>(
         ControlFlow::Continue(()) => Ok(out),
         ControlFlow::Break(error) => Err(error),
     }
+}
+
+/// Evaluates `0..count` on the kernel's threads and delivers each result on the calling
+/// thread in index order, for items that [`record`] cannot describe: those that give the
+/// charges of a refused attempt back. The first error stops the rest.
+///
+/// Each item has a decider, a work counter and proof caches of its own, with one thread
+/// too, so neither an answer nor the work count depends on the number of threads. An item
+/// may charge all that is left when the loop begins. What it did charge is paid when its
+/// turn comes, and that is where the allowance runs out.
+///
+/// An item must depend only on inputs that no other item changes, shared caches whose
+/// fills are charged among them.
+pub fn scoped_tasks<T: Send, E: From<Refusal>>(
+    count: usize,
+    evaluate: impl Fn(usize, &mut Decider) -> T + Sync,
+    dec: &mut Decider,
+    mut consume: impl FnMut(usize, T, &mut Decider) -> Result<(), E>,
+) -> Result<(), E> {
+    let (policy, deadline) = (*dec.policy(), dec.deadline());
+    let run = |index: usize, task: OperationTask| {
+        task.run(|| {
+            let mut dec = Decider::new(policy);
+            dec.set_deadline(deadline);
+            evaluate(index, &mut dec)
+        })
+    };
+    let tasks: Vec<_> = (0..count).map(|_| OperationTask::capture()).collect();
+    let helpers = if count > 1 { Helpers::new(dec) } else { None };
+    let Some(helpers) = helpers else {
+        for (index, task) in tasks.into_iter().enumerate() {
+            let value = run(index, task).commit()?;
+            consume(index, value, dec)?;
+        }
+        return Ok(());
+    };
+    // The items no thread has taken. A thread that leaves takes no lock with it.
+    let open = Mutex::new(tasks.into_iter().enumerate());
+    std::thread::scope(|scope| {
+        struct Stop<'a, I: Iterator>(&'a Mutex<I>);
+        impl<I: Iterator> Drop for Stop<'_, I> {
+            fn drop(&mut self) {
+                lock(self.0).by_ref().for_each(drop);
+            }
+        }
+        let _stop = Stop(&open);
+        let (done, results) = std::sync::mpsc::channel();
+        for _ in 0..threads().min(count) {
+            let (done, open, run) = (done.clone(), &open, &run);
+            let spawned = std::thread::Builder::new()
+                .name("catallax-tasks".into())
+                .stack_size(helpers.stack_size())
+                .spawn_scoped(scope, move || {
+                    loop {
+                        let next = lock(open).next();
+                        let Some((index, task)) = next else { break };
+                        if done.send((index, run(index, task))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                break;
+            }
+        }
+        drop(done);
+        let mut early = BTreeMap::new();
+        for index in 0..count {
+            let recorded = loop {
+                if let Some(recorded) = early.remove(&index) {
+                    break recorded;
+                }
+                match results.recv() {
+                    Ok((index, recorded)) => early.insert(index, recorded),
+                    // No thread could be started, or one unwound and the scope says so.
+                    Err(_) => {
+                        return Err(E::from(Refusal::new(
+                            "numbers.threads",
+                            "no thread is left to do the work",
+                        )));
+                    }
+                };
+            };
+            consume(index, recorded.commit()?, dec)?;
+        }
+        Ok(())
+    })
 }
 
 enum ScopedSlot<T> {

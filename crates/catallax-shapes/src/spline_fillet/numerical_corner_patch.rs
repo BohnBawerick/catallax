@@ -40,7 +40,7 @@
 //! and against half the class cap elsewhere.
 
 use super::*;
-use crate::BSplineSurface;
+use crate::{BSplineSurface, RationalAtlas};
 
 #[path = "numerical_corner_sections.rs"]
 mod sections;

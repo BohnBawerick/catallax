@@ -187,16 +187,6 @@ fn spline_base<'a>(e: &'a Entity, whole: &str, names: &[&str]) -> Option<&'a [Pa
     })
 }
 
-/// Whether the entity is a spline curve, without reading its numbers.
-pub(super) fn is_spline_curve(e: &Entity) -> bool {
-    spline_base(e, "B_SPLINE_CURVE", &SPLINE_CURVES).is_some()
-}
-
-/// [`is_spline_curve`] for a surface.
-pub(super) fn is_spline_surface(e: &Entity) -> bool {
-    spline_base(e, "B_SPLINE_SURFACE", &SPLINE_SURFACES).is_some()
-}
-
 fn geometry_fields(
     source: &ParsedStep,
     e: &Entity,

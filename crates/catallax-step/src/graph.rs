@@ -243,6 +243,12 @@ impl Graph {
         }
     }
 
+    /// The number each entity has in the file.
+    pub(crate) fn places(&self, layout: &Layout) -> impl Fn(Id) -> u64 + use<> {
+        let numbers = self.number(layout);
+        move |id| numbers[id.0] as u64
+    }
+
     pub(crate) fn write_layout(&self, layout: &Layout, mut output: String) -> String {
         self.write_data(layout, &self.number(layout), &mut output);
         output

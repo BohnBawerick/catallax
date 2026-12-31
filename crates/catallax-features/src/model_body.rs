@@ -2,7 +2,6 @@
 //! one, what the recipe answers with, and what a later warp reads back.
 
 use crate::OffsetBounds;
-use crate::boolean_tolerant::finite::Provenance;
 use crate::deform::DeformBounds;
 use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_numbers::{Decider, MarkLog, NumericalEvidence, Rational, Real, Refusal};
@@ -37,9 +36,6 @@ pub struct ModelBody {
     /// is not handed between threads.
     #[transfer(skip)]
     admission: Option<Arc<Admission>>,
-    /// The rolled strips, where the body has any. Not handed between threads.
-    #[transfer(skip)]
-    strips: Option<Arc<Provenance>>,
 }
 
 impl ModelBody {
@@ -55,17 +51,14 @@ impl ModelBody {
             edge_keys: held.edge_keys,
             evidence: None,
             admission: None,
-            strips: None,
         }
     }
 
-    /// The same body with the admission that proved it edge by edge, and its
-    /// rolled strips.
-    pub(crate) fn proved(self, admission: Admission, strips: Option<Arc<Provenance>>) -> Self {
+    /// The same body with the admission that proved it edge by edge.
+    pub(crate) fn proved(self, admission: Admission) -> Self {
         Self {
             evidence: Some(Arc::new(admission.evidence().clone())),
             admission: Some(Arc::new(admission)),
-            strips,
             ..self
         }
     }
@@ -93,13 +86,6 @@ impl ModelBody {
             .iter()
             .map(|(face, key)| (key.clone(), self.model.face_origins(*face).to_vec()))
             .collect()
-    }
-
-    /// Stored rolling construction of a face, by its key, including its
-    /// numerical spine and rails. The fit's sampled error is not a certificate
-    /// for a section.
-    pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
-        self.strips.as_ref()?.strip(face)
     }
 
     /// The recipe the body was built from.

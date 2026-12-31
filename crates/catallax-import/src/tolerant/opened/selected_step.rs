@@ -7,9 +7,9 @@ use serde::Serialize;
 
 use std::sync::Arc;
 
-use super::{BodyView, OpenedStep, Storage, Tier, admission, admission::TolerantImport};
+use super::{BodyView, OpenedStep, Storage, Tier, admission};
 use crate::geometry_source::{
-    ParsedStep, StepGraphKind, Written, product_representations, step_reachable,
+    AngleUnit, ParsedStep, Written, product_representations, step_reachable,
 };
 use crate::part21::{Entity, Graph, Param};
 
@@ -24,7 +24,8 @@ pub struct SelectedStepBody {
     pub roots: Vec<u64>,
     /// Tier of the emitted geometry, independent of exact versus numerical proof.
     pub tier: Tier,
-    /// Geometry authority of the selected body writer.
+    /// Geometry authority of the selected body writer, or `source` for a body that no
+    /// writer takes: its source's own entities stand for it, unrepaired.
     pub proof: &'static str,
     /// Whether the opening records an approximate source interpretation.
     pub approximate: bool,
@@ -66,11 +67,11 @@ fn source_error(error: impl std::fmt::Debug) -> Refusal {
     bad(format!("{error:?}"))
 }
 
-/// Whether a body whose own writer refused can still be written from what the
-/// reader measured of it. Only a spent allowance, a deadline or an undecided
-/// question stops the whole document; any other refusal concerns this body's
-/// exact form alone.
-fn measured_allowed(refusal: &Refusal) -> bool {
+/// Whether a refusal of a writer concerns its body alone, which then stands in the
+/// document in another way: an exact one as the reader measured it, and one that cannot
+/// be written so as its source has it. Only a spent allowance, a deadline or an undecided
+/// question stops the whole document.
+fn of_the_body(refusal: &Refusal) -> bool {
     !(current_operation_work().exhausted
         || refusal.undecided().is_some()
         || refusal.code.starts_with("numbers."))
@@ -115,16 +116,14 @@ fn remap(value: &mut Param, ids: &BTreeMap<u64, u64>, dec: &mut Decider) -> Resu
 }
 
 /// One body as its own writer gives it.
-struct Prototype<'a> {
-    /// The entities it is made of, and where else they reach.
+struct Prototype {
     own: Graph,
-    source: Option<&'a Graph>,
     roots: Vec<u64>,
     representation: u64,
 }
 
 /// The body in a file of its own.
-fn read_prototype(bytes: &[u8], dec: &mut Decider) -> Result<Prototype<'static>, Refusal> {
+fn read_prototype(bytes: &[u8], dec: &mut Decider) -> Result<Prototype, Refusal> {
     // It was proved as it is marked, so nothing asks again on which side its faces lie.
     dec.charge_work((bytes.len() as u64).div_ceil(4))?;
     let written = ParsedStep::from_graph(crate::part21::parse(bytes).map_err(source_error)?);
@@ -154,17 +153,90 @@ fn read_prototype(bytes: &[u8], dec: &mut Decider) -> Result<Prototype<'static>,
         .ok_or_else(|| bad("selected prototype has no complete 3D representation"))?;
     Ok(Prototype {
         own: written.into_graph(),
-        source: None,
         roots,
         representation,
     })
+}
+
+/// A body's own file, its tier, the authority of its geometry and its tolerance.
+type Own = (Prototype, Tier, &'static str, String);
+
+fn own_file(opened: &OpenedStep, index: usize, dec: &mut Decider) -> Result<Own, Refusal> {
+    let (bytes, proof, tolerance_mm) = match opened.body(index).unwrap() {
+        BodyView::Certified { model, body } => {
+            let mut bytes = Vec::new();
+            let options = catallax_step::StepOptions::default();
+            catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
+            // Keep complete prototypes byte-for-byte. The wider chart
+            // planner can split a periodic face that the ordinary
+            // writer left for the receiving kernel to parameterize.
+            if catallax_step::check_seams(&bytes).is_err() {
+                let required = catallax_step::StepOptions {
+                    seams: catallax_step::Seams::Required,
+                    ..options.clone()
+                };
+                let mut complete = Vec::new();
+                match refund_on_refusal(|| {
+                    catallax_step::write_step(model, &[body], &required, dec, &mut complete)
+                }) {
+                    Ok(_) => bytes = complete,
+                    Err(_) => dec.check_deadline_if_set()?,
+                }
+            }
+            (bytes, "certified", options.curve_tolerance.to_string())
+        }
+        BodyView::Tolerant { .. } => {
+            let file = crate::tolerant::edit::write_opened_part(opened, index, dec)?;
+            let tolerance = file.tolerance_mm.to_string();
+            (file.bytes, "native_sampled", tolerance)
+        }
+        BodyView::Numerical(_) | BodyView::Surfaces { .. } => {
+            unreachable!("all source bodies were checked before writing")
+        }
+    };
+    let prototype = read_prototype(&bytes, dec)?;
+    Ok((
+        prototype,
+        opened.bodies()[index].tier(),
+        proof,
+        tolerance_mm,
+    ))
+}
+
+/// What concerns one body alone. One body can have no STEP form of ours. That must not cost
+/// the document every other body: a refused attempt is refunded and gives nothing.
+fn tried<T>(
+    dec: &mut Decider,
+    attempt: impl FnOnce(&mut Decider) -> Result<T, Refusal>,
+) -> Result<Option<T>, Refusal> {
+    let written = refund_on_refusal(|| match attempt(dec) {
+        Err(error) if of_the_body(&error) => Err(error),
+        result => Ok(result),
+    });
+    match written {
+        Ok(result) => result.map(Some),
+        Err(_) => dec.check_deadline_if_set().map(|()| None),
+    }
+}
+
+/// Counts an entity that is a face, an edge or a vertex.
+fn count(counts: &mut [usize; 3], entity: &Entity) {
+    let kinds = [
+        &["ADVANCED_FACE", "FACE_SURFACE", "FACE"][..],
+        &["EDGE_CURVE"],
+        &["VERTEX_POINT"],
+    ];
+    for (count, names) in counts.iter_mut().zip(kinds) {
+        let named = (entity.parts.iter()).any(|(kind, _)| names.contains(&kind.as_str()));
+        *count += usize::from(named);
+    }
 }
 
 /// The entities of one body's file under new names, as text, and the mapped
 /// item that takes the place of `source_entity`.
 fn written_prototype(
     source: &ParsedStep,
-    prototype: Prototype<'_>,
+    prototype: Prototype,
     source_entity: u64,
     next: &mut u64,
     dec: &mut Decider,
@@ -173,13 +245,10 @@ fn written_prototype(
     let mut part = Graph::new();
     let Prototype {
         mut own,
-        source: beside,
         roots,
         representation,
     } = prototype;
-    let none = Graph::new();
-    let beside = beside.unwrap_or(&none);
-    let reached = step_reachable(beside, &own, &[representation], dec)?;
+    let reached = step_reachable(&own, &[representation], dec)?;
     let mut ids = BTreeMap::new();
     for old in &reached {
         let id = *next;
@@ -190,22 +259,8 @@ fn written_prototype(
     }
     let mut counts = [0; 3];
     for old in reached {
-        let mut entity = own.remove(&old).unwrap_or_else(|| beside[&old].clone());
-        for (index, names) in [
-            &["ADVANCED_FACE", "FACE_SURFACE", "FACE"][..],
-            &["EDGE_CURVE"][..],
-            &["VERTEX_POINT"][..],
-        ]
-        .iter()
-        .enumerate()
-        {
-            counts[index] += usize::from(
-                entity
-                    .parts
-                    .iter()
-                    .any(|(kind, _)| names.contains(&kind.as_str())),
-            );
-        }
+        let mut entity = own.remove(&old).expect("reached in this graph");
+        count(&mut counts, &entity);
         for (_, parameters) in &mut entity.parts {
             for value in parameters {
                 remap(value, &ids, dec)?;
@@ -277,14 +332,9 @@ fn written_prototype(
 }
 
 impl OpenedStep {
-    /// What the reader measures of source body `index` alone, and its slot there.
-    /// `None` when it refuses the body. An opening keeps none of this for a body
-    /// that is exact.
-    fn measured_again(
-        &self,
-        index: usize,
-        dec: &mut Decider,
-    ) -> Result<Option<(TolerantImport, usize)>, Refusal> {
+    /// The file with what the reader measures of source body `index` alone. `None` when it
+    /// refuses the body. An opening keeps none of this for a body that is exact.
+    fn measured_again(&self, index: usize, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
         let parsed = self
             .source_graph
             .clone()
@@ -296,16 +346,73 @@ impl OpenedStep {
             Err(error) if super::ran_out(&error) => return Err(source_error(error)),
             Err(_) => return Ok(None),
         };
-        let slot = native
+        let measured = native
             .bodies()
             .iter()
-            .position(|body| body.source_index() == index);
-        Ok(slot.map(|slot| (native, slot)))
+            .any(|body| body.source_index() == index);
+        Ok(measured.then(|| Self::of_native(native)))
     }
 
-    /// Export the default opening's selected bodies without another admission.
-    /// Original source occurrence links and transforms are retained. Each body
-    /// keeps its writer's own dimensional context through a representation map.
+    /// One body as our writer gives it, or nothing where it has no STEP form of ours.
+    fn own_file(&self, index: usize, dec: &mut Decider) -> Result<Option<Own>, Refusal> {
+        let written = tried(dec, |dec| own_file(self, index, dec))?;
+        if written.is_none()
+            && !matches!(self.bodies[index].storage, Storage::Tolerant(_))
+            && let Some(measured) = self.measured_again(index, dec)?
+        {
+            return tried(dec, |dec| own_file(&measured, index, dec));
+        }
+        Ok(written)
+    }
+
+    /// A body that no writer takes, as the source has it.
+    fn kept_as_source(
+        &self,
+        index: usize,
+        source_entity: u64,
+        dec: &mut Decider,
+    ) -> Result<SelectedStepBody, Refusal> {
+        let source = self
+            .parsed_source()
+            .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
+        let mut counts = [0; 3];
+        for id in step_reachable(source.source_graph(), &[source_entity], dec)? {
+            count(&mut counts, &source.source_graph()[&id]);
+        }
+        let scale = self.source.mm_per_unit();
+        let angle = match self.angles(source, dec).map_err(source_error)? {
+            AngleUnit::ScaledRadians(factor) => factor.to_f64_nearest(),
+            AngleUnit::Degrees => std::f64::consts::PI / 180.0,
+            AngleUnit::Radians => 1.0,
+        };
+        let tolerance = match self.body(index) {
+            Some(BodyView::Tolerant { import, body }) => import.bodies()[body]
+                .definition()
+                .maximum_tolerance_mm()
+                .to_string(),
+            _ => "0".into(),
+        };
+        Ok(SelectedStepBody {
+            source_index: index,
+            source_entity,
+            roots: vec![source_entity],
+            tier: self.bodies()[index].tier(),
+            proof: "source",
+            approximate: self.bodies()[index].approximate(),
+            counts,
+            tolerance_mm: tolerance,
+            unit_factors: [scale.to_f64_nearest(), angle, 1.],
+        })
+    }
+
+    /// Export the default opening's selected bodies.
+    /// Original source occurrence links and transforms are retained, with the names of
+    /// the assembly and its parts. A file whose assembly placed its bodies is read again
+    /// with each part at its own origin, and each part is written once there, however
+    /// often it is placed. The record of an occurrence is that of its part. A file that
+    /// was opened with a pose is written with its bodies in place. Each body
+    /// keeps its writer's own dimensional context through a representation map. A body
+    /// that no writer takes stays as its source has it, and its record says so.
     /// Every source prototype must have a retained representation binding.
     /// A missing source graph or any retained surface body refuses atomically.
     /// The caller's current allowance covers every body writer and composition.
@@ -313,6 +420,42 @@ impl OpenedStep {
         let source = self
             .parsed_source()
             .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
+        let Some(unplaced) = source.unplaced() else {
+            return self.write_document(source, dec);
+        };
+        let _verdicts = crate::intersect::verdict_scope();
+        let apart = unplaced.file.apart(dec).map_err(source_error)?;
+        let still = catallax_recipe::Pose::identity();
+        let options = self.source.options.clone();
+        let (parsed, file, angles) =
+            admission::prepare_parsed(apart, options, &still, dec).map_err(source_error)?;
+        let opened = super::admit_prepared(&self.step, parsed, file, angles, 0, dec)
+            .map_err(source_error)?;
+        let mut written = opened.write_document(&unplaced.file, dec)?;
+        let parts: BTreeMap<u64, SelectedStepBody> = written
+            .bodies
+            .drain(..)
+            .map(|body| (body.source_entity, body))
+            .collect();
+        for (source_index, body) in self.source.bodies.iter().enumerate() {
+            let part = super::entity_of(body)
+                .and_then(|id| parts.get(unplaced.bodies.get(&id).unwrap_or(&id)))
+                .ok_or_else(|| bad("an occurrence has no part in the source document"))?;
+            written.bodies.push(SelectedStepBody {
+                source_index,
+                ..part.clone()
+            });
+        }
+        Ok(written)
+    }
+
+    /// [`Self::export_step_document`] with the bodies of this opening in the place of those
+    /// of `source`, which has them under the same numbers.
+    fn write_document(
+        &self,
+        source: &ParsedStep,
+        dec: &mut Decider,
+    ) -> Result<SelectedStepFile, Refusal> {
         if self.bodies().is_empty()
             || (0..self.bodies().len())
                 .any(|index| matches!(self.body(index), Some(BodyView::Surfaces { .. }) | None))
@@ -340,8 +483,7 @@ impl OpenedStep {
             .into_iter()
             .flat_map(|root| links.all_related(root))
             .collect();
-        let represented =
-            step_reachable(source.source_graph(), &Graph::new(), &product_roots, dec)?;
+        let represented = step_reachable(source.source_graph(), &product_roots, dec)?;
         if !source_roots.is_subset(&represented) {
             return Err(bad(
                 "source prototype is unreachable from every product or occurrence root",
@@ -353,112 +495,47 @@ impl OpenedStep {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;
-        let mut write_body = |index: usize,
-                              measured: Option<(&TolerantImport, usize)>,
-                              next: &mut u64,
-                              dec: &mut Decider| {
-            let source_entity = source_entities[index];
-            let (view, tier) = match measured {
-                Some((import, body)) => (
-                    BodyView::Tolerant { import, body },
-                    super::tolerant_tier(&import.bodies()[body]),
-                ),
-                None => (self.body(index).unwrap(), self.bodies()[index].tier()),
-            };
-            let (prototype, proof, tolerance_mm, unit_factors) = match view {
-                BodyView::Certified { model, body } => {
-                    let mut bytes = Vec::new();
-                    let options = catallax_step::StepOptions::default();
-                    catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
-                    // Keep complete prototypes byte-for-byte. The wider chart
-                    // planner can split a periodic face that the ordinary
-                    // writer left for the receiving kernel to parameterize.
-                    if catallax_step::check_seams(&bytes).is_err() {
-                        let required = catallax_step::StepOptions {
-                            seams: catallax_step::Seams::Required,
-                            ..options.clone()
-                        };
-                        let mut complete = Vec::new();
-                        match refund_on_refusal(|| {
-                            catallax_step::write_step(model, &[body], &required, dec, &mut complete)
-                        }) {
-                            Ok(_) => bytes = complete,
-                            Err(_) => dec.check_deadline_if_set()?,
-                        }
-                    }
-                    (
-                        read_prototype(&bytes, dec)?,
-                        "certified",
-                        options.curve_tolerance.to_string(),
-                        [1.; 3],
-                    )
-                }
-                BodyView::Tolerant { import, body } => {
-                    let (built, [_, representation]) =
-                        import.standalone_body(body, dec).map_err(source_error)?;
-                    let prototype = Prototype {
-                        own: built.changes,
-                        source: Some(import.parsed_source().source_graph()),
-                        roots: built.body_roots.into_iter().flatten().collect(),
-                        representation,
-                    };
-                    (
-                        prototype,
-                        "native_sampled",
-                        import.bodies()[body]
-                            .definition()
-                            .maximum_tolerance_mm()
-                            .to_string(),
-                        import.source_unit_factors(),
-                    )
-                }
-                BodyView::Numerical(_) | BodyView::Surfaces { .. } => {
-                    unreachable!("all source bodies were checked before writing")
-                }
-            };
-            let (part, item, roots, counts) =
-                written_prototype(source, prototype, source_entity, next, dec)?;
-            changes.insert(source_entity, item);
-            written.push(part);
-            Ok::<_, Refusal>(SelectedStepBody {
-                source_index: index,
-                source_entity,
-                roots,
-                tier,
-                proof,
-                approximate: self.bodies()[index].approximate(),
-                counts,
-                tolerance_mm,
-                unit_factors,
-            })
-        };
+        // Each body is written and judged by itself, so several are at the same time. Its
+        // place in the document is given to it in their order.
         let mut bodies = Vec::with_capacity(source_entities.len());
-        for (index, body) in self.bodies().iter().enumerate() {
-            if matches!(body.storage, Storage::Tolerant(_)) {
-                bodies.push(write_body(index, None, &mut next, dec)?);
-                continue;
-            }
-            // One body's exact form can have no STEP form. That must not cost
-            // the document every other body, so such a body is written from what
-            // the reader measured of it. The refused attempt is refunded and
-            // leaves no records behind.
-            let start = next;
-            let written = refund_on_refusal(|| match write_body(index, None, &mut next, dec) {
-                Err(error) if measured_allowed(&error) => Err(error),
-                result => Ok(result),
-            });
-            bodies.push(match written {
-                Ok(result) => result?,
-                Err(error) => {
-                    dec.check_deadline_if_set()?;
-                    next = start;
-                    let Some((import, slot)) = self.measured_again(index, dec)? else {
-                        return Err(error);
-                    };
-                    write_body(index, Some((&import, slot)), &mut next, dec)?
-                }
-            });
-        }
+        catallax_numbers::scoped_tasks(
+            source_entities.len(),
+            |index, dec| self.own_file(index, dec),
+            dec,
+            |index, own, dec| {
+                let source_entity = source_entities[index];
+                let start = next;
+                let placed = match own? {
+                    Some(own) => tried(dec, |dec| {
+                        let (prototype, tier, proof, tolerance_mm) = own;
+                        let (part, item, roots, counts) =
+                            written_prototype(source, prototype, source_entity, &mut next, dec)?;
+                        changes.insert(source_entity, item);
+                        written.push(part);
+                        Ok(SelectedStepBody {
+                            source_index: index,
+                            source_entity,
+                            roots,
+                            tier,
+                            proof,
+                            approximate: self.bodies()[index].approximate(),
+                            counts,
+                            tolerance_mm,
+                            unit_factors: [1.; 3],
+                        })
+                    })?,
+                    None => None,
+                };
+                bodies.push(match placed {
+                    Some(placed) => placed,
+                    None => {
+                        next = start;
+                        self.kept_as_source(index, source_entity, dec)?
+                    }
+                });
+                Ok::<_, Refusal>(())
+            },
+        )?;
         for (&id, entity) in source.source_graph() {
             for (kind, parameters) in &entity.parts {
                 if kind.ends_with("SHAPE_REPRESENTATION")
@@ -484,14 +561,13 @@ impl OpenedStep {
         .map_err(|error| bad(error.to_string()))?;
         let moved = self
             .tolerant_admission()
-            .and_then(|import| import.moved_note(import.bodies()));
+            .and_then(|import| import.moved_note());
         let bytes = source.write_step_graph(
             &changes,
             source.schemas().map_err(source_error)?,
             &evidence,
-            None,
             written,
-            StepGraphKind::Selected(moved),
+            moved,
             dec,
         )?;
         Ok(SelectedStepFile { bytes, bodies })

@@ -46,7 +46,6 @@ STAYS = {
         "the blend's own Bernstein basis",
         "basis row",
     ),
-    "catallax-features/src/boolean_tolerant/geometry.rs": ("a bound of slopes", "read"),
     "catallax-import/src/tolerant/edit/bound.rs": (
         "bounds of a distance",
         "beside_feet from_patch",

@@ -17,6 +17,7 @@ use std::f64::consts::PI;
 
 use catallax_import::geometry_source::Topology;
 use catallax_import::sha256_hex;
+use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
@@ -63,8 +64,7 @@ fn opens_whole(what: &str, source: &[u8], faces: usize) {
     import
         .compile_carriers(body, &mut Decider::default())
         .unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
-    import
-        .export_body(body, &mut Decider::default())
+    write_opened(&opened, 0, &mut Decider::default())
         .unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
 }
 
@@ -388,9 +388,7 @@ fn measured(way: &Way, opened: &OpenedStep) -> Result<(f64, f64), String> {
     import
         .compile_carriers(body, &mut dec)
         .map_err(|refusal| format!("{refusal:?}"))?;
-    import
-        .export_body(body, &mut dec)
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    write_opened(opened, 0, &mut dec).map_err(|refusal| format!("{refusal:?}"))?;
     let source = import.parsed_source();
     let entity = |name: &str| name.strip_prefix('#').unwrap().parse::<u64>().unwrap();
     let (mut off, mut length) = (0_f64, 0.);
@@ -469,6 +467,23 @@ fn a_part_of_a_ring_without_edges_is_that_part() {
         for (found, expected) in tube.iter().zip(expected) {
             assert!((found - expected).abs() < 1e-12, "{}: {tube:?}", way.name);
         }
+        // Its two sides are not one shape, so a mark that is wrong for the part that is
+        // meant is a wrong mark, and not the other side's.
+        assert!(opened.turned_faces(0).is_empty(), "{}", way.name);
+        let marked = String::from_utf8(way.source.clone()).unwrap();
+        let (before, after) = marked.split_once("=ADVANCED_FACE(").unwrap();
+        let (face, rest) = after.split_once(");").unwrap();
+        let other = match face.strip_suffix(".T.") {
+            Some(face) => format!("{face}.F."),
+            None => format!("{}.T.", face.strip_suffix(".F.").unwrap()),
+        };
+        let wrong = format!("{before}=ADVANCED_FACE({other});{rest}");
+        assert_eq!(
+            open(wrong.as_bytes()).turned_faces(0).len(),
+            1,
+            "{}",
+            way.name
+        );
     }
 }
 

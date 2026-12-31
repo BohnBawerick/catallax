@@ -37,7 +37,6 @@
 //! ```
 
 mod angle_plan;
-mod boolean_tolerant;
 mod certified;
 /// Exact setback definitions retained beside their topology.
 pub mod chamfer;
@@ -136,13 +135,11 @@ pub use deform::DeformBounds;
 pub use distance_build::spline_prism::OffsetBounds;
 pub use draft_build::ConsumedFace;
 pub use evaluate::{
-    BuildError, Built, EvaluationCheckpoint, EvaluationOutcome, HoleEvaluation, HoleRetryEnd,
-    ImportFiles, NumericalHoleBuilt, OpenedFiles, StandIn, TolerantEvaluation, evaluate,
-    evaluate_certified, evaluate_incremental, evaluate_incremental_outcome,
-    evaluate_incremental_with_files, evaluate_numerical, evaluate_numerical_hole,
-    evaluate_outcome_with_opened, evaluate_part_with_files, evaluate_with_files,
-    evaluate_with_numerical_hole, fitted_verdict, numerical_hole_eligible, replay_numerical,
-    result_ancestry, retry_numerical_hole,
+    BuildError, Built, EvaluationCheckpoint, EvaluationOutcome, ImportFiles, OpenedFiles, StandIn,
+    TolerantEvaluation, evaluate, evaluate_certified, evaluate_incremental,
+    evaluate_incremental_outcome, evaluate_incremental_with_files, evaluate_numerical,
+    evaluate_outcome_with_opened, evaluate_part_with_files, evaluate_with_files, fitted_verdict,
+    replay_numerical, result_ancestry,
 };
 pub use extrude::extrude;
 pub use offset_fit::{EllipticOffsetFit, OffsetSpanBound, fit_elliptic_offset};

@@ -319,7 +319,7 @@ impl Walk<'_> {
     }
 
     /// Everything the file places, products first.
-    fn all(&mut self, bodies: &[ModelDeclaration], dec: &mut Decider) -> Result<(), ImportRefusal> {
+    fn all(&mut self, dec: &mut Decider) -> Result<(), ImportRefusal> {
         let still = Place::identity();
         let tree = self.tree;
         for id in tree.tops() {
@@ -328,7 +328,6 @@ impl Walk<'_> {
         // Representations that place others and belong to no product. One that
         // shows what a product has does not place it, and two that belong
         // together are one.
-        let graph = &self.source.graph;
         let products: BTreeSet<EntityId> = self.placed.iter().map(|one| one.item).collect();
         let mut listed = BTreeSet::new();
         let mut rooted = BTreeSet::new();
@@ -349,7 +348,13 @@ impl Walk<'_> {
                 self.mapped = mapped;
             }
         }
-        // A body nothing places is where it is written.
+        Ok(())
+    }
+
+    /// A body nothing places is where it is written.
+    fn rest(&mut self, bodies: &[ModelDeclaration]) {
+        let graph = &self.source.graph;
+        let still = Place::identity();
         let found: BTreeSet<EntityId> = self.placed.iter().map(|placed| placed.item).collect();
         let mut holders = BTreeMap::new();
         for &id in graph.keys() {
@@ -371,7 +376,6 @@ impl Walk<'_> {
                 stated: false,
             });
         }
-        Ok(())
     }
 }
 
@@ -443,6 +447,22 @@ impl ParsedStep {
         loose: bool,
         dec: &mut Decider,
     ) -> Result<Self, ImportRefusal> {
+        self.gathered(shape, loose, true, dec)
+    }
+
+    /// The file with every part at its own origin, in one unit and each of them once, for
+    /// the reader of [`Unplaced::file`].
+    pub(crate) fn apart(&self, dec: &mut Decider) -> Result<Self, ImportRefusal> {
+        self.gathered(None, false, false, dec)
+    }
+
+    fn gathered(
+        &self,
+        shape: Option<&Place>,
+        loose: bool,
+        assembled: bool,
+        dec: &mut Decider,
+    ) -> Result<Self, ImportRefusal> {
         let graph = &*self.graph;
         let places = graph.values().any(|entity| {
             [USAGE, MAPPED, TRANSFORMED]
@@ -509,7 +529,10 @@ impl ParsedStep {
         for (index, usage) in tree.usages.iter().enumerate() {
             walk.usages.entry(usage.parent).or_default().push(index);
         }
-        walk.all(&declarations, dec)?;
+        if assembled {
+            walk.all(dec)?;
+        }
+        walk.rest(&declarations);
         let (mut placed, mapped, mut homes) = (walk.placed, walk.mapped, walk.homes);
         // A definition is where its first item is, which another may place.
         let mut firsts = BTreeMap::new();
@@ -635,12 +658,23 @@ impl ParsedStep {
         placing.unlink(&tree, &mapped);
         dec.check_deadline_if_set().map_err(source_error)?;
         let written_tolerance = self.source.written_tolerance.clone();
+        let occurrences = |group: &Group| -> Vec<_> {
+            let items = group.items.iter();
+            items.map(|item| (group.target(item.0), item.0)).collect()
+        };
+        let unplaced = (assembled && places && shape.is_none()).then(|| {
+            Arc::new(Unplaced {
+                file: self.clone(),
+                bodies: groups.iter().flat_map(occurrences).collect(),
+            })
+        });
         Ok(Self {
             graph: Arc::new(placing.graph),
             source: Arc::new(SourceIdentity {
                 // A tolerance of the numbers as they were.
                 written_tolerance: written_tolerance.filter(|_| !rescaled),
                 assembly: places || self.source.assembly,
+                unplaced,
                 marks: self
                     .source
                     .marks

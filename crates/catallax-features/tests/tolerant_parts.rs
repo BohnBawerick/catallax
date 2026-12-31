@@ -12,16 +12,18 @@ use catallax_features::{
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
 use catallax_import::direct::{DirectSolid, Edit};
-use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened};
+use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened, write_opened};
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use catallax_topology::{BodyId, Model};
+use edits::Random;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod edits;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 #[path = "../../catallax-import/tests/common/step_parts.rs"]
@@ -299,6 +301,12 @@ fn a_seam_that_misses_its_corners_leaves_a_cone_to_be_rounded() {
 /// Its two rims start a quarter turn apart and no seam is written, so wherever
 /// the spline's border is put, an edge crosses it.
 fn spline_rod() -> &'static [u8] {
+    spline_rod_run(1.0)
+}
+
+/// [`spline_rod`] whose wall is followed so many times as fast, and as slow, at the ends of
+/// its quarters as it would be evenly.
+fn spline_rod_run(fast: f64) -> &'static [u8] {
     let mut file = step_file::File::default();
     let mut rows = Vec::new();
     for (x, y) in [
@@ -317,7 +325,7 @@ fn spline_rod() -> &'static [u8] {
     }
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let weights: Vec<String> = (0..9)
-        .map(|k| if k % 2 == 0 { 1.0 } else { half })
+        .map(|k| [1.0, half * fast, fast * fast, half * fast][k % 4])
         .map(|w| format!("({w:?},{w:?})"))
         .collect();
     let wall = file.add(format!(
@@ -360,38 +368,14 @@ fn an_edge_may_cross_the_border_of_a_closed_spline() {
     let wrong = wrong_line(
         [&plain, &tool_solid(&slot), &result],
         BooleanKind::Subtract,
-        &Random(1).lines(400),
+        &Random(1).lines(NEAR, 400),
     );
     assert_eq!(wrong, None);
 }
 
-/// Numbers in a range that look random and are the same each run.
-struct Random(u64);
-impl Random {
-    fn next(&mut self, low: f64, high: f64) -> f64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        low + (high - low) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
-    }
-    /// A whole number from one to another, both among them.
-    fn whole(&mut self, low: i32, high: i32) -> i32 {
-        let steps = self.next(0.0, f64::from(high - low + 1)) as i32;
-        (low + steps).min(high)
-    }
-    /// Lines through points in and near the block, in any direction.
-    fn lines(&mut self, count: usize) -> Vec<[[f64; 3]; 2]> {
-        (0..count)
-            .map(|_| {
-                let at = [(11.0, 0.0), (9.0, 0.0), (5.0, 3.0)]
-                    .map(|(half, middle)| middle + self.next(-half, half));
-                [at, [(); 3].map(|()| self.next(-1.0, 1.0))]
-            })
-            .collect()
-    }
-}
+/// The space in and near the block.
+const NEAR: [[f64; 3]; 2] = [[-11.0, -9.0, -2.0], [11.0, 9.0, 8.0]];
 
-/// The tool of a recipe step as a solid by itself.
 /// The spline of the rod's wall starts and ends along one line, and a cut may run
 /// along that line where the wall still goes all the way round below it. Then
 /// only another line of the wall is clear of the cut.
@@ -409,54 +393,83 @@ fn a_cut_may_run_along_the_border_of_a_closed_spline() {
     }
 }
 
-fn tool_solid(tool: &Value) -> EditSolid {
-    let recipe = json!({"format": catallax_recipe::FORMAT, "name": "tool",
-        "steps": [tool], "result": "tool"});
-    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+/// On a wall that is a spline the edges of a cut may be two straight lines of its
+/// parameters, which meet a few last digits of the file away from each other. A reader takes
+/// that for one place, and nobody can move the end of a straight line along it.
+#[test]
+fn straight_lines_of_a_spline_may_meet_at_a_corner() {
     let dec = &mut Decider::default();
-    let built = catallax_features::evaluate(&recipe, dec).unwrap();
-    EditSolid::of_model(&built.model, built.result, dec).unwrap()
+    let written = |solid: &EditSolid, tool: &Value, dec: &mut Decider| {
+        let cut = solid.boolean(&tool_solid(tool), BooleanKind::Subtract, dec);
+        read(&cut.and_then(|cut| cut.publish(dec)).unwrap().bytes)
+    };
+    let (rod_of_spline, whole) = (
+        read(spline_rod()),
+        tool_solid(&rod(["0", "0", "0"], "5", "10")),
+    );
+    let lines = Random(2).lines(NEAR, 300);
+    for x in ["0", "1.3", "-2.7", "4.1"] {
+        let tool = cube([x, "-7", "-1"], ["12", "14", "12"]);
+        let result = written(&rod_of_spline, &tool, dec);
+        let solids = [&whole, &tool_solid(&tool), &result];
+        let wrong = wrong_line(solids, BooleanKind::Subtract, &lines);
+        assert_eq!(wrong, None, "{x}");
+    }
+    // Half of a bored ball.
+    let bore = rod(["30", "30", "10"], "2", "20");
+    let half = cube(["30", "20", "10"], ["10", "20", "20"]);
+    let results = [
+        tool_solid(&ball(["30", "30", "20"], "7")),
+        read(SPLINE_BALL),
+    ]
+    .map(|ball| {
+        let bored = written(&ball, &bore, dec);
+        [written(&bored, &half, dec), bored]
+    });
+    let near = Random(3).lines([[22.0, 22.0, 12.0], [38.0, 38.0, 28.0]], 300);
+    let [[_, bored], [cut, _]] = &results;
+    let wrong = wrong_line(
+        [bored, &tool_solid(&half), cut],
+        BooleanKind::Subtract,
+        &near,
+    );
+    assert_eq!(wrong, None);
 }
 
-/// Compares a result with its two bodies along lines, where a Boolean of
-/// solids is one of intervals and needs no geometry. No other kernel, mesh or
-/// volume is asked. Returns the first line that is wrong.
+/// A closed spline may be followed at very uneven speed. Its parameters then say little of
+/// how far a boundary goes on it.
+#[test]
+fn a_closed_spline_of_uneven_speed_may_be_cut() {
+    let dec = &mut Decider::default();
+    let (uneven, whole) = (
+        read(spline_rod_run(20.0)),
+        tool_solid(&rod(["0", "0", "0"], "5", "10")),
+    );
+    let lines = Random(4).lines(NEAR, 300);
+    let mut skew = cube(["-7", "-7", "6"], ["14", "14", "12"]);
+    skew["pose"]["rotation"] = json!(["10", "1", "2", "0"]);
+    for tool in [skew, cube(["1.3", "-7", "-1"], ["12", "14", "12"])] {
+        let tool = tool_solid(&tool);
+        let cut = uneven.boolean(&tool, BooleanKind::Subtract, dec).unwrap();
+        let result = read(&cut.publish(dec).unwrap().bytes);
+        let wrong = wrong_line([&whole, &tool, &result], BooleanKind::Subtract, &lines);
+        assert_eq!(wrong, None);
+    }
+}
+
+/// The tool of a recipe step as a solid by itself.
+fn tool_solid(tool: &Value) -> EditSolid {
+    edits::alone(std::slice::from_ref(tool))
+}
+
+/// Compares a result with its two bodies along lines. The part's loose corner is 0.003 mm
+/// off its faces.
 fn wrong_line(
-    [target, tool, result]: [&EditSolid; 3],
+    solids: [&EditSolid; 3],
     kind: BooleanKind,
     lines: &[[[f64; 3]; 2]],
 ) -> Option<String> {
-    let dec = &mut Decider::default();
-    let [a, b, found] = [target, tool, result].map(|s| s.spans_inside(lines, dec).unwrap());
-    let inside = |spans: &[[f64; 2]], t: f64| spans.iter().any(|s| s[0] < t && t < s[1]);
-    let mut read = 0;
-    for (i, line) in lines.iter().enumerate() {
-        let (Some(a), Some(b), Some(found)) = (&a[i], &b[i], &found[i]) else {
-            continue;
-        };
-        read += 1;
-        let mut ends: Vec<f64> = [a, b, found]
-            .into_iter()
-            .flatten()
-            .flatten()
-            .copied()
-            .collect();
-        ends.sort_by(f64::total_cmp);
-        for pair in ends.windows(2) {
-            let t = 0.5 * (pair[0] + pair[1]);
-            let (a, b) = (inside(a, t), inside(b, t));
-            let expected = match kind {
-                BooleanKind::Unite => a || b,
-                BooleanKind::Subtract => a && !b,
-                BooleanKind::Intersect => a && b,
-            };
-            // The part's loose corner is 0.003 mm off its faces.
-            if pair[1] - pair[0] > 0.02 && expected != inside(found, t) {
-                return Some(format!("{pair:?} along {line:?}: {a} {b}"));
-            }
-        }
-    }
-    (10 * read < 9 * lines.len()).then(|| format!("only {read} of {} lines read", lines.len()))
+    edits::wrong_line(solids, kind, lines, 0.02)
 }
 
 const UP: [i32; 4] = [1, 0, 0, 0];
@@ -498,7 +511,7 @@ fn a_tool_may_touch_the_part_in_any_way() {
     let block = EditSolid::of_opened(&part.opened, &step, None, &mut Decider::default()).unwrap();
     let knife = json!({"id": "tool", "op": "block", "size": ["3", "3", "3"],
         "pose": turned([2, 1, 0, 0], ["5", "6", "6"])});
-    let lines = Random(1).lines(400);
+    let lines = Random(1).lines(NEAR, 400);
     let mut wrong = Vec::new();
     // The lumps, and whether a contact without an edge is left for the maker
     // to be told of.
@@ -705,7 +718,7 @@ fn a_boolean_is_one_of_intervals_along_every_line() {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut wrong = Vec::new();
     for (i, (name, target, tool)) in random_pairs(&mut random).iter().enumerate() {
-        let lines = random.lines(200);
+        let lines = random.lines(NEAR, 200);
         for kind in [
             BooleanKind::Unite,
             BooleanKind::Intersect,
@@ -807,7 +820,7 @@ fn right_or_refused(found: Vec<String>, known: &[&str]) {
 
 /// All three Booleans of two solids, judged along lines.
 fn judged(name: &str, target: &EditSolid, tool: &EditSolid, wrong: &mut Vec<String>) {
-    let lines = Random(7).lines(300);
+    let lines = Random(7).lines(NEAR, 300);
     for kind in [
         BooleanKind::Unite,
         BooleanKind::Subtract,
@@ -878,7 +891,7 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
             .boolean(&bore(x, "20", "3"), BooleanKind::Subtract, dec)
             .unwrap();
     }
-    let lines = Random(11).lines(300);
+    let lines = Random(11).lines(NEAR, 300);
     let mut wrong = Vec::new();
     for (name, tool, kind, refused) in [
         (
@@ -925,13 +938,13 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
 /// OpenCASCADE. Its reader sets a seam's two curves in the surface's
 /// parameters again at each use of the seam, and reads the face right with
 /// no repair only where the use listed last goes the seam's way, or against
-/// it in a face that looks against its surface; a face on a turned surface
-/// is listed the other way round, which is what that reader's
-/// repair leaves valid. No seam ends at a pole
-/// of a ball: there that reader has nothing to tell the two curves by, and
-/// a ball's face with a pole is written in two. And it tells the two curves
-/// apart by the sign of the first part of their direction before the second,
-/// so a line along one parameter must be written with nothing in the other.
+/// it in a face that looks against its surface. Where the seam ends at a pole
+/// of a ball that use leaves the pole and comes right after the seam's other
+/// use, for that reader puts an edge of no length at the pole only between two
+/// uses that follow each other in the list; and one boundary comes to one of
+/// the two poles only. And that reader tells the two curves apart by the sign
+/// of the first part of their direction before the second, so a straight one
+/// along one parameter must be written with nothing in the other.
 fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
     let text = std::str::from_utf8(bytes).unwrap();
     let entities: std::collections::BTreeMap<&str, &str> = text
@@ -959,13 +972,13 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             continue;
         }
         let same = body.ends_with(".T.)");
-        // Whether an edge of the face ends at a pole of a ball: on the axis
-        // of the ball the face is on.
         let surface = ids(body).last().cloned().unwrap();
-        let polar = |edge: &str| -> bool {
+        // The end of an edge that is at a pole of the ball the face is on, on
+        // the ball's axis, and the side of the ball the pole is on.
+        let pole = |edge: &str| -> Option<(usize, bool)> {
             let ball = of(&surface);
             if !ball.starts_with("SPHERICAL_SURFACE(") {
-                return false;
+                return None;
             }
             let radius: f64 = ball[ball.rfind(',').unwrap() + 1..ball.len() - 1]
                 .trim()
@@ -973,32 +986,45 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
                 .unwrap();
             let placed = ids(of(&ids(ball)[0]));
             let (centre, axis) = (numbers(&placed[0]), numbers(&placed[1]));
-            ids(of(edge))[..2].iter().any(|corner| {
-                let p = numbers(&ids(of(corner))[0]);
+            let mut corners = ids(of(edge)).into_iter().take(2).enumerate();
+            corners.find_map(|(end, corner)| {
+                let p = numbers(&ids(of(&corner))[0]);
                 let from: Vec<f64> = (0..3).map(|i| p[i] - centre[i]).collect();
                 let along: f64 = (0..3).map(|i| from[i] * axis[i]).sum();
                 let off: f64 = (0..3)
                     .map(|i| (from[i] - along * axis[i]).powi(2))
                     .sum::<f64>()
                     .sqrt();
-                off <= 1e-6 * radius.max(1.0)
+                (off <= 1e-6 * radius.max(1.0)).then_some((end, along > 0.0))
             })
         };
-        // The uses of the face's boundaries as listed: each edge, and
+        // The uses of each of the face's boundaries as listed: each edge, and
         // whether the use goes its way.
-        let mut listed: Vec<(String, bool)> = Vec::new();
-        for bound in ids(body) {
-            if !of(&bound).starts_with("FACE_") {
-                continue;
-            }
-            let row = &ids(of(&bound))[0];
-            if !of(row).starts_with("EDGE_LOOP(") {
-                continue;
-            }
-            for used in ids(of(row)) {
-                listed.push((ids(of(&used))[0].clone(), of(&used).ends_with(".T.)")));
+        let bounds = ids(body)
+            .into_iter()
+            .filter(|bound| of(bound).starts_with("FACE_"))
+            .map(|bound| ids(of(&bound))[0].clone())
+            .filter(|row| of(row).starts_with("EDGE_LOOP("));
+        let rows: Vec<Vec<(String, bool)>> = bounds
+            .map(|row| {
+                let uses = ids(of(&row)).into_iter();
+                uses.map(|used| (ids(of(&used))[0].clone(), of(&used).ends_with(".T.)")))
+                    .collect()
+            })
+            .collect();
+        for row in &rows {
+            let mut sides: Vec<bool> = row
+                .iter()
+                .filter_map(|(edge, _)| pole(edge))
+                .map(|(_, side)| side)
+                .collect();
+            sides.sort_unstable();
+            sides.dedup();
+            if sides.len() > 1 {
+                faults.push(format!("{face}: one boundary comes to both poles"));
             }
         }
+        let listed: Vec<&(String, bool)> = rows.iter().flatten().collect();
         for (k, (edge, forward)) in listed.iter().enumerate() {
             let curve = &ids(of(edge))[2];
             if !of(curve).starts_with("SEAM_CURVE(")
@@ -1006,22 +1032,14 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             {
                 continue;
             }
-            if polar(edge) {
-                faults.push(format!("{face}: the seam {edge} ends at a pole"));
+            if let Some((end, _)) = pole(edge)
+                && (end != usize::from(!forward) || k == 0 || listed[k - 1].0 != *edge)
+            {
+                faults.push(format!(
+                    "{face}: the seam {edge} is not listed from its pole on"
+                ));
             }
-            // On a cylinder, a cone, a ball, a ring or a spline surface the use
-            // that goes the seam's way is last; on any other surface the other one.
-            let round = [
-                "CYLINDRICAL_",
-                "CONICAL_",
-                "SPHERICAL_",
-                "TOROIDAL_",
-                "B_SPLINE_SURFACE",
-                "(BOUNDED_SURFACE()B_SPLINE_SURFACE",
-            ]
-            .iter()
-            .any(|kind| of(&surface).starts_with(kind));
-            if (*forward == same) != round {
+            if *forward != same {
                 faults.push(format!(
                     "{face}: the seam {edge} is listed with the wrong use last"
                 ));
@@ -1029,17 +1047,19 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             for copy in &ids(of(curve))[1..] {
                 let shape = &ids(of(copy))[1];
                 let line = of(&ids(of(shape))[0]);
-                if !line.starts_with("LINE(") {
+                // The writer gives a straight curve as a line of two controls.
+                let Some(rest) = line.strip_prefix("B_SPLINE_CURVE_WITH_KNOTS('',1,") else {
+                    assert!(!line.starts_with("LINE("), "{face}: {line}");
                     continue;
-                }
-                let way = of(&ids(of(&ids(line)[1]))[0]);
-                let parts: Vec<f64> = way[way.rfind('(').unwrap() + 1..way.len() - 2]
-                    .split(',')
-                    .map(|x| x.trim().parse().unwrap())
-                    .collect();
-                if parts.iter().all(|x| *x != 0.0) {
+                };
+                let controls = ids(rest.split_once(')').unwrap().0);
+                let [from, to] = &controls[..] else {
+                    continue;
+                };
+                let (from, to) = (numbers(from), numbers(to));
+                if from.iter().zip(&to).all(|(a, b)| a.total_cmp(b).is_ne()) {
                     faults.push(format!(
-                        "{face}: a line of the seam {edge} leans by {parts:?}"
+                        "{face}: a line of the seam {edge} leans from {from:?} to {to:?}"
                     ));
                 }
             }
@@ -1048,46 +1068,33 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
     faults
 }
 
-/// A ball's face that leaves no two opposite points free is written in parts,
-/// each on the ball with its poles off it. Opened again, the parts are one
-/// face with the names of all of them. Written from that, the ball may be cut
-/// along other lines, since it is cut from the poles the opened surface has
-/// and a ball has none of its own, and that file opens as the same one face.
+/// A ball's face that leaves no two opposite points free is written with one of
+/// its poles on it and one seam, and it is one face whenever the file is opened
+/// and written again: the solid does not come apart by being saved.
 #[test]
-fn a_ball_is_one_face_again_when_opened() {
+fn a_ball_is_one_face_whenever_it_is_opened() {
     let dec = &mut Decider::default();
     let block = tool_solid(&cube(["0", "0", "0"], ["20", "20", "10"]));
     let boss = tool_solid(&ball(["10", "0", "11"], "2"));
     let result = block.boolean(&boss, BooleanKind::Unite, dec).unwrap();
-    let balls = |bytes: &[u8]| {
-        std::str::from_utf8(bytes)
-            .unwrap()
-            .matches("=SPHERICAL_SURFACE(")
-            .count()
+    let count = |bytes: &[u8]| {
+        ["=SPHERICAL_SURFACE(", "=ADVANCED_FACE(", "=EDGE_CURVE("]
+            .map(|kind| std::str::from_utf8(bytes).unwrap().matches(kind).count())
     };
     let file = result.publish(dec).unwrap();
-    let parts = balls(&file.bytes);
-    assert!(parts > 1, "the ball's face is written in {parts} part");
+    assert_eq!(count(&file.bytes)[0], 1, "the ball is written as one face");
     assert!(seams_listed_wrongly(&file.bytes).is_empty());
     let opened = read(&file.bytes);
-    let joined: Vec<usize> = opened
-        .origins()
-        .map(<[_]>::len)
-        .filter(|names| *names > 1)
-        .collect();
-    assert_eq!(joined, [parts], "one face with the names of every part");
     let again = opened.publish(dec).unwrap();
     assert!(seams_listed_wrongly(&again.bytes).is_empty());
+    assert_eq!(count(&again.bytes), count(&file.bytes));
     let reopened = read(&again.bytes);
-    let rejoined: Vec<usize> = reopened
-        .origins()
-        .map(<[_]>::len)
-        .filter(|names| *names > 1)
-        .collect();
-    assert_eq!(rejoined, [balls(&again.bytes)]);
-    assert_eq!(reopened.origins().count(), opened.origins().count());
+    for solid in [&opened, &reopened] {
+        assert!(solid.origins().all(|names| names.len() == 1));
+        assert_eq!(solid.origins().count(), count(&file.bytes)[1]);
+    }
     // A step on the opened part finds the one face.
-    let lines = Random(23).lines(200);
+    let lines = Random(23).lines(NEAR, 200);
     let bore = tool_solid(&rod(["10", "0", "9"], "0.5", "6"));
     let drilled = opened.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
     let why = wrong_line([&opened, &bore, &drilled], BooleanKind::Subtract, &lines);
@@ -1102,7 +1109,7 @@ fn a_ball_is_one_face_again_when_opened() {
 /// ball at an edge comes back from its own file as 3997.38 mm3 for 4030.89.
 /// Each result is right along lines, and every file it is given out in, as
 /// built, laid over, mirrored and beside a copy of itself, lists every seam
-/// as that reader takes it and has no seam that ends at a pole. No reader is
+/// as that reader takes it and brings no boundary to both poles. No reader is
 /// run here: the files were read with OpenCASCADE 8.0.1 when this was
 /// written.
 #[test]
@@ -1111,7 +1118,7 @@ fn a_seam_is_listed_as_its_reader_takes_it() {
     let block = tool_solid(&cube(["0", "0", "0"], ["20", "20", "10"]));
     let large = tool_solid(&ball(["0", "0", "0"], "6"));
     let on = |at: [&str; 3], radius: &str| tool_solid(&ball(at, radius));
-    let lines = Random(17).lines(300);
+    let lines = Random(17).lines(NEAR, 300);
     let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let mut faults = Vec::new();
     for (name, target, tool, kind) in [
@@ -1191,7 +1198,7 @@ fn a_bore_may_break_through_by_less_than_a_corner_is_wide() {
     let block = tool_solid(&cube(["0", "0", "0"], ["60", "40", "10"]));
     let bore = |x: &str, y: &str, radius: &str| tool_solid(&rod([x, y, "-1"], radius, "12"));
     let far = bore("10", "10", "2");
-    let lines = Random(13).lines(300);
+    let lines = Random(13).lines(NEAR, 300);
     let mut wrong = Vec::new();
     for (name, first, second) in [
         (
@@ -1622,6 +1629,44 @@ fn a_seam_runs_up_to_the_pole_of_a_large_ball() {
     }
 }
 
+/// A changed part is written under the name of its recipe, and one that is only opened
+/// under the name it came with.
+#[test]
+fn a_part_is_written_under_its_own_name() {
+    let part = part(SAMPLED);
+    let holds = |file: &[u8], name: &str| {
+        let text = std::str::from_utf8(file).unwrap();
+        for entity in [
+            format!("PRODUCT('{name}','{name}',"),
+            format!("MANIFOLD_SOLID_BREP('{name}',"),
+        ] {
+            assert!(text.contains(&entity), "{entity}");
+        }
+    };
+    let opened = write_opened(&part.opened, 0, &mut Decider::default()).unwrap();
+    holds(&opened.bytes, "block with bore");
+    let strip = |op: &str, size: &str| json!({"id": op, "op": op, "body": "part", "edges": edge(SAMPLED_FACES), size: "1"});
+    for steps in [
+        vec![strip("chamfer", "distance")],
+        vec![strip("fillet", "radius")],
+        vec![
+            block("tool", [-2, -9, 4], [4, 3, 3]),
+            boolean("cut", "subtract", "part", "tool"),
+        ],
+    ] {
+        let mut recipe = part.recipe(&steps);
+        recipe.name = "Cover plate".into();
+        let files = ImportFiles::from([(part.sha256.clone(), part.bytes)]);
+        let opened = OpenedFiles::from([(part.sha256.clone(), Arc::clone(&part.opened))]);
+        let mut dec = Decider::default();
+        let built = evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut dec);
+        let Ok(EvaluationOutcome::Tolerant(result)) = built else {
+            panic!("{built:?}");
+        };
+        holds(result.step_bytes().unwrap(), "Cover plate");
+    }
+}
+
 /// A strip that breaks into a hollow leaves the same body as the hollow cut
 /// after it.
 #[test]
@@ -1645,7 +1690,7 @@ fn a_strip_may_break_into_a_hollow() {
         };
         let plain = solid(&[strip("part")]);
         let broken = solid(&[pocket.clone(), hollow.clone(), strip("hollow")]);
-        let lines = Random(5).lines(1500);
+        let lines = Random(5).lines(NEAR, 1500);
         let bodies = [&plain, &tool_solid(&pocket), &broken];
         wrong.extend(
             wrong_line(bodies, BooleanKind::Subtract, &lines).map(|why| format!("{op}: {why}")),
@@ -2224,7 +2269,7 @@ fn a_loose_part_joins_its_own_copy() {
                 BooleanKind::Subtract,
                 BooleanKind::Intersect,
             ] {
-                let lines = Random(k as u64 + 1).lines(200);
+                let lines = Random(k as u64 + 1).lines(NEAR, 200);
                 let why = match part.boolean(&copy, kind, dec) {
                     Ok(result) => wrong_line([&part, &copy, &result], kind, &lines),
                     // The part without itself.
@@ -2345,7 +2390,7 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        assert!(STATED.contains(&report.tolerance_mm));
+        assert!(STATED.contains(&report.resolution.to_f64_nearest()));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);
@@ -6048,7 +6093,8 @@ fn a_file_is_read_after_its_proofs_ran_out() {
 }
 
 /// The IGES of a part with a loose corner, of sealed hollows and of a ball of splines
-/// with no edge of its own come back through the tolerant opening as the same solid.
+/// with no edge of its own come back through the tolerant opening as the same solid, and
+/// are the same part when they are saved again.
 #[test]
 fn a_tolerant_iges_opens_again_as_its_solid() {
     use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
@@ -6081,7 +6127,10 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
             &mut file,
         )
         .unwrap();
-        assert!(stated.contains(&report.tolerance_mm), "{report:?}");
+        assert!(
+            stated.contains(&report.resolution.to_f64_nearest()),
+            "{report:?}"
+        );
         assert_eq!(
             catallax_import::read_iges(&file).unwrap().solids[0]
                 .shells()
@@ -6104,6 +6153,20 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
             (weight.volume.value - expected).abs() < 0.002 * 1000.0,
             "{expected}: {weight:?}"
         );
+        // Saved once more it has as many entities of each kind.
+        let mut again = Vec::new();
+        let appearance = IgesAppearance::default();
+        write_iges(&back, &appearance, &mut Decider::default(), &mut again).unwrap();
+        let [first, second] = [&file, &again].map(|file| {
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            for line in std::str::from_utf8(file).unwrap().lines() {
+                if line.as_bytes().get(72) == Some(&b'D') {
+                    *kinds.entry(line[..8].trim().to_owned()).or_default() += 1;
+                }
+            }
+            kinds
+        });
+        assert_eq!(first, second, "{expected}");
     }
 }
 
@@ -6238,11 +6301,8 @@ fn what_is_a_hair_apart_stays_so_whatever_its_directions_say() {
                 };
                 holds(&opened);
                 moved += opened.bodies()[0].changes().len();
-                let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-                    panic!("{name}");
-                };
-                let copy = import.export_body(body, &mut Decider::default()).unwrap();
-                holds(&open(&copy.into_bytes()));
+                let copy = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+                holds(&open(&copy.bytes));
             }
         }
     }
@@ -6257,11 +6317,9 @@ fn what_is_a_hair_apart_stays_so_whatever_its_directions_say() {
 fn corners_that_pass_each_other_on_a_rim_add_no_turn() {
     let part = part(include_bytes!("fixtures/cone-corner-past-its-seam.step"));
     let volume = std::f64::consts::PI * 144.0 * 25.0 / 3.0 * 0.75;
-    let Some(BodyView::Tolerant { import, body }) = part.opened.body(0) else {
-        panic!("{:?}", part.opened.bodies()[0]);
-    };
-    let copy = import.export_body(body, &mut Decider::default()).unwrap();
-    let copy = copy.into_bytes();
+    assert_eq!(part.opened.bodies()[0].tier(), Tier::TolerantSolid);
+    let copy = write_opened(&part.opened, 0, &mut Decider::default()).unwrap();
+    let copy = copy.bytes;
     let dec = &mut Decider::default();
     let (sha, step) = (
         catallax_import::sha256_hex(&copy),
@@ -6353,8 +6411,8 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
     }
     // A copy of the part as it was opened knows it too, though its own corners are where
     // its flats meet.
-    let copy = import.export_body(body, &mut Decider::default()).unwrap();
-    holds("a copy", &again(&copy.into_bytes()), drawn);
+    let copy = write_opened(&part.opened, 0, &mut Decider::default()).unwrap();
+    holds("a copy", &again(&copy.bytes), drawn);
     // The same with the plane of the floor alone.
     for (keep, expected) in [("above", walls), ("below", floor)] {
         let split = json!({"id": "cut", "op": "split", "target": "part",

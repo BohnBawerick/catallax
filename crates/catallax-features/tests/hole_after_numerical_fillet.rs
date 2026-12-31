@@ -10,58 +10,16 @@
 #[path = "../../catallax-mesh/tests/common/drawing.rs"]
 mod drawing;
 
-use catallax_features::{
-    BuildError, EvaluationOutcome, TolerantEvaluation, evaluate_incremental_outcome,
-    model_body::ModelBody,
-};
+use catallax_features::{EvaluationOutcome, TolerantEvaluation, model_body::ModelBody};
 use catallax_import::tolerant::edit::write_fitted;
-use catallax_numbers::{Decider, OperationWork, with_operation_budget};
-use catallax_recipe::{HolePart, Origin, Recipe, Role};
+use catallax_numbers::Decider;
+use catallax_recipe::{HolePart, Origin, Role};
+use edits::{build, rounded_on, rounded_pocket};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-fn side(step: &str, segment: &str) -> Value {
-    json!({"step": step, "role": {"side": {"segment": segment}}})
-}
-
-/// The pocket with its rim rounded, then `steps`.
-fn rounded_pocket(steps: Vec<Value>) -> Recipe {
-    rounded_on("pocket", Vec::new(), steps)
-}
-
-/// The pocket, then `first`, then its rim rounded on `body`, then `steps`.
-fn rounded_on(body: &str, first: Vec<Value>, steps: Vec<Value>) -> Recipe {
-    let mut recipe: Value =
-        serde_json::from_str(include_str!("fixtures/owner-curved-pocket.json")).unwrap();
-    let rim: Vec<Value> = [
-        ("top", "near"),
-        ("top", "left"),
-        ("top", "far"),
-        ("right-round", "near"),
-        ("right-round", "right"),
-        ("right-round", "far"),
-    ]
-    .into_iter()
-    .map(|(blank, tool)| json!({"between": [side("blank", blank), side("pocket-tool", tool)]}))
-    .collect();
-    let all = recipe["steps"].as_array_mut().unwrap();
-    all.extend(first);
-    all.push(json!({"id": "round", "op": "fillet", "body": body, "radius": "1", "edges": rim}));
-    let result = steps
-        .last()
-        .map_or(json!("round"), |step| step["id"].clone());
-    all.extend(steps);
-    recipe["result"] = result;
-    Recipe::parse(&recipe.to_string()).unwrap()
-}
-
-/// The application's 100M allowance, as the ordinary no-display build gives.
-fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
-    with_operation_budget(100_000_000, || {
-        evaluate_incremental_outcome(recipe, None, &Default::default(), &mut Decider::default())
-    })
-}
+mod edits;
 
 /// A drill along the part's length, from the end cap y = 0, 15 mm up and
 /// 25 mm left of the middle: through both caps, away from the pocket.

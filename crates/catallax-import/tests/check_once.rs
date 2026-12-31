@@ -379,14 +379,6 @@ fn a_file_that_records_nothing_is_read_by_the_gap_rule_for_imports() {
         .expect("the edge");
     assert!(edge.tolerance_mm >= next, "{edge:?}");
     assert!(edge.tolerance_mm < 1e-5, "{edge:?}");
-
-    // The body's own STEP export writes the copy it holds.
-    let exported = import.export_step(&mut Decider::default()).unwrap();
-    assert!(
-        std::str::from_utf8(exported.bytes())
-            .unwrap()
-            .contains("source trace in the parameter of its 3D curve")
-    );
 }
 
 /// A file's u/v curve is kept as a use's face copy only where the gap rule

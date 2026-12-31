@@ -4,24 +4,30 @@ use crate::{
 };
 use catallax_numbers::{Decider, Integer, Outcome, Rational, Real, Refusal, sin_cos_degrees};
 use catallax_shapes::{
-    BSplineCurve, BSplineSurface, Circle, Curve, Point3, SplineSupport, Surface, SurfaceId,
-    Vector3, restricted_controls,
+    BSplineCurve, BSplineSurface, ChartedSurface, Circle, Curve, Point3, SplineSupport, Surface,
+    SurfaceId, Vector3, restricted_controls,
 };
 use catallax_topology::{
     BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Loop, Model, Sense, ShellId, VertexId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "measured.rs"]
+mod measured;
 #[path = "round.rs"]
 mod round;
 #[path = "unroll.rs"]
 mod unroll;
+
+use measured::Chart;
 
 struct Exporter<'a> {
     model: &'a Model,
     dec: &'a mut Decider,
     graph: Graph,
     vertices: BTreeMap<VertexId, usize>,
+    /// The vertex that is written for each corner that another corner of a face is on.
+    shared: BTreeMap<VertexId, VertexId>,
     points: Vec<[Rational; 3]>,
     edges: BTreeMap<EdgeId, (usize, bool)>,
     edge_rows: Vec<Value>,
@@ -84,6 +90,7 @@ pub(crate) fn prepare(
                     | Surface::BSpline(
                         SplineSupport::RationalPatch(_) | SplineSupport::BezierExtrusion(_)
                     )
+                    | Surface::Charted(ChartedSurface::Spline(_))
             ) {
                 return Err(on_face(
                     model,
@@ -123,6 +130,7 @@ pub(crate) fn prepare(
         vertex_list,
         edge_list,
         vertices: BTreeMap::new(),
+        shared: BTreeMap::new(),
         points: vec![],
         edges: BTreeMap::new(),
         edge_rows: vec![],
@@ -192,15 +200,21 @@ pub(crate) fn prepare(
     // Tens only move the point. The rest of a denominator longer than a readable
     // number leaves no scaled value readable, so no scale would help.
     let longest = Integer::from_i64(10).pow(ex::READABLE).bit_length();
-    let scale = if ex::without_tens(&denominator).bit_length() > longest {
+    // Numbers of a measured body are binary64, and are written as they are.
+    let known = known_to(model, bodies);
+    let scale = if known.is_some() || ex::without_tens(&denominator).bit_length() > longest {
         Rational::one()
     } else {
         ex::scale(denominator, options.scale_digits)?
     };
+    let resolution = known.clone().unwrap_or_else(least);
     let (file, written) = e.graph.file(
         &Heading {
-            start: "Catallax exact-surface B-rep",
-            resolution: "1.0E-9".into(),
+            start: match known {
+                None => "Catallax exact-surface B-rep",
+                Some(_) => "Catallax B-rep of a tolerant body; deviation not established",
+            },
+            resolution: real(&resolution.to_decimal_bounds(17).1),
         },
         &scale,
         options.units,
@@ -210,15 +224,17 @@ pub(crate) fn prepare(
     let written = &(&Rational::from_i64(ROUNDINGS) * &written) / &scale;
     let trim_deviation = &(&(&e.trim_error + &e.parameter_error) + &e.rounded()) + &written;
     let deviation = &(&(&scale - &Rational::one()).abs() * &e.bound) + &(&scale * &trim_deviation);
-    if deviation > options.tolerance {
+    if known.is_none() && deviation > options.tolerance {
         return Err(IgesError::ToleranceExceeded {
             proven: Box::new(deviation),
             requested: Box::new(options.tolerance.clone()),
         });
     }
+    let proven = |bound| known.is_none().then_some(bound);
     let report = IgesReport {
-        max_deviation: deviation,
-        trim_deviation,
+        max_deviation: proven(deviation),
+        trim_deviation: proven(trim_deviation),
+        resolution,
         scale,
         coordinate_bound: e.bound,
         units: options.units,
@@ -231,6 +247,38 @@ pub(crate) fn prepare(
         added_vertices: e.added,
     };
     Ok((file, report))
+}
+
+/// The finest resolution a file states. No reader keeps a finer one.
+fn least() -> Rational {
+    Rational::from_ratio(1, 1_000_000_000).expect("nonzero denominator")
+}
+
+/// The widest tolerance in the bodies, or none where all of them are exact.
+fn known_to(model: &Model, bodies: &[BodyId]) -> Option<Rational> {
+    let mut widest: Option<Rational> = None;
+    for &body in bodies {
+        let faces = model.faces_of_body(body);
+        let edges = model.edges_of_body(body);
+        let vertices = model.vertices_of_body(body);
+        let all = (faces.iter().map(|f| &model.face(*f).tolerance))
+            .chain(edges.iter().map(|e| &model.edge(*e).tolerance))
+            .chain(vertices.iter().map(|v| &model.vertex(*v).tolerance));
+        for tolerance in all.flatten() {
+            widest = Some(widest.unwrap_or_else(least).max(tolerance.mm().clone()));
+        }
+    }
+    widest
+}
+
+/// A decimal as an IGES real, which has a point.
+fn real(decimal: &str) -> String {
+    let (digits, power) = match decimal.split_once('e') {
+        Some((digits, power)) => (digits, format!("E{power}")),
+        None => (decimal, String::new()),
+    };
+    let point = if digits.contains('.') { "" } else { ".0" };
+    format!("{digits}{point}{power}")
 }
 
 /// Names the face a definition cannot be written for, in the detail of a
@@ -358,10 +406,18 @@ impl Exporter<'_> {
         if let Some(i) = self.vertices.get(&v) {
             return Ok(*i);
         }
-        let p = self.position(&self.model.geom().position(self.model.vertex(v).point))?;
-        let index = self.add_vertex(p);
+        let index = match self.shared.get(&v) {
+            Some(&other) => self.vertex(other)?,
+            None => {
+                let p = self.written_place(v)?;
+                self.add_vertex(p)
+            }
+        };
         self.vertices.insert(v, index);
         Ok(index)
+    }
+    fn written_place(&mut self, v: VertexId) -> Result<[Rational; 3], IgesError> {
+        self.position(&self.model.geom().position(self.model.vertex(v).point))
     }
     fn point(&mut self, p: &Point3) -> Result<usize, IgesError> {
         let p = self.origin(p)?;
@@ -527,6 +583,7 @@ impl Exporter<'_> {
             Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => {
                 self.spline_surface(wall.carrier())?
             }
+            Surface::Charted(ChartedSurface::Spline(patch)) => self.spline_surface(&patch)?,
             s => return Err(IgesError::UnsupportedSurface(s.kind())),
         };
         self.surfaces.insert(id, entity);
@@ -671,8 +728,15 @@ impl Exporter<'_> {
         }
         let edge = self.model.edge(id).clone();
         let curve = self.model.geom().curve(edge.curve).clone();
+        let measured = edge.tolerance.is_some();
         let (a, b) = match (edge.start, edge.end) {
             (Some(a), Some(b)) => (self.vertex(a)?, self.vertex(b)?),
+            (None, None) if measured => {
+                let p = self.measured_start(id)?;
+                let i = self.add_vertex(p);
+                self.added += 1;
+                (i, i)
+            }
             (None, None) => {
                 let Curve::Circle(ref c) = curve else {
                     return Err(IgesError::UnrepresentableDefinition("unbounded line trim"));
@@ -689,6 +753,7 @@ impl Exporter<'_> {
             _ => return Err(IgesError::InvalidTopology("one-ended edge".into())),
         };
         let (curve, same) = match curve {
+            _ if measured => (self.measured_curve(id, a == b)?, edge.sense == Sense::Same),
             Curve::Line(_) => {
                 if a == b {
                     return Err(IgesError::UnrepresentableDefinition("collapsed line"));
@@ -706,36 +771,11 @@ impl Exporter<'_> {
                 (self.trimmed_span(&c, ends, [a, b])?, true)
             }
             Curve::BSpline(c) => {
-                let weights = c
-                    .weights()
-                    .map(|w| ex::rational(w, self.dec))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let polynomial = weights.iter().all(|w| *w == weights[0]);
-                let mut values = vec![
-                    text(c.control_count() - 1),
-                    text(c.degree()),
-                    text(0),
-                    text(0),
-                    text(usize::from(polynomial)),
-                    text(0),
-                ];
-                for knot in c.knots() {
-                    values.push(text(ex::decimal(knot)?));
-                }
-                for w in &weights {
-                    values.push(text(ex::decimal(w)?));
-                }
-                for control in c.controls() {
-                    // Positive weights keep the curve in its control hull.
-                    let p = self.position(control)?;
-                    self.include(&p);
-                    values.extend(lengths(p));
-                }
-                for end in c.domain() {
-                    values.push(text(ex::decimal(end)?));
-                }
-                values.extend([text(0), text(0), text(0)]);
-                (self.graph.add(126, 0, values), edge.sense == Sense::Same)
+                let whole = c.domain().map(Rational::clone);
+                (
+                    self.spline_curve(&c, &whole, false)?,
+                    edge.sense == Sense::Same,
+                )
             }
             c => return Err(IgesError::UnsupportedCurve(c.kind())),
         };
@@ -751,6 +791,44 @@ impl Exporter<'_> {
         ]);
         self.edges.insert(id, (index, same));
         Ok((index, same))
+    }
+    /// A B-spline curve with its own knots, weights and controls, over a part of it.
+    fn spline_curve(
+        &mut self,
+        c: &BSplineCurve,
+        range: &[Rational; 2],
+        closed: bool,
+    ) -> Result<usize, IgesError> {
+        let weights = c
+            .weights()
+            .map(|w| ex::rational(w, self.dec))
+            .collect::<Result<Vec<_>, _>>()?;
+        let polynomial = weights.iter().all(|w| *w == weights[0]);
+        let mut values = vec![
+            text(c.control_count() - 1),
+            text(c.degree()),
+            text(0),
+            text(usize::from(closed)),
+            text(usize::from(polynomial)),
+            text(0),
+        ];
+        for knot in c.knots() {
+            values.push(text(ex::decimal(knot)?));
+        }
+        for w in &weights {
+            values.push(text(ex::decimal(w)?));
+        }
+        for control in c.controls() {
+            // Positive weights keep the curve in its control hull.
+            let p = self.position(control)?;
+            self.include(&p);
+            values.extend(lengths(p));
+        }
+        for end in range {
+            values.push(text(ex::decimal(end)?));
+        }
+        values.extend([text(0), text(0), text(0)]);
+        Ok(self.graph.add(126, 0, values))
     }
     /// Whether an edge covers only part of its spline.
     fn trims(
@@ -854,8 +932,12 @@ impl Exporter<'_> {
         self.graph.entities[(id - 1) / 2].transform = matrix;
         Ok(id)
     }
-    /// A face's own loops, with no curve in the surface's parameters.
-    fn loops(&mut self, f: &catallax_topology::Face) -> Result<Vec<usize>, IgesError> {
+    /// A face's own loops. A chart gives each use its path in the surface's parameters.
+    fn loops(
+        &mut self,
+        f: &catallax_topology::Face,
+        chart: Option<&Chart>,
+    ) -> Result<Vec<usize>, IgesError> {
         let mut loops = Vec::new();
         for lp in &f.loops {
             let mut values = vec![];
@@ -877,8 +959,8 @@ impl Exporter<'_> {
                     }
                     values.push(0usize.into());
                     let mut uses = 0usize;
-                    for c in cs {
-                        let c = self.model.coedge(c).clone();
+                    for id in cs {
+                        let c = self.model.coedge(id).clone();
                         let (rows, same) = match self.cut.get(&c.edge) {
                             Some(rows) => {
                                 let edge = self.model.edge(c.edge);
@@ -901,8 +983,11 @@ impl Exporter<'_> {
                                 self.edge_list.into(),
                                 e.into(),
                                 usize::from(orient).into(),
-                                0usize.into(),
                             ]);
+                            values.extend(match chart {
+                                Some(chart) => self.path(id, chart, orient)?,
+                                None => vec![0usize.into()],
+                            });
                         }
                     }
                     values[0] = uses.into();
@@ -919,26 +1004,33 @@ impl Exporter<'_> {
     }
     fn face_entity(&mut self, id: FaceId) -> Result<usize, IgesError> {
         let f = self.model.face(id).clone();
-        let mut loops = Vec::new();
-        if matches!(
-            self.model.geom().surface(f.surface),
-            Surface::Sphere(_) | Surface::Torus(_)
-        ) {
+        let measured = self.is_measured(&f);
+        if !measured
+            && matches!(
+                self.model.geom().surface(f.surface),
+                Surface::Sphere(_) | Surface::Torus(_)
+            )
+        {
             return self.round_face(&f);
         }
         if f.loops.is_empty() {
             return Err(IgesError::UnrepresentableDefinition("unbounded face"));
         }
-        let axial = matches!(
-            self.model.geom().surface(f.surface),
-            Surface::Cylinder(_) | Surface::Cone(_)
-        );
-        let unrolled = if axial { self.unroll(&f)? } else { None };
-        match unrolled {
-            Some(wires) => loops.extend(wires),
-            None => loops.extend(self.loops(&f)?),
-        }
-        let s = self.surface(f.surface)?;
+        let (s, loops) = if measured {
+            let (s, chart) = self.chart(&f)?;
+            (s, self.loops(&f, Some(&chart))?)
+        } else {
+            let axial = matches!(
+                self.model.geom().surface(f.surface),
+                Surface::Cylinder(_) | Surface::Cone(_)
+            );
+            let unrolled = if axial { self.unroll(&f)? } else { None };
+            let loops = match unrolled {
+                Some(wires) => wires,
+                None => self.loops(&f, None)?,
+            };
+            (self.surface(f.surface)?, loops)
+        };
         // Catallax boundaries have no distinguished outer loop; IGES permits
         // flag zero. Their orientation selects the finite face and its holes.
         let mut values = vec![s.into(), loops.len().into(), 0usize.into()];
@@ -948,6 +1040,9 @@ impl Exporter<'_> {
     }
     fn shell(&mut self, id: ShellId) -> Result<usize, IgesError> {
         let faces = self.model.shell(id).faces.clone();
+        let model = self.model;
+        let shared = model.touching_corners(&faces, |v| self.written_place(v))?;
+        self.shared.extend(shared);
         // The faces on cylinders and cones come first: a seam says where the
         // vertex of a ring it reaches has to be, and where an arc is cut.
         let axial = faces

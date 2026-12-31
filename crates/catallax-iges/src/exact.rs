@@ -68,6 +68,16 @@ const DIGITS: u32 = 25;
 /// a point and an exponent fit.
 pub(crate) const READABLE: u32 = 40;
 
+/// The shortest decimal that reads back as the same binary64 number.
+pub(crate) fn shortest(x: f64) -> Result<Rational, IgesError> {
+    if !x.is_finite() {
+        return Err(IgesError::UnrepresentableDefinition(
+            "a coordinate is not finite",
+        ));
+    }
+    parse(&format!("{x:?}"))
+}
+
 fn parse(text: &str) -> Result<Rational, IgesError> {
     Rational::parse(text).map_err(|_| {
         IgesError::UnrepresentableDefinition("a rounded value exceeds the parser's range")

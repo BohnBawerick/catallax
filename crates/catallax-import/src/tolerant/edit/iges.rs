@@ -2,37 +2,24 @@
 
 use std::sync::Arc;
 
-use catallax_iges::tolerant as iges;
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::Role;
-use catallax_topology::FaceStyle;
+use catallax_topology::Model;
 
-use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
+use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, sub};
+use super::model::{Added, Drawn, add};
 use super::outline::reaches_tip;
-use super::solid::{Read, Solid, Use};
+use super::solid::{Read, Solid};
 use super::taken::seams;
-use super::write::{Trace, longer_or_own, lumps, outer_loop, paths, ready, surface_written};
+use super::write::{CLOSE, longer_or_own, paths, ready, surface_written};
 
-/// The solid as one IGES body, and the widest gap in it as written, in
-/// millimetres. `style` gives a face's style by its name.
-pub(crate) fn body(
-    solid: &Solid,
-    name: Option<String>,
-    style: &dyn Fn(&str) -> Option<FaceStyle>,
-    dec: &mut Decider,
-) -> Result<(iges::Body, f64), Refusal> {
-    longer_or_own(solid, dec, |solid, dec| {
-        shaped(solid, name.clone(), style, dec)
-    })
+/// Adds the solid to a model as a body that the IGES writer writes.
+pub(super) fn body(model: &mut Model, solid: &Solid, dec: &mut Decider) -> Result<Added, Refusal> {
+    let drawn = longer_or_own(solid, dec, drawn)?;
+    add(model, &drawn, dec)
 }
 
-/// [`body`], with the patches that the solid has.
-fn shaped(
-    solid: &Solid,
-    name: Option<String>,
-    style: &dyn Fn(&str) -> Option<FaceStyle>,
-    dec: &mut Decider,
-) -> Result<(iges::Body, f64), Refusal> {
+/// The solid with the boundaries and paths of its STEP file, on the surfaces IGES has.
+fn drawn(solid: &Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     let mut solid = solid.clone();
     for i in 0..solid.faces.len() {
         if let Surface::Revolution { curve, f, range } = surface_written(&solid, i) {
@@ -73,161 +60,25 @@ fn shaped(
             e.curve = Arc::new(Curve::Spline(e.curve.spline(e.range)));
         }
     }
+    // Shells or boundaries that touch at a corner have one each in the one solid.
+    solid.part_rounds();
     let read = Read::new(&solid, dec)?;
-    let mut loops = Vec::with_capacity(solid.faces.len());
+    let mut found = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
-        let used = |u: &Use, path| iges::Use {
-            edge: u.edge,
-            forward: u.forward,
-            path,
-        };
-        let plain = matches!(*face.surface, Surface::Plane(_)) || reaches_tip(&solid, i);
-        loops.push(if plain {
-            (face.loops.iter())
-                .map(|row| row.iter().map(|u| used(u, None)).collect())
-                .collect()
+        let bare = matches!(*face.surface, Surface::Plane(_)) || reaches_tip(&solid, i);
+        found.push(if bare {
+            None
         } else {
-            let found = paths(&solid, &read, i, &face.surface, dec)?;
-            (face.loops.iter().zip(found))
-                .map(|(row, found)| {
-                    (row.iter().zip(found))
-                        .map(|(u, (_, path))| {
-                            used(u, Some(path.flat(&face.surface, solid.edges[u.edge].range)))
-                        })
-                        .collect()
-                })
-                .collect::<Vec<Vec<_>>>()
+            let rows = paths(&solid, &read, i, &face.surface, CLOSE, dec)?;
+            let own = |row: Vec<(usize, _)>| row.into_iter().map(|(_, path)| path).collect();
+            Some(rows.into_iter().map(own).collect())
         });
     }
-    let gap = widest_gap(&solid, dec)?;
-    let shells = solid.shells();
-    let solids = lumps(&solid, &shells, dec)?
-        .into_iter()
-        .map(|(outer, voids)| {
-            std::iter::once(outer)
-                .chain(voids)
-                .map(|i| shells[i].clone())
-                .collect()
-        })
-        .collect();
-    // A plain line of IGES runs over its own length, and has no range to share with
-    // a path. On a curved face it is a spline of two points, which has.
-    let mut bare = vec![true; solid.edges.len()];
-    for used in loops.iter().flatten().flatten() {
-        bare[used.edge] &= used.path.is_none();
-    }
-    let edges = solid
-        .edges
-        .iter()
-        .zip(bare)
-        .map(|(e, bare)| {
-            let curve = match &*e.curve {
-                Curve::Line { .. } if bare => iges::Curve::Line(e.range.map(|t| e.curve.point(t))),
-                other => match (other, other.radius()) {
-                    (Curve::Ellipse { f, .. }, Some(radius)) => iges::Curve::Circle {
-                        frame: frame(f),
-                        radius,
-                    },
-                    _ => {
-                        let s = other.spline(e.range);
-                        iges::Curve::Spline {
-                            degree: s.degree,
-                            knots: s.knots,
-                            controls: s.controls,
-                            weights: s.weights,
-                        }
-                    }
-                },
-            };
-            iges::Edge {
-                curve,
-                range: e.range,
-                ends: e.ends,
-            }
-        })
-        .collect();
-    let faces = solid
-        .faces
-        .iter()
-        .zip(loops)
-        .enumerate()
-        .map(|(i, (face, loops))| iges::Face {
-            surface: match &*face.surface {
-                Surface::Plane(f) => iges::Surface::Plane(frame(f)),
-                Surface::Cylinder { f, r } => iges::Surface::Cylinder(frame(f), *r),
-                Surface::Cone { f, r, slope } => {
-                    iges::Surface::Cone(frame(f), *r, libm::atan(*slope))
-                }
-                Surface::Sphere { f, r } => iges::Surface::Sphere(frame(f), *r),
-                Surface::Torus { f, major, minor } => {
-                    iges::Surface::Torus(frame(f), *major, *minor)
-                }
-                Surface::Patch(p) => iges::Surface::Patch {
-                    degree: p.degree,
-                    knots: p.knots.clone(),
-                    controls: p.controls.clone(),
-                    weights: p.weights.clone(),
-                },
-                Surface::Revolution { .. } => unreachable!("written as a patch"),
-            },
-            outward: face.same,
-            loops,
-            outer: outer_loop(&solid, i),
-            points: face.points.clone(),
-            style: face.origins.first().and_then(|origin| match &origin.role {
-                Role::Imported { key } => style(key),
-                _ => None,
-            }),
-        })
-        .collect();
-    let body = iges::Body {
-        name,
-        vertices: solid.vertices.iter().map(|v| v.p).collect(),
-        edges,
-        faces,
-        solids,
-    };
-    Ok((body, gap))
-}
-
-/// How far an edge's ends lie from its corners, and its points and a face's
-/// lone corners from the face's surface. A file that keeps no tolerance on its
-/// corners and edges can leave them farther off than the stored ones say.
-fn widest_gap(solid: &Solid, dec: &mut Decider) -> Result<f64, Refusal> {
-    let mut widest = 0.0f64;
-    for edge in &solid.edges {
-        dec.charge_work(2)?;
-        for (t, v) in edge.range.into_iter().zip(edge.ends) {
-            widest = widest.max(dist(edge.curve.point(t), solid.vertices[v].p));
-        }
-    }
-    for face in &solid.faces {
-        for &v in &face.points {
-            dec.charge_work(1)?;
-            let off = face.surface.foot(solid.vertices[v].p, None).signed;
-            widest = widest.max(off.abs());
-        }
-        for u in face.loops.iter().flatten() {
-            let edge = &solid.edges[u.edge];
-            let mut near = None;
-            for t in edge.curve.samples(edge.range) {
-                dec.charge_work(8)?;
-                let foot = face.surface.foot_after(edge.curve.point(t), near);
-                widest = widest.max(foot.signed.abs());
-                near = Some(foot.uv);
-            }
-        }
-    }
-    Ok(widest)
-}
-
-fn frame(f: &Frame) -> iges::Frame {
-    iges::Frame {
-        origin: f.o,
-        x: f.x,
-        y: f.y,
-        z: f.z,
-    }
+    drop(read);
+    Ok(Drawn {
+        solid,
+        paths: found,
+    })
 }
 
 /// A curve turned once round an axis, as four quarter arcs of rational
@@ -271,41 +122,6 @@ pub(super) fn turned(curve: &Spline<3>, f: &Frame) -> Patch {
         controls,
         weights: Some(weights),
         samples: Default::default(),
-    }
-}
-
-impl Trace {
-    /// The path over its edge's range in the parameters IGES gives the surface:
-    /// degrees for angles, and the way along the slant of a cone. A ring's first
-    /// parameter there is the angle round its tube, and the second the angle round its
-    /// axis, backwards (IGES 5.3, entity 198).
-    fn flat(self, surface: &Surface, [a, b]: [f64; 2]) -> iges::Path {
-        let turn = 1f64.to_degrees();
-        let scale = match surface {
-            Surface::Cylinder { .. } => [turn, 1.0],
-            Surface::Cone { slope, .. } => [turn, libm::sqrt(1.0 + slope * slope)],
-            Surface::Sphere { .. } | Surface::Torus { .. } => [turn; 2],
-            _ => [1.0; 2],
-        };
-        let mut path = match self {
-            line @ Self::Line { .. } => iges::Path {
-                degree: 1,
-                knots: vec![a, a, b, b],
-                controls: vec![line.at(a), line.at(b)],
-            },
-            Self::Fit(s) => iges::Path {
-                degree: s.degree,
-                knots: s.knots,
-                controls: s.controls,
-            },
-        };
-        for p in &mut path.controls {
-            *p = [p[0] * scale[0], p[1] * scale[1]];
-            if matches!(surface, Surface::Torus { .. }) {
-                *p = [p[1], 360.0 - p[0]];
-            }
-        }
-        path
     }
 }
 
@@ -375,9 +191,12 @@ impl Curve {
 
 #[cfg(test)]
 mod tests {
+    use catallax_shapes::Surface as Shape;
+    use catallax_topology::{BodyId, Coedge, Loop, Sense, TracePath};
+
     use super::*;
     use crate::tolerant::edit::drill::{DrillBand, solid};
-    use crate::tolerant::edit::geom::along;
+    use crate::tolerant::edit::geom::dist;
 
     /// A corner off its faces that no stored tolerance tells of: the gap is
     /// read from what is written.
@@ -391,9 +210,53 @@ mod tests {
         };
         let mut rod = solid([0.0; 3], [0.0, 0.0, 1.0], &[band]).unwrap();
         rod.vertices[0].p = along(rod.vertices[0].p, [0.0, 0.0, 1.0], -0.003);
-        let (_, gap) = body(&rod, None, &|_| None, &mut Decider::default()).unwrap();
         assert_eq!(rod.tolerance(), 0.0);
+        let mut model = Model::new();
+        let body = body(&mut model, &rod, &mut Decider::default())
+            .unwrap()
+            .body;
+        let gap = widest(&model, body);
         assert!((gap - 0.003).abs() < 1e-9, "{gap}");
+    }
+
+    /// A round window that touches the edge of its face: the two boundaries come together
+    /// at one corner of the file, and each has its own in the one solid. The IGES file has
+    /// one again.
+    #[test]
+    fn boundaries_that_touch_have_a_corner_each() {
+        use crate::tolerant::edit::EditSolid;
+        use crate::tolerant::opened::open_step;
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let dec = &mut Decider::default();
+        for bytes in [
+            &include_bytes!("../../../tests/fixtures/countersink-touching-its-edge.step")[..],
+            include_bytes!("../../../tests/fixtures/reading/pocket-touching-top-rim.step"),
+        ] {
+            let sha256 = crate::sha256_hex(bytes);
+            let opened = open_step(bytes, &sha256, &step, Default::default(), dec).unwrap();
+            let whole = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+            let mut model = Model::new();
+            let added = body(&mut model, &whole.solid, dec).unwrap();
+            let faults = model.check(added.body);
+            assert!(faults.is_empty(), "{faults:?}");
+            let corners = model.vertices_of_body(added.body);
+            let places: std::collections::BTreeSet<String> = (corners.iter())
+                .map(|v| format!("{:?}", model.geom().position(model.vertex(*v).point)))
+                .collect();
+            assert!(places.len() < corners.len());
+            let options = catallax_iges::IgesOptions::default();
+            let report =
+                catallax_iges::write_iges(&model, &[added.body], &options, dec, &mut Vec::new());
+            let report = report.unwrap();
+            assert_eq!(report.vertices - report.added_vertices, places.len());
+        }
+    }
+
+    /// The widest tolerance of a body.
+    fn widest(model: &Model, body: BodyId) -> f64 {
+        let corners = model.vertices_of_body(body).into_iter();
+        let all = corners.filter_map(|v| model.vertex(v).tolerance.as_ref());
+        all.map(|t| t.mm().to_f64_nearest()).fold(0.0, f64::max)
     }
 
     /// The last join of a hyperbola's spline is its very end. The quotient that gives
@@ -469,144 +332,79 @@ mod tests {
             let hollow = whole.shell(&[], wall, &step, dec);
             let hollow = hollow.map(|hollow| ("hollow", hollow));
             for (kind, solid) in std::iter::once(("whole", whole)).chain(hollow) {
-                let (body, gap) = body(&solid.solid, None, &|_| None, dec).unwrap();
-                for face in &body.faces {
-                    let turn = 1f64.to_degrees();
-                    let at = |f: &iges::Frame| Frame {
-                        o: f.origin,
-                        x: f.x,
-                        y: f.y,
-                        z: f.z,
-                    };
-                    let (surface, unit) = match &face.surface {
-                        iges::Surface::Plane(_) => continue,
-                        iges::Surface::Cylinder(f, r) => {
-                            (Surface::Cylinder { f: at(f), r: *r }, [turn, 1.0])
-                        }
-                        iges::Surface::Cone(f, r, angle) => {
-                            let slope = libm::tan(*angle);
-                            let slant = 1.0 / libm::cos(*angle);
-                            (
-                                Surface::Cone {
-                                    f: at(f),
-                                    r: *r,
-                                    slope,
-                                },
-                                [turn, slant],
-                            )
-                        }
-                        iges::Surface::Sphere(f, r) => {
-                            (Surface::Sphere { f: at(f), r: *r }, [turn; 2])
-                        }
-                        iges::Surface::Torus(f, major, minor) => {
-                            let (major, minor) = (*major, *minor);
-                            (
-                                Surface::Torus {
-                                    f: at(f),
-                                    major,
-                                    minor,
-                                },
-                                [turn; 2],
-                            )
-                        }
-                        iges::Surface::Patch {
-                            degree,
-                            knots,
-                            controls,
-                            weights,
-                        } => {
-                            assert!(face.outward, "{name}, {kind}");
-                            let patch = Patch {
-                                degree: *degree,
-                                knots: knots.clone(),
-                                controls: controls.clone(),
-                                weights: weights.clone(),
-                                samples: Default::default(),
-                            };
-                            (Surface::Patch(patch), [1.0; 2])
-                        }
-                    };
+                let mut model = Model::new();
+                let added = body(&mut model, &solid.solid, dec).unwrap();
+                assert!(model.check(added.body).is_empty(), "{name}, {kind}");
+                let gap = widest(&model, added.body);
+                for face in added.faces {
+                    let face = model.face(face).clone();
+                    let surface = model.geom().surface(face.surface);
+                    if matches!(surface, Shape::Plane(_)) {
+                        continue;
+                    }
+                    let patch = matches!(surface, Shape::Charted(_));
+                    assert!(!patch || face.sense == Sense::Same, "{name}, {kind}");
+                    let surface = model
+                        .geom()
+                        .surface_form(face.surface, dec)
+                        .unwrap()
+                        .clone();
                     if face.loops.is_empty() {
                         wrong.push(format!("{name}, {kind}: a face without an edge"));
                     }
-                    // Each path starts where the one before it ends, on the same turn of
-                    // a spline surface.
-                    for row in face.loops.iter().filter(|_| name.starts_with("a pin")) {
-                        let end = |used: &iges::Use, last: bool| {
-                            let controls = &used.path.as_ref().expect("a path").controls;
-                            controls[if last == used.forward {
-                                controls.len() - 1
-                            } else {
-                                0
-                            }]
+                    for row in &face.loops {
+                        let Loop::Coedges(row) = model.loop_(*row) else {
+                            continue;
                         };
-                        for (k, used) in row.iter().enumerate() {
-                            let (a, b) = (end(used, true), end(&row[(k + 1) % row.len()], false));
+                        let mut ends = Vec::new();
+                        for used in row {
+                            let Coedge { edge, sense } = *model.coedge(*used);
+                            let range = model.edge_range(edge).expect("a range");
+                            let range = [0, 1].map(|i| range[i].to_f64_nearest());
+                            let path = model.trace(*used).expect("a path");
+                            let curve = model.edge(edge).curve;
+                            let curve = model.geom().curve_form(curve, dec).unwrap();
+                            let curve = curve.expect("a curve with parameters").clone();
+                            // A path of thousands of pieces is close too, and OpenCASCADE
+                            // loses the face.
+                            let pieces = match &path.path {
+                                TracePath::Straight(_) => 1,
+                                TracePath::Curve(path) => path.control_count() / path.degree(),
+                            };
+                            if name.starts_with("a pin") && pieces > 100 {
+                                wrong.push(format!("{name}, {kind}: a path in {pieces} pieces"));
+                            }
+                            for k in 0..=16 {
+                                let t = range[0] + (range[1] - range[0]) * f64::from(k) / 16.0;
+                                let at = path.place(range, t, dec).unwrap();
+                                let off = dist(surface.point(at), curve.point(t));
+                                checked += 1;
+                                // Two paths meet at a corner, each a gap from it at most.
+                                if off > 2.0 * gap + 1e-5 {
+                                    wrong.push(format!("{name}, {kind}: {off:.1e} mm off at {t}"));
+                                }
+                            }
+                            let mut pair = range.map(|t| path.place(range, t, dec).unwrap());
+                            if sense == Sense::Reversed {
+                                pair.reverse();
+                            }
+                            ends.push(pair);
+                        }
+                        // Each path starts where the one before it ends, on the same turn of
+                        // a spline surface.
+                        for k in (0..ends.len()).filter(|_| name.starts_with("a pin")) {
+                            let (a, b) = (ends[k][1], ends[(k + 1) % ends.len()][0]);
                             let apart = [0, 1].map(|i| {
                                 let by = b[i] - a[i];
-                                match surface {
-                                    Surface::Patch(_) => by.abs(),
-                                    _ => (by - (by / 360.0).round() * 360.0).abs(),
+                                let turn = std::f64::consts::TAU;
+                                if patch {
+                                    by.abs()
+                                } else {
+                                    (by - (by / turn).round() * turn).abs()
                                 }
                             });
                             if apart[0].max(apart[1]) > 1e-5 {
                                 wrong.push(format!("{name}, {kind}: {apart:?} open"));
-                            }
-                        }
-                    }
-                    for used in face.loops.iter().flatten() {
-                        let edge = &body.edges[used.edge];
-                        let path = used.path.as_ref().expect("a path");
-                        let path = Spline::<2> {
-                            degree: path.degree,
-                            knots: path.knots.clone(),
-                            controls: path.controls.clone(),
-                            weights: None,
-                            kept: Default::default(),
-                        };
-                        // A path of thousands of pieces is close too, and OpenCASCADE
-                        // loses the face.
-                        let pieces = path.controls.len() / path.degree;
-                        if name.starts_with("a pin") && pieces > 100 {
-                            wrong.push(format!("{name}, {kind}: a path in {pieces} pieces"));
-                        }
-                        for k in 0..=16 {
-                            let t = edge.range[0]
-                                + (edge.range[1] - edge.range[0]) * f64::from(k) / 16.0;
-                            let on = match &edge.curve {
-                                iges::Curve::Spline {
-                                    degree,
-                                    knots,
-                                    controls,
-                                    weights,
-                                } => {
-                                    let curve = Spline::<3> {
-                                        degree: *degree,
-                                        knots: knots.clone(),
-                                        controls: controls.clone(),
-                                        weights: weights.clone(),
-                                        kept: Default::default(),
-                                    };
-                                    curve.at(t).0
-                                }
-                                iges::Curve::Circle { frame: f, radius } => {
-                                    let (s, c) = libm::sincos(t);
-                                    along(along(f.origin, f.x, radius * c), f.y, radius * s)
-                                }
-                                iges::Curve::Line([a, b]) => {
-                                    along(*a, sub(*b, *a), f64::from(k) / 16.0)
-                                }
-                            };
-                            let mut at = path.at(t).0;
-                            if matches!(surface, Surface::Torus { .. }) {
-                                at = [360.0 - at[1], at[0]];
-                            }
-                            let [u, v] = at;
-                            let off = dist(surface.point([u / unit[0], v / unit[1]]), on);
-                            checked += 1;
-                            // Two paths meet at a corner, each a gap from it at most.
-                            if off > 2.0 * gap + 1e-5 {
-                                wrong.push(format!("{name}, {kind}: {off:.1e} mm off at {t}"));
                             }
                         }
                     }

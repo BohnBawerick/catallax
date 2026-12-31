@@ -1,5 +1,4 @@
-//! Serialize labelled body graphs with their retained source context.
-//! Geometry authority remains separate for native and selected-body artifacts.
+//! Serialize selected bodies with their retained source context.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -8,12 +7,6 @@ use catallax_numbers::{Decider, Rational, Refusal};
 
 use super::ParsedStep;
 use crate::part21::{Entity, Graph, Param};
-
-/// What is written, with how far healing moved a corner of it, in the file's length unit.
-pub(crate) enum StepGraphKind {
-    Native(Option<f64>),
-    Selected(Option<f64>),
-}
 
 /// Entities already in their Part 21 form, with every reference checked. A
 /// file of several million entities takes many times its text to hold as
@@ -66,43 +59,35 @@ impl ParsedStep {
         &self.graph
     }
 
-    /// Serialize actual parsed geometry and repaired topology, not input bytes.
-    /// The evidence travels in ignored report comments; no exact authority is inferred.
-    #[allow(clippy::too_many_arguments)]
+    /// Serialize the parsed file with `changes` in place of its own entities and `written`
+    /// after them, not input bytes. The evidence travels in ignored report comments; no
+    /// exact authority is inferred. `moved` is how far healing moved a corner of a body, in
+    /// the file's length unit.
     pub(crate) fn write_step_graph(
         &self,
         changes: &Graph,
         schemas: &[String],
         evidence_json: &str,
-        ids: Option<BTreeSet<u64>>,
         written: Vec<Written>,
-        kind: StepGraphKind,
+        moved: Option<f64>,
         dec: &mut Decider,
     ) -> Result<Vec<u8>, Refusal> {
-        let ids = ids.unwrap_or_else(|| self.graph.keys().chain(changes.keys()).copied().collect());
+        let ids: BTreeSet<u64> = self.graph.keys().chain(changes.keys()).copied().collect();
         let after: usize = written.iter().map(|part| part.text.len()).sum();
         let mut output = String::with_capacity(evidence_json.len() + ids.len() * 80 + after);
         output.push_str("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((");
-        let (description, file_name, moved) = match kind {
-            StepGraphKind::Native(moved) => (
-                "CATALLAX TOLERANT: sampled native B-rep, not certified; per-entity millimetre tolerances and repair/check record: CATALLAX_REPORT_JSON comments",
-                "catallax-tolerant.step",
-                moved,
-            ),
-            StepGraphKind::Selected(moved) => (
-                "CATALLAX SELECTED BODY DOCUMENT: retained source occurrences and separately labelled selected body exports; CATALLAX_REPORT_JSON comments",
-                "catallax-selected.step",
-                moved,
-            ),
-        };
-        quoted(&mut output, description);
+        quoted(
+            &mut output,
+            "CATALLAX SELECTED BODY DOCUMENT: retained source occurrences and separately labelled selected body exports; CATALLAX_REPORT_JSON comments",
+        );
         if let Some(moved) = moved {
             output.push(',');
-            quoted(&mut output, &crate::recorded::moved_note(moved));
+            quoted(&mut output, &catallax_step::moved_note(moved));
         }
         output.push_str("),'2;1');\nFILE_NAME(");
-        quoted(&mut output, file_name);
-        output.push_str(",'',(''),(''),'Catallax','Catallax','');\nFILE_SCHEMA((");
+        output.push_str(
+            "'catallax-selected.step','',(''),(''),'Catallax','Catallax','');\nFILE_SCHEMA((",
+        );
         if schemas.is_empty() {
             quoted(&mut output, "AUTOMOTIVE_DESIGN");
         } else {
@@ -176,23 +161,10 @@ pub(crate) fn write_instance(output: &mut String, id: u64, entity: &Entity) {
 }
 
 pub(crate) fn step_reachable(
-    source: &Graph,
-    changes: &Graph,
+    graph: &Graph,
     roots: &[u64],
     dec: &mut Decider,
 ) -> Result<BTreeSet<u64>, Refusal> {
-    let mut seen = BTreeSet::new();
-    step_extend_reachable(source, changes, roots, &mut seen, dec)?;
-    Ok(seen)
-}
-
-pub(crate) fn step_extend_reachable(
-    source: &Graph,
-    changes: &Graph,
-    roots: &[u64],
-    seen: &mut BTreeSet<u64>,
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
     fn references(value: &Param, pending: &mut Vec<u64>) {
         match value {
             Param::Ref(id) => pending.push(*id),
@@ -203,6 +175,7 @@ pub(crate) fn step_extend_reachable(
             }
         }
     }
+    let mut seen = BTreeSet::new();
     let mut pending = roots.to_vec();
     while let Some(id) = pending.pop() {
         // Looking an entity up is what costs. Its numbers are passed over.
@@ -210,22 +183,19 @@ pub(crate) fn step_extend_reachable(
         if !seen.insert(id) {
             continue;
         }
-        let entity = changes
-            .get(&id)
-            .or_else(|| source.get(&id))
-            .ok_or_else(|| {
-                Refusal::new(
-                    "import.tolerant-broken-reference",
-                    format!("absent entity #{id}"),
-                )
-            })?;
+        let entity = graph.get(&id).ok_or_else(|| {
+            Refusal::new(
+                "import.tolerant-broken-reference",
+                format!("absent entity #{id}"),
+            )
+        })?;
         for (_, parameters) in &entity.parts {
             for value in parameters {
                 references(value, &mut pending);
             }
         }
     }
-    Ok(())
+    Ok(seen)
 }
 
 pub(crate) fn product_representations(

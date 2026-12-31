@@ -10,7 +10,7 @@ use catallax_topology::{
     BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Loop, Model, Sense, ShellId, VertexId,
 };
 
-use crate::document::{BREP, MILLI, PartDocument, PartReferences, Preamble};
+use crate::document::{BREP, MILLI, PROVEN, PartDocument, PartReferences, Preamble};
 use crate::graph::{Graph, Id, boolean, refs, string, text};
 use crate::number::{self, Number, Point};
 use crate::{StepOptions, StepReport};
@@ -2279,7 +2279,7 @@ impl<'a> Exporter<'a> {
             &self.options.product_name,
             representation,
             &solids,
-            uncertainty.as_deref(),
+            uncertainty.as_deref().map(|value| (value, PROVEN)),
             MILLI,
             false,
         );

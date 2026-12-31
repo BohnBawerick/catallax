@@ -563,6 +563,61 @@ fn scoped_items_take_the_first_refusal_and_charge_only_its_prefix() {
     }
 }
 
+// Items that give the charges of a refused attempt back: the order, the work and the point
+// where the loop ends are those of one thread.
+#[test]
+fn scoped_tasks_keep_order_and_work_with_refunds_inside() {
+    let _setting = SETTING.lock().unwrap_or_else(|e| e.into_inner());
+    let run = |threads: usize, limit: u64, stop: usize| {
+        set_threads(NonZeroUsize::new(threads));
+        let mut seen = Vec::new();
+        let (outcome, work) = with_operation_budget(limit, || {
+            scoped_tasks(
+                ITEMS,
+                |index, dec| {
+                    let refused: Result<(), Refusal> = refund_on_refusal(|| {
+                        dec.charge_traversal(3)?;
+                        Err(Refusal::new("test.refused", ""))
+                    });
+                    assert_eq!(refused.unwrap_err().code, "test.refused");
+                    dec.charge_traversal(2).map(|()| index)
+                },
+                &mut Decider::default(),
+                |index, value, _| {
+                    assert_eq!(value?, index);
+                    seen.push(index);
+                    if index == stop {
+                        return Err(Refusal::new("test.stop", ""));
+                    }
+                    Ok(())
+                },
+            )
+        });
+        set_threads(None);
+        let code = outcome.map_err(|refusal| refusal.code);
+        (seen, code, work.used, work.exhausted)
+    };
+    for (limit, stop, seen, code, exhausted) in [
+        (100, ITEMS, 6, Ok(()), false),
+        (100, 3, 4, Err("test.stop"), false),
+        (7, ITEMS, 3, Err("numbers.operation-budget"), true),
+    ] {
+        let one = run(1, limit, stop);
+        assert_eq!(one.0, (0..seen).collect::<Vec<_>>());
+        assert_eq!((one.1, one.3), (code, exhausted));
+        if !exhausted {
+            assert_eq!(one.2, 2 * seen as u64);
+        }
+        for threads in [2, 4] {
+            assert_eq!(
+                run(threads, limit, stop),
+                one,
+                "{threads} threads, {limit} units"
+            );
+        }
+    }
+}
+
 #[test]
 fn scoped_items_retry_after_all_helpers_unwind() {
     use std::{

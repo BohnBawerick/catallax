@@ -9,6 +9,7 @@ mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
+use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::opened::{self, BodyView};
 use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -184,7 +185,10 @@ fn options() -> PreviewOptions {
 
 /// The volume of the solid as it opens, drawn, and the bytes it is saved as. An
 /// exact one is not asked.
-fn opened(source: &[u8]) -> Result<Option<(f64, Vec<u8>)>, String> {
+/// The volume of the picture, and the file the part is saved as or why it is not.
+type Drawn = (f64, Result<Vec<u8>, &'static str>);
+
+fn opened(source: &[u8]) -> Result<Option<Drawn>, String> {
     let dec = &mut Decider::default();
     let step = StepId::new("cap").unwrap();
     let opened = with_operation_budget(20_000_000, || {
@@ -200,10 +204,12 @@ fn opened(source: &[u8]) -> Result<Option<(f64, Vec<u8>)>, String> {
             if !whole(&drawn) {
                 return Err(format!("not closed, left out {:?}", drawn.omitted));
             }
-            let saved = import
-                .export_body(body, dec)
-                .map_err(|refusal| format!("{refusal:?}"))?;
-            Ok(Some((volume(&drawn), saved.into_bytes())))
+            let saved = write_opened(&opened, 0, dec);
+            let saved = saved.map(|saved| saved.bytes);
+            Ok(Some((
+                volume(&drawn),
+                saved.map_err(|refusal| refusal.code),
+            )))
         }
         _ => Err(format!("{:?}", opened.first_refusal())),
     }
@@ -213,6 +219,7 @@ fn opened(source: &[u8]) -> Result<Option<(f64, Vec<u8>)>, String> {
 fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
     let lean = (HEIGHT / RADIUS).acos();
     let mut wrong = Vec::new();
+    let mut unsaved = Vec::new();
     for off in [0., 1e-9, 1e-6, -1e-6, 1e-4, -1e-4, 1e-3, -1e-2] {
         for (start, arcs, above) in [
             (0.2, 1, true),
@@ -243,7 +250,12 @@ fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
                     let Some(bytes) = file.take() else { break };
                     let found = opened(&bytes).map(|found| {
                         found.map(|(volume, saved)| {
-                            file = Some(saved);
+                            match saved {
+                                Ok(saved) => file = Some(saved),
+                                Err(code) => unsaved.push(format!(
+                                    "off {off} start {start} arcs {arcs} {ball:?}: {code}"
+                                )),
+                            }
                             volume
                         })
                     });
@@ -253,6 +265,7 @@ fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(unsaved.is_empty(), "{}", unsaved.join("\n"));
 }
 
 /// The cap round a pole of the ball, whose rim passes the pole `off` inside it, as
@@ -855,9 +868,10 @@ fn a_corner_a_hair_off_its_pole_is_drawn_as_the_pole() {
             for way in 0..3 {
                 match opened(&loosened(&source, by, way)) {
                     Ok(None) => {}
-                    Ok(Some((volume, _))) if (volume / truth - 1.).abs() < 0.01 => {}
+                    Ok(Some((volume, Ok(_)))) if (volume / truth - 1.).abs() < 0.01 => {}
                     found => {
-                        let found = found.map(|found| found.map(|(volume, _)| volume));
+                        let found =
+                            found.map(|found| found.map(|(volume, saved)| (volume, saved.err())));
                         wrong.push(format!("{name} {by} {way}: {found:?} of {truth}"));
                     }
                 }
@@ -887,9 +901,10 @@ fn a_corner_truly_beside_a_pole_is_not_taken_for_it() {
                 let (source, truth) = wedge_of([up, start], angle, [None; 3]);
                 match opened(&source) {
                     Ok(None) => {}
-                    Ok(Some((volume, _))) if (volume / truth - 1.).abs() < 0.01 => {}
+                    Ok(Some((volume, Ok(_)))) if (volume / truth - 1.).abs() < 0.01 => {}
                     found => {
-                        let found = found.map(|found| found.map(|(volume, _)| volume));
+                        let found =
+                            found.map(|found| found.map(|(volume, saved)| (volume, saved.err())));
                         wrong.push(format!("{angle} {off} {about}: {found:?} of {truth}"));
                     }
                 }

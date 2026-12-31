@@ -7,6 +7,8 @@ use crate::graph::{Field, Graph, Id, Layout, refs, string, text};
 
 pub(crate) const MILLI: &str = ".MILLI.";
 pub(crate) const BREP: &str = "ADVANCED_BREP_SHAPE_REPRESENTATION";
+/// What the uncertainty of a file with a proven deviation is.
+pub(crate) const PROVEN: &str = "'maximum deviation from the exact model'";
 pub(crate) const FILE_END: &str = "ENDSEC;\nEND-ISO-10303-21;\n";
 
 #[derive(Clone, Copy)]
@@ -43,7 +45,7 @@ impl Preamble {
         name: &str,
         representation: &'static str,
         items: &[Id],
-        uncertainty: Option<&str>,
+        uncertainty: Option<(&str, &'static str)>,
         length_prefix: &'static str,
         assembly: bool,
     ) -> Self {
@@ -83,14 +85,14 @@ impl Preamble {
             ("SI_UNIT", vec![text("$"), text(".STERADIAN.")]),
             ("SOLID_ANGLE_UNIT", vec![]),
         ]);
-        let uncertainty = uncertainty.map(|value| {
+        let uncertainty = uncertainty.map(|(value, meaning)| {
             graph.add(
                 "UNCERTAINTY_MEASURE_WITH_UNIT",
                 vec![
                     Field::Typed("LENGTH_MEASURE", vec![text(value.to_owned())]),
                     length_unit.into(),
                     text("'distance_accuracy_value'"),
-                    text("'maximum deviation from the exact model'"),
+                    text(meaning),
                 ],
             )
         });

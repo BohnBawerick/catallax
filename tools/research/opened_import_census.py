@@ -325,8 +325,8 @@ def raw(args):
     for entry in response["files"]:
         bodies = entry["bodies"]
         assert bodies and len(set(bodies)) == len(bodies)
-        native = entry["kind"] in ("native_document", "native_body", "selected_document")
-        assert entry["file"] == ("document.step" if entry["kind"] in ("native_document", "selected_document") else f"body-{bodies[0]}.step")
+        native = entry["kind"] == "selected_document"
+        assert entry["file"] == ("document.step" if native else f"body-{bodies[0]}.step")
         path = args.capture / entry["file"]
         assert digest(path) == entry["sha256"] and path.stat().st_size == entry["bytes"]
         before = path.read_bytes()
@@ -621,9 +621,9 @@ def export_inventory(files, body_count, all_bodies_solid, observation_complete):
     counts = Counter((entry["kind"], entry["outcome"])
                      for entry in files for _ in entry["bodies"])
     solid = sum(counts[kind, "valid_after_builder"]
-                for kind in ("solid", "native_document", "native_body", "selected_document"))
+                for kind in ("solid", "selected_document"))
     any_solid = sum(entry["valid_solid_count"] for entry in files)
-    document = any(entry["kind"] in ("native_document", "selected_document")
+    document = any(entry["kind"] == "selected_document"
                    and entry.get("occurrence_graph_complete") is True for entry in files)
     prototypes_valid = all_bodies_solid and solid == body_count
     return dict(

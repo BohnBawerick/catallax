@@ -28,7 +28,7 @@ use crate::part21::{Entity, Graph, Name, Param};
 use crate::pmi::assembly_name;
 
 /// One `PRODUCT_DEFINITION`.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Definition {
     pub name: Option<String>,
     /// The product id, which is its part number.
@@ -41,7 +41,7 @@ pub(crate) struct Definition {
 }
 
 /// An item that places something, in the representation whose units it is in.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Frame {
     pub item: u64,
     pub representation: u64,
@@ -50,7 +50,7 @@ pub(crate) struct Frame {
 /// The motion that carries frame `first` (the representation's origin when
 /// absent) onto `second`, which is an axis placement or a transformation
 /// operator.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Placement {
     pub first: Option<Frame>,
     pub second: Frame,
@@ -61,6 +61,7 @@ pub(crate) struct Placement {
 }
 
 /// One occurrence of a child definition in a parent definition.
+#[derive(Clone, Debug)]
 pub(crate) struct Usage {
     /// The `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or a `MAPPED_ITEM` without one.
     pub entity: u64,
@@ -74,7 +75,7 @@ pub(crate) struct Usage {
 }
 
 /// A representation placed in another without a product structure between them.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Inner {
     /// The `MAPPED_ITEM` or the relationship.
     pub entity: u64,
@@ -83,7 +84,7 @@ pub(crate) struct Inner {
     pub placement: Placement,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Tree {
     pub definitions: BTreeMap<u64, Definition>,
     /// Usages in entity order, then mapped items that have no usage record.
@@ -738,6 +739,20 @@ impl Tree {
             }
         }
         Ok(found)
+    }
+
+    /// The name of the product that a representation item is the shape of, or its number
+    /// where it has no name.
+    pub(crate) fn product_of(&self, graph: &Graph, item: u64) -> Option<String> {
+        let holds =
+            |id: &u64| representation(graph, *id).is_some_and(|(own, _)| own.contains(&item));
+        let named = |own: &Definition| {
+            let mut texts = [&own.name, &own.number].into_iter().flatten();
+            texts.find(|text| !text.is_empty()).cloned()
+        };
+        let mut homes = (self.definitions.values())
+            .filter(|definition| definition.representations.iter().any(holds));
+        homes.find_map(named)
     }
 
     /// The representations a definition shows without another: its own and those

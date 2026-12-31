@@ -7,8 +7,9 @@
 //! binary64 form.
 //!
 //! A line, a conic, a spline, a round surface and what they sweep keep their own
-//! kind. An offset that is no other kind is fitted once with cubics, and its
-//! edges are measured again.
+//! kind. So does an offset of what is swept, whose profile is fitted once with
+//! cubics. Any other offset is fitted as a surface. The edges of both are measured
+//! again.
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -244,6 +245,10 @@ fn one_side(
         ));
     }
     let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);
+    let whole = |[low, high]: [f64; 2]| {
+        let middle = 0.5 * (low + high);
+        [middle - 0.5 * turn, middle + 0.5 * turn]
+    };
     let (Some(low), Some(high)) = (next(false), next(true)) else {
         let (mut held, mut last) = ([first; 2], first);
         for edge in edges {
@@ -253,15 +258,14 @@ fn one_side(
                 held = [held[0].min(last), held[1].max(last)];
             }
         }
-        let middle = 0.5 * (held[0] + held[1]);
-        return Ok([middle - 0.5 * turn, middle + 0.5 * turn]);
+        return Ok(whole(held));
     };
     for edge in &mut edges {
         let by = ((edge[2] - low.at) / turn).floor() * turn;
         *edge = edge.map(|v| v - by);
     }
     let ends = || edges.iter().flat_map(|edge| [edge[0], edge[4]]);
-    Ok([
+    let part = [
         ends()
             .filter(|v| low.holds(*v))
             .reduce(f64::min)
@@ -270,7 +274,14 @@ fn one_side(
             .filter(|v| high.holds(*v))
             .reduce(f64::max)
             .unwrap_or(high.at),
-    ])
+    ];
+    // One that touches the axis once is on it for a way at either end of its turn. A trim
+    // longer than the turn reads as what it is longer by.
+    Ok(if part[1] - part[0] > turn {
+        whole(part)
+    } else {
+        part
+    })
 }
 
 /// Whether the edges of a face run on both sides of the axis that its profile is turned
@@ -468,42 +479,9 @@ fn surface_of(
                 None => Surface::Patch(patch),
             }
         }
-        SurfaceForm::Extruded(curve, d) => {
-            let profile = curve_of(curve)?;
-            let run = reach(&profile.shape, place);
-            return Some(Taken {
-                shape: swept::along(&profile.shape, unit(*d)?, run, place)?,
-                fitted: profile.fitted,
-            });
-        }
+        SurfaceForm::Extruded(curve, way) => return extruded(curve_of(curve)?, *way, place),
         SurfaceForm::Revolved(curve, about, _) => {
-            let f = Frame::new(about.o, about.z, None)?;
-            let mut profile = curve_of(curve)?;
-            if let (Curve::Spline(s), Some(side)) = (&mut profile.shape, side) {
-                // A part that goes over the joint of its spline has the joint moved.
-                let ([low, high], own) = (side.range, s.domain());
-                if low < own[0] || high > own[1] {
-                    *s = s.rolled(low);
-                }
-            }
-            let line = match &profile.shape {
-                Curve::Line { o, d } => swept::turned_line(&f, *o, *d),
-                curve => swept::turned_circle(&f, curve, side.is_some_and(|side| side.tip)),
-            };
-            return Some(Taken {
-                fitted: profile.fitted,
-                shape: line.unwrap_or_else(|| {
-                    let range = match (&profile.shape, side) {
-                        (Curve::Ellipse { .. } | Curve::Spline(_), Some(side)) => side.range,
-                        (curve, _) => reach(curve, place),
-                    };
-                    Surface::Revolution {
-                        range,
-                        curve: Profile::from(profile.shape),
-                        f,
-                    }
-                }),
-            });
+            return revolved(curve_of(curve)?, about, side, place);
         }
         SurfaceForm::Offset(basis, distance) => {
             let inside = surface_of(basis, &place.grown(distance.abs()), side, None, rims)?;
@@ -517,6 +495,34 @@ fn surface_of(
             if let Some(loops) = loops {
                 cells = round(form, loops, cells)?;
             }
+            // What is swept has an offset swept the same way, from the offset of its
+            // profile. That is one curve to follow, and not a surface: over a wide face a
+            // patch would need more pieces than it may have.
+            let beside = |cells: Vec<f64>, axis: usize| {
+                let shape = fitted::curve(cells, &mut |t| {
+                    let mut uv = [0.0; 2];
+                    uv[axis] = t;
+                    let jet = form.jet(uv);
+                    [jet.p, jet.d[axis]]
+                })?;
+                Some(Taken {
+                    shape: Curve::Spline(shape),
+                    fitted: true,
+                })
+            };
+            let [us, vs] = cells.clone();
+            let swept = match &**basis {
+                SurfaceForm::Extruded(_, way) => {
+                    beside(us, 0).and_then(|profile| extruded(profile, *way, place))
+                }
+                SurfaceForm::Revolved(_, about, _) => {
+                    beside(vs, 1).and_then(|profile| revolved(profile, about, side, place))
+                }
+                _ => None,
+            };
+            if swept.is_some() {
+                return swept;
+            }
             let shape = fitted::surface(cells, &mut |uv| form.point(uv))?;
             return Some(Taken {
                 shape: Surface::Patch(shape),
@@ -524,6 +530,50 @@ fn surface_of(
             });
         }
     }))
+}
+
+/// A profile swept along a direction.
+fn extruded(profile: Taken<Curve>, way: V, place: &Bounds) -> Option<Taken<Surface>> {
+    let run = reach(&profile.shape, place);
+    Some(Taken {
+        shape: swept::along(&profile.shape, unit(way)?, run, place)?,
+        fitted: profile.fitted,
+    })
+}
+
+/// A profile turned about an axis, or the part of it that a face is on.
+fn revolved(
+    mut profile: Taken<Curve>,
+    about: &binary64::Frame,
+    side: Option<Side>,
+    place: &Bounds,
+) -> Option<Taken<Surface>> {
+    let f = Frame::new(about.o, about.z, None)?;
+    if let (Curve::Spline(s), Some(side)) = (&mut profile.shape, side) {
+        // A part that goes over the joint of its spline has the joint moved.
+        let ([low, high], own) = (side.range, s.domain());
+        if low < own[0] || high > own[1] {
+            *s = s.rolled(low);
+        }
+    }
+    let line = match &profile.shape {
+        Curve::Line { o, d } => swept::turned_line(&f, *o, *d),
+        curve => swept::turned_circle(&f, curve, side.is_some_and(|side| side.tip)),
+    };
+    Some(Taken {
+        fitted: profile.fitted,
+        shape: line.unwrap_or_else(|| {
+            let range = match (&profile.shape, side) {
+                (Curve::Ellipse { .. } | Curve::Spline(_), Some(side)) => side.range,
+                (curve, _) => reach(curve, place),
+            };
+            Surface::Revolution {
+                range,
+                curve: Profile::from(profile.shape),
+                f,
+            }
+        }),
+    })
 }
 
 /// An offset that is a surface of the same kind.
@@ -714,17 +764,25 @@ pub(crate) fn taken(
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    taken_named(model, body, origin, dec).map(|(solid, _)| solid)
+    taken_named(model, body, false, origin, dec).map(|(solid, _)| solid)
 }
 
-/// [`taken`], and which edge of the model each edge of the solid is, or is a part of.
+/// [`taken`], and which edge of the model each edge of the solid is, or is a part of. A
+/// body taken as a `sheet` need not close.
 pub(super) fn taken_named(
     model: &Model,
     body: BodyId,
+    sheet: bool,
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    as_marked(model, body, origin, dec)?.closed(dec)
+    let mut read = as_marked(model, body, origin, dec)?;
+    if !sheet {
+        return read.closed(dec);
+    }
+    read.solid.sheet = true;
+    read.measure(dec)?;
+    Ok((read.solid, read.sources))
 }
 
 /// Takes a body that was admitted within a limit of its own, `most` millimetres. The
@@ -1813,6 +1871,57 @@ fn own_tips(solid: &mut Solid) {
         if !at_tip && round.abs() > 0.5 * TAU {
             vertices.push(Vertex { p: tip, tol: 0.0 });
             face.points.push(vertices.len() - 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An offset of what is swept is swept from the offset of its profile, however wide:
+    /// as a surface this one, from public part 00000997, took too many pieces.
+    #[test]
+    fn an_offset_of_a_swept_spline_is_swept() {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.6, 1.0, 1.0, 1.0, 1.0];
+        let profile = [
+            [300.0, 0.0, 0.0],
+            [297.0, 0.0, 9.0],
+            [306.0, 0.0, 21.0],
+            [291.0, 0.0, 34.0],
+            [303.0, 0.0, 48.0],
+            [299.0, 0.0, 60.0],
+        ];
+        let strand =
+            binary64::Strand::new(3, knots, profile.map(|[x, y, z]| [x, y, z, 1.0]).into());
+        let curve = CurveForm::Spline(strand.unwrap(), None);
+        let about = binary64::Frame {
+            o: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        };
+        let mut place = Bounds::EMPTY;
+        place.take([-310.0, -310.0, -5.0]);
+        place.take([310.0, 310.0, 65.0]);
+        let turned = SurfaceForm::Revolved(curve.clone(), about, None);
+        let pushed = SurfaceForm::Extruded(curve, [0.0, 1.0, 0.0]);
+        for (basis, revolved) in [(turned, true), (pushed, false)] {
+            for by in [2.5, -2.5] {
+                let form = SurfaceForm::Offset(Box::new(basis.clone()), by);
+                let taken = surface_of(&form, &place, None, None, &[]).expect("a surface");
+                assert!(taken.fitted);
+                assert_eq!(
+                    matches!(taken.shape, Surface::Revolution { .. }),
+                    revolved,
+                    "{by}"
+                );
+                for uv in [[0.02, 0.01], [0.41, 0.37], [0.77, 0.6], [0.93, 0.98]] {
+                    let p = form.point(uv);
+                    let off = taken.shape.foot(p, None).signed;
+                    assert!(off.abs() < fitted::FIT, "{by} {uv:?}: {off:e}");
+                }
+            }
         }
     }
 }

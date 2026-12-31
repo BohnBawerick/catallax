@@ -11,7 +11,6 @@ use std::{collections::BTreeMap, fmt, io::Write};
 mod exact;
 mod export;
 mod format;
-pub mod tolerant;
 
 /// Output length units. Kernel coordinates and all report bounds are millimetres.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,7 +30,8 @@ impl Units {
 /// Strict export settings, independent of modelling tolerance and STEP options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IgesOptions {
-    /// Inclusive bound against the retained exact definitions, in millimetres.
+    /// Inclusive bound against the retained exact definitions, in millimetres. A body
+    /// with tolerances has none, and is not held to it.
     pub tolerance: Rational,
     /// Significant decimal digits used to choose the common scale, 1..=100.
     /// Coordinate fields can have more digits to preserve exact incidence.
@@ -53,12 +53,16 @@ impl Default for IgesOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IgesReport {
     /// Proven upper bound on two-sided file-to-definition boundary displacement,
-    /// in millimetres, including every emitted vertex, curve and face.
-    pub max_deviation: Rational,
+    /// in millimetres, including every emitted vertex, curve and face. None where a
+    /// body has a tolerance: there is no exact definition to prove a bound against.
+    pub max_deviation: Option<Rational>,
     /// Bound on what rounding the unscaled vertices, curves, surfaces and
     /// parameter curves moves, in millimetres. Zero where every written number
-    /// is exact.
-    pub trim_deviation: Rational,
+    /// is exact, and none where a body has a tolerance.
+    pub trim_deviation: Option<Rational>,
+    /// The least length the file says it tells apart, in millimetres: the widest
+    /// tolerance of the bodies, and a millionth of a micrometre at least.
+    pub resolution: Rational,
     /// Exact positive similarity scale of all three-dimensional definitions.
     pub scale: Rational,
     /// Bound on `|x| + |y| + |z|` over the entire finite model boundary, in mm.
@@ -127,7 +131,9 @@ impl From<Refusal> for IgesError {
 
 /// Prepare and certify an entire IGES file, then write it to `out`.
 ///
-/// The caller supplies valid, finite exact solids and surface bodies. Empty
+/// The caller supplies valid, finite solids and surface bodies, exact or with stored
+/// tolerances. What has a tolerance is written in binary64 with its paths on the faces,
+/// and the file then says that its deviation is not established. Empty
 /// bodies are accepted. Unsupported definitions, work exhaustion and tighter requests leave
 /// `out` untouched. I/O errors follow `Write::write_all` semantics.
 /// No importer, healing, STEP export or kernel construction runs here.

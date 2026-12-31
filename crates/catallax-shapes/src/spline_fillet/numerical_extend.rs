@@ -3,7 +3,7 @@
 //! numerical end-face cuts, not a general surface-extension operation.
 
 use super::*;
-use crate::{BSplineSurface, RationalPatch};
+use crate::{BSplineSurface, RationalAtlas, RationalPatch};
 use std::collections::BTreeSet;
 
 type Domain = [[Rational; 2]; 2];

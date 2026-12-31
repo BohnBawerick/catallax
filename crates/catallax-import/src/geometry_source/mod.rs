@@ -25,10 +25,7 @@ pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use sided::{WORK, face_name};
-pub(crate) use tolerant_step::{
-    StepGraphKind, Written, product_representations, step_extend_reachable, step_reachable,
-    write_instance,
-};
+pub(crate) use tolerant_step::{Written, product_representations, step_reachable, write_instance};
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;
@@ -54,8 +51,19 @@ struct SourceIdentity {
     pose: Option<catallax_recipe::Pose>,
     /// Whether the file places parts in an assembly.
     assembly: bool,
+    /// The file before its assembly was put into its bodies, when it was.
+    unplaced: Option<Arc<Unplaced>>,
     /// What the places of the faces say of their marks.
     marks: sided::Marks,
+}
+
+/// A file whose assembly is not yet in its bodies.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Unplaced {
+    /// With every part at its own origin, and all that places and names it.
+    pub(crate) file: ParsedStep,
+    /// The body of that file each placed body is an occurrence of.
+    pub(crate) bodies: std::collections::BTreeMap<EntityId, EntityId>,
 }
 
 impl ParsedStep {
@@ -124,6 +132,7 @@ impl ParsedStep {
                 written_tolerance,
                 pose: None,
                 assembly: false,
+                unplaced: None,
                 marks: sided::Marks::unread(),
             }),
         }
@@ -138,6 +147,12 @@ impl ParsedStep {
             schema_error: None,
         };
         Self::as_written(document, String::new(), 0, None)
+    }
+
+    /// The file its bodies were placed from, when an assembly placed them and nothing
+    /// has moved them since.
+    pub(crate) fn unplaced(&self) -> Option<&Unplaced> {
+        self.source.unplaced.as_deref()
     }
 
     pub(crate) fn into_graph(self) -> Graph {
@@ -201,16 +216,6 @@ impl ParsedStep {
     /// Read one geometry declaration without replacing its wrappers or units.
     pub fn geometry(&self, id: EntityId, dec: &mut Decider) -> Result<Geometry, ImportRefusal> {
         decode::geometry(self, id, dec)
-    }
-
-    /// Whether an entity is a spline curve, without reading its numbers.
-    pub(crate) fn is_spline_curve(&self, id: EntityId) -> bool {
-        self.graph.get(&id).is_some_and(decode::is_spline_curve)
-    }
-
-    /// Whether an entity is a spline surface, without reading its numbers.
-    pub(crate) fn is_spline_surface(&self, id: EntityId) -> bool {
-        self.graph.get(&id).is_some_and(decode::is_spline_surface)
     }
 
     /// The coordinates of a point or the ratios of a direction as doubles,

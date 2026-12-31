@@ -6,10 +6,8 @@ use super::*;
 pub(super) fn lift(
     model: &Model,
     body: BodyId,
-    carriers: &[Option<Carrier<'_>>],
+    carriers: &[Carrier<'_>],
     edge_ends: &BTreeMap<EdgeId, [usize; 2]>,
-    known: &BTreeMap<EdgeId, [Rational; 2]>,
-    corners: &CornerUvs,
     vertices: &[NumericalVertex],
     uvs: &mut BTreeMap<(usize, usize), Uv>,
     endpoints: &mut BTreeMap<(usize, EdgeId, usize), Uv>,
@@ -23,7 +21,7 @@ pub(super) fn lift(
             .map(Rational::to_f64_nearest)
     };
     for (index, id) in model.faces_of_body(body).iter().enumerate() {
-        let Some(Carrier::Native(surface)) = &carriers[index] else {
+        let Carrier::Native(surface) = &carriers[index] else {
             continue;
         };
         let periodic = surface
@@ -41,16 +39,7 @@ pub(super) fn lift(
             if uses.is_empty() {
                 continue;
             }
-            let start = uses.iter().enumerate().find_map(|(index, handle)| {
-                let use_ = model.coedge(*handle);
-                let end = usize::from(use_.sense == Sense::Reversed);
-                Some((
-                    index,
-                    corners.get(&(*id, use_.edge, use_.sense))?[end].as_ref()?,
-                ))
-            });
-            let first_index = start.map_or(0, |(index, _)| index);
-            let first = model.coedge(uses[first_index]);
+            let first = model.coedge(uses[0]);
             let edge = first.edge;
             if model.edge(edge).start == model.edge(edge).end
                 && matches!(model.geom().curve(model.edge(edge).curve), Curve::Circle(_))
@@ -59,101 +48,52 @@ pub(super) fn lift(
                 continue;
             }
             let first_vertex = edge_ends[&edge][usize::from(first.sense == Sense::Reversed)];
-            let start_uv = match (start, anchor) {
-                (Some((_, uv)), _) => uv.clone(),
-                (None, Some(seed)) => {
+            let start_uv = match anchor {
+                Some(seed) => {
                     let approx = face.invert(point(first_vertex), Some(seed), tolerances, dec)?;
                     Uv {
                         exact: [exact(approx[0])?, exact(approx[1])?],
                         approx,
                     }
                 }
-                (None, None) => uvs[&(index, first_vertex)].clone(),
+                None => uvs[&(index, first_vertex)].clone(),
             };
             let initial = start_uv.approx;
             uvs.insert((index, first_vertex), start_uv);
             let mut previous = initial;
             let mut bounds = initial.map(|value| [value, value]);
-            for coedge in uses[first_index..].iter().chain(&uses[..first_index]) {
+            for coedge in uses {
                 let coedge = model.coedge(*coedge);
                 let edge = model.edge(coedge.edge);
-                let end_slot = usize::from(coedge.sense == Sense::Same);
-                let retained_end = corners
-                    .get(&(*id, coedge.edge, coedge.sense))
-                    .and_then(|ends| ends[end_slot].as_ref());
-                if let Some(uv) = retained_end {
-                    previous = uv.approx;
-                    for axis in 0..2 {
-                        bounds[axis][0] = bounds[axis][0].min(previous[axis]);
-                        bounds[axis][1] = bounds[axis][1].max(previous[axis]);
-                    }
-                    continue;
-                }
                 let natural_reverse = edge.sense == Sense::Reversed;
                 let reversed = natural_reverse ^ (coedge.sense == Sense::Reversed);
                 let mut ends = [edge.start, edge.end].map(|v| v.map(|v| model.vertex(v).point));
                 if natural_reverse {
                     ends.reverse();
                 }
-                if let Some([start, finish]) = known.get(&coedge.edge) {
-                    let (start, finish) = match coedge.sense {
-                        Sense::Same => (start, finish),
-                        Sense::Reversed => (finish, start),
-                    };
-                    let curve = model.geom().curve(edge.curve);
-                    let mut range = vec![start.clone(), finish.clone()];
-                    if let Curve::BSpline(spline) = curve {
-                        let (lo, hi) = (start.min(finish), start.max(finish));
-                        range.extend(spline.knots().iter().filter(|&t| lo < t && t < hi).cloned());
-                    }
-                    range.sort_unstable();
-                    range.dedup();
-                    if start > finish {
-                        range.reverse();
-                    }
-                    for pair in range.windows(2) {
-                        for sample in 1..=4 {
-                            dec.charge_work(1)?;
-                            let at = &pair[0]
-                                + &((&pair[1] - &pair[0])
-                                    * Rational::from_ratio(sample, 4).unwrap());
-                            let point = match curve {
-                                Curve::BSpline(spline) => spline.sample(&at, SAMPLE_BITS, dec)?,
-                                _ => curve
-                                    .evaluate(&Ball::from_rational(&at, SAMPLE_BITS), dec)?
-                                    .ok_or_else(|| {
-                                        unsupported("no evaluator for the retained edge")
-                                    })?,
-                            }
-                            .map(|v| v.mid().to_f64_nearest());
-                            previous = face.invert(point, Some(previous), tolerances, dec)?;
-                        }
-                    }
-                } else {
-                    let trace =
-                        catallax_intersect::trace(model.geom(), edge.curve, ends[0], ends[1], dec)?
-                            .value;
-                    let pieces = trace.pieces();
-                    for ordinal in 0..pieces.len() {
-                        let piece = &pieces[if reversed {
-                            pieces.len() - 1 - ordinal
+                let trace =
+                    catallax_intersect::trace(model.geom(), edge.curve, ends[0], ends[1], dec)?
+                        .value;
+                let pieces = trace.pieces();
+                for ordinal in 0..pieces.len() {
+                    let piece = &pieces[if reversed {
+                        pieces.len() - 1 - ordinal
+                    } else {
+                        ordinal
+                    }];
+                    for sample in 1..=4 {
+                        dec.charge_work(1)?;
+                        let share = Rational::from_ratio(sample, 4).unwrap();
+                        let parameter = if reversed {
+                            Rational::one() - share
                         } else {
-                            ordinal
-                        }];
-                        for sample in 1..=4 {
-                            dec.charge_work(1)?;
-                            let share = Rational::from_ratio(sample, 4).unwrap();
-                            let parameter = if reversed {
-                                Rational::one() - share
-                            } else {
-                                share
-                            };
-                            let point = piece
-                                .evaluate(&Ball::from_rational(&parameter, SAMPLE_BITS), dec)?
-                                .each_ref()
-                                .map(|v| v.mid().to_f64_nearest());
-                            previous = face.invert(point, Some(previous), tolerances, dec)?;
-                        }
+                            share
+                        };
+                        let point = piece
+                            .evaluate(&Ball::from_rational(&parameter, SAMPLE_BITS), dec)?
+                            .each_ref()
+                            .map(|v| v.mid().to_f64_nearest());
+                        previous = face.invert(point, Some(previous), tolerances, dec)?;
                     }
                 }
                 let ends = edge_ends[&coedge.edge];

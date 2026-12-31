@@ -6,7 +6,7 @@
 //! finite sample locations and retained separately from that atlas authority.
 
 use super::*;
-use crate::BSplineSurface;
+use crate::{BSplineSurface, RationalAtlas};
 
 /// Three homogeneous rows of a circular section and two parameter pairs.
 const ROWS: usize = 16;
@@ -45,7 +45,6 @@ mod validation;
 #[derive(Clone, Debug)]
 pub struct NumericalSplineFillet {
     spine: NumericalFilletSpine,
-    pub(in crate::spline_fillet) cover: Arc<std::sync::OnceLock<Arc<crate::RollingCover>>>,
     surface: RationalAtlas,
     rails: [BSplineCurve; 2],
     parameter_rails: [BSplineCurve; 2],
@@ -742,7 +741,6 @@ impl NumericalSplineFillet {
                 spine.samples += samples / 5;
                 return Ok(Self {
                     spine,
-                    cover: Arc::default(),
                     surface,
                     rails: fitted.rails,
                     parameter_rails: fitted.parameters,

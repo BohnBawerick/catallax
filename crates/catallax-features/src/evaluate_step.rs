@@ -247,7 +247,7 @@ pub(super) fn run(
     let goes_on = modes
         .numerical
         .as_deref()
-        .is_some_and(|context| context.goes_on_from_file(step, recipe));
+        .is_some_and(|context| context.goes_on(step, recipe));
     let mut exact = |modes: &mut Modes<'_, '_>, model: &mut Model, dec: &mut Decider| {
         build(recipe, files, modes, step, inputs, &mut changes, model, dec)
     };
@@ -310,7 +310,7 @@ pub(super) fn run(
 /// cuts one edge in two is as near to both pieces, and the construction
 /// within a tolerance joins the pieces before it chooses. Where the point is
 /// as near to two edges that are two, that construction says so too.
-fn own_fault(refusal: &Refusal) -> bool {
+pub(super) fn own_fault(refusal: &Refusal) -> bool {
     matches!(
         refusal.code,
         "fillet.ambiguous-edge"
@@ -321,6 +321,12 @@ fn own_fault(refusal: &Refusal) -> bool {
             | "distance.non-positive-thickness"
             | "import.invalid-decision"
             | "import.source-solid"
+            | "hole.invalid-angle"
+            | "hole.non-positive-diameter"
+            | "hole.non-positive-depth"
+            | "hole.non-positive-head-depth"
+            | "hole.head-too-small"
+            | "hole.zero-direction"
     )
 }
 
@@ -523,61 +529,7 @@ fn build(
     if let Some(context) = numerical.as_deref_mut() {
         // An imported part that is not exact, what is built on one, and
         // steps on any body with tolerant entities.
-        if context.tolerant_step(recipe, step, inputs, model, dec)? {
-            return Ok(Value::Numerical);
-        }
-        // A subtraction or a union of an exact tool with one: a
-        // cut, a boss, and a pattern of a cut, which is a patterned tool
-        // subtracted once (RECIPE.md section 4.13).
-        if let Operation::Boolean { kind, target, tool } = &step.op
-            && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
-            && !context.has(tool)
-            && context.continues_fillet(target, recipe)
-        {
-            let tool = &bodies[tool];
-            let lumps = model.body(tool.body).lumps.len();
-            if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
-                require_material(model, &[tool.body])?;
-                catallax_numbers::record_operation_path("boolean.tolerant");
-                context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
-                return Ok(Value::Numerical);
-            }
-        }
-        // A fillet and a chamfer of its edges.
-        if let Operation::Fillet {
-            body,
-            edges,
-            radius,
-            overflow,
-            corner,
-            ..
-        } = &step.op
-            && context.continues_fillet(body, recipe)
-        {
-            if !numerical_fillet::rolls(overflow.as_ref(), *corner) {
-                return Err(numerical_fillet::closure_refusal());
-            }
-            let edit = crate::boolean_tolerant::blend::Edit::Fillet(radius.value());
-            let curvature = *corner == Some(catallax_recipe::FilletCorner::Curvature);
-            context.blend(body, edges, &edit, curvature, &step.id, recipe, dec)?;
-            return Ok(Value::Numerical);
-        }
-        if let Operation::Chamfer {
-            body,
-            edges,
-            distance,
-            other_distance,
-        } = &step.op
-            && context.continues_fillet(body, recipe)
-        {
-            let edit = crate::boolean_tolerant::blend::Edit::Chamfer {
-                distances: [
-                    distance.value(),
-                    other_distance.as_ref().unwrap_or(distance).value(),
-                ],
-                ordered: other_distance.is_some(),
-            };
-            context.blend(body, edges, &edit, false, &step.id, recipe, dec)?;
+        if context.tolerant_step(step, inputs, model, dec)? {
             return Ok(Value::Numerical);
         }
         // And so do a bend and a twist: the body's own definition is refitted,

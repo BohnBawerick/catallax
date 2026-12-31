@@ -2,7 +2,7 @@
 
 Pieces: 8 (import), 9 (STEP assemblies), SolidDraft
 
-Change, bodies: `open_step`, `open_step_placed`, `open_checked_step`, `tolerant::read_step`, `tolerant::admission::import_step`, `numerical::import_step`, `read_step`, `read_step_styles` and `ParsedStep::read` give one body for each occurrence of a part, in its place. Before, they gave each part once, at its own origin, or refused the file. `OpenedStep::parsed_source` is the graph with the bodies in place, and `export_step_document` writes that: products, names and colours stay, usages and mapped items are gone. `ParsedStep::model_declarations` lists the same bodies under the same names as an opening.
+Change, bodies: `open_step`, `open_step_placed`, `open_checked_step`, `tolerant::read_step`, `tolerant::admission::import_step`, `numerical::import_step`, `read_step`, `read_step_styles` and `ParsedStep::read` give one body for each occurrence of a part, in its place. Before, they gave each part once, at its own origin, or refused the file. `OpenedStep::parsed_source` is the graph with the bodies in place. `export_step_document` wrote that until [31 December](2026-12-31-assembly-kept-in-document-export.md). `ParsedStep::model_declarations` lists the same bodies under the same names as an opening.
 
 Change, assemblies: `split_step_assembly` keeps a mirrored or scaled copy, as a definition of its own whose part file has the mirror or scale in it. An occurrence without a stated position is placed at its parent's origin. Both used to be left out.
 

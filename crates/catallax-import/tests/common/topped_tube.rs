@@ -83,22 +83,23 @@ pub fn with_uv_curve(text: &str, along: &[f64], curve: impl Fn(&str) -> String) 
         let inner = inner.split(')').next().expect("coordinates");
         inner.split(',').map(|x| x.parse().unwrap()).collect()
     };
-    let arguments = |line: &str| -> [String; 2] {
-        let inner = line.split_once("',").expect("a name").1;
-        let (first, second) = inner.split_once(',').expect("two arguments");
-        [first, second.trim_end_matches(");")].map(str::to_owned)
-    };
-    let (line, start, vector) = text
+    // The writer gives a straight u/v curve as a line of two controls.
+    let (line, [start, end]) = text
         .lines()
-        .filter(|line| line.contains("=LINE("))
-        .find_map(|line| {
-            let [from, vector] = arguments(line);
-            let start = numbers(&from);
-            (start.len() == 2).then_some((line, start, vector))
+        .filter_map(|line| {
+            Some((
+                line,
+                line.split_once("=B_SPLINE_CURVE_WITH_KNOTS('',1,(")?.1,
+            ))
+        })
+        .find_map(|(line, rest)| {
+            let (from, to) = rest.split_once(')')?.0.split_once(',')?;
+            let ends = [from, to].map(numbers);
+            ends.iter()
+                .all(|end| end.len() == 2)
+                .then_some((line, ends))
         })
         .expect("a straight u/v curve");
-    let [direction, size] = arguments(entity(&vector));
-    let (way, size) = (numbers(&direction), size.parse::<f64>().unwrap());
     let next = text
         .lines()
         .filter_map(|line| {
@@ -113,7 +114,7 @@ pub fn with_uv_curve(text: &str, along: &[f64], curve: impl Fn(&str) -> String) 
         + 1;
     let (mut points, mut names) = (String::new(), Vec::new());
     for (id, part) in (next..).zip(along) {
-        let [u, v] = [0, 1].map(|i| start[i] + part * size * way[i]);
+        let [u, v] = [0, 1].map(|i| start[i] + part * (end[i] - start[i]));
         points += &format!("#{id}=CARTESIAN_POINT('',({u:?},{v:?}));\n");
         names.push(format!("#{id}"));
     }

@@ -4,7 +4,7 @@
 //! tolerance describes those checks, not a complete branch or Hausdorff proof.
 
 use super::jets::{Jet, Meter, Support, ball};
-use crate::{BSplineCurve, Point3, RationalAtlas};
+use crate::{BSplineCurve, Point3};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -99,22 +99,6 @@ pub struct NumericalFilletSpine {
     tolerance_mm: Rational,
     sampled_error_mm: Rational,
     samples: usize,
-}
-
-impl NumericalFilletSpine {
-    pub(super) fn coordinate_supports(&self) -> Option<(usize, [(&RationalAtlas, &Rational); 2])> {
-        let SpineGuide::Coordinate(axis) = self.problem.guide else {
-            return None;
-        };
-        if self.problem.law.is_some()
-            || self.problem.flip.is_some()
-            || self.problem.touching.is_some()
-        {
-            return None;
-        }
-        let [a, b] = &self.problem.supports;
-        Some((axis, [(a.atlas()?, &a.distance), (b.atlas()?, &b.distance)]))
-    }
 }
 
 #[derive(Debug)]

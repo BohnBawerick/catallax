@@ -614,6 +614,47 @@ impl Model {
             .map(|vertex| format!("vertex {vertex:?}"))
     }
 
+    /// The corners of these faces that a file has one vertex for: where boundaries of
+    /// one face touch, each has a vertex of its own here, and a reader takes that for
+    /// boundaries that cross. `place` is where a vertex is in the file. Given is, for each
+    /// vertex that is not written, the one that stands for it.
+    pub fn touching_corners<K: Ord, E>(
+        &self,
+        faces: &[FaceId],
+        mut place: impl FnMut(VertexId) -> Result<K, E>,
+    ) -> Result<BTreeMap<VertexId, VertexId>, E> {
+        fn first(shared: &BTreeMap<VertexId, VertexId>, mut v: VertexId) -> VertexId {
+            while let Some(&other) = shared.get(&v) {
+                v = other;
+            }
+            v
+        }
+        let mut shared = BTreeMap::new();
+        for face in faces {
+            let loops = &self.face(*face).loops;
+            let mut corners = BTreeSet::new();
+            for l in loops {
+                match self.loop_(*l) {
+                    Loop::Vertex(v) => corners.extend([*v]),
+                    Loop::Coedges(uses) => corners.extend(uses.iter().flat_map(|c| {
+                        let (start, end) = self.coedge_ends(*c);
+                        start.into_iter().chain(end)
+                    })),
+                }
+            }
+            let mut at = BTreeMap::new();
+            for v in corners {
+                let own = first(&shared, v);
+                let other = first(&shared, *at.entry(place(v)?).or_insert(own));
+                if other != own {
+                    shared.insert(own.max(other), own.min(other));
+                }
+            }
+        }
+        let resolved = shared.keys().map(|v| (*v, first(&shared, *v)));
+        Ok(resolved.collect())
+    }
+
     /// Vertices of a body in the fixed order of the piece description.
     pub fn vertices_of_body(&self, b: BodyId) -> Vec<VertexId> {
         let mut seen = BTreeSet::new();

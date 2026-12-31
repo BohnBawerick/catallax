@@ -728,6 +728,33 @@ impl<'a> Tilted<'a> {
         Ok(best.map(|best| best.1))
     }
 
+    /// Whether two of some faces that stay where they are were of one smooth
+    /// surface: one goes into the other over smooth edges by way of these faces.
+    fn flows(&self, from: usize, to: usize, faces: &[usize]) -> bool {
+        if self.new.contains_key(&from) || self.new.contains_key(&to) {
+            return false;
+        }
+        let mut reached = vec![from];
+        let mut next = 0;
+        while let Some(&face) = reached.get(next) {
+            next += 1;
+            for (edge, users) in self.read.users.iter().enumerate() {
+                let [(a, _), (b, _)] = users[..] else {
+                    continue;
+                };
+                let other = if a == face { b } else { a };
+                if (a == face || b == face)
+                    && faces.contains(&other)
+                    && !reached.contains(&other)
+                    && self.smooth(edge, a, b)
+                {
+                    reached.push(other);
+                }
+            }
+        }
+        reached.contains(&to)
+    }
+
     /// A point that some faces have in common, looked for from a place beside it,
     /// and how far that is off them.
     fn common(
@@ -750,6 +777,13 @@ impl<'a> Tilted<'a> {
         let mut near = f64::INFINITY;
         for (i, a) in all.iter().enumerate() {
             for (j, b) in all.iter().enumerate().skip(i + 1) {
+                // Two spline faces that stay and go smoothly into each other share the
+                // edges and corners between them and nothing that a search can tell
+                // from those: it halves all over their contact and does not end.
+                let spline = matches!(**a, Surface::Patch(_)) && matches!(**b, Surface::Patch(_));
+                if spline && self.flows(faces[i], faces[j], faces) {
+                    continue;
+                }
                 for s in found(self.curves(a, b, start, dec))?.unwrap_or_default() {
                     let mut places = vec![s.near(start)];
                     for (k, c) in all.iter().enumerate() {
@@ -3209,6 +3243,7 @@ pub(super) fn draft(
     let mut near: Vec<Vec<V>> = source.touches.iter().map(|p| vec![*p]).collect();
     near.extend(out.touches.drain(..).map(|p| vec![p]));
     touching(&mut out, near, dec)?;
+    out.name.clone_from(&source.name);
     let judged = gate::written(&out, dec)?;
     Ok((out, judged))
 }

@@ -8,6 +8,7 @@ use std::f64::consts::{PI, TAU};
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
+use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::opened::{BodyView, Tier, open_step};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
@@ -279,10 +280,10 @@ fn a_patch_is_cut_from_an_arc_on_any_turn() {
                 let sha = sha256_hex(&source);
                 let step = StepId::new("part").unwrap();
                 let opened = open_step(&source, &sha, &step, Default::default(), dec).unwrap();
-                let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+                let Some(BodyView::Tolerant { .. }) = opened.body(0) else {
                     panic!("{what}: {:?}", opened.first_refusal());
                 };
-                let saved = import.export_body(body, dec);
+                let saved = write_opened(&opened, 0, dec);
                 assert!(saved.is_ok(), "{what}: {saved:?}");
             }
         }

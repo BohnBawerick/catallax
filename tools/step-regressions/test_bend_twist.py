@@ -53,6 +53,11 @@ def bent_about_x(x, y, z, radius):
     return [x, -z * math.sin(turn), z * math.cos(turn)]
 
 
+def bent_bar(x, y, z):
+    """The bend of the twisted bar about an x axis 60 below its own."""
+    return [x, (y + 60) * math.cos(z / 60) - 60, (y + 60) * math.sin(z / 60)]
+
+
 # File name: volume, face count, probes.
 CASES = {
     'twisted.step': (10 * 10 * 100, 6, [
@@ -106,6 +111,25 @@ CASES = {
         ([0, -60 + 60 * math.cos(50 / 60), 60 * math.sin(50 / 60)], TopAbs_IN),
         ([0, -60 + 60 * math.cos(99 / 60), 60 * math.sin(99 / 60)], TopAbs_IN),
         ([0, 0, 50], TopAbs_OUT),
+    ]),
+    # The same bar with all of it over y = 1 taken off its top 20 before the bend. A cut
+    # bar is not centred on the neutral plane, so the volume is the integral of
+    # (y + 60) / 60 over it.
+    'twisted-cut-bent.step': (9163.621966, 8, [
+        (bent_bar(0, 0, 50), TopAbs_IN),
+        (bent_bar(0, 0.8, 90), TopAbs_IN),
+        (bent_bar(0, 1.2, 90), TopAbs_OUT),
+        (bent_bar(0, 1.2, 79), TopAbs_IN),
+        ([0, 0, 90], TopAbs_OUT),
+    ]),
+    # The bar with a blind hole of radius 1.5 into its top, from (0, 1, 92) and leaning
+    # by 20.8 degrees toward -y.
+    'twisted-drilled-bent.step': (9940.064833, 8, [
+        (bent_bar(0, 0, 50), TopAbs_IN),
+        (bent_bar(0, 0, 90), TopAbs_IN),
+        (bent_bar(0, 0, 95), TopAbs_OUT),
+        (bent_bar(0, -2, 99.5), TopAbs_OUT),
+        (bent_bar(0, 1.5, 99.5), TopAbs_IN),
     ]),
     # A prism 4 deep under the cubic Bezier arch from (0, 0) over (0, 4) and
     # (4, 4) to (4, 0). The arch is x = 12 t^2 - 8 t^3, y = 12 t (1 - t), so

@@ -20,10 +20,6 @@ pub(crate) struct RolledStrip {
     pub source: ChainEdge,
     pub fillet: NumericalSplineFillet,
     pub convex: bool,
-    pub section: NumericalFilletSection,
-    pub radius: Rational,
-    pub offsets: [Rational; 2],
-    pub law: Option<(VertexId, [Rational; 2])>,
 }
 
 /// Ends where the cylinder wall is tangent but the selected edge does not
@@ -486,7 +482,7 @@ pub(crate) fn construct_profile(
                 }
             });
             let [first, second] = surfaces;
-            let [first_offset, second_offset] = offsets.clone();
+            let [first_offset, second_offset] = offsets;
             let supports = [
                 support(first, first_offset, &seeds[0].endpoints, &margin, dec)?,
                 support(second, second_offset, &seeds[1].endpoints, &margin, dec)?,
@@ -620,16 +616,9 @@ pub(crate) fn construct_profile(
             );
             result.checks.push(guide.check);
             result.strips.push(RolledStrip {
-                law: profile
-                    .laws
-                    .and_then(|laws| laws.get(&source.edge))
-                    .cloned(),
                 source,
                 fillet,
                 convex,
-                section,
-                radius: radius.clone(),
-                offsets,
             });
         }
         output.push(result);

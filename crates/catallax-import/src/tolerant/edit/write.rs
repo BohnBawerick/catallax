@@ -2184,7 +2184,21 @@ mod tests {
             dec,
         )
         .unwrap();
-        for solid in [rod([0.0; 3], 4.0, 10.0), tube] {
+        // Two bores across each other leave edges that are no line or circle.
+        let across = crate::tolerant::edit::drill::solid(
+            [-20.0, 0.0, 5.0],
+            [1.0, 0.0, 0.0],
+            &[band(2.0, 40.0)],
+        )
+        .unwrap();
+        let crossed = crate::tolerant::edit::boolean::boolean(
+            &tube,
+            &across,
+            crate::tolerant::edit::boolean::Kind::Subtract,
+            dec,
+        )
+        .unwrap();
+        for solid in [rod([0.0; 3], 4.0, 10.0), tube, crossed] {
             let (model, id) = stored(&solid, dec).unwrap();
             let back = super::super::taken::taken(&model, id, &|_| Vec::new(), dec).unwrap();
             let counts = |s: &Solid| (s.faces.len(), s.edges.len(), s.vertices.len());

@@ -18,13 +18,7 @@ use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 
 use super::preview_body;
-use crate::{
-    PreviewMesh, PreviewOptions,
-    float::{
-        DISPLAY_DESCRIPTION_VERSION, DisplayDescription, DisplayEdge, DisplayEdgeUse, DisplayFace,
-        DisplayFrame, DisplayLoop, DisplaySpline, DisplaySurface, DisplayTrimSample,
-    },
-};
+use crate::{PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];
 type Mesh = PreviewMesh<String, String>;

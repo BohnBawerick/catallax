@@ -1819,11 +1819,11 @@ mod round_tests {
             |_, body, share| {
                 tried.push((body, share));
                 match share {
-                    Some(units) => Tried::Stopped {
+                    Some(units) if units < 20 => Tried::Stopped {
                         failure: refused("a share stop"),
                         given_back: units,
                     },
-                    None => Tried::Admitted(body),
+                    _ => Tried::Admitted(body),
                 }
             },
             || Some(20),

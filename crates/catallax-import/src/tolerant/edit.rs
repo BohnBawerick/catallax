@@ -42,6 +42,7 @@ mod gate;
 pub(super) mod geom;
 mod iges;
 mod level;
+mod model;
 mod outline;
 mod parts;
 mod profile;
@@ -1084,16 +1085,15 @@ pub struct IgesAppearance {
 }
 
 /// Writes every body of an opened file as IGES, with the widest of its stored
-/// tolerances, its measured gaps and what healing moved as the file's resolution. The geometry is
-/// written in binary64 as read, and
-/// the file says that its deviation is not established; use
-/// [`catallax_iges::write_iges_styled`] for a body with an exact model.
+/// tolerances, its measured gaps and what healing moved as the file's resolution. The
+/// geometry is written in binary64 as read, and the file says that its deviation is not
+/// established.
 pub fn write_iges<W: std::io::Write>(
     opened: &OpenedStep,
     appearance: &IgesAppearance,
     dec: &mut Decider,
     out: &mut W,
-) -> Result<catallax_iges::tolerant::Report, catallax_iges::IgesError> {
+) -> Result<catallax_iges::IgesReport, catallax_iges::IgesError> {
     let step = StepId::new("part").expect("a step name");
     let origin = |key: &str| {
         vec![Origin {
@@ -1101,21 +1101,27 @@ pub fn write_iges<W: std::io::Write>(
             role: Role::Imported { key: key.into() },
         }]
     };
+    let mut model = Model::new();
     let mut bodies = Vec::new();
-    // No reader keeps a resolution finer than this.
-    let mut tolerance = 1e-9f64;
+    let mut looks = catallax_iges::IgesAppearance::default();
     for index in 0..opened.bodies().len() {
         let solid = opened_body(opened, index, &origin, dec)?;
-        let (body, gap) = iges::body(
-            &solid,
-            appearance.bodies.get(&index).cloned(),
-            &|name| appearance.faces.get(name).cloned(),
-            dec,
-        )?;
-        tolerance = tolerance.max(solid.known_to()).max(gap);
-        bodies.push(body);
+        let added = iges::body(&mut model, &solid, dec)?;
+        if let Some(name) = appearance.bodies.get(&index) {
+            looks.bodies.insert(added.body, name.clone());
+        }
+        for face in added.faces {
+            let first = model.face_origins(face).first();
+            if let Some(Role::Imported { key }) = first.map(|origin| &origin.role)
+                && let Some(style) = appearance.faces.get(key)
+            {
+                looks.faces.insert(face, style.clone());
+            }
+        }
+        bodies.push(added.body);
     }
-    catallax_iges::tolerant::write(&bodies, tolerance, out)
+    let options = catallax_iges::IgesOptions::default();
+    catallax_iges::write_iges_styled(&model, &bodies, &options, &looks, dec, out)
 }
 
 fn numerical(

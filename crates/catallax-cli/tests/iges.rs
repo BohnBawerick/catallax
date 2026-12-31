@@ -155,7 +155,7 @@ fn the_collar_exports_and_the_manifest_matches_the_library_report() {
     assert_eq!(published["added_vertices"], report.added_vertices);
     assert_eq!(
         published["max_deviation_mm"],
-        report.max_deviation.to_string()
+        report.max_deviation.unwrap().to_string()
     );
     assert_eq!(published["scale"], report.scale.to_string());
     assert_eq!(

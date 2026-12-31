@@ -1216,6 +1216,17 @@ impl Solid {
     /// two corners there, such as one with a round window that touches its
     /// edge, belongs to one sheet, and its two boundaries share the vertex.
     pub fn part_vertices(&mut self) {
+        self.part_corners(true);
+    }
+
+    /// Gives each round of faces at a vertex its own copy of it, as the one solid has
+    /// it: the two boundaries of a face that touch there have one each too.
+    pub fn part_rounds(&mut self) {
+        self.part_corners(false);
+    }
+
+    /// The above, with the corners of one face at a vertex `joined` or not.
+    fn part_corners(&mut self, joined: bool) {
         // The ends of edges that meet at each vertex, joined where a face
         // goes from one to the next.
         let end = |edge: usize, end: usize| 2 * edge + end;
@@ -1236,7 +1247,11 @@ impl Solid {
                     used[u.edge] = true;
                     let last = end(u.edge, usize::from(u.forward));
                     let at = self.edges[u.edge].ends[usize::from(u.forward)];
-                    let first = *corner.entry(at).or_insert(last);
+                    let first = if joined {
+                        *corner.entry(at).or_insert(last)
+                    } else {
+                        last
+                    };
                     for other in [end(next.edge, usize::from(!next.forward)), first] {
                         let (a, b) = (root(&mut group, last), root(&mut group, other));
                         group[a.max(b)] = a.min(b);

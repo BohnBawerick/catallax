@@ -2156,7 +2156,7 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        assert!(STATED.contains(&report.tolerance_mm));
+        assert!(STATED.contains(&report.resolution.to_f64_nearest()));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);
@@ -5789,7 +5789,8 @@ fn a_file_is_read_after_its_proofs_ran_out() {
 }
 
 /// The IGES of a part with a loose corner, of sealed hollows and of a ball of splines
-/// with no edge of its own come back through the tolerant opening as the same solid.
+/// with no edge of its own come back through the tolerant opening as the same solid, and
+/// are the same part when they are saved again.
 #[test]
 fn a_tolerant_iges_opens_again_as_its_solid() {
     use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
@@ -5822,7 +5823,10 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
             &mut file,
         )
         .unwrap();
-        assert!(stated.contains(&report.tolerance_mm), "{report:?}");
+        assert!(
+            stated.contains(&report.resolution.to_f64_nearest()),
+            "{report:?}"
+        );
         assert_eq!(
             catallax_import::read_iges(&file).unwrap().solids[0]
                 .shells()
@@ -5845,6 +5849,20 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
             (weight.volume.value - expected).abs() < 0.002 * 1000.0,
             "{expected}: {weight:?}"
         );
+        // Saved once more it has as many entities of each kind.
+        let mut again = Vec::new();
+        let appearance = IgesAppearance::default();
+        write_iges(&back, &appearance, &mut Decider::default(), &mut again).unwrap();
+        let [first, second] = [&file, &again].map(|file| {
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            for line in std::str::from_utf8(file).unwrap().lines() {
+                if line.as_bytes().get(72) == Some(&b'D') {
+                    *kinds.entry(line[..8].trim().to_owned()).or_default() += 1;
+                }
+            }
+            kinds
+        });
+        assert_eq!(first, second, "{expected}");
     }
 }
 

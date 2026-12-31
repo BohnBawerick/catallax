@@ -1,11 +1,18 @@
 //! Public exporter contracts and independent-read-back fixture generation.
-use catallax_iges::{IgesError, IgesOptions, Units, write_iges};
+use catallax_iges::{IgesError, IgesOptions, IgesReport, Units, write_iges};
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::{Pose, RVector3, Rotation};
 use catallax_topology::{BodyId, Model, block, cone, cylinder, empty, sphere, torus};
 
 fn q(s: &str) -> Rational {
     Rational::parse(s).unwrap()
+}
+/// The proved bounds of an exact body.
+fn moved(report: &IgesReport) -> Rational {
+    report.max_deviation.clone().unwrap()
+}
+fn rounded(report: &IgesReport) -> Rational {
+    report.trim_deviation.clone().unwrap()
 }
 fn sector_recipe(kind: &str, angle: &str) -> String {
     let points: &[[&str; 2]] = match kind {
@@ -182,7 +189,7 @@ fn fixture(name: &str) -> (Model, BodyId) {
     };
     (m, b)
 }
-fn export(m: &Model, b: BodyId, o: &IgesOptions) -> (Vec<u8>, catallax_iges::IgesReport) {
+fn export(m: &Model, b: BodyId, o: &IgesOptions) -> (Vec<u8>, IgesReport) {
     let mut out = vec![];
     let report = write_iges(m, &[b], o, &mut Decider::default(), &mut out).unwrap();
     (out, report)
@@ -203,7 +210,7 @@ fn public_fixtures_are_deterministic_shared_breps() {
         assert_eq!(a, export(&m, b, &IgesOptions::default()).0);
         assert_eq!(r.faces, faces);
         assert_eq!(r.edges - r.added_edges, m.edges_of_body(b).len());
-        assert!(r.max_deviation <= IgesOptions::default().tolerance);
+        assert!(moved(&r) <= IgesOptions::default().tolerance);
         assert_eq!(r.scale, q("1"));
         let s = String::from_utf8(a).unwrap();
         assert!(s.lines().all(|l| l.len() == 80));
@@ -338,14 +345,14 @@ fn sector_angular_slant_and_scale_errors_are_added_and_enforced() {
         let radians = Ball::pi(160) * Ball::from_rational(&q("3/2"), 160);
         let angular =
             &(&t - &radians.lo()).abs().max((&t - &radians.hi()).abs()) * &r.coordinate_bound;
-        assert!(r.trim_deviation > angular); // Includes the nonzero slant rounding too.
+        assert!(rounded(&r) > angular); // Includes the nonzero slant rounding too.
         assert_eq!(
-            r.max_deviation,
-            &(&r.scale - &q("1")).abs() * &r.coordinate_bound + &r.scale * &r.trim_deviation
+            moved(&r),
+            &(&r.scale - &q("1")).abs() * &r.coordinate_bound + &r.scale * &rounded(&r)
         );
-        o.tolerance = r.max_deviation.clone();
+        o.tolerance = moved(&r);
         assert_eq!(export(&m, b, &o).1, r);
-        o.tolerance = &r.max_deviation / &q("2");
+        o.tolerance = &moved(&r) / &q("2");
         let mut sink = b"retained artifact".to_vec();
         assert!(matches!(
             write_iges(&m, &[b], &o, &mut Decider::default(), &mut sink),
@@ -384,14 +391,14 @@ fn strict_bound_gate_is_inclusive_and_never_touches_sink_on_refusal() {
         ..Default::default()
     };
     let (_, r) = export(&m, b, &options);
-    assert!(r.max_deviation > q("0"));
+    assert!(moved(&r) > q("0"));
     assert_eq!(
-        r.max_deviation,
+        moved(&r),
         (&r.scale - &q("1")).abs() * r.coordinate_bound.clone()
     );
-    options.tolerance = r.max_deviation.clone();
+    options.tolerance = moved(&r);
     assert_eq!(export(&m, b, &options).1, r);
-    options.tolerance = &r.max_deviation / &q("2");
+    options.tolerance = &moved(&r) / &q("2");
     let mut out = b"existing artifact".to_vec();
     let before = out.clone();
     assert!(matches!(
@@ -434,7 +441,7 @@ fn rational_poses_units_and_scale_are_certified() {
                 ..Default::default()
             };
             let (bytes, r) = export(&m, b, &o);
-            assert!(r.max_deviation <= o.tolerance);
+            assert!(moved(&r) <= o.tolerance);
             assert_eq!(r.units, units);
             assert!(String::from_utf8(bytes).unwrap().contains(match units {
                 Units::Millimetres => ",2,2HMM,",
@@ -502,7 +509,7 @@ fn write_readback_fixtures() {
             let c = m.counts(b);
             std::fs::write(out.join(format!("{name}-{suffix}.json")),format!(
                 "{{\"max_deviation\":\"{}\",\"trim_deviation\":\"{}\",\"scale\":\"{}\",\"coordinate_bound\":\"{}\",\"faces\":{},\"edges\":{},\"vertices\":{},\"added_edges\":{},\"added_vertices\":{},\"source_edges\":{},\"source_vertices\":{}}}\n",
-                r.max_deviation,r.trim_deviation,r.scale,r.coordinate_bound,r.faces,r.edges,r.vertices,r.added_edges,r.added_vertices,c.edges,c.vertices)).unwrap();
+                moved(&r),rounded(&r),r.scale,r.coordinate_bound,r.faces,r.edges,r.vertices,r.added_edges,r.added_vertices,c.edges,c.vertices)).unwrap();
             println!("{name}-{suffix}: {r:?}");
         }
     }
@@ -546,7 +553,7 @@ fn emitted_vertices_match_the_proved_whole_body_similarity() {
                     &d * &d
                 })
                 .fold(q("0"), |a, b| a + b);
-            assert!(distance_sq <= &r.max_deviation * &r.max_deviation);
+            assert!(distance_sq <= &moved(&r) * &moved(&r));
         }
     }
 }
@@ -555,12 +562,12 @@ fn emitted_vertices_match_the_proved_whole_body_similarity() {
 fn cone_trim_error_is_composed_and_strictly_enforced() {
     let (m, b) = fixture("P2-collar");
     let (_, r) = export(&m, b, &IgesOptions::default());
-    assert!(r.trim_deviation > q("0"));
+    assert!(rounded(&r) > q("0"));
     assert_eq!(r.scale, q("1"));
-    assert_eq!(r.max_deviation, r.trim_deviation);
+    assert_eq!(moved(&r), rounded(&r));
     let mut out = vec![];
     let o = IgesOptions {
-        tolerance: &r.max_deviation / &q("2"),
+        tolerance: &moved(&r) / &q("2"),
         ..Default::default()
     };
     assert!(matches!(
@@ -675,7 +682,7 @@ fn a_rounded_definition_states_its_bound() {
     let (m, b) = sector("cylinder", "45");
     let (_, report) = export(&m, b, &IgesOptions::default());
     assert_eq!(report.faces, 6);
-    assert!(report.trim_deviation > q("0"));
+    assert!(rounded(&report) > q("0"));
 
     use catallax_numbers::Real;
     use catallax_shapes::Vector3;
@@ -688,8 +695,8 @@ fn a_rounded_definition_states_its_bound() {
     let mut m = Model::new();
     let b = block(&mut m, [q("1"), q("2"), q("3")], &pose).unwrap();
     let (_, report) = export(&m, b, &IgesOptions::default());
-    assert!(report.trim_deviation > q("0"));
-    assert!(report.max_deviation < q("1e-15"));
+    assert!(rounded(&report) > q("0"));
+    assert!(moved(&report) < q("1e-15"));
     let exact = IgesOptions {
         tolerance: q("0"),
         ..Default::default()
@@ -726,10 +733,176 @@ fn numbers_stay_readable_on_any_plane() {
             torus(&mut m, q("5"), q("2"), &pose).unwrap(),
         ] {
             let (bytes, report) = export(&m, b, &IgesOptions::default());
-            assert!(report.max_deviation < q("1e-9"));
+            assert!(moved(&report) < q("1e-9"));
             for fields in entities(&bytes).values() {
                 assert!(fields.iter().all(|field| field.len() < 48), "{fields:?}");
             }
         }
     }
+}
+
+/// A path follows its loop (IGES 5.3, entity 508): where the loop runs against the
+/// edge, so does the path, over the same parameters. A reader finds out by itself on
+/// an edge with two ends, and cannot on a closed one. The rims of this rod start one
+/// radian from the wall's own start, and its body has tolerances.
+#[test]
+fn a_path_runs_the_way_its_loop_does() {
+    use catallax_numbers::{MarkLog, Real};
+    use catallax_shapes::{
+        BSplineCurve, Circle, Curve, Cylinder, Line, Plane, Point3, PointDef, Surface, Vector3,
+    };
+    use catallax_topology::{
+        Body, BodyKind, Coedge, Edge, Face, Loop, Lump, Sense, Shell, Tolerance, Trace, TracePath,
+        Vertex,
+    };
+    let dec = &mut Decider::default();
+    let real = |s: &str| Real::from(q(s));
+    let at = |x: &str, y: &str, z: &str| Point3::new(real(x), real(y), real(z));
+    let way = |x: &str, y: &str, z: &str| Vector3::new(real(x), real(y), real(z));
+    let known = || Some(Tolerance::new(q("0.001")).unwrap());
+    let shortest = |x: f64| q(&format!("{x:?}"));
+    let turn = 1.0 + std::f64::consts::TAU;
+    let mut m = Model::new();
+    let corner = ["0", "5"].map(|z| {
+        let place = Point3::new(
+            Real::from(shortest(2.0 * 1f64.cos())),
+            Real::from(shortest(2.0 * 1f64.sin())),
+            real(z),
+        );
+        let point = m.geom_mut().add_point(PointDef::Explicit(place));
+        m.add_vertex(Vertex {
+            point,
+            tolerance: known(),
+        })
+    });
+    let rims = [("0", corner[0]), ("5", corner[1])].map(|(z, v)| {
+        let circle = Circle::new(
+            at("0", "0", z),
+            way("0", "0", "1"),
+            real("4"),
+            way("1", "0", "0"),
+            dec,
+        );
+        let curve = m.geom_mut().add_curve(Curve::Circle(circle.unwrap()));
+        let rim = Edge {
+            curve,
+            sense: Sense::Same,
+            start: Some(v),
+            end: Some(v),
+            tolerance: known(),
+        };
+        m.add_ranged_edge(rim, [q("1"), shortest(turn)])
+    });
+    let from = m.geom().position(m.vertex(corner[0]).point);
+    let line = Line::new(from, way("0", "0", "1"), dec).unwrap();
+    let curve = m.geom_mut().add_curve(Curve::Line(line));
+    let seam = Edge {
+        curve,
+        sense: Sense::Same,
+        start: Some(corner[0]),
+        end: Some(corner[1]),
+        tolerance: known(),
+    };
+    let seam = m.add_ranged_edge(seam, [q("0"), q("5")]);
+    // A rim's path in two unequal pieces.
+    let mut rim = |z: &str| {
+        let controls = [q("1"), q("2"), shortest(turn)]
+            .map(|u| Point3::new(u.into(), real(z), Real::zero()))
+            .to_vec();
+        let knots = vec![q("1"), q("1"), q("2"), shortest(turn), shortest(turn)];
+        let path = BSplineCurve::new(1, knots, controls, vec![Real::one(); 3], dec);
+        Trace::new(TracePath::Curve(path.unwrap()))
+    };
+    let (low, high) = (rim("0"), rim("5"));
+    let up = |u: f64| {
+        let ends = [[shortest(u), q("0")], [shortest(u), q("5")]];
+        Trace::new(TracePath::Straight(ends.into()))
+    };
+    let wall = [
+        (rims[0], Sense::Same, low),
+        (seam, Sense::Same, up(turn)),
+        (rims[1], Sense::Reversed, high),
+        (seam, Sense::Reversed, up(1.0)),
+    ]
+    .map(|(edge, sense, trace)| m.add_traced_coedge(Coedge { edge, sense }, trace));
+    let wall = m.add_loop(Loop::Coedges(wall.to_vec()));
+    let cylinder = Cylinder::new(
+        at("0", "0", "0"),
+        way("0", "0", "1"),
+        real("2"),
+        way("1", "0", "0"),
+        &mut Decider::default(),
+    );
+    let mut faces = vec![(Surface::Cylinder(cylinder.unwrap()), Sense::Same, wall)];
+    for (z, edge, sense) in [("0", rims[0], Sense::Reversed), ("5", rims[1], Sense::Same)] {
+        let rim = m.add_coedge(Coedge { edge, sense });
+        let rim = m.add_loop(Loop::Coedges(vec![rim]));
+        let plane = Plane::new(
+            at("0", "0", z),
+            way("0", "0", "1"),
+            way("1", "0", "0"),
+            &mut Decider::default(),
+        );
+        faces.push((Surface::Plane(plane.unwrap()), sense, rim));
+    }
+    let faces = faces
+        .into_iter()
+        .map(|(surface, sense, row)| {
+            let surface = m.geom_mut().add_surface(surface);
+            m.add_face(Face {
+                surface,
+                sense,
+                loops: vec![row],
+                tolerance: None,
+            })
+        })
+        .collect();
+    let shell = m.add_shell(Shell { faces });
+    let lump = m.add_lump(Lump {
+        shells: vec![shell],
+    });
+    let b = m.add_body(Body {
+        kind: BodyKind::Solid,
+        lumps: vec![lump],
+        wires: Vec::new(),
+        marks: MarkLog::new(),
+    });
+    assert!(m.check(b).is_empty(), "{:?}", m.check(b));
+
+    let (bytes, report) = export(&m, b, &IgesOptions::default());
+    assert_eq!((report.max_deviation, report.trim_deviation), (None, None));
+    assert_eq!(report.resolution, q("0.001"));
+    assert!(String::from_utf8_lossy(&bytes).contains("deviation not established"));
+    let graph = entities(&bytes);
+    let mut rows: Vec<Vec<f64>> = (graph.values())
+        .filter(|p| p[0] == "126" && p[1] == "2")
+        .map(|p| {
+            let fields = p[7..12].iter().chain(&p[15..24]);
+            fields.map(|x| x.parse().unwrap()).collect()
+        })
+        .collect();
+    rows.sort_by(|a, b| a[2].total_cmp(&b[2]));
+    // The arc is written from its own start, and an angle in degrees.
+    let end = turn - 1.0;
+    let [first, second, last] = [1.0, 2.0, turn].map(f64::to_degrees);
+    let there = [
+        0.0, 0.0, 1.0, end, end, first, 0.0, 0.0, second, 0.0, 0.0, last, 0.0, 0.0,
+    ];
+    let back = [
+        0.0,
+        0.0,
+        end - 1.0,
+        end,
+        end,
+        last,
+        5.0,
+        0.0,
+        second,
+        5.0,
+        0.0,
+        first,
+        5.0,
+        0.0,
+    ];
+    assert_eq!(rows, [there, back]);
 }

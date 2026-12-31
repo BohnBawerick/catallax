@@ -2,8 +2,9 @@
 
 `write_iges(&Model, &[BodyId], &IgesOptions, &mut Decider, &mut Write)`
 prepares a deterministic IGES 5.3 B-rep of solids and surface bodies, proves its
-output bound, and only then writes it. Kernel coordinates, file units and report distances are
-millimetres. This crate has no importer or application command and does not change STEP;
+output bound, and only then writes it. A body with stored tolerances has no exact
+definition to prove a bound against: its report has none, and its file says so. Kernel
+coordinates, file units and report distances are millimetres. This crate has no importer or application command and does not change STEP;
 `catallax_import::read_iges` reads IGES solids back.
 
 The inspected public baseline was main commit
@@ -33,6 +34,7 @@ agrees with this separation. No existing crate API needed modification.
 | Other surface/curve kinds | Typed `UnsupportedSurface` / `UnsupportedCurve` |
 | General algebraic coordinates, radii and directions; nonterminating circle frames | Rounded to 25 digits, with the bound in the report |
 | Uncovered cone angles, and sphere or torus faces with a boundary | A `Decision` with the code `iges.unrepresentable-definition`, whose detail names the face |
+| Bodies with stored tolerances: planes, cylinders, cones, balls, rings and spline surfaces, with an edge range on every edge and a path on every curved face | The numbers as binary64, a type 126 path for each use on a curved face, the widest tolerance as the file's resolution; `max_deviation` and `trim_deviation` are `None`. The face of a cone that reaches its tip has no paths |
 | Marked input without a retained whole-definition certificate | `UncertifiedModel` |
 
 These are coverage limits, not claims that the refused geometry is impossible.

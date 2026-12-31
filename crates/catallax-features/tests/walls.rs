@@ -15,7 +15,7 @@ use catallax_features::{
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
 use catallax_import::tolerant::edit::EditSolid;
-use catallax_import::tolerant::opened::{BodyView, open_step};
+use catallax_import::tolerant::opened::open_step;
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{FaceRef, Recipe, Role, StepId};
 use serde_json::{Value, json};
@@ -251,11 +251,9 @@ fn volume(result: &TolerantEvaluation) -> f64 {
         ..Default::default()
     };
     let of = |i: usize| -> f64 {
-        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
-            panic!("a result is always a tolerant body");
-        };
+        assert!(opened.gaps(i).is_some());
         let dec = &mut Decider::default();
-        let mesh = drawing::of_opened(import, body, &options, dec);
+        let mesh = drawing::of_opened(opened, i, &options, dec);
         let mesh = mesh.unwrap();
         let six = mesh.triangles.iter().map(|t| {
             let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);

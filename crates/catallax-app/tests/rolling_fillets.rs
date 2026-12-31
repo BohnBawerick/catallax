@@ -107,8 +107,9 @@ fn the_owner_pocket_rim_builds_exports_and_displays() {
             with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
+        let opened = drawing::unproved(&step.bytes);
         let (shown, preview) = with_operation_budget(100_000_000, || {
-            drawing::of_file(&step.bytes, &display(), &mut Decider::default())
+            drawing::of_opened(&opened, 0, &display(), &mut Decider::default())
         });
         let shown = shown.unwrap();
         println!(
@@ -201,8 +202,9 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
             with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
         let step = step.unwrap();
         assert!(!export.exhausted, "R{radius}: {export:?}");
+        let opened = drawing::unproved(&step.bytes);
         let (shown, preview) = with_operation_budget(100_000_000, || {
-            drawing::of_file(&step.bytes, &display(), &mut Decider::default())
+            drawing::of_opened(&opened, 0, &display(), &mut Decider::default())
         });
         println!("five-edge rim R{radius}: export {export:?}, display {preview:?}");
         assert_eq!(shown.unwrap().faces.len(), 18, "R{radius}");

@@ -11,7 +11,7 @@
 //! Nothing is read from the stamp: it is for a person, and a file with the
 //! stamp alone is measured.
 //!
-//! A third string may follow: how far healing moved a corner of the part from where its
+//! A third string may follow: how far repair moved a corner of the part from where its
 //! first file had it. That is no gap between an edge and its faces, which meet as closely
 //! as the record says. It is what the whole shape is known to, so the weight's error and
 //! the tolerance that is told hold it, and nothing else reads it.
@@ -36,7 +36,7 @@ impl WrittenTolerance {
         let tolerance_mm = self.tolerance.as_ref()? * mm_per_unit;
         (tolerance_mm.sign() == Sign::Positive).then_some(tolerance_mm)
     }
-    /// How far healing had moved a corner of the part, in millimetres.
+    /// How far repair had moved a corner of the part, in millimetres.
     pub(crate) fn moved_in_millimetres(&self, mm_per_unit: &Rational) -> Option<Rational> {
         let moved_mm = self.moved.as_ref()? * mm_per_unit;
         (moved_mm.sign() == Sign::Positive).then_some(moved_mm)
@@ -181,7 +181,7 @@ mod tests {
         }
     }
 
-    /// How far healing moved a corner stands beside the record or alone, in the file's
+    /// How far repair moved a corner stands beside the record or alone, in the file's
     /// length unit.
     #[test]
     fn a_moved_corner_is_read_beside_the_record_and_without_one() {

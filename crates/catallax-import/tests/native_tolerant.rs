@@ -13,7 +13,7 @@ use catallax_import::{
     tolerant::{
         self,
         edit::write_opened,
-        opened::{self, BodyView, OpenedStep, Tier},
+        opened::{self, OpenedStep, Tier},
     },
 };
 use catallax_numbers::{Decider, with_operation_budget};
@@ -25,7 +25,18 @@ fn checks() -> catallax_topology::numerical::NumericalOptions {
 }
 
 fn open(source: &str) -> OpenedStep {
-    let (result, work) = with_operation_budget(20_000_000, || {
+    open_within(source, 20_000_000)
+}
+
+/// Opens a file with no work left for a proof, so that its bodies stay as they were read.
+fn unproved(source: &str) -> OpenedStep {
+    let whole = open(source);
+    let read = whole.read_work_used() + whole.native_admission_work_used();
+    open_within(source, read + 50)
+}
+
+fn open_within(source: &str, allowance: u64) -> OpenedStep {
+    let (result, work) = with_operation_budget(allowance, || {
         opened::open_step(
             source.as_bytes(),
             &sha256_hex(source.as_bytes()),
@@ -39,6 +50,32 @@ fn open(source: &str) -> OpenedStep {
         "the regression must exercise geometry, not a resource cutoff"
     );
     result.unwrap()
+}
+
+/// The faces, edges, vertices and shells of an opened body.
+fn counts(opened: &OpenedStep, index: usize) -> [usize; 4] {
+    let solid = opened.solid(index, &mut Decider::default()).unwrap();
+    let counts = solid.model.counts(solid.body);
+    [counts.faces, counts.edges, counts.vertices, counts.shells]
+}
+
+/// How far each corner of an opened body may be from its edges, 0 where it is exact.
+fn corners_mm(opened: &OpenedStep, index: usize) -> Vec<f64> {
+    let solid = opened.solid(index, &mut Decider::default()).unwrap();
+    let corners = solid.model.vertices_of_body(solid.body).into_iter();
+    corners
+        .map(|corner| solid.model.vertex(corner).tolerance.as_ref())
+        .map(|tolerance| tolerance.map_or(0.0, |own| own.mm().to_f64_nearest()))
+        .collect()
+}
+
+/// The widest gap measured between an edge of an opened body and its faces or corners.
+fn widest_gap_mm(opened: &OpenedStep, index: usize) -> f64 {
+    let gaps = opened.gaps(index).expect("a body within a tolerance");
+    gaps.iter()
+        .flat_map(|edge| edge.faces.iter().map(|face| face.widest).chain(edge.corner))
+        .map(|gap| gap.gap_mm)
+        .fold(0.0, f64::max)
 }
 
 #[test]
@@ -92,26 +129,9 @@ fn native_entity_tolerances_absorb_shared_vertex_error_beyond_the_checked_cap() 
     assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
     assert!(opened.bodies()[0].checked_refusal().is_some());
     assert!(opened.bodies()[0].refusal().is_none());
-    let BodyView::Tolerant { import, body } = opened.body(0).unwrap() else {
-        panic!("measured native geometry required")
-    };
-    let solid = &import.bodies()[body];
-    let counts = solid.counts();
-    assert_eq!((counts.faces, counts.edges, counts.vertices), (6, 12, 8));
-    assert!(
-        solid
-            .definition()
-            .vertices()
-            .iter()
-            .any(|vertex| vertex.tolerance_mm() > &r("0.01"))
-    );
-    assert!(
-        import
-            .evidence()
-            .sampled_checks
-            .iter()
-            .any(|check| check.maximum_residual_mm > 0.09)
-    );
+    assert_eq!(counts(&opened, 0), [6, 12, 8, 1]);
+    assert!(corners_mm(&opened, 0).into_iter().any(|own| own > 0.01));
+    assert!(widest_gap_mm(&opened, 0) > 0.09);
     let controls = opened.saved_controls();
     let replayed = opened::reopen(
         source.as_bytes(),
@@ -121,13 +141,8 @@ fn native_entity_tolerances_absorb_shared_vertex_error_beyond_the_checked_cap() 
     )
     .unwrap();
     assert_eq!(replayed.bodies()[0].tier(), Tier::TolerantSolid);
-    let BodyView::Tolerant { import: replay, .. } = replayed.body(0).unwrap() else {
-        unreachable!()
-    };
-    assert_eq!(
-        serde_json::to_value(import.evidence()).unwrap(),
-        serde_json::to_value(replay.evidence()).unwrap()
-    );
+    assert_eq!(opened.gaps(0), replayed.gaps(0));
+    assert_eq!(corners_mm(&opened, 0), corners_mm(&replayed, 0));
 }
 
 const TUBE: &str = "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;\n\
@@ -149,11 +164,8 @@ fn declared_closed_spline_directions_do_not_cap_an_edgeless_open_tube() {
     ] {
         let opened = open(&source);
         assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-        let BodyView::Surfaces { source, .. } = opened.body(0).unwrap() else {
-            panic!("open tube must remain retained geometry")
-        };
-        let source = source.materialize(&mut Decider::default()).unwrap();
-        assert_eq!(source.shells()[0].faces.len(), 1);
+        let definition = opened.source().definition(&mut Decider::default()).unwrap();
+        assert_eq!(definition.named_faces().count(), 1);
         assert!(
             matches!(opened.bodies()[0].refusal(), Some(tolerant::Error::Numerical(error)) if error.code == "import.tolerant-broken-topology")
         );
@@ -181,12 +193,10 @@ fn sewing_does_not_match_bowed_spline_edges_by_endpoints_alone() {
 #91=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#90))REPRESENTATION_CONTEXT('',''));ENDSEC;END-ISO-10303-21;";
     let opened = open(source);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-    let BodyView::Surfaces { source, .. } = opened.body(0).unwrap() else {
-        panic!("different finite spline images must not become a closed solid")
-    };
-    let source = source.materialize(&mut Decider::default()).unwrap();
-    assert_eq!(source.shells()[0].faces.len(), 2);
-    assert_eq!(source.edges().len(), 4);
+    let definition = opened.source().definition(&mut Decider::default()).unwrap();
+    let faces = definition.named_faces().map(|(_, face)| face);
+    let edges: Vec<_> = faces.map(|face| face.loops[0].edges.len()).collect();
+    assert_eq!(edges, [2, 2]);
 }
 
 #[test]
@@ -206,7 +216,7 @@ fn selected_elliptical_extrusion_export() {
         });
         assert!(!work.exhausted);
         let opened = opened.unwrap();
-        assert!(matches!(opened.body(0), Some(BodyView::Tolerant { .. })));
+        assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
         let (file, work) = with_operation_budget(allowance, || {
             opened.export_step_document(&mut Decider::default())
         });
@@ -216,7 +226,7 @@ fn selected_elliptical_extrusion_export() {
         assert_eq!(parsed.representation(46).unwrap().items, [41]);
         let root = selected_ellipse::assert_selected_ellipse(&parsed, 41);
         assert_eq!(file.bodies()[0].roots, [root]);
-        if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+        if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(
                 std::path::Path::new(&folder).join(format!("ellipse-{allowance}.step")),
@@ -253,7 +263,7 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
             .unwrap();
         // The raw reader test inspects the two curves in the wall that go with the
         // two uses of its seam.
-        if let Some(folder) = std::env::var_os("CATALLAX_HEALING_EVIDENCE")
+        if let Some(folder) = std::env::var_os("CATALLAX_REPAIR_EVIDENCE")
             && shift == period
         {
             let path = std::path::Path::new(&folder).join("shifted-ellipse.step");
@@ -271,27 +281,10 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
 
 #[test]
 fn a_closed_ellipse_starts_at_its_vertex() {
-    let source = common::elliptical_extrusion::SOURCE.as_bytes();
-    let (import, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source,
-            &sha256_hex(source),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    assert!(!work.exhausted);
-    let import = import.unwrap();
-    let vertices: Vec<_> = (import.evidence().tolerances.iter())
-        .filter(|row| row.kind == "vertex")
-        .collect();
-    assert!(!vertices.is_empty());
-    for tolerance in vertices {
-        assert!(
-            tolerance.maximum_sample_residual_mm < 1e-6,
-            "a closed conic must start at its fitted source vertex: {tolerance:?}"
-        );
-    }
+    let opened = open(common::elliptical_extrusion::SOURCE);
+    let corners = corners_mm(&opened, 0);
+    assert!(!corners.is_empty());
+    assert!(corners.iter().all(|&own| own < 1e-6), "{corners:?}");
 }
 
 #[test]
@@ -303,31 +296,8 @@ fn a_saved_body_holds_nothing_of_its_sibling() {
     second.origin = [r("20"), r("0"), r("0")];
     let source = common::boxes_step(&[first, second]);
     let mut dec = Decider::default();
-    let native = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut dec,
-    )
-    .unwrap();
-    let opened = OpenedStep::of_native(native);
-    let native = opened.tolerant_admission().unwrap();
-    let sibling = native.bodies()[1].name();
-    assert!(
-        native
-            .evidence()
-            .native_trims
-            .iter()
-            .any(|trim| trim.body == sibling)
-    );
-    assert!(
-        serde_json::to_value(&native.evidence().repairs)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|repair| repair["body"] == sibling)
-    );
+    let opened = unproved(&source);
+    assert_eq!(opened.bodies()[1].tier(), Tier::TolerantSolid);
     let bytes = write_opened(&opened, 0, &mut dec).unwrap().bytes;
     let parsed = ParsedStep::read(&bytes, &mut dec).unwrap();
     assert_eq!(parsed.model_declarations(&mut dec).unwrap().len(), 1);
@@ -396,15 +366,8 @@ fn a_sewn_body_is_saved_with_its_faces_the_right_way_round() {
         )
         .replace("CLOSED_SHELL", "OPEN_SHELL")
     };
-    let native = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    assert!(native.bodies()[0].counts().closed);
-    let opened = OpenedStep::of_native(native);
+    let opened = open(&source);
+    assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody);
     let saved = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     let parsed = ParsedStep::read(&saved.bytes, &mut Decider::default()).unwrap();
     let bodies = parsed.model_declarations(&mut Decider::default()).unwrap();
@@ -422,18 +385,13 @@ fn saving_a_body_costs_the_same_beside_many_others() {
             .map(|index| {
                 let mut own = BoxFixture::new(["2", "3", "4"]);
                 own.origin[0] = r(&(10 * index).to_string());
+                own.shift = Some((0, [r("0.001"), r("0"), r("0")]));
                 own
             })
             .collect();
         let source = common::boxes_step(&boxes);
-        let native = tolerant::admission::import_step(
-            source.as_bytes(),
-            &sha256_hex(source.as_bytes()),
-            Default::default(),
-            &mut Decider::default(),
-        )
-        .unwrap();
-        let opened = OpenedStep::of_native(native);
+        let opened = unproved(&source);
+        assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
         let (saved, work) = with_operation_budget(20_000_000, || {
             write_opened(&opened, 0, &mut Decider::default())
         });
@@ -454,14 +412,12 @@ fn a_finite_open_spline_cannot_become_closed_by_repeating_its_vertex() {
         "#12=B_SPLINE_CURVE_WITH_KNOTS('',1,(#3,#100),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);",
     ).replace("ENDSEC;\nEND-ISO-10303-21;",
         "#100=CARTESIAN_POINT('',(8.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;");
-    let result = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
+    let opened = open(&source);
+    assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
+    assert!(
+        matches!(opened.bodies()[0].refusal(), Some(tolerant::Error::Numerical(error))
+        if error.code == "import.tolerant-broken-topology")
     );
-    assert!(matches!(&result, Err(tolerant::Error::Numerical(error))
-        if error.code == "import.tolerant-broken-topology"));
 }
 
 #[test]
@@ -490,14 +446,7 @@ fn a_curve_that_two_bodies_share_names_no_face_of_the_other_in_either_file() {
 
     let source = shared_curve::boxes();
     let mut dec = Decider::default();
-    let native = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut dec,
-    )
-    .unwrap();
-    let opened = OpenedStep::of_native(native);
+    let opened = open(&source);
     let document = opened.export_step_document(&mut dec).unwrap();
     let mut files: Vec<_> = (0..2)
         .map(|index| write_opened(&opened, index, &mut dec).unwrap().bytes)
@@ -551,28 +500,10 @@ fn a_bad_first_body_cannot_refuse_a_usable_later_sibling() {
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
     assert_eq!(
         opened.bodies()[0].first_blocker(),
-        Some(tolerant::admission::NativeStage::BodyBuild)
+        Some(tolerant::Stage::BodyBuild)
     );
     assert_eq!(opened.bodies()[1].tier(), Tier::ValidSolid);
-    assert!(matches!(opened.body(1), Some(BodyView::Certified { .. })));
-    let native = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    assert_eq!(native.bodies().len(), 1);
-    assert_eq!(native.bodies()[0].source_index(), 1);
-    let name = native.bodies()[0].name();
-    assert!(
-        native
-            .evidence()
-            .tolerances
-            .iter()
-            .all(|row| row.body == name)
-    );
-    let opened = OpenedStep::of_native(native);
+    assert!(opened.exact(1).is_some());
     let file = write_opened(&opened, 1, &mut Decider::default()).unwrap();
     let parsed = ParsedStep::read(&file.bytes, &mut Decider::default()).unwrap();
     let declarations = parsed.model_declarations(&mut Decider::default()).unwrap();
@@ -603,43 +534,20 @@ fn main_admission_keeps_a_complete_checked_file_before_optional_boundary_work() 
     assert_eq!(opened.bodies().len(), boxes.len());
     for index in 0..boxes.len() {
         assert_eq!(opened.bodies()[index].tier(), Tier::ValidSolid);
-        let BodyView::Certified { model, body } = opened.body(index).unwrap() else {
-            panic!("the existing checked result must survive optional boundary work");
-        };
+        let (model, body) = opened.exact(index).expect("an exact body");
         assert_eq!(model.body(body).kind, catallax_topology::BodyKind::Solid);
     }
 }
 
 #[test]
-fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
+fn a_ball_without_edges_at_its_poles_is_closed_there() {
     let source = include_str!("fixtures/half-sphere-missing-poles.step");
-    let (native, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source.as_bytes(),
-            &sha256_hex(source.as_bytes()),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    let opened = OpenedStep::of_native(native.unwrap());
-    let native = opened.tolerant_admission().unwrap();
-    assert!(!work.exhausted);
-    let inserted = native
-        .evidence()
-        .repairs
-        .iter()
-        .filter(|change| {
-            matches!(
-                change,
-                tolerant::healing::HealingChange::DegenerateEdgeInserted { .. }
-            )
-        })
-        .count();
-    assert_eq!(inserted, 2);
-    assert_eq!(native.bodies()[0].counts().edges, 5);
+    let opened = open(source);
+    // Two meridians and the flat side's seam, and a pole is a corner alone.
+    assert_eq!(counts(&opened, 0)[1], 3);
     let file = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     catallax_step::check_seams(&file.bytes).expect("a face copy for each meridian and pole");
-    if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+    if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
         std::fs::write(
             std::path::Path::new(&folder).join("native-poles.step"),
             &file.bytes,
@@ -655,14 +563,7 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
 #[test]
 fn a_rim_touching_the_boundary_beside_it_is_written_as_two_halves() {
     let source = include_str!("fixtures/countersink-touching-its-edge.step");
-    let native = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let native = OpenedStep::of_native(native);
+    let opened = open(source);
     let edges = |bytes: &[u8]| {
         let dec = &mut Decider::default();
         let parsed = ParsedStep::read(bytes, dec).unwrap();
@@ -685,7 +586,7 @@ fn a_rim_touching_the_boundary_beside_it_is_written_as_two_halves() {
         ]
     };
     assert_eq!(edges(source.as_bytes()), [16, 2, 16]);
-    let file = write_opened(&native, 0, &mut Decider::default()).unwrap();
+    let file = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     // The countersink's floor meets nothing but its seam, and stays one edge.
     // Each half of the rim has traces of its own: a reader finds both ends of
     // a trace that goes once round the cone in the same place.
@@ -701,15 +602,8 @@ fn a_rim_touching_the_boundary_beside_it_is_written_as_two_halves() {
 fn counts_and_saved(source: &str) -> ([usize; 4], String) {
     let opened = open(source);
     assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid, "{source}");
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a tolerant solid");
-    };
     let saved = write_opened(&opened, 0, &mut Decider::default()).unwrap();
-    let counts = import.bodies()[body].counts();
-    (
-        [counts.faces, counts.edges, counts.vertices, counts.shells],
-        String::from_utf8(saved.bytes).unwrap(),
-    )
+    (counts(&opened, 0), String::from_utf8(saved.bytes).unwrap())
 }
 
 /// Half a ball with no edges at its poles. One of its circles is written ten
@@ -793,21 +687,15 @@ fn an_edge_of_no_length_bounds_nothing() {
     assert_eq!(open(&source).bodies()[0].tier(), Tier::SurfaceBody);
 }
 
-/// The edges put in at the poles cost the others nothing of what was measured.
+/// A pole is a corner and no edge, so every edge has the faces it was measured on.
 #[test]
 fn a_part_closed_at_a_pole_says_how_far_its_edges_are_from_its_faces() {
     let opened = open(&half_ball());
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a tolerant solid");
-    };
-    let edges = import.bodies()[body].definition().edges();
     let gaps = opened.gaps(0).expect("a body within a tolerance");
-    let poles = edges.iter().filter(|edge| edge.degenerate).count();
-    assert_eq!((edges.len(), poles), (5, 2));
-    for (edge, gap) in edges.iter().zip(gaps) {
-        assert_eq!(edge.name, gap.edge);
-        assert_eq!(edge.degenerate, gap.faces.is_empty(), "{gap:?}");
-    }
+    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+    let edges = solid.model.edges_of_body(solid.body);
+    assert_eq!((edges.len(), gaps.len()), (3, 3));
+    assert!(gaps.iter().all(|edge| !edge.faces.is_empty()), "{gaps:?}");
     let widest = gaps.iter().flat_map(|edge| &edge.faces);
     let widest = widest.map(|face| face.widest.gap_mm).fold(0.0, f64::max);
     assert!((widest - 1e-5).abs() < 1e-7, "{widest}");
@@ -824,9 +712,7 @@ fn an_accuracy_stated_for_the_widest_gap_makes_no_weight_less_sure() {
         weight.unwrap().0.volume
     };
     let plain = open(source);
-    let gaps = plain.gaps(0).unwrap().iter();
-    let gaps = gaps.flat_map(|edge| edge.faces.iter().map(|face| face.widest).chain(edge.corner));
-    let widest = gaps.map(|gap| gap.gap_mm).fold(0.0, f64::max);
+    let widest = widest_gap_mm(&plain, 0);
     let own = volume(&plain);
     for (stated, as_sure) in [(1.1 * widest, true), (0.05, false)] {
         let found = volume(&open(&stating(source, &format!("{stated:?}"))));
@@ -874,10 +760,11 @@ fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
     // The same from a file taken as written, at the tolerance it records.
     let recorded = stating(&saved, "0.00001");
     let opened = open(&recorded);
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("a tolerant solid");
-    };
-    assert!(import.bodies()[body].recorded_tolerance_mm().is_some());
+    let solid = opened.solid(0, &mut Decider::default()).unwrap();
+    for edge in solid.model.edges_of_body(solid.body) {
+        let own = solid.model.edge(edge).tolerance.as_ref();
+        assert_eq!(own.map(|own| own.mm()), Some(&r("0.00001")));
+    }
     same(counts_and_saved(&recorded).0);
     // A pole is the surface's own, and no edge of a file.
     for file in [saved, saved_again] {
@@ -893,13 +780,15 @@ fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
     }
 }
 
+/// The curves that a file gives in the parameters of a face are not read: an edge
+/// lies where its curve in space lies.
 #[test]
-fn a_rebuilt_trace_is_exported_instead_of_an_inconsistent_authored_trace() {
-    let source = common::elliptical_extrusion::SOURCE
-        .replace(
-            "#20=EDGE_CURVE('lower ellipse edge',#18,#18,#12,.F.);",
-            "#20=EDGE_CURVE('lower ellipse edge',#18,#18,#100,.F.);",
-        )
+fn a_copy_of_an_edge_that_lies_elsewhere_changes_nothing() {
+    let half_ball = include_str!("fixtures/half-sphere-missing-poles.step");
+    let start = "#40 = CARTESIAN_POINT('',(0.,-6.28318530718));";
+    let ellipse = common::elliptical_extrusion::SOURCE;
+    let elsewhere = ellipse
+        .replace("#18,#18,#12,.F.);", "#18,#18,#100,.F.);")
         .replace(
             "ENDSEC;\nEND-ISO-10303-21;",
             concat!(
@@ -915,168 +804,19 @@ fn a_rebuilt_trace_is_exported_instead_of_an_inconsistent_authored_trace() {
                 "ENDSEC;\nEND-ISO-10303-21;",
             ),
         );
-    let (native, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source.as_bytes(),
-            &sha256_hex(source.as_bytes()),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    let opened = OpenedStep::of_native(native.unwrap());
-    let native = opened.tolerant_admission().unwrap();
-    assert!(!work.exhausted);
-    let trace = native
-        .evidence()
-        .native_trims
-        .iter()
-        .find(|trace| trace.face == "#37" && trace.edge == "#20")
-        .unwrap();
-    assert!(trace.reconstructed);
-    assert!(trace.source_pcurve.is_none());
-    let tolerance = native.bodies()[0]
-        .definition()
-        .edges()
-        .iter()
-        .find(|edge| edge.name == "#20")
-        .unwrap()
-        .tolerance_mm()
-        .to_f64_nearest();
-    let (surface, curve) = (native.native_surface(16), native.native_curve(100));
-    assert_follows(trace, surface.unwrap(), curve.unwrap(), tolerance);
-    let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
-    assert_ne!(written.opened.bodies()[0].tier(), Tier::SurfaceBody);
-}
-
-/// Each sample of a rebuilt trace lies on the 3D curve of its edge.
-fn assert_follows(
-    trace: &tolerant::admission::NativeTrim,
-    surface: &tolerant::native::NativeSurface,
-    curve: &tolerant::native::NativeCurve,
-    tolerance: f64,
-) {
-    for sample in &trace.samples {
-        let actual = surface
-            .sample(sample.surface, &mut Decider::default())
-            .unwrap();
-        let expected = curve.sample(sample.curve, &mut Decider::default()).unwrap();
-        let residual = (0..3).fold(0.0_f64, |distance, axis| {
-            distance.hypot(actual.point_mm[axis] - expected.point_mm[axis])
-        }) + actual.uncertainty_mm
-            + expected.uncertainty_mm;
-        assert!(
-            residual <= tolerance,
-            "rebuilt trace residual {residual} exceeds {tolerance}"
-        );
-    }
-}
-
-#[test]
-fn an_out_of_domain_source_trace_is_rebuilt_from_the_actual_curve() {
-    let source = include_str!("fixtures/half-sphere-missing-poles.step").replace(
-        "#40 = CARTESIAN_POINT('',(0.,-6.28318530718));",
-        "#40 = CARTESIAN_POINT('',(0.,100.));",
-    );
-    let (native, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source.as_bytes(),
-            &sha256_hex(source.as_bytes()),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    let opened = OpenedStep::of_native(native.unwrap());
-    let native = opened.tolerant_admission().unwrap();
-    assert!(!work.exhausted);
-    let trace = native
-        .evidence()
-        .native_trims
-        .iter()
-        .find(|trace| trace.face == "#17" && trace.edge == "#21")
-        .unwrap();
-    assert!(trace.reconstructed);
-    assert!(trace.source_pcurve.is_none());
-    let tolerance = native.bodies()[0]
-        .definition()
-        .edges()
-        .iter()
-        .find(|edge| edge.name == "#21")
-        .unwrap()
-        .tolerance_mm()
-        .to_f64_nearest();
-    assert!(
-        native
-            .native_surface(33)
-            .unwrap()
-            .location([0.0, 100.0])
-            .is_err()
-    );
-    let (surface, curve) = (native.native_surface(33), native.native_curve(26));
-    assert_follows(trace, surface.unwrap(), curve.unwrap(), tolerance);
-    let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
-    assert_ne!(written.opened.bodies()[0].tier(), Tier::SurfaceBody);
-}
-
-#[test]
-fn pole_aligned_endpoints_report_their_final_curve_and_vertex_incidence() {
-    let source = include_str!("fixtures/half-sphere-missing-poles.step").replace(
-        "#40 = CARTESIAN_POINT('',(0.,-6.28318530718));",
-        "#40 = CARTESIAN_POINT('',(3.14159265359,-6.28318530718));",
-    );
-    let (native, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source.as_bytes(),
-            &sha256_hex(source.as_bytes()),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    let native = native.unwrap();
-    assert!(!work.exhausted);
-    let trace = native
-        .evidence()
-        .native_trims
-        .iter()
-        .find(|trace| trace.face == "#17" && trace.edge == "#21")
-        .unwrap();
-    let body = native.bodies()[0].definition();
-    let edge = body.edges().iter().find(|edge| edge.name == "#21").unwrap();
-    let surface = native.native_surface(33).unwrap();
-    let curve = native.native_curve(26).unwrap();
-    for (endpoint, sample) in [
-        trace.samples.first().unwrap(),
-        trace.samples.last().unwrap(),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert!(sample.surface.parameters[0].cos() > 1.0 - 1e-10);
-        let actual = surface
-            .sample(sample.surface, &mut Decider::default())
-            .unwrap();
-        let expected = curve.sample(sample.curve, &mut Decider::default()).unwrap();
-        let curve_residual = (0..3).fold(0.0_f64, |distance, axis| {
-            distance.hypot(actual.point_mm[axis] - expected.point_mm[axis])
-        }) + actual.uncertainty_mm
-            + expected.uncertainty_mm;
-        assert!((sample.residual_mm - curve_residual).abs() < 1e-12);
-        assert!(edge.tolerance_mm().to_f64_nearest() >= sample.residual_mm);
-        let vertex = &body.vertices()[edge.vertices[if trace.forward {
-            endpoint
-        } else {
-            1 - endpoint
-        }]];
-        let point = vertex
-            .source
-            .point
-            .each_ref()
-            .map(|value| value.to_f64_nearest());
-        let vertex_residual = (0..3).fold(0.0_f64, |distance, axis| {
-            distance.hypot(actual.point_mm[axis] - point[axis])
-        }) + actual.uncertainty_mm;
-        let recorded = sample.vertex_residual_mm.unwrap();
-        assert!((recorded - vertex_residual).abs() < 1e-12);
-        assert!(vertex.tolerance_mm().to_f64_nearest() >= recorded);
+    let moved = |to: &str| half_ball.replace(start, &format!("#40 = CARTESIAN_POINT('',({to}));"));
+    for (plain, source) in [
+        (ellipse, elsewhere),
+        (half_ball, moved("0.,100.")),
+        (half_ball, moved("3.14159265359,-6.28318530718")),
+    ] {
+        assert_ne!(plain, source);
+        let (plain, opened) = (open(plain), open(&source));
+        assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody);
+        assert_eq!(counts(&opened, 0), counts(&plain, 0));
+        assert_eq!(opened.gaps(0), plain.gaps(0));
+        let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+        assert_ne!(written.opened.bodies()[0].tier(), Tier::SurfaceBody);
     }
 }
 
@@ -1155,19 +895,7 @@ fn a_reversed_edge_samples_its_curve_up_to_the_first_knot() {
         .replace(&edge, &edge.replace(".T.)", ".F.)"))
         .replace("ENDSEC;\nEND-ISO-10303-21;", &format!("{points}\nENDSEC;\nEND-ISO-10303-21;"));
     assert_ne!(source, original);
-    let import = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    assert!(
-        import.body_failure(0).is_none(),
-        "{:?}",
-        import
-            .body_failure(0)
-            .map(|failure| (failure.stage, &failure.error))
-    );
-    assert_eq!(import.bodies().len(), 1);
+    let opened = open(&source);
+    let body = &opened.bodies()[0];
+    assert_ne!(body.tier(), Tier::SurfaceBody, "{:?}", body.refusal());
 }

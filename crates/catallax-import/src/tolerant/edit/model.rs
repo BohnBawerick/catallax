@@ -46,7 +46,7 @@ pub(super) struct Added {
 /// An ellipse has its first direction along its longer half.
 ///
 /// A tolerance is the stored one, or what is measured here where that is more. A
-/// face's holds how far healing moved its corners too.
+/// face's holds how far repair moved its corners too.
 pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result<Added, Refusal> {
     let solid = &drawn.solid;
     let reach = Reach::of(solid, drawn.kept, dec)?;

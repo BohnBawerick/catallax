@@ -368,7 +368,7 @@ pub(crate) fn check_faces(
 
 /// Checks one solid's faces, or gives the verdict an identical earlier check
 /// of this opening reached. The default opening checks the same faces in up
-/// to three stages: the file admission, the strict retry of a healed body and
+/// to three stages: the file admission, the strict retry of a repaired body and
 /// the retry after native admission. Each pair's exact proof is the same in
 /// every stage, so a face list checked again is not proved again.
 ///

@@ -1,14 +1,12 @@
 use super::*;
 use crate::tolerant::edit::write_fitted;
-use crate::tolerant::{healing::HealingChange, opened};
+use crate::tolerant::{Change, opened};
 use catallax_recipe::StepId;
 
 use crate::fixtures::{BoxFixture, box_step, r};
 
 fn max_x(solid: &DirectSolid) -> String {
-    let BodyView::Numerical(body) = solid.body() else {
-        panic!("edited material must be numerical");
-    };
+    let body = solid.admission().expect("an edited solid is fitted").body();
     let mut dec = Decider::default();
     let written = write_fitted(body, None, &mut dec).unwrap();
     let file = crate::read_step_with_decider(&written.bytes, &dec).unwrap();
@@ -69,7 +67,7 @@ fn nonzero_sew_is_canonical_for_a_tighter_second_edit() {
             &mut Decider::default(),
         )
         .unwrap();
-        // Initial import already heals a gapped STEP fixture. Instead give the
+        // Initial import already repairs a gapped STEP fixture. Instead give the
         // real publication boundary a bounded, disconnected first-edit proposal;
         // admission and sewing are production code, not substituted evidence.
         let imperfect = proposal.iter_mut().find(|face| face.name == left).unwrap();
@@ -100,8 +98,15 @@ fn nonzero_sew_is_canonical_for_a_tighter_second_edit() {
                 &mut Decider::default(),
             )
             .unwrap();
-        assert!(first.admission().unwrap().healing().report().changes.iter().any(|change| matches!(change,
-            HealingChange::VerticesJoined { distance_upper_mm, .. } if r(distance_upper_mm) > r("0"))));
+        assert!(
+            first
+                .admission()
+                .unwrap()
+                .changes()
+                .iter()
+                .any(|change| matches!(change,
+            Change::VerticesJoined { distance_upper_mm, .. } if r(distance_upper_mm) > r("0")))
+        );
         assert!(first.history()[0].modified_faces.contains(&left));
         let retained_left = first
             .faces()

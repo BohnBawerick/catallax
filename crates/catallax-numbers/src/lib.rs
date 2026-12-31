@@ -31,6 +31,7 @@ mod decider;
 mod facts;
 mod gcd;
 mod generator;
+mod grown;
 mod guard;
 mod height;
 mod identity;
@@ -94,6 +95,7 @@ pub use certificate::{
 pub use decider::test_deadline::{Deadline as TestDeadline, Point as TestDeadlinePoint};
 pub use decider::{BudgetPolicy, Decider, DecisionStats, ExactWork, ProofOwner};
 pub use facts::{Fact, FactBook, FactKind, FactOrigin, FactRead};
+pub use grown::Grown;
 pub use guard::{INTERNAL_FAULT, guard};
 pub use integer::{Integer, ParseErrorKind, ParseNumberError, Sign};
 pub use interval::Interval;
@@ -107,7 +109,7 @@ pub use outcome::{
 };
 pub use poly::{MPoly, Monomial, UPoly};
 pub use rational::Rational;
-pub use real::Real;
+pub use real::{Real, ShortRational};
 pub use real_poly::RealPoly;
 pub use system::{BoxRoots, IsolatedRoot, PolySystem, RootBox};
 pub use unit_roots::{UnitRoot, UnitRoots};

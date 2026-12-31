@@ -233,6 +233,21 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "PENDING",
         Kind::PerThread,
     ),
+    // A spline's value net and the points of the numbers its file states, made
+    // on first use by exact arithmetic run uncounted, with no decision.
+    ("catallax-shapes/src/bspline.rs", "value", Kind::Uncharged),
+    (
+        "catallax-shapes/src/bspline/curve.rs",
+        "value",
+        Kind::Uncharged,
+    ),
+    (
+        "catallax-shapes/src/bspline/controls.rs",
+        "points",
+        Kind::Uncharged,
+    ),
+    // The empty model that new ones are copies of. Making it decides nothing.
+    ("catallax-topology/src/model.rs", "EMPTY", Kind::Uncharged),
     // A spline's derivative nets, made from its value net on first use by
     // exact arithmetic run uncounted, with no decision.
     (

@@ -23,7 +23,6 @@ use catallax_numbers::Sign;
 
 use super::*;
 use crate::exact::{cross, dot, sub};
-use crate::tolerant::TolerantEdge;
 
 mod turns;
 
@@ -40,7 +39,7 @@ const ROUNDING: f64 = 1e-6;
 /// is so short that the move would turn it round. None goes when the body would not open
 /// again from a saved copy.
 pub(super) fn place(
-    body: &mut TolerantBody,
+    body: &mut Draft,
     file: NativeSource<'_>,
     plan: &mut Plan,
     dec: &mut Decider,
@@ -98,7 +97,7 @@ pub(super) fn place(
             None => body.vertices[vertex].source.point.clone(),
         })
     };
-    let moves = |places: &Places, edge: &TolerantEdge| {
+    let moves = |places: &Places, edge: &DraftEdge| {
         edge.vertices.iter().any(|end| places.contains_key(end))
     };
     loop {
@@ -121,7 +120,7 @@ pub(super) fn place(
         return Ok(());
     }
     let moved: BTreeSet<usize> = places.keys().copied().collect();
-    let beside = |edge: &TolerantEdge| edge.vertices.iter().any(|end| moved.contains(end));
+    let beside = |edge: &DraftEdge| edge.vertices.iter().any(|end| moved.contains(end));
     let corners: Vec<_> = (moved.iter())
         .map(|vertex| (*vertex, body.vertices[*vertex].clone()))
         .collect();
@@ -152,7 +151,7 @@ pub(super) fn place(
 
 /// Whether something sure can be said of the sides of a body, as whoever opens a copy of
 /// it asks. One that is too much work to look at is taken as it is.
-fn stands(body: &TolerantBody, file: NativeSource<'_>, dec: &mut Decider) -> Result<bool, Error> {
+fn stands(body: &Draft, file: NativeSource<'_>, dec: &mut Decider) -> Result<bool, Error> {
     if !body.closes() {
         return Ok(true);
     }
@@ -201,7 +200,7 @@ fn misses(curve: &Curve, place: &Vec3, by: f64) -> bool {
 
 /// Draws those straight edges anew whose line misses one of their corners by more than
 /// rounding, and none by more than `limit`. Says whether there was one.
-fn draw(body: &mut TolerantBody, limit: f64, which: impl Fn(&TolerantEdge) -> bool) -> bool {
+fn draw(body: &mut Draft, limit: f64, which: impl Fn(&DraftEdge) -> bool) -> bool {
     let mut any = false;
     for edge in &mut body.edges {
         let [from, to] = edge.vertices.map(|end| &body.vertices[end].source.point);
@@ -227,11 +226,11 @@ fn draw(body: &mut TolerantBody, limit: f64, which: impl Fn(&TolerantEdge) -> bo
 /// A body with the corners that pass each other on a circle where [`place`] puts them.
 /// `None` where there are none.
 pub(crate) fn untangled(
-    body: &TolerantBody,
+    body: &Draft,
     parsed: &crate::geometry_source::ParsedStep,
     mm_per_unit: &Rational,
     dec: &mut Decider,
-) -> Result<Option<TolerantBody>, Error> {
+) -> Result<Option<Draft>, Error> {
     let passed = turns::passed(body, dec)?;
     if passed.is_empty() || parsed.recorded_tolerance(mm_per_unit).is_some() {
         return Ok(None);
@@ -245,7 +244,7 @@ pub(crate) fn untangled(
 
 /// Draws every straight edge from corner to corner whose line misses one of them. What it
 /// is for is no solid otherwise, so a line may miss them by more than a corner may move.
-pub(crate) fn straighten(body: &mut TolerantBody, dec: &mut Decider) -> Result<bool, Error> {
+pub(crate) fn straighten(body: &mut Draft, dec: &mut Decider) -> Result<bool, Error> {
     for edge in &mut body.edges {
         if let Some(line) = known(&edge.curve, &["LINE"], dec)? {
             edge.curve = line;
@@ -256,12 +255,12 @@ pub(crate) fn straighten(body: &mut TolerantBody, dec: &mut Decider) -> Result<b
 }
 
 /// Puts corners in their places and keeps how far each went.
-fn put(body: &mut TolerantBody, plan: &mut Plan, places: Places) {
+fn put(body: &mut Draft, plan: &mut Plan, places: Places) {
     for (vertex, (place, moved)) in places {
         body.vertices[vertex].moved_mm = moved.clone();
         let source = &mut body.vertices[vertex].source;
         source.point = place;
-        plan.changes.push(HealingChange::CornerPlaced {
+        plan.changes.push(Change::CornerPlaced {
             body: body.name.clone(),
             vertex: source.name.clone(),
             distance_upper_mm: moved.to_string(),

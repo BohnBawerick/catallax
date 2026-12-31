@@ -447,7 +447,7 @@ fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
             // So has the proof of the opened body that is asked for.
             let proved = opened.prove(0, dec);
             assert!(proved.is_err() || opened.unsure_side(0).is_none());
-            if let Some(opened::BodyView::Certified { model, body }) = opened.body(0) {
+            if let Some((model, body)) = opened.exact(0) {
                 let found = weigh_body(model, body, WITHIN, dec).unwrap();
                 let what = format!("{name}, {way} turned, proved");
                 holds(&what, found.volume, volume, 1e-4 * volume);
@@ -699,7 +699,7 @@ fn a_surface_model_that_closes_weighs_what_its_solid_does() {
         holds(&way, found.volume, volume, 1e-4 * volume);
         let proved = opened.prove(0, dec);
         assert!(sewn || proved.is_ok(), "{way}: {proved:?}");
-        if let Some(opened::BodyView::Certified { model, body }) = opened.body(0) {
+        if let Some((model, body)) = opened.exact(0) {
             let found = weigh_body(model, body, WITHIN, dec).unwrap();
             holds(
                 &format!("{way}, proved"),

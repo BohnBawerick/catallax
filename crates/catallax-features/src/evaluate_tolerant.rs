@@ -5,9 +5,8 @@
 
 use super::*;
 use catallax_import::tolerant::{
-    admission::TolerantImport,
     edit::{self, DrillBand, EditSheet, EditSolid, HoleStart, StoredSolid},
-    opened::{BodyView, OpenedStep},
+    opened::OpenedStep,
 };
 use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
 
@@ -52,16 +51,6 @@ impl TolerantEvaluation {
     /// so a maker should be told.
     pub fn touches(&self) -> &[[f64; 3]] {
         &self.touches
-    }
-    /// The file and the place in it of each body with stored tolerances.
-    /// After a step has changed the part these are all its lumps. An import
-    /// that no step changed holds the bodies of its file as they opened, and
-    /// those that opened exact are not among these.
-    pub fn bodies(&self) -> impl Iterator<Item = (&TolerantImport, usize)> + '_ {
-        (0..self.opened.bodies().len()).filter_map(|i| match self.opened.body(i)? {
-            BodyView::Tolerant { import, body } => Some((import, body)),
-            _ => None,
-        })
     }
     /// The STEP file the result was written to and opened from. `None` for an
     /// import that no later step has changed.

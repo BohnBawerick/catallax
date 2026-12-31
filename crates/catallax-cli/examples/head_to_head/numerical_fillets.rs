@@ -131,12 +131,12 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
 /// was opened from.
 fn stated(evaluation: &TolerantEvaluation, out: &Path, limit: u64) -> io::Result<Value> {
     let (meshes, mut preview) = observe(limit, || {
-        evaluation
-            .bodies()
-            .map(|(import, body)| {
+        let opened = evaluation.opened();
+        (0..opened.bodies().len())
+            .map(|body| {
                 let dec = &mut Decider::default();
-                let filled = import.filled_to_draw(body, dec)?;
-                catallax_mesh::preview_body(&filled.model, filled.body, &Default::default(), dec)
+                let solid = opened.solid(body, dec)?;
+                catallax_mesh::preview_body(&solid.model, solid.body, &Default::default(), dec)
             })
             .collect::<Result<Vec<_>, _>>()
     });

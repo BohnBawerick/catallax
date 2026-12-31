@@ -6,9 +6,8 @@ mod drawing;
 mod step_file;
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::admission::import_step;
-use catallax_import::tolerant::opened::{BodyView, open_step};
-use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions, preview_body};
+use catallax_import::tolerant::opened::open_step;
+use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::StepId;
 use std::collections::BTreeMap;
@@ -240,32 +239,21 @@ fn a_hole_that_touches_the_edge_of_its_face_is_drawn() {
                 };
                 let step = StepId::new("block").unwrap();
                 let opened = open_step(&source, &hash, &step, Default::default(), dec).unwrap();
-                check(
-                    "opened",
-                    match opened.body(0) {
-                        Some(BodyView::Certified { model, body }) => {
-                            match preview_body(model, body, &options, dec) {
-                                Ok(mesh) => fault(&mesh, truth),
-                                Err(refusal) => Some(format!("{refusal:?}")),
-                            }
-                        }
-                        Some(BodyView::Tolerant { import, body }) => {
-                            match drawing::of_opened(import, body, &options, dec) {
-                                Ok(mesh) => fault(&mesh, truth),
-                                Err(refusal) => Some(format!("{refusal:?}")),
-                            }
-                        }
-                        _ => Some(format!("{:?}", opened.first_refusal())),
-                    },
-                );
-                let import = import_step(&source, &hash, Default::default(), dec).unwrap();
-                check(
-                    "as admitted",
-                    match drawing::of_opened(&import, 0, &options, dec) {
-                        Ok(mesh) => fault(&mesh, truth),
-                        Err(refusal) => Some(format!("{refusal:?}")),
-                    },
-                );
+                let read = drawing::unproved(&source);
+                for (way, opened) in [("opened", &opened), ("as read", &read)] {
+                    assert!(
+                        !opened.bodies()[0].is_loose(),
+                        "{:?}",
+                        opened.first_refusal()
+                    );
+                    check(
+                        way,
+                        match drawing::of_opened(opened, 0, &options, dec) {
+                            Ok(mesh) => fault(&mesh, truth),
+                            Err(refusal) => Some(format!("{refusal:?}")),
+                        },
+                    );
+                }
             }
         }
     }

@@ -3,11 +3,12 @@
 #[path = "common/drawing.rs"]
 mod drawing;
 
-use catallax_import::tolerant::opened::{BodyView, open_step};
-use catallax_import::{Surface, read_step, sha256_hex, tolerant::admission::import_step};
+use catallax_import::tolerant::opened::open_step;
+use catallax_import::{Surface, read_step, sha256_hex};
 use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
+use catallax_topology::Tolerance;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &[u8] = include_bytes!("../../catallax-import/tests/fixtures/spline-roof.step");
@@ -178,9 +179,9 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
     };
     assert!(drawing::of_file(SOURCE, &options, &mut Decider::default()).is_err());
     let mut dec = Decider::default();
-    let import = import_step(SOURCE, &sha256_hex(SOURCE), Default::default(), &mut dec).unwrap();
+    let opened = drawing::unproved(SOURCE);
     let (result, work) = with_operation_budget(10, || {
-        drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec)
+        drawing::of_opened(&opened, 0, &PreviewOptions::default(), &mut dec)
     });
     assert!(result.is_err());
     assert!(work.exhausted && work.used <= 10);
@@ -188,30 +189,31 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
 
 #[test]
 fn a_line_that_misses_its_corners_says_by_how_much() {
-    // #111 is above the roof, so the line runs beside the corners it should
-    // join. The box is drawn closed through the corners, and the edge carries
-    // the whole distance to its own line.
+    // #111 is above the roof, so the line runs beside the corners it should join, 1.25
+    // over the roof and 0.5 beside the wall. The box is drawn closed through the corners.
+    // The edge says how far its line is from its faces, and each corner how far it is
+    // from the line.
     let source = std::str::from_utf8(SOURCE)
         .unwrap()
         .replace("#21=LINE('',#1,#20);", "#21=LINE('',#111,#20);");
     let mut dec = Decider::default();
-    let import = import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut dec,
-    )
-    .unwrap();
-    let filled = import.filled_to_draw(0, &mut dec).unwrap();
-    let edge = filled.edges.iter().find(|(name, _)| name == "#22").unwrap();
-    let edge = filled.model.edge(edge.1.unwrap());
-    let stated = edge.tolerance.as_ref().unwrap().mm().to_f64_nearest();
-    let missed = 0.5f64.hypot(1.25);
-    assert!(
-        (missed..missed + 1e-6).contains(&stated),
-        "{stated} for {missed}"
-    );
-    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    let opened = drawing::unproved(source.as_bytes());
+    let solid = opened.solid(0, &mut dec).unwrap();
+    let edge = solid.edges.iter().find(|(name, _)| name == "#22").unwrap();
+    let edge = solid.model.edge(edge.1.unwrap());
+    let says = |stated: &Option<Tolerance>, missed: f64| {
+        let stated = stated.as_ref().unwrap().mm().to_f64_nearest();
+        assert!(
+            (missed..missed + 1e-6).contains(&stated),
+            "{stated} for {missed}"
+        );
+    };
+    says(&edge.tolerance, 1.25);
+    for corner in [edge.start, edge.end] {
+        let corner = solid.model.vertex(corner.unwrap());
+        says(&corner.tolerance, 0.5f64.hypot(1.25));
+    }
+    let drawn = drawing::of_opened(&opened, 0, &PreviewOptions::default(), &mut dec).unwrap();
     assert!(drawn.omitted.is_empty());
 }
 
@@ -274,12 +276,12 @@ fn a_surface_with_a_hairline_tear_is_drawn_whole_and_says_how_far_it_is_off() {
 fn torn_roof_drawn(apart: f64) -> (f64, Vec<[f64; 3]>) {
     let mut dec = Decider::default();
     let source = torn_roof(apart);
-    let import = import_step(&source, &sha256_hex(&source), Default::default(), &mut dec).unwrap();
-    let filled = import.filled_to_draw(0, &mut dec).unwrap();
-    let roof = (filled.faces.iter()).find(|(name, _)| name == "#117");
-    let face = filled.model.face(roof.unwrap().1);
+    let opened = drawing::unproved(&source);
+    let solid = opened.solid(0, &mut dec).unwrap();
+    let roof = (solid.faces.iter()).find(|(name, _)| name == "#117");
+    let face = solid.model.face(roof.unwrap().1);
     let off = face.tolerance.as_ref().unwrap().mm().to_f64_nearest();
-    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    let drawn = drawing::of_opened(&opened, 0, &PreviewOptions::default(), &mut dec).unwrap();
     assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
     (off, drawn.positions)
 }
@@ -396,17 +398,17 @@ fn a_sheet_set_off_from_a_torn_one_is_drawn_and_says_how_far_it_may_be_off() {
     let (step, lift) = (1.0, 0.25);
     let mut dec = Decider::default();
     let source = torn_sheet(step, lift);
-    let import = import_step(&source, &sha256_hex(&source), Default::default(), &mut dec).unwrap();
-    let filled = import.filled_to_draw(0, &mut dec).unwrap();
+    let opened = drawing::unproved(&source);
+    let solid = opened.solid(0, &mut dec).unwrap();
     let off = |(_, face): &(String, _)| {
-        let tolerance = &filled.model.face(*face).tolerance;
+        let tolerance = &solid.model.face(*face).tolerance;
         tolerance.as_ref().unwrap().mm().to_f64_nearest()
     };
     // The way across looks along the sheet: what is set off from it is that much farther
     // from the edges of either side.
-    let most = filled.faces.iter().map(off).fold(0.0, f64::max);
+    let most = solid.faces.iter().map(off).fold(0.0, f64::max);
     assert!(most >= step + lift, "{most}");
-    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    let drawn = drawing::of_opened(&opened, 0, &PreviewOptions::default(), &mut dec).unwrap();
     assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
     // Either half lies where its own edges are, and the way across goes straight from one
     // to the other.
@@ -584,10 +586,8 @@ fn a_flat_sheet_that_folds_over_itself_is_drawn_on_both_sides_of_the_fold() {
         &mut dec,
     )
     .unwrap();
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("the sheet is not within a tolerance")
-    };
-    let drawn = drawing::of_opened(import, body, &options, &mut dec).unwrap();
+    assert!(opened.gaps(0).is_some());
+    let drawn = drawing::of_opened(&opened, 0, &options, &mut dec).unwrap();
     assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
     // One side faces up and the other down. The arch goes (10, 20 - 40 t) and the sweep
     // (3, 2), so a strip of the sheet has the area 120 t - 40: -20/3 before the fold and

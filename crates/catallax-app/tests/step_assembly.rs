@@ -9,7 +9,7 @@ use catallax_app::step_assembly::{
     OpenedStepAssembly, StepAssembly, StepComponent, StepContent, StepDefinition, open, write,
 };
 use catallax_import::assembly::read_step_assembly;
-use catallax_import::tolerant::opened::{BodyView, Tier};
+use catallax_import::tolerant::opened::Tier;
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::Pose;
@@ -191,9 +191,7 @@ fn volumes(opened: &OpenedStepAssembly) -> BTreeMap<String, f64> {
         .iter()
         .filter_map(|(&index, part)| {
             let part = part.as_ref().ok()?;
-            let Some(BodyView::Certified { model, body }) = part.body(0) else {
-                return None;
-            };
+            let (model, body) = part.exact(0)?;
             assert_eq!(part.bodies()[0].tier(), Tier::ValidSolid);
             let measured = volume(model, body, &Accuracy::default(), &mut Decider::default())
                 .unwrap()

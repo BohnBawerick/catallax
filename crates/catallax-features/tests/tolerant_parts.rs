@@ -13,8 +13,8 @@ use catallax_features::{
 };
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened, write_opened};
-use catallax_import::tolerant::healing::HealingChange;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, Tier, open_step};
+use catallax_import::tolerant::{Change, Filled};
 use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
@@ -131,21 +131,26 @@ fn edge(faces: [&str; 2]) -> Value {
     json!([{"between": faces.map(|key| json!({"step": "part", "role": {"imported": {"key": key}}}))}])
 }
 
-/// The volume inside the display mesh, which is close on these parts.
+/// The largest tolerance of an opened body, in millimetres.
+fn known_mm(solid: &Filled) -> f64 {
+    let own = solid.model.largest_tolerance(solid.body);
+    own.expect("a tolerance").mm().to_f64_nearest()
+}
+
 /// Every edge of a result says how far it is from its faces, and none is farther
 /// than the result states.
 fn told(opened: &OpenedStep) {
     for i in 0..opened.bodies().len() {
-        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
+        if opened.exact(i).is_some() || opened.bodies()[i].is_loose() {
             continue;
-        };
-        let body = import.bodies()[body].definition();
-        let most = 1.5 * body.maximum_tolerance_mm().to_f64_nearest() + 1e-6;
+        }
+        let solid = opened.solid(i, &mut Decider::default()).unwrap();
+        let most = 1.5 * known_mm(solid) + 1e-6;
         let gaps = opened.gaps(i).expect("what the step measured");
-        assert_eq!(gaps.len(), body.edges().len());
-        for (gap, edge) in gaps.iter().zip(body.edges()) {
-            assert_eq!(gap.edge, edge.name);
-            assert_eq!(gap.faces.is_empty(), edge.degenerate, "{gap:?}");
+        assert_eq!(gaps.len(), solid.edges.len());
+        for (gap, (name, edge)) in gaps.iter().zip(&solid.edges) {
+            assert_eq!(gap.edge, *name);
+            assert_eq!(gap.faces.is_empty(), edge.is_none(), "{gap:?}");
             let widest = gap.faces.iter().map(|face| &face.widest);
             assert!(
                 widest.chain(&gap.corner).all(|g| g.gap_mm <= most),
@@ -155,6 +160,7 @@ fn told(opened: &OpenedStep) {
     }
 }
 
+/// The volume inside the display mesh, which is close on these parts.
 fn volume(result: &TolerantEvaluation) -> f64 {
     let opened = result.opened();
     told(opened);
@@ -164,11 +170,11 @@ fn volume(result: &TolerantEvaluation) -> f64 {
     };
     (0..opened.bodies().len())
         .map(|i| {
-            let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
-                panic!("a result is always a tolerant body");
-            };
-            let mesh = drawing::of_opened(import, body, &options, &mut Decider::default()).unwrap();
-            assert_eq!(mesh.faces.len(), import.bodies()[body].counts().faces);
+            assert!(opened.gaps(i).is_some());
+            let dec = &mut Decider::default();
+            let mesh = drawing::of_opened(opened, i, &options, dec).unwrap();
+            let solid = opened.solid(i, dec).unwrap();
+            assert_eq!(mesh.faces.len(), solid.faces.len());
             mesh.triangles
                 .iter()
                 .map(|t| {
@@ -243,22 +249,16 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             .unwrap();
             assert_eq!(again.bodies().len(), lumps);
             let face_names = |opened: &OpenedStep| -> Vec<String> {
-                opened
-                    .tolerant_admission()
-                    .unwrap()
-                    .bodies()
-                    .iter()
-                    .flat_map(|body| body.definition().shells())
-                    .flat_map(|shell| &shell.faces)
-                    .map(|face| face.name.clone())
+                let dec = &mut Decider::default();
+                (0..opened.bodies().len())
+                    .flat_map(|i| opened.solid(i, dec).unwrap().faces.clone())
+                    .map(|(name, _)| name)
                     .collect()
             };
             let names = face_names(result.opened());
             assert_eq!(names.len(), result.face_origins().len());
             assert!(result.face_origins().values().all(|o| !o.is_empty()));
-            if again.tolerant_admission().is_some() {
-                assert_eq!(names, face_names(&again));
-            }
+            assert_eq!(names, face_names(&again));
         }
     }
 }
@@ -2072,11 +2072,9 @@ fn open_edges(result: &TolerantEvaluation) -> usize {
     let opened = result.opened();
     let mut open = 0;
     for i in 0..opened.bodies().len() {
-        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
-            panic!("a result is always a tolerant body");
-        };
+        assert!(opened.gaps(i).is_some());
         let mesh =
-            drawing::of_opened(import, body, &Default::default(), &mut Decider::default()).unwrap();
+            drawing::of_opened(opened, i, &Default::default(), &mut Decider::default()).unwrap();
         let why: Vec<_> = mesh.omitted.iter().map(|left| left.reason()).collect();
         assert!(why.is_empty(), "{why:?}");
         let mut ids = std::collections::BTreeMap::new();
@@ -2420,10 +2418,7 @@ fn exact_part(step: Value) -> Part {
     )
     .unwrap();
     let part = part(Box::leak(bytes.into_boxed_slice()));
-    assert!(matches!(
-        part.opened.body(0),
-        Some(BodyView::Certified { .. })
-    ));
+    assert!(part.opened.exact(0).is_some());
     part
 }
 
@@ -6342,7 +6337,7 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
     // One corner is where the file has its three flats start.
     let placed: Vec<f64> = (part.opened.bodies()[0].changes().iter())
         .map(|change| match change {
-            HealingChange::CornerPlaced {
+            Change::CornerPlaced {
                 distance_upper_mm, ..
             } => Rational::parse(distance_upper_mm).unwrap().to_f64_nearest(),
             other => panic!("{other:?}"),
@@ -6351,12 +6346,11 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
     assert_eq!(placed.len(), 15);
     assert!(placed.iter().all(|far| *far < 3e-4), "{placed:?}");
     // The edges go with their corners, so nothing is off its flats any more. How far that
-    // took the corners is what the body and its weight are known to.
-    let Some(BodyView::Tolerant { import, body }) = part.opened.body(0) else {
-        panic!("{:?}", part.opened.bodies()[0]);
-    };
-    let known = import.bodies()[body].definition().maximum_tolerance_mm();
-    assert!(placed.iter().all(|far| *far <= known.to_f64_nearest()));
+    // took the corners is told with the gaps of their edges.
+    let gaps = part.opened.gaps(0).unwrap().iter();
+    let known = gaps.filter_map(|edge| edge.corner).map(|gap| gap.gap_mm);
+    let known = known.fold(0.0, f64::max);
+    assert!(placed.iter().all(|far| *far <= known));
     let again = |bytes: &[u8]| {
         let (sha, step) = (
             catallax_import::sha256_hex(bytes),

@@ -906,7 +906,7 @@ struct Cell {
 }
 
 /// The pieces of a patch that a search for a foot goes through, and whether
-/// the patch closes on itself in each direction. Read once.
+/// the patch closes on itself in each direction, and its size. Read once.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Samples {
     net: std::sync::OnceLock<std::sync::Arc<Net>>,

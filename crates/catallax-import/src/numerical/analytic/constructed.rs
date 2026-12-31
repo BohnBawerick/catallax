@@ -1,15 +1,14 @@
 //! Constructed faces share import's sewing and finite-parameter reconstruction.
 
 use super::*;
-use crate::tolerant::{ToleranceOptions, healing::HealedFile};
+use crate::tolerant::{Change, ToleranceOptions};
 
-/// A separately admitted numerical solid and the original sewing evidence.
-/// A diagnostic definition fingerprint is not an imported STEP source identity.
+/// A separately admitted numerical solid and what the sewing changed.
 #[derive(Debug)]
 pub struct SewnSurfaceBody {
     body: n::Admission,
     faces: std::sync::Arc<[crate::Face]>,
-    healing: HealedFile,
+    changes: Vec<Change>,
     pair_checks: Vec<NumericalSourcePairCheck>,
     pair_summary: Vec<NumericalSourcePairSummary>,
     topology_repairs: Vec<NumericalTopologyRepair>,
@@ -25,9 +24,9 @@ impl SewnSurfaceBody {
     pub(crate) fn shared_faces(&self) -> std::sync::Arc<[crate::Face]> {
         self.faces.clone()
     }
-    /// Immutable original surface definitions, seam matches and repair caps.
-    pub fn healing(&self) -> &HealedFile {
-        &self.healing
+    /// What the sewing joined and turned.
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
     }
     /// Actual source-pair checks, including explicitly unresolved conditions.
     pub fn source_pair_checks(&self) -> &[NumericalSourcePairCheck] {
@@ -83,18 +82,16 @@ pub(crate) fn sew_with_reconstruction(
         })
         .0;
     }
-    let healed = crate::tolerant::healing::constructed::sew(name, faces, sewing, dec)?;
-    dec.charge_work(healed.report().issues.len() as u64)?;
-    if healed.bodies().len() != 1
-        || healed.report().issues.iter().any(|issue| {
-            !issue.code.ends_with("-pending")
-                && issue.code != "solid.unresolved-prerequisites"
-                && issue.code != "wire.small-line-requires-curved-or-empty-boundary-analysis"
-        })
-    {
+    let sewn = crate::tolerant::repair::constructed::sew(name, faces, sewing, dec)?;
+    dec.charge_work(sewn.issues.len() as u64)?;
+    if sewn.issues.iter().any(|issue| {
+        !issue.code.ends_with("-pending")
+            && issue.code != "solid.unresolved-prerequisites"
+            && issue.code != "wire.small-line-requires-curved-or-empty-boundary-analysis"
+    }) {
         return Err(not_one_solid());
     }
-    let mut file = healed.definition(dec)?;
+    let mut file = sewn.draft.definition(&Rational::one(), dec)?;
     let mut model = file.surface_models.pop().ok_or_else(|| {
         Refusal::new(
             "surface.sew-kind",
@@ -133,7 +130,7 @@ pub(crate) fn sew_with_reconstruction(
     Ok(SewnSurfaceBody {
         body,
         faces,
-        healing: healed,
+        changes: sewn.changes,
         pair_checks: source_checks.pairs,
         pair_summary: source_checks.summary,
         topology_repairs,

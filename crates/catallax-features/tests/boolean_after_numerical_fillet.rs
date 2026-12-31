@@ -128,9 +128,10 @@ fn assert_pattern_origins(
         panic!("{pattern}: a cut across fitted rounds states a tolerance");
     };
     let mut points = std::collections::BTreeMap::<String, Vec<[f64; 3]>>::new();
-    for (import, body) in edited.bodies() {
+    let opened = edited.opened();
+    for body in 0..opened.bodies().len() {
         let options = PreviewOptions::default();
-        let mesh = drawing::of_opened(import, body, &options, &mut Decider::default()).unwrap();
+        let mesh = drawing::of_opened(opened, body, &options, &mut Decider::default()).unwrap();
         for triangle in &mesh.triangles {
             let at = triangle.vertices.map(|i| mesh.positions[i]);
             points

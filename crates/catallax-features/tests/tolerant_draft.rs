@@ -9,7 +9,7 @@ use catallax_features::{
     EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
 };
 use catallax_import::tolerant::edit::{Blend, BooleanKind, Draft, EditSolid};
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, open_step};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{EdgeSelection, FaceRef, Recipe, StepId};
 use serde_json::{Value, json};
@@ -109,11 +109,9 @@ fn drawn(opened: &OpenedStep) -> f64 {
     };
     let mut sum = 0.0;
     for i in 0..opened.bodies().len() {
-        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
-            panic!("a result is always a tolerant body");
-        };
+        assert!(opened.gaps(i).is_some());
         let dec = &mut Decider::default();
-        let mesh = drawing::of_opened(import, body, &options, dec);
+        let mesh = drawing::of_opened(opened, i, &options, dec);
         let mesh = mesh.unwrap();
         for t in &mesh.triangles {
             let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);

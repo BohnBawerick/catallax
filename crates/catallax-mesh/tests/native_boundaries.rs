@@ -12,23 +12,14 @@ use catallax_numbers::{Decider, Rational, with_operation_budget};
 fn reconstructed_pole_edges_preserve_the_half_sphere_display() {
     let source =
         include_bytes!("../../catallax-import/tests/fixtures/half-sphere-missing-poles.step");
-    let (import, import_work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source,
-            &sha256_hex(source),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    let import = import.unwrap();
-    assert!(!import_work.exhausted);
+    let opened = drawing::unproved(source);
     let options = PreviewOptions {
         chord_tolerance: Rational::parse("0.02").unwrap(),
         angular_deviation: None,
         max_vertices: 20_000,
     };
     // Preview has no implicit work allowance. This checks geometry, not latency.
-    let preview = drawing::of_opened(&import, 0, &options, &mut Decider::default()).unwrap();
+    let preview = drawing::of_opened(&opened, 0, &options, &mut Decider::default()).unwrap();
     let mut sphere_area = 0.0;
     let mut plane_area = 0.0;
     let mut highest_y: f64 = 0.0;
@@ -64,7 +55,7 @@ fn reconstructed_pole_edges_preserve_the_half_sphere_display() {
         (plane_area - std::f64::consts::PI).abs() < 0.15,
         "cut-plane area {plane_area}"
     );
-    if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+    if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
         let mut obj = String::new();
         for point in &preview.positions {
             obj.push_str(&format!("v {} {} {}\n", point[0], point[1], point[2]));
@@ -102,18 +93,9 @@ fn repaired_line_previews_ignore_vector_scale_and_source_length_units() {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let (import, work) = with_operation_budget(20_000_000, || {
-            tolerant::admission::import_step(
-                source.as_bytes(),
-                &sha256_hex(source.as_bytes()),
-                Default::default(),
-                &mut Decider::default(),
-            )
-        });
-        let import = import.unwrap();
-        assert!(!work.exhausted);
+        let opened = drawing::unproved(source.as_bytes());
         let preview = drawing::of_opened(
-            &import,
+            &opened,
             0,
             &PreviewOptions {
                 chord_tolerance: Rational::parse("0.02").unwrap(),
@@ -181,21 +163,16 @@ fn an_open_sheet_is_drawn_and_saved_as_one() {
         .into_bytes();
     for _ in 0..2 {
         let dec = &mut Decider::default();
-        let import =
-            tolerant::admission::import_step(&bytes, &sha256_hex(&bytes), Default::default(), dec)
-                .unwrap();
-        let opened = tolerant::opened::OpenedStep::of_native(import);
-        let import = opened.tolerant_admission().unwrap();
-        let [sheet] = import.bodies() else {
-            panic!("{} bodies", import.bodies().len());
-        };
-        assert_eq!(sheet.kind(), BodyKind::Surface);
+        let opened = drawing::unproved(&bytes);
+        assert_eq!(opened.bodies().len(), 1);
+        let sheet = opened.solid(0, dec).unwrap();
+        assert_eq!(sheet.model.body(sheet.body).kind, BodyKind::Surface);
         let options = PreviewOptions {
             chord_tolerance: Rational::parse("0.02").unwrap(),
             angular_deviation: None,
             max_vertices: 2_000,
         };
-        let preview = drawing::of_opened(import, 0, &options, dec).unwrap();
+        let preview = drawing::of_opened(&opened, 0, &options, dec).unwrap();
         assert!(preview.omitted.is_empty());
         assert_eq!(preview.faces.len(), 5);
         // The volume between the sheet and the origin, a corner of the box, is
@@ -258,16 +235,7 @@ fn a_vertex_admitted_off_a_face_previews_within_the_request_allowance() {
         .collect::<Vec<_>>()
         .join("\n");
     let moved = moved.unwrap();
-    let (import, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source.as_bytes(),
-            &sha256_hex(source.as_bytes()),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    let import = import.unwrap();
-    assert!(!work.exhausted);
+    let opened = drawing::unproved(source.as_bytes());
     for angular_deviation in [None, Some(Rational::parse("0.2617993875").unwrap())] {
         let options = PreviewOptions {
             chord_tolerance: Rational::parse("0.01").unwrap(),
@@ -275,7 +243,7 @@ fn a_vertex_admitted_off_a_face_previews_within_the_request_allowance() {
             max_vertices: 2_000,
         };
         let (preview, work) = with_operation_budget(100_000_000, || {
-            drawing::of_opened(&import, 0, &options, &mut Decider::default())
+            drawing::of_opened(&opened, 0, &options, &mut Decider::default())
         });
         let preview = preview.unwrap();
         assert!(work.used < 1_000_000, "preview work {}", work.used);
@@ -294,23 +262,14 @@ fn a_vertex_admitted_off_a_face_previews_within_the_request_allowance() {
 fn a_native_sphere_previews_within_a_fraction_of_the_request_allowance() {
     let source =
         include_bytes!("../../catallax-import/tests/fixtures/half-sphere-missing-poles.step");
-    let (import, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
-            source,
-            &sha256_hex(source),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    let import = import.unwrap();
-    assert!(!work.exhausted);
+    let opened = drawing::unproved(source);
     let options = PreviewOptions {
         chord_tolerance: Rational::parse("0.02").unwrap(),
         angular_deviation: None,
         max_vertices: 20_000,
     };
     let (preview, work) = with_operation_budget(100_000_000, || {
-        drawing::of_opened(&import, 0, &options, &mut Decider::default())
+        drawing::of_opened(&opened, 0, &options, &mut Decider::default())
     });
     let preview = preview.unwrap();
     assert!(work.used < 5_000_000, "preview work {}", work.used);
@@ -342,7 +301,7 @@ fn a_native_sphere_previews_within_a_fraction_of_the_request_allowance() {
 // takes that and measures nothing (check once, roadmap item 3.0A step 5).
 #[test]
 fn a_reopened_rolling_ball_rim_previews_within_the_request_allowance() {
-    use catallax_import::tolerant::opened::{BodyView, open_step};
+    use catallax_import::tolerant::opened::open_step;
     let source = include_bytes!("fixtures/reopened-rolling-ball-rim-r2.step");
     // The default opening installs no allowance for native admission.
     let opened = open_step(
@@ -353,17 +312,16 @@ fn a_reopened_rolling_ball_rim_previews_within_the_request_allowance() {
         &mut Decider::default(),
     )
     .unwrap();
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        panic!("the rim opens as a native tolerant body");
-    };
-    assert!(import.bodies()[body].recorded_tolerance_mm().is_some());
+    assert!(opened.gaps(0).is_some(), "the rim opens within a tolerance");
+    // The two drawings below are compared by their work, so neither pays for the solid.
+    opened.solid(0, &mut Decider::default()).unwrap();
     // SolidDraft's display request: the default chord and 15 degrees.
     let options = PreviewOptions::from(&catallax_mesh::MeshOptions {
         angular_deviation: Some(Rational::parse("0.2617993875").unwrap()),
         ..Default::default()
     });
     let (preview, work) = with_operation_budget(100_000_000, || {
-        drawing::of_opened(import, body, &options, &mut Decider::default())
+        drawing::of_opened(&opened, 0, &options, &mut Decider::default())
     });
     let preview = preview.unwrap();
     assert!(work.used < 20_000_000, "preview work {}", work.used);
@@ -376,7 +334,7 @@ fn a_reopened_rolling_ball_rim_previews_within_the_request_allowance() {
     let volume = volume(&preview);
     assert!((volume - 318_005.673).abs() < 2.5, "volume {volume}");
     let (coarse, budget) = with_operation_budget(work.used - 1, || {
-        drawing::of_opened(import, body, &options, &mut Decider::default())
+        drawing::of_opened(&opened, 0, &options, &mut Decider::default())
     });
     let coarse = coarse.unwrap();
     assert!(!budget.exhausted);
@@ -427,15 +385,9 @@ END-ISO-10303-21;";
 #[test]
 fn a_periodic_conical_face_closes_at_its_declared_vertex() {
     let source = PERIODIC_CONE.as_bytes();
-    let import = tolerant::admission::import_step(
-        source,
-        &sha256_hex(source),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let opened = drawing::unproved(source);
     let view = drawing::of_opened(
-        &import,
+        &opened,
         0,
         &PreviewOptions::from(&catallax_mesh::MeshOptions::default()),
         &mut Decider::default(),
@@ -472,16 +424,10 @@ fn a_native_face_with_no_finite_trim_does_not_hide_its_neighbour() {
     // The valid disk shares its circle with the unbounded cylindrical face.
     let source = cylinder_with_one_rim();
     let source = source.as_bytes();
-    let import = tolerant::admission::import_step(
-        source,
-        &sha256_hex(source),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let opened = drawing::unproved(source);
     let (preview, work) = with_operation_budget(100_000_000, || {
         drawing::of_opened(
-            &import,
+            &opened,
             0,
             &PreviewOptions::default(),
             &mut Decider::default(),
@@ -507,7 +453,7 @@ fn a_native_face_with_no_finite_trim_does_not_hide_its_neighbour() {
     );
     let (refusal, work) = with_operation_budget(0, || {
         drawing::of_opened(
-            &import,
+            &opened,
             0,
             &PreviewOptions::default(),
             &mut Decider::default(),
@@ -524,15 +470,9 @@ fn native_edges_remain_drawable_when_no_face_has_a_finite_trim() {
         "ADVANCED_FACE('',(#19),#8,.T.)",
     );
     let source = source.as_bytes();
-    let import = tolerant::admission::import_step(
-        source,
-        &sha256_hex(source),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let opened = drawing::unproved(source);
     let view = drawing::of_opened(
-        &import,
+        &opened,
         0,
         &PreviewOptions::default(),
         &mut Decider::default(),
@@ -635,19 +575,13 @@ fn a_ball_with_three_cuts_draws_whole(across: [f64; 3]) {
         source.push_str(&format!("#{}={line};\n", i + 1));
     }
     source.push_str("ENDSEC;END-ISO-10303-21;");
-    let import = tolerant::admission::import_step(
-        source.as_bytes(),
-        &sha256_hex(source.as_bytes()),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let opened = drawing::unproved(source.as_bytes());
     let options = PreviewOptions {
         chord_tolerance: Rational::parse("0.02").unwrap(),
         angular_deviation: None,
         max_vertices: 20_000,
     };
-    let preview = drawing::of_opened(&import, 0, &options, &mut Decider::default()).unwrap();
+    let preview = drawing::of_opened(&opened, 0, &options, &mut Decider::default()).unwrap();
     let area: f64 = preview
         .triangles
         .iter()

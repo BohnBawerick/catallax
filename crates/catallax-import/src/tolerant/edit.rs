@@ -97,10 +97,8 @@ pub struct EditSolid {
 pub struct StoredSolid {
     model: Model,
     body: BodyId,
-    /// The file the body was judged in, and the bodies it is nothing but copies of, as
-    /// [`EditSolid`] has them.
+    /// The file the body was judged in, as [`EditSolid`] has it.
     kept: Option<std::sync::Arc<gate::Kept>>,
-    copies: Option<Vec<(std::sync::Arc<Solid>, geom::Map)>>,
 }
 
 impl StoredSolid {
@@ -109,7 +107,7 @@ impl StoredSolid {
         Ok(EditSolid {
             solid: taken::loaded(&self.model, self.body, dec)?,
             kept: self.kept.clone(),
-            copies: self.copies.clone(),
+            copies: None,
         })
     }
 }
@@ -217,7 +215,6 @@ impl EditSolid {
             model,
             body,
             kept: self.kept.clone(),
-            copies: self.copies.clone(),
         })
     }
 

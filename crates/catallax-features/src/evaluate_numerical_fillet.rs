@@ -105,9 +105,9 @@ pub(super) struct Context {
     pub(super) opened: tolerant::OpenedFiles,
     /// The step that `edited_step` took up last, so that none is tried twice.
     pub(super) tried: Option<StepId>,
-    /// The step whose body is the recipe's answer. No later step reads it: it goes to
-    /// the file writer, which writes it as a body of the model.
-    pub(super) answer: Option<StepId>,
+    /// The last step and its recipe, where that step's body is the recipe's answer. No
+    /// step reads it, so it is written there and then.
+    pub(super) answer: Option<(StepId, Arc<Recipe>)>,
 }
 impl Context {
     /// Refuses a step that reads a body with tolerant entities and is about
@@ -1694,7 +1694,9 @@ pub fn evaluate_outcome_with_opened(
 ) -> Result<EvaluationOutcome, BuildError> {
     let (state, start) = resume_state(recipe, prefix, dec);
     let mut context = Context::with_opened(&recipe.name, opened);
-    context.answer = Some(recipe.result.clone());
+    context.answer = (recipe.steps.last())
+        .filter(|step| step.id == recipe.result)
+        .map(|step| (step.id.clone(), Arc::new(recipe.clone())));
     let state = evaluate_impl(
         recipe,
         files,

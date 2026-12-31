@@ -152,7 +152,7 @@ impl ModelBody {
     /// The STEP file of the body, written as every solid within a tolerance is,
     /// and opened from the written bytes.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
-        EditSolid::of_model(&self.model, self.body, dec)?.publish(dec)
+        EditSolid::of_model_within(&self.model, self.body, &self.tolerance_mm, dec)?.publish(dec)
     }
 }
 

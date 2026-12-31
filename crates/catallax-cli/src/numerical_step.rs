@@ -633,13 +633,13 @@ fn publish_solid(
 ) -> io::Result<Value> {
     let largest = widest_tolerance(solid.model, solid.body);
     // What the body was checked within, which the request caps and never loosens.
-    let tolerance = export_tolerance
+    let within = export_tolerance
         .filter(|wrapper| *wrapper < solid.tolerance_mm)
-        .unwrap_or(solid.tolerance_mm)
-        .to_string();
+        .unwrap_or(solid.tolerance_mm);
+    let tolerance = within.to_string();
     let admitted_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
-    let file = EditSolid::of_model(solid.model, solid.body, dec)
+    let file = EditSolid::of_model_within(solid.model, solid.body, within, dec)
         .and_then(|edit| edit.publish(dec))
         .and_then(|file| {
             catallax_step::check_seams(&file.bytes)?;
@@ -715,7 +715,8 @@ pub(crate) fn fitted_file(
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
     let (model, solid) = body.solid();
-    let file = EditSolid::of_model(model, solid, dec)?.publish(dec)?;
+    let within = body.evidence().tolerance_mm();
+    let file = EditSolid::of_model_within(model, solid, within, dec)?.publish(dec)?;
     catallax_step::check_seams(&file.bytes)?;
     Ok(file)
 }

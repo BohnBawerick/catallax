@@ -197,7 +197,8 @@ impl Swept {
     /// The STEP file of the body, written as every solid within a tolerance
     /// is, and opened from the written bytes.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
-        EditSolid::of_model(&self.held.model, self.held.body, dec)?.publish(dec)
+        let (model, body) = (&self.held.model, self.held.body);
+        EditSolid::of_model_within(model, body, self.tolerance_mm(), dec)?.publish(dec)
     }
     /// Pointwise fitting diagnostics, separate from admission checks.
     pub fn checks(&self) -> &SweepChecks {

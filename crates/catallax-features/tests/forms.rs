@@ -685,3 +685,17 @@ fn a_plate_thinner_than_its_tolerances_is_refused() {
         assert_eq!(refusal.code, "numerical.tolerance-pair", "{refusal:?}");
     }
 }
+
+/// A form is refused where its own file could not be opened again: here a
+/// plate of 100 by 100 mm and 0.000001 mm, which is farther apart than its
+/// tolerances and nearer than the file can say.
+#[test]
+fn a_wall_too_thin_for_its_file_is_refused_when_built() {
+    let plate = stretched(&boxed([3, 3, 1]), ["10/3", "10/3", "0.0000001"], false);
+    let (built, work) =
+        with_operation_budget(DEFAULT_WORK, || form_solid(&plate, &mut Decider::default()));
+    let BuildError::Geometry { refusal, .. } = built.unwrap_err() else {
+        panic!("a geometric refusal: {work:?}");
+    };
+    assert_eq!(refusal.code, "tolerant.trace", "{refusal:?}");
+}

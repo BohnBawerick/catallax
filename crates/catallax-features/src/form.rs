@@ -8,8 +8,10 @@
 
 use crate::model_body::{self, Apart, HeldModel, ModelBody};
 use crate::{BuildError, EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_recipe::{Cage, Operation, Origin, Recipe, Role, Step, StepId};
+use catallax_shapes::binary64::vector::{cross, dot, length, sub};
 use catallax_shapes::form::{
     CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, named,
 };
@@ -330,7 +332,51 @@ pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<Hel
         faces,
     };
     let built = model_body::build(&definition, &native, &vec![vec![shell]], &origins)?;
-    built.admit(&definition, floor, options, Apart::Proved, None, dec)
+    let held = built.admit(&definition, floor, options, Apart::Proved, None, dec)?;
+    // A wall that thin may be one that a file cannot say. Such a form is
+    // refused here, and not when it is saved.
+    if thin_walled(&drawn(&cage, &layout)) {
+        EditSolid::of_model(&held.model, held.body, dec)?.publish(dec)?;
+    }
+    Ok(held)
+}
+
+/// The mean wall of a form, as a share of the diagonal of its box, under which
+/// its file is written and opened before the form is kept. A dome 100 mm wide
+/// with a wall of 0.0002 mm was already one that did not open.
+const THIN_WALL: f64 = 1e-5;
+
+/// Whether the form's mean wall, twice its volume over its area, is under
+/// [`THIN_WALL`].
+fn thin_walled(surface: &FormSurface) -> bool {
+    const STEPS: usize = 8;
+    let grids: Vec<Vec<[f64; 3]>> = surface
+        .faces
+        .iter()
+        .map(|face| face.grid(STEPS).into_iter().map(|(p, _)| p).collect())
+        .collect();
+    let [mut low, mut high] = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for p in grids.iter().flatten() {
+        low = std::array::from_fn(|i| low[i].min(p[i]));
+        high = std::array::from_fn(|i| high[i].max(p[i]));
+    }
+    // From the middle, so that a far origin costs no digits.
+    let middle: [f64; 3] = std::array::from_fn(|i| 0.5 * (low[i] + high[i]));
+    let (mut six_volumes, mut two_areas) = (0.0, 0.0);
+    for grid in &grids {
+        for i in 0..STEPS {
+            for j in 0..STEPS {
+                let at = |i: usize, j: usize| sub(grid[i * (STEPS + 1) + j], middle);
+                let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                for [a, b, c] in [[a, b, c], [a, c, d]] {
+                    six_volumes += dot(a, cross(b, c));
+                    two_areas += length(cross(sub(b, a), sub(c, a)));
+                }
+            }
+        }
+    }
+    let wall = 2.0 * (six_volumes.abs() / 6.0) / (two_areas / 2.0);
+    wall < THIN_WALL * length(sub(high, low))
 }
 
 /// The checked solid of a cage: the result of a recipe with this one step.

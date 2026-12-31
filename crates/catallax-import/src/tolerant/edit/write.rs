@@ -1854,8 +1854,7 @@ pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), 
 
 /// The solid as a body of the one solid with the faces and edges it has: nothing is cut or
 /// joined for a file. What an edit takes is what it gets back.
-#[cfg(test)]
-fn stored(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
+pub(super) fn stored(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
     let paths = vec![None; solid.faces.len()];
     let mut as_is = solid.clone();
     // The one solid has a cone from its tip up.

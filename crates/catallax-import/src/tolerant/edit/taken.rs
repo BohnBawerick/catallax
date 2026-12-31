@@ -21,7 +21,8 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_shapes::binary64::{self, CurveForm, Round, SurfaceForm, Tube};
 use catallax_topology::{
-    BodyId, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, ToleranceBasis, VertexId,
+    BodyId, BodyKind, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, ToleranceBasis,
+    VertexId,
 };
 
 use super::geom::{
@@ -810,14 +811,16 @@ pub(super) fn taken_within(
 }
 
 /// A body as it was stored: nothing is measured again.
-#[cfg(test)]
 pub(super) fn loaded(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Solid, Refusal> {
     let origin = |face| model.face_origins(face).to_vec();
     let mut read = as_marked(model, body, &origin, dec)?;
-    read.solid
-        .check_closed()
-        .map_err(|why| unread(format!("the stored body is not closed: {why}")))?;
+    if model.body(body).kind != BodyKind::Surface {
+        read.solid
+            .check_closed()
+            .map_err(|why| unread(format!("the stored body is not closed: {why}")))?;
+    }
     told(&mut read.solid, model, body);
+    read.solid.sheet = model.body(body).kind == BodyKind::Surface;
     Ok(read.solid)
 }
 

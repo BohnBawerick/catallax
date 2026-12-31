@@ -9,6 +9,7 @@
 //! `tools/step-regressions/test_spline_prism_shell.py`.
 use catallax_features::model_body::ModelBody;
 use catallax_features::{BuildError, EvaluationOutcome, evaluate, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::weigh_opened;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{SplineSupport, Surface};
@@ -216,13 +217,9 @@ fn the_exact_evaluation_keeps_its_refusal() {
 
 #[test]
 fn shells_the_fit_cannot_build_keep_named_refusals() {
-    for (recipe, numerical) in [
-        // A closed shell leaves a void, which a numerical body cannot hold.
-        (shell(&[], "1/2"), "void"),
-        // The arch's tightest radius of curvature is 3/2, so the offset
-        // by 3/2 is not proved free of folds.
-        (shell(&["end"], "3/2"), "surface-body.offset-may-fold"),
-    ] {
+    // The arch's tightest radius of curvature is 3/2, so the offset by 3/2 is not proved
+    // free of folds.
+    for (recipe, numerical) in [(shell(&["end"], "3/2"), "surface-body.offset-may-fold")] {
         let (outcome, _) = build(&recipe);
         let Err(BuildError::Geometry { refusal, .. }) = outcome else {
             panic!("{outcome:?}")
@@ -234,4 +231,31 @@ fn shells_the_fit_cannot_build_keep_named_refusals() {
             "{refusal:?}"
         );
     }
+}
+
+/// The volume of an answer within a tolerance.
+fn volume(recipe: &Recipe) -> f64 {
+    let (outcome, work) = build(recipe);
+    let EvaluationOutcome::Tolerant(built) = outcome.unwrap() else {
+        panic!("a body within a tolerance: {work:?}");
+    };
+    let dec = &mut Decider::default();
+    weigh_opened(built.opened(), 0, 1e-9, dec)
+        .unwrap()
+        .0
+        .volume
+        .value
+}
+
+/// A closed shell has a void, which the fit cannot hold. It is built within a tolerance, and
+/// it is what the prism has over itself moved in by the wall.
+#[test]
+fn a_closed_shell_of_the_arch_prism_is_what_lies_over_its_inset() {
+    // The area under a cubic with these controls is 12 times 4 times 4 over 20.
+    let prism = 4.0 * 48.0 / 5.0;
+    let wall = volume(&shell(&[], "1/2"));
+    let inner = prism - wall;
+    // The inset lies inside a prism half a millimetre shorter at either end, and holds
+    // the 1 by 1 by 3 box about the middle.
+    assert!(inner > 3.0 && inner < 3.0 * 48.0 / 5.0, "{wall} of {prism}");
 }

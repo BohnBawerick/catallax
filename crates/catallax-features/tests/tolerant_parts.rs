@@ -6096,8 +6096,10 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
     assert_eq!(placed.len(), 15);
     assert!(placed.iter().all(|far| *far < 3e-4), "{placed:?}");
     // The edges go with their corners, so nothing is off its flats any more. How far that
-    // took the corners is what the body and its weight are known to.
-    let known = known_mm(part.opened.solid(0, &mut Decider::default()).unwrap());
+    // took the corners is told with the gaps of their edges.
+    let gaps = part.opened.gaps(0).unwrap().iter();
+    let known = gaps.filter_map(|edge| edge.corner).map(|gap| gap.gap_mm);
+    let known = known.fold(0.0, f64::max);
     assert!(placed.iter().all(|far| *far <= known));
     let again = |bytes: &[u8]| {
         let (sha, step) = (

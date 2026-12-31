@@ -245,13 +245,19 @@ fn edge(
         Some(range) => range.each_ref().map(Rational::to_f64_nearest),
         None => curve.finite_range(ends, edge.curve_same_sense, closed, meter),
     };
-    let points = (0..=STATIONS)
+    let points: Vec<_> = (0..=STATIONS)
         .map(|station| {
             let t = sample_station(range, station, STATIONS);
             (t, sample(curve.point(t, meter)))
         })
         .collect();
     meter.charge(dec)?;
+    if closed && gap(points[0].1, points[STATIONS].1) > body.options.initial_mm.to_f64_nearest() {
+        return Err(invalid(
+            "import.tolerant-broken-topology",
+            format!("{}: its curve ends away from the one corner", edge.name),
+        ));
+    }
     Ok(Edge { curve, points })
 }
 

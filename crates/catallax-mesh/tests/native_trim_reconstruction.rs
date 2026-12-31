@@ -1435,12 +1435,7 @@ fn a_tall_tube_with_staggered_windows_opens() {
         }
         let side = step.face(&bounds, tube, true);
         let source = step.surfaces(&[side], false);
-        let options = PreviewOptions::default();
-        let (view, work) = with_operation_budget(100_000_000, || {
-            drawing::of_file(source.as_bytes(), &options, &mut Decider::default())
-        });
-        assert!(!work.exhausted);
-        let view = view.unwrap_or_else(|reason| panic!("{rows} by {around}: {reason:?}"));
+        let view = preview(&opened(&source), &PreviewOptions::default());
         let whole = std::f64::consts::TAU * radius * height;
         let expected = whole * (1.0 - 0.7 * 0.6);
         let drawn = area(&view, &format!("#{side}"));

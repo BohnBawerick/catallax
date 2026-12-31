@@ -256,15 +256,13 @@ fn recesses_across_the_cylinder_seam_reopen_exactly() {
 
 #[test]
 fn a_block_with_mitred_rounds_reopens_and_takes_the_p13_edits() {
+    let (_, _, bytes) = written(&rounded_top());
+    let sha = sha256_hex(&bytes);
+    // The reader takes the block without a proof.
+    let read = drawing::unproved(&bytes);
+    assert_eq!(read.bodies().len(), 1);
+    assert!(read.gaps(0).is_some(), "{:?}", read.first_refusal());
     let ((), work) = with_operation_budget(400_000_000, || {
-        let (_, _, bytes) = written(&rounded_top());
-        let sha = sha256_hex(&bytes);
-        // The reader takes the block without a proof. Its mitres' u/v splines
-        // start at the decimal 1.5707963267948966, whose nearest binary64
-        // value lies below the spline's interval.
-        let read = drawing::unproved(&bytes);
-        assert_eq!(read.bodies().len(), 1);
-        assert!(read.gaps(0).is_some(), "{:?}", read.first_refusal());
         // The proof places the mitres on the rounds' exact carriers.
         let mut opened = opened::open_step(
             &bytes,

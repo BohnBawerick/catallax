@@ -25,7 +25,18 @@ fn checks() -> catallax_topology::numerical::NumericalOptions {
 }
 
 fn open(source: &str) -> OpenedStep {
-    let (result, work) = with_operation_budget(20_000_000, || {
+    open_within(source, 20_000_000)
+}
+
+/// Opens a file with no work left for a proof, so that its bodies stay as they were read.
+fn unproved(source: &str) -> OpenedStep {
+    let whole = open(source);
+    let read = whole.read_work_used() + whole.native_admission_work_used();
+    open_within(source, read + 50)
+}
+
+fn open_within(source: &str, allowance: u64) -> OpenedStep {
+    let (result, work) = with_operation_budget(allowance, || {
         opened::open_step(
             source.as_bytes(),
             &sha256_hex(source.as_bytes()),
@@ -288,7 +299,7 @@ fn a_saved_body_holds_nothing_of_its_sibling() {
     second.origin = [r("20"), r("0"), r("0")];
     let source = common::boxes_step(&[first, second]);
     let mut dec = Decider::default();
-    let opened = open(&source);
+    let opened = unproved(&source);
     assert_eq!(opened.bodies()[1].tier(), Tier::TolerantSolid);
     let bytes = write_opened(&opened, 0, &mut dec).unwrap().bytes;
     let parsed = ParsedStep::read(&bytes, &mut dec).unwrap();
@@ -382,7 +393,7 @@ fn saving_a_body_costs_the_same_beside_many_others() {
             })
             .collect();
         let source = common::boxes_step(&boxes);
-        let opened = open(&source);
+        let opened = unproved(&source);
         assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
         let (saved, work) = with_operation_budget(20_000_000, || {
             write_opened(&opened, 0, &mut Decider::default())

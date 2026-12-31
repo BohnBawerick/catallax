@@ -71,6 +71,10 @@ pub(crate) struct NumericalFilletEvaluation {
     provenance: Option<Arc<Provenance>>,
 }
 impl NumericalFilletEvaluation {
+    /// Canonical origins keyed by the definition's stable face keys.
+    pub(crate) fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
+        &self.origins
+    }
     /// The admitted geometry, native trims and declared tolerance.
     pub(crate) fn body(&self) -> &Admission {
         &self.body

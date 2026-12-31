@@ -27,7 +27,7 @@ jobs:
           - name: main
             sha: d929117af
           - name: fixed
-            sha: 8f20c458a7246ce6502eb98bf9e80866b8914d80
+            sha: 7f04fb08da2714158b942873dc7590b75409466a
     steps:
       - uses: actions/checkout@v4
         with:

@@ -107,7 +107,7 @@ pub fn check_native_trim_geometry(
 
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
-    source: &'a NumericalBody,
+    source: &'a Admission,
     pub(super) mode: edge_proof::ProofMode,
     uses: EdgeUseBounds,
     bounds: BTreeMap<&'a str, Rational>,
@@ -543,7 +543,7 @@ pub fn build_with_native_trims(
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         build_inner(
             definition,
@@ -567,7 +567,7 @@ pub fn build_with_sampled_carriers(
     sampled_carriers: BTreeSet<String>,
     options: NumericalOptions,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     guarded(|| {
         build_inner(
             definition,
@@ -617,23 +617,23 @@ fn by_edge_key<'a>(
         .collect()
 }
 
-impl NumericalBody {
+impl Admission {
     /// Current declared numerical carriers using sampled face-local checks.
     pub fn sampled_carriers(&self) -> &BTreeSet<String> {
         &self.sampled_carriers
     }
     /// Current native parameter curves, bound to stable finite coedge uses.
     pub fn native_trims(&self) -> &[NumericalNativeTrim] {
-        &self.native_trims
+        &self.view().native_trims
     }
     /// Rechecks an edited definition and explicitly replaced native trim bindings.
     ///
     /// A derived copy tag of the edit is kept only where this body shows both
     /// copies unchanged; every other one is reset and its use measured.
     /// The fitted fillet builder on the exact-source path resets the uses
-    /// it takes over and calls [`NumericalBody::rebuild_with_sampled_carriers`].
+    /// it takes over and calls [`Admission::rebuild_with_sampled_carriers`].
     /// Fillets and chamfers of numerical sources use
-    /// [`NumericalBody::rebuild_with_certified_edges`].
+    /// [`Admission::rebuild_with_certified_edges`].
     pub fn rebuild_with_native_trims(
         &self,
         definition: NumericalDefinition,
@@ -691,15 +691,15 @@ impl NumericalBody {
     ) -> Result<BooleanEdgeBounds<'_>, Refusal> {
         let mut uses = self.proved_uses();
         let mut check = BTreeSet::new();
-        for index in 0..self.definition.edges.len() {
+        for index in 0..self.definition().edges.len() {
             dec.charge_work(1)?;
             if !uses.contains_key(&index) {
                 check.insert(index);
             }
         }
         uses.extend(edge_proof::certified_bounds(
-            &self.definition,
-            &self.native_trims,
+            self.definition(),
+            self.native_trims(),
             &check,
             &self.options.tolerance_mm,
             mode,
@@ -708,13 +708,13 @@ impl NumericalBody {
         Ok(BooleanEdgeBounds {
             source: self,
             mode,
-            bounds: by_edge_key(&self.definition, &uses),
+            bounds: by_edge_key(self.definition(), &uses),
             uses,
         })
     }
 
     fn proved_uses(&self) -> EdgeUseBounds {
-        tolerance::proved_uses(&self.definition, &self.evidence)
+        tolerance::proved_uses(self.definition(), &self.evidence)
     }
 
     pub(super) fn edge_certificates(
@@ -755,9 +755,9 @@ impl NumericalBody {
             }
             Ok(by_edge)
         };
-        let old_uses = uses(&self.definition, dec)?;
+        let old_uses = uses(self.definition(), dec)?;
         let new_uses = uses(definition, dec)?;
-        let [old_native, new_native] = [&self.native_trims[..], native_trims].map(|bindings| {
+        let [old_native, new_native] = [self.native_trims(), native_trims].map(|bindings| {
             bindings
                 .iter()
                 .map(|b| ((b.face.as_str(), b.boundary, b.use_index), b))
@@ -765,7 +765,7 @@ impl NumericalBody {
         });
         let handles = self.model.edge_handles();
         let before: BTreeMap<_, _> = self
-            .definition
+            .definition()
             .edges
             .iter()
             .enumerate()
@@ -777,7 +777,7 @@ impl NumericalBody {
         // lies inside it.
         let piece_of = |index: usize, edge: &NumericalEdge| -> Option<UseBounds> {
             let [lo, hi] = ordered(&edge.parameters);
-            self.definition
+            self.definition()
                 .edges
                 .iter()
                 .enumerate()
@@ -802,7 +802,7 @@ impl NumericalBody {
                             old_uses[old_index]
                                 .iter()
                                 .find_map(|&old_address @ (of, ob, os)| {
-                                    let before = &self.definition.faces[of];
+                                    let before = &self.definition().faces[of];
                                     let old_uv = old_native.get(&(before.key.as_str(), ob, os))?;
                                     (before.surface.same_definition(&f.surface)
                                         && old_uv.curve.same_definition(&uv.curve))
@@ -850,7 +850,7 @@ impl NumericalBody {
                         let trim = &f.loops[boundary][slot];
                         let uv = new_native.get(&(f.key.as_str(), boundary, slot)).copied();
                         old_uses.iter().find_map(|&old_address @ (of, ob, os)| {
-                            let before = &self.definition.faces[of];
+                            let before = &self.definition().faces[of];
                             let previous = &before.loops[ob][os];
                             let old_uv = old_native.get(&(before.key.as_str(), ob, os)).copied();
                             let mut ends = previous.uv.clone();
@@ -940,7 +940,7 @@ impl NumericalBody {
     /// ([`NumericalDefinition::reset_copy_tags`]) and tags only what it made,
     /// and the audit of section 4.4 checks each producer's rule. An edit that
     /// does not make both copies goes through
-    /// [`NumericalBody::rebuild_with_native_trims`], which keeps only tags it
+    /// [`Admission::rebuild_with_native_trims`], which keeps only tags it
     /// can show still hold.
     pub fn rebuild_with_sampled_carriers(
         &self,

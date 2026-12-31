@@ -62,13 +62,13 @@ pub(super) fn material_sense(
 /// Clips a strip to its two incident neighbouring faces and publishes the edit.
 /// Junction sections are supplied separately by the network publication layer.
 pub(crate) fn cap_strip(
-    source: &NumericalBody,
+    source: &Admission,
     strip: &RolledStrip,
     touching: &super::rolling::TouchingEnds,
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     let original = source.definition();
     let edge_key = format!("{:?}", strip.source.edge);
     let selected = original
@@ -331,12 +331,12 @@ pub(crate) fn cap_strip(
 }
 
 pub(super) fn publish(
-    source: &NumericalBody,
+    source: &Admission,
     mut d: NumericalDefinition,
     native: NativeRows,
     sampled: BTreeSet<String>,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     let mut bindings = Vec::new();
     for (face, rows) in d.faces.iter().zip(native) {
         for (boundary, (row, curves)) in face.loops.iter().zip(rows).enumerate() {
@@ -378,7 +378,7 @@ mod tests {
     use catallax_topology::Model;
     use catallax_topology::numerical::NumericalOptions;
 
-    fn planar_area(body: &NumericalBody, face: &NumericalFace, dec: &Decider) -> f64 {
+    fn planar_area(body: &Admission, face: &NumericalFace, dec: &Decider) -> f64 {
         let mut integral = 0.0;
         let definition = body.definition();
         for (boundary, row) in face.loops.iter().enumerate() {
@@ -536,7 +536,7 @@ mod tests {
         size: &[Rational; 3],
         radius: &Rational,
         pick: impl FnOnce(usize) -> usize,
-    ) -> (NumericalBody, catallax_numbers::OperationWork) {
+    ) -> (Admission, catallax_numbers::OperationWork) {
         with_operation_budget(100_000_000, || {
             let mut dec = Decider::new(BudgetPolicy {
                 max_work: 100_000_000,

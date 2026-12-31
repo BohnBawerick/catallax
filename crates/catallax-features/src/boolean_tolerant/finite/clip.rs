@@ -147,7 +147,7 @@ pub(super) struct Clip<'a> {
 }
 
 impl<'a> Clip<'a> {
-    pub(super) fn new(body: &'a NumericalBody, face: &'a NumericalFace) -> Self {
+    pub(super) fn new(body: &'a Admission, face: &'a NumericalFace) -> Self {
         let copies = body
             .native_trims()
             .iter()

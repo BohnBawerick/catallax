@@ -550,7 +550,7 @@ mod tests {
         copy: &NumericalNativeTrim,
         edge: usize,
         work: u64,
-    ) -> (Result<NumericalBody, Refusal>, Accounts) {
+    ) -> (Result<Admission, Refusal>, Accounts) {
         let mut accounts = accounts(source, edge, work);
         let admitted = admit_import_on(
             BodyKind::Solid,
@@ -572,7 +572,7 @@ mod tests {
         copy: &NumericalNativeTrim,
         edge: usize,
         work: u64,
-    ) -> (Result<NumericalBody, Refusal>, Accounts) {
+    ) -> (Result<Admission, Refusal>, Accounts) {
         let mut accounts = accounts(source, edge, work);
         let admitted = admit_on(
             BodyKind::Solid,
@@ -610,7 +610,7 @@ mod tests {
         )
     }
 
-    fn refuses_by_name(admitted: Result<NumericalBody, Refusal>, at: &str) {
+    fn refuses_by_name(admitted: Result<Admission, Refusal>, at: &str) {
         match admitted {
             Err(refusal) => assert_eq!(refusal.code, "numerical.gap-work-cap", "{at}"),
             Ok(body) => panic!("{at}: admitted a body with {:?}", body.import_gaps()),

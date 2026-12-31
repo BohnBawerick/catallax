@@ -1867,7 +1867,7 @@ fn walk(
 }
 
 /// The admitted body and the origins of its faces by numerical face key.
-pub(crate) type Built = (NumericalBody, BTreeMap<String, Vec<Origin>>);
+pub(crate) type Built = (Admission, BTreeMap<String, Vec<Origin>>);
 
 /// What the strips are made as.
 pub(crate) enum Blend<'a> {

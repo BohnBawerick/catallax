@@ -1,6 +1,6 @@
 //! Public numerical admission and continuation, independent of exact checkpoints.
 
-use catallax_app::{NumericalBody, NumericalOptions, build_numerical};
+use catallax_app::{Admission, NumericalOptions, build_numerical};
 use catallax_numbers::{
     Ball, BudgetPolicy, Decider, NumericalCheck, NumericalRepair, with_operation_budget,
 };
@@ -13,7 +13,7 @@ use numerical_cases::{fixture, from_model, q, roof};
 #[path = "../../catallax-import/tests/common/mod.rs"]
 mod import_cases;
 
-fn build(delta: &str) -> NumericalBody {
+fn build(delta: &str) -> Admission {
     build_numerical(
         fixture(delta),
         NumericalOptions::default(),
@@ -21,7 +21,7 @@ fn build(delta: &str) -> NumericalBody {
     )
     .unwrap()
 }
-fn samples(body: &NumericalBody) -> Vec<&catallax_numbers::NumericalSample> {
+fn samples(body: &Admission) -> Vec<&catallax_numbers::NumericalSample> {
     body.evidence()
         .checks()
         .iter()

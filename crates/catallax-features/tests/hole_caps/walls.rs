@@ -4,7 +4,7 @@ use super::*;
 use catallax_features::{NumericalHoleBuilt, evaluate_numerical_hole};
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_recipe::Recipe;
-use catallax_topology::numerical::NumericalBody;
+use catallax_topology::numerical::Admission;
 
 fn request<T>(label: &str, run: impl FnOnce() -> Result<T, String>) -> (T, u64) {
     let (result, work) = with_operation_budget(20_000_000, run);
@@ -14,7 +14,7 @@ fn request<T>(label: &str, run: impl FnOnce() -> Result<T, String>) -> (T, u64) 
         work.used,
     )
 }
-fn names(body: &NumericalBody) -> Vec<String> {
+fn names(body: &Admission) -> Vec<String> {
     body.definition()
         .faces
         .iter()

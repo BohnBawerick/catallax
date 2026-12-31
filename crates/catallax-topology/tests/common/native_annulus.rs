@@ -8,7 +8,7 @@ use catallax_topology::numerical::{self as n, NumericalOptions};
 pub fn native_annulus(
     outer: &str,
     use_atlas: bool,
-) -> Result<n::NumericalBody, catallax_numbers::Refusal> {
+) -> Result<n::Admission, catallax_numbers::Refusal> {
     use catallax_numbers::Real;
     use catallax_shapes::{
         BSplineCurve, BSplineSurface, Point3, RationalAtlas, RationalPatch, SplineSupport, Surface,

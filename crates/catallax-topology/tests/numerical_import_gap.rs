@@ -35,7 +35,7 @@ fn with_radius(value: &str) -> n::NumericalDefinition {
     source
 }
 
-fn edge_mm(body: &n::NumericalBody, edge: &str) -> Rational {
+fn edge_mm(body: &n::Admission, edge: &str) -> Rational {
     body.tolerances()
         .of(EntityKind::Edge, edge)
         .expect("edge")
@@ -43,7 +43,7 @@ fn edge_mm(body: &n::NumericalBody, edge: &str) -> Rational {
 }
 
 /// The stored record of the use of `edge` on the wall.
-fn wall_record(body: &n::NumericalBody, edge: &str) -> Rational {
+fn wall_record(body: &n::Admission, edge: &str) -> Rational {
     let scope = format!("face \"f4\", edge {edge:?}");
     body.evidence()
         .checks()

@@ -84,7 +84,7 @@ impl Window {
 
     fn restrict_band(
         &mut self,
-        body: &NumericalBody,
+        body: &Admission,
         source: &Provenance,
         face: &NumericalFace,
         strip: &RolledStrip,
@@ -215,7 +215,7 @@ impl Window {
 }
 
 pub(super) struct Band<'a> {
-    pub(super) body: &'a NumericalBody,
+    pub(super) body: &'a Admission,
     pub(super) source: &'a Provenance,
     pub(super) face: &'a NumericalFace,
     pub(super) strip: &'a RolledStrip,

@@ -11,12 +11,12 @@
 //! they also check that the reread bytes match. The OpenCASCADE regression
 //! reads those files and checks their solids and volumes.
 use catallax_features::{
-    BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+    BuildError, EvaluationOutcome, evaluate_incremental_outcome, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
-use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
+use catallax_topology::numerical::{Admission, tolerance::EntityKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -69,7 +69,7 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
     })
 }
 
-fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
+fn has_edge_certificate(body: &Admission, key: &str) -> bool {
     body.evidence().checks().iter().any(|check| {
         matches!(check, catallax_numbers::NumericalCheck::Passed { name, scope }
             if name == "edge.whole-range-gap" && scope == key)
@@ -77,7 +77,7 @@ fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
 }
 
 /// Checks the emitted seam syntax and any exported file's byte identity.
-fn step(name: &str, body: &NumericalBody) -> usize {
+fn step(name: &str, body: &Admission) -> usize {
     let (written, work) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         let written = write_fitted(body, None, &mut dec)?;
@@ -93,7 +93,7 @@ fn step(name: &str, body: &NumericalBody) -> usize {
     written.unwrap()
 }
 
-fn assert_new_edge_gap_is_covered(body: &NumericalBody, step: &str) {
+fn assert_new_edge_gap_is_covered(body: &Admission, step: &str) {
     const BITS: u32 = 128;
     let prefix = format!("{step}/");
     let definition = body.definition();
@@ -142,14 +142,14 @@ fn assert_new_edge_gap_is_covered(body: &NumericalBody, step: &str) {
 }
 
 /// The rounded pocket, built once for every test, and the work it used.
-fn rounded() -> &'static (Arc<NumericalFilletEvaluation>, u64) {
-    static ROUNDED: OnceLock<(Arc<NumericalFilletEvaluation>, u64)> = OnceLock::new();
+fn rounded() -> &'static (Arc<ModelBody>, u64) {
+    static ROUNDED: OnceLock<(Arc<ModelBody>, u64)> = OnceLock::new();
     ROUNDED.get_or_init(|| {
         let (fillet, work) = build(&rounded_pocket(Vec::new()));
-        let EvaluationOutcome::Numerical(rounded) = fillet.unwrap() else {
+        let EvaluationOutcome::Model(rounded) = fillet.unwrap() else {
             panic!("the rim fillet is built by the rolling ball");
         };
-        step("rounded", rounded.body());
+        step("rounded", rounded.admission().unwrap());
         (rounded, work.used)
     })
 }
@@ -161,7 +161,8 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
     BOUNDS.get_or_init(|| {
         rounded()
             .0
-            .body()
+            .admission()
+            .unwrap()
             .edge_edit_bounds(&mut Decider::default())
             .unwrap()
             .as_map()
@@ -176,21 +177,21 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
 /// under its key with its origins, `made` new faces that the last step
 /// names, no tolerance over the source's cap or grown on an edge kept whole,
 /// a proof behind every tolerance an edge stores, and valid STEP seam syntax.
-fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEvaluation> {
+fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<ModelBody> {
     let last = steps.last().unwrap()["id"].as_str().unwrap().to_owned();
     let (rounded, fillet_work) = rounded();
     let (outcome, work) = build(&rounded_pocket(steps));
     let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
     assert!(!work.exhausted, "{name}: {work:?}");
-    let EvaluationOutcome::Numerical(edited) = outcome else {
+    let EvaluationOutcome::Model(edited) = outcome else {
         panic!("{name}: an edit of a body with tolerant entities stays one");
     };
-    let body = edited.body();
+    let body = edited.admission().unwrap();
     assert_eq!(body.topology_faults(), Vec::new(), "{name}");
     for (key, origins) in rounded.face_origins() {
         assert_eq!(
-            edited.face_origins().get(key),
-            Some(origins),
+            edited.face_origins().get(&key),
+            Some(&origins),
             "{name}: {key}"
         );
     }
@@ -201,7 +202,7 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
         .count();
     assert_eq!(named, made, "{name}: faces of {last}");
     assert_eq!(body.counts().faces, edited.face_origins().len(), "{name}");
-    let cap = rounded.body().options().tolerance_mm.clone();
+    let cap = rounded.admission().unwrap().options().tolerance_mm.clone();
     for edge in &body.definition().edges {
         let stored = body.stored_tolerance(EntityKind::Edge, &edge.key);
         if let Some(stored) = stored {
@@ -217,7 +218,11 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
                 edge.key
             );
         }
-        if let Some(old) = rounded.body().stored_tolerance(EntityKind::Edge, &edge.key) {
+        if let Some(old) = rounded
+            .admission()
+            .unwrap()
+            .stored_tolerance(EntityKind::Edge, &edge.key)
+        {
             assert!(
                 stored.is_some_and(|stored| stored.mm() <= old.mm()),
                 "{name}: {} grew",
@@ -226,7 +231,7 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
             // An edge the edit kept whole, with a proved gap over the
             // floor: the result holds the proof and stores no less.
             let proved = &rounded_bounds()[&edge.key];
-            if proved > &rounded.body().tolerances().floor_mm {
+            if proved > &rounded.admission().unwrap().tolerances().floor_mm {
                 assert!(
                     stored.is_some_and(|stored| stored.mm() >= proved),
                     "{name}: {} stores less than was proved",
@@ -260,10 +265,10 @@ enum EditSite {
     Outer,
 }
 
-fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]) {
+fn assert_untouched_faces(edited: &ModelBody, sites: &[EditSite]) {
     let source = &rounded().0;
-    let before = source.body().definition();
-    let after = edited.body().definition();
+    let before = source.admission().unwrap().definition();
+    let after = edited.admission().unwrap().definition();
     let mut checked = 0;
     for (key, origins) in source.face_origins() {
         let changed = origins
@@ -284,8 +289,8 @@ fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]
         if changed {
             continue;
         }
-        let original = before.faces.iter().find(|face| &face.key == key).unwrap();
-        let kept = after.faces.iter().find(|face| &face.key == key).unwrap();
+        let original = before.faces.iter().find(|face| face.key == key).unwrap();
+        let kept = after.faces.iter().find(|face| face.key == key).unwrap();
         assert!(
             original.surface.same_definition(&kept.surface),
             "{key}: carrier"
@@ -316,10 +321,20 @@ fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]
                     assert_eq!(a.position, b.position, "{location}: vertex position");
                 }
                 let native_at = |trim: &&catallax_topology::numerical::NumericalNativeTrim| {
-                    &trim.face == key && trim.boundary == boundary && trim.use_index == slot
+                    trim.face == key && trim.boundary == boundary && trim.use_index == slot
                 };
-                let a = source.body().native_trims().iter().find(native_at);
-                let b = edited.body().native_trims().iter().find(native_at);
+                let a = source
+                    .admission()
+                    .unwrap()
+                    .native_trims()
+                    .iter()
+                    .find(native_at);
+                let b = edited
+                    .admission()
+                    .unwrap()
+                    .native_trims()
+                    .iter()
+                    .find(native_at);
                 assert!(
                     match (a, b) {
                         (None, None) => true,
@@ -336,17 +351,22 @@ fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]
 }
 
 /// The faces of `edited` that `step` made, with the role each has.
-fn made<'a>(edited: &'a NumericalFilletEvaluation, step: &str) -> Vec<(&'a str, &'a Role)> {
-    edited
-        .face_origins()
-        .iter()
-        .flat_map(|(key, origins)| {
-            origins
+fn made<'a>(edited: &'a ModelBody, step: &str) -> Vec<(&'a str, &'a Role)> {
+    let model = edited.model();
+    let mut found: Vec<_> = model
+        .faces_of_body(edited.body())
+        .into_iter()
+        .flat_map(|face| {
+            let key = edited.face_key(face).expect("a fitted face has a key");
+            model
+                .face_origins(face)
                 .iter()
                 .filter(|origin| origin.step.as_str() == step)
-                .map(move |origin| (key.as_str(), &origin.role))
+                .map(move |origin| (key, &origin.role))
         })
-        .collect()
+        .collect();
+    found.sort_by_key(|(key, _)| *key);
+    found
 }
 
 /// The pocket's floor edge under its near wall: concave, 34 mm long, and
@@ -377,13 +397,13 @@ fn chamfer(id: &str, body: &str, distances: &[&str], edges: Vec<Value>) -> Value
 
 /// The surface of the one face `step` made, and the corners of that face.
 fn one_made<'a>(
-    edited: &'a NumericalFilletEvaluation,
+    edited: &'a ModelBody,
     step: &str,
 ) -> (&'a Role, &'a catallax_shapes::Surface, Vec<[f64; 3]>) {
     let [(key, role)] = made(edited, step)[..] else {
         panic!("one face of {step}: {:?}", made(edited, step));
     };
-    let definition = edited.body().definition();
+    let definition = edited.admission().unwrap().definition();
     let face = definition
         .faces
         .iter()
@@ -422,7 +442,7 @@ fn a_second_fillet_builds() {
         1,
     );
     assert_untouched_faces(&second, &[EditSite::Floor]);
-    assert_new_edge_gap_is_covered(second.body(), "second");
+    assert_new_edge_gap_is_covered(second.admission().unwrap(), "second");
     let (role, surface, corners) = one_made(&second, "second");
     assert!(matches!(role, Role::Blend { .. }), "{role:?}");
     // Two planes: the ball's face is a cylinder, its own definition. Its
@@ -496,7 +516,7 @@ fn a_chamfer_builds() {
     assert!(has_corner(&corners, -49.335, 27.5), "{corners:?}");
 }
 
-fn oblique_end(name: &str, edit: Value) -> Arc<NumericalFilletEvaluation> {
+fn oblique_end(name: &str, edit: Value) -> Arc<ModelBody> {
     edited(
         name,
         vec![
@@ -524,7 +544,7 @@ fn a_round_reaches_an_oblique_end_beyond_ten_radii() {
         "oblique-round-end",
         fillet("second", "clip", "2", vec![outer_edge()]),
     );
-    let definition = round.body().definition();
+    let definition = round.admission().unwrap().definition();
     let [(key, _)] = made(&round, "second")[..] else {
         panic!("expected one round face");
     };
@@ -553,7 +573,7 @@ fn a_chamfer_reaches_an_oblique_end_plane() {
     let [(key, _)] = made(&bevel, "bevel")[..] else {
         panic!("expected one bevel face");
     };
-    let definition = bevel.body().definition();
+    let definition = bevel.admission().unwrap().definition();
     let face = definition
         .faces
         .iter()
@@ -631,7 +651,8 @@ fn edits_follow_one_another_and_run_round_a_circle() {
     for (key, role) in made(&foot, "foot") {
         assert!(matches!(role, Role::Blend { .. }), "{key}: {role:?}");
         let face = foot
-            .body()
+            .admission()
+            .unwrap()
             .definition()
             .faces
             .iter()
@@ -647,13 +668,12 @@ fn edits_follow_one_another_and_run_round_a_circle() {
             "tool": "seam-tool"}),
     ]);
     let (cut, work) = build(&rounded_pocket(steps));
-    let EvaluationOutcome::Numerical(cut) =
-        cut.unwrap_or_else(|error| panic!("{error:?}, {work:?}"))
+    let EvaluationOutcome::Model(cut) = cut.unwrap_or_else(|error| panic!("{error:?}, {work:?}"))
     else {
         panic!("the cut across the torus join should build a numerical body");
     };
-    assert!(cut.body().topology_faults().is_empty());
-    let definition = cut.body().definition();
+    assert!(cut.admission().unwrap().topology_faults().is_empty());
+    let definition = cut.admission().unwrap().definition();
     let tool_edges: std::collections::BTreeSet<_> = definition
         .faces
         .iter()

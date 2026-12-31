@@ -123,7 +123,7 @@ use catallax_recipe::{BooleanKind, Origin};
 use catallax_shapes::{Point3, PointDef, Surface};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, Model, Sense, Shell, Vertex,
-    numerical::{NumericalBody, NumericalDefinition, NumericalNativeTrim, tolerance},
+    numerical::{Admission, NumericalDefinition, NumericalNativeTrim, tolerance},
 };
 
 pub(crate) mod blend;
@@ -227,7 +227,7 @@ impl Vertices {
 
 /// The result and the origins of its faces by their keys.
 pub(crate) struct Built {
-    pub body: NumericalBody,
+    pub body: Admission,
     pub origins: BTreeMap<String, Vec<Origin>>,
 }
 
@@ -356,7 +356,7 @@ pub(crate) struct CertifiedSections {
 /// key. `certified` holds the finite sections of fitted faces the tool may
 /// reach.
 pub(crate) fn boolean(
-    source: &NumericalBody,
+    source: &Admission,
     tool: &[ToolShell],
     kind: BooleanKind,
     key: &str,

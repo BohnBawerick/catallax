@@ -2,9 +2,9 @@
 #[path = "common/toroids.rs"]
 mod fixture;
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_topology::numerical::{self as n, NumericalBody, NumericalDefinition};
+use catallax_topology::numerical::{self as n, Admission, NumericalDefinition};
 
-fn sheet(definition: NumericalDefinition) -> Result<NumericalBody, Refusal> {
+fn sheet(definition: NumericalDefinition) -> Result<Admission, Refusal> {
     n::build_surface(
         definition,
         n::NumericalOptions::default(),

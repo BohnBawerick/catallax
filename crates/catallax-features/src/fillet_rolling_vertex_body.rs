@@ -7,14 +7,14 @@ use super::*;
 use catallax_topology::{FaceId, Model};
 
 pub(crate) fn build(
-    source: &NumericalBody,
+    source: &Admission,
     model: &Model,
     chains: &[RolledChain],
     corners: &[VertexBlend],
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
+) -> Result<Admission, Refusal> {
     let original = source.definition();
     let mut offsets = Vec::with_capacity(chains.len() + 1);
     offsets.push(0usize);

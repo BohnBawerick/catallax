@@ -21,8 +21,7 @@ mod step;
 #[path = "evaluate_tolerant.rs"]
 mod tolerant;
 pub use numerical_fillet::{
-    EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
-    evaluate_outcome_with_opened, fitted_verdict,
+    EvaluationOutcome, evaluate_incremental_outcome, evaluate_outcome_with_opened, fitted_verdict,
 };
 pub use tolerant::{OpenedFiles, TolerantEvaluation};
 

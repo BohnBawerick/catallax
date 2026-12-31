@@ -164,7 +164,7 @@ pub enum BodyView<'a> {
     },
     /// Separately checked approximate B-rep with its recorded evidence, as a
     /// direct edit builds one. No file opens as this.
-    Numerical(&'a n::NumericalBody),
+    Numerical(&'a n::Admission),
     /// The reader's body with its measured tolerances: a solid, or a sheet where
     /// its outcome's tier is [`Tier::SurfaceBody`]. Its file owns the source
     /// carriers, trims and measurements.

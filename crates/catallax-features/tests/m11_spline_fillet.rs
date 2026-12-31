@@ -637,7 +637,7 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
             &mut Decider::default(),
         )
     });
-    let EvaluationOutcome::Numerical(round) = round.unwrap() else {
+    let EvaluationOutcome::Model(round) = round.unwrap() else {
         panic!("the round is numerical");
     };
     let slot = |workers: usize| {
@@ -661,23 +661,21 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
         work.used,
         100_000_000 - work.used
     );
-    let EvaluationOutcome::Numerical(cut) = outcome else {
+    let EvaluationOutcome::Model(cut) = outcome else {
         panic!("a cut of a body with tolerant entities stays one");
     };
-    let body = cut.body();
+    let body = cut.admission().unwrap();
     let cut_origins = cut.face_origins().clone();
     assert_eq!(body.topology_faults(), Vec::new());
     for (key, origins) in round.face_origins() {
-        assert_eq!(cut.face_origins().get(key), Some(origins), "{key}");
+        assert_eq!(cut.face_origins().get(&key), Some(&origins), "{key}");
     }
-    let made: Vec<&String> = cut
-        .face_origins()
+    let made: Vec<&String> = cut_origins
         .iter()
         .filter(|(_, origins)| origins.iter().any(|origin| origin.step.as_str() == "tool"))
         .map(|(key, _)| key)
         .collect();
-    let parts: Vec<&String> = cut
-        .face_origins()
+    let parts: Vec<&String> = cut_origins
         .keys()
         .filter(|key| !round.face_origins().contains_key(*key) && !made.contains(key))
         .collect();
@@ -689,7 +687,7 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
         round.face_origins().get("round/blend/#20")
     );
     assert_eq!(body.counts().faces, cut.face_origins().len());
-    let cap = round.body().options().tolerance_mm.clone();
+    let cap = round.admission().unwrap().options().tolerance_mm.clone();
     for edge in &body.definition().edges {
         if let Some(stored) = body.stored_tolerance(EntityKind::Edge, &edge.key) {
             assert!(stored.mm() <= &cap, "{} stores {}", edge.key, stored.mm());
@@ -719,12 +717,12 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
     println!("slot STEP: {} bytes, {} units", written.len(), export.used);
     // Four workers give the same body, work and file.
     let (again, again_work) = slot(4);
-    let EvaluationOutcome::Numerical(again) = again.unwrap() else {
+    let EvaluationOutcome::Model(again) = again.unwrap() else {
         panic!("a cut of a body with tolerant entities stays one");
     };
     assert_eq!(again_work.used, work.used);
-    assert_eq!(again.face_origins(), &cut_origins);
-    let bytes = write_fitted(again.body(), None, &mut Decider::default()).unwrap();
+    assert_eq!(again.face_origins(), cut_origins);
+    let bytes = write_fitted(again.admission().unwrap(), None, &mut Decider::default()).unwrap();
     assert!(bytes.bytes == written, "four workers wrote another file");
 }
 
@@ -791,7 +789,7 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
         catallax_numbers::set_threads(NonZeroUsize::new(workers));
         let (result, work) = with_operation_budget(100_000_000, || {
             let mut dec = Decider::default();
-            let EvaluationOutcome::Numerical(rounded) = evaluate_incremental_outcome(
+            let EvaluationOutcome::Model(rounded) = evaluate_incremental_outcome(
                 &smooth_recipe(),
                 None,
                 &ImportFiles::default(),
@@ -800,7 +798,7 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
             .unwrap() else {
                 panic!("expected a numerical round")
             };
-            let body = rounded.body();
+            let body = rounded.admission().unwrap();
             let (face, strip) = body
                 .definition()
                 .faces
@@ -866,13 +864,13 @@ fn a_tool_local_cover_proves_only_the_stations_the_tool_reaches() {
     use catallax_features::EvaluationOutcome;
     let ((missed, local), work) = with_operation_budget(200_000_000, || {
         let mut dec = Decider::default();
-        let EvaluationOutcome::Numerical(rounded) =
+        let EvaluationOutcome::Model(rounded) =
             evaluate_incremental_outcome(&smooth_recipe(), None, &ImportFiles::default(), &mut dec)
                 .unwrap()
         else {
             panic!("expected a numerical round")
         };
-        let body = rounded.body();
+        let body = rounded.admission().unwrap();
         let strip = body
             .definition()
             .faces
@@ -931,14 +929,14 @@ fn the_rounded_slot_source_has_checked_native_edge_uses() {
     // budget is covered separately by the slot request itself.
     let ((construction, proof), work) = with_operation_budget(200_000_000, || {
         let mut dec = Decider::default();
-        let EvaluationOutcome::Numerical(rounded) =
+        let EvaluationOutcome::Model(rounded) =
             evaluate_incremental_outcome(&smooth_recipe(), None, &ImportFiles::default(), &mut dec)
                 .unwrap()
         else {
             panic!("expected a numerical round")
         };
         let construction = catallax_numbers::current_operation_work().used;
-        let body = rounded.body();
+        let body = rounded.admission().unwrap();
         let strip = body
             .definition()
             .faces
@@ -1217,7 +1215,7 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
         );
     };
     check_geometry(&rounded, &radius);
-    let names = |body: &catallax_topology::numerical::NumericalBody| {
+    let names = |body: &catallax_topology::numerical::Admission| {
         (
             body.definition()
                 .faces

@@ -37,7 +37,7 @@ impl Provenance {
         step: &str,
         edge: EdgeId,
         built: crate::fillet::numerical::NumericalFilletBuilt,
-    ) -> Result<(NumericalBody, Self), Refusal> {
+    ) -> Result<(Admission, Self), Refusal> {
         let mut source = Self::rolling(model, body, step, Vec::new());
         let (admitted, strip) = built.into_rolling(edge, &source.retained)?;
         source
@@ -237,7 +237,7 @@ pub(crate) struct Incidence {
 // loop entirely inside a face) this is not a separation proof. The ordinary
 // Boolean must still get its full allowance, and may request a section later.
 pub(crate) fn incidence(
-    body: &NumericalBody,
+    body: &Admission,
     source: &Provenance,
     model: &Model,
     tool: BodyId,
@@ -280,7 +280,7 @@ pub(crate) fn incidence(
 // tool edges that go through it. The Boolean steps the open pieces between
 // those ends on local carrier readings.
 pub(crate) fn prepare(
-    body: &NumericalBody,
+    body: &Admission,
     source: &Provenance,
     model: &Model,
     tool: BodyId,

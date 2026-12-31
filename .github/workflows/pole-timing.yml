@@ -39,6 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check out head and build guard_probe
         run: |
+          git fetch --no-tags origin scratch/cx-lost-files-fix-merged main
           git checkout -f --detach "${{ matrix.sha }}"
           cargo build --locked --release -p catallax-features --example guard_probe
       - name: Measure pole-ncone_t60_b0_cap five times

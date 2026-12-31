@@ -1,7 +1,7 @@
 //! Balls cut by a flat whose rim passes through a pole of the ball or beside
 //! it, drawn as it opens, and again from the file each is
 //! saved as. Caps cut open from the rim to the pole, and cones split beside their
-//! point. Wedges of a ball, whose edges end at both poles.
+//! point. Wedges of a ball, whose edges end at both poles. And the low rounding of a hole.
 #[path = "common/drawing.rs"]
 mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
@@ -977,4 +977,70 @@ fn a_rim_whose_ends_are_written_apart_goes_all_the_way_round() {
         assert!((volume(&drawn) / truth - 1.).abs() < 0.012, "{off}");
         assert!(drawn.omitted.is_empty(), "{off}");
     }
+}
+
+/// Round the mouth of a hole the face is hollow one way and full the other way. The two
+/// rims start at other places, so that no point of one is over a point of the other.
+#[test]
+fn the_low_rounding_of_a_hole_is_drawn_without_folds() {
+    const RING: f64 = 4.5212;
+    const ROUND: f64 = 0.254;
+    let (wide, tall) = (6., 1.);
+    let mut f = File::default();
+    let hole = RING - ROUND;
+    let rims = [(0., wide), (tall, wide), (0., hole), (tall - ROUND, hole)];
+    let [low, high, foot, neck] = rims.map(|(z, radius)| f.rim(z, radius));
+    let turned = 0.3f64;
+    let at = f.vertex([RING * turned.cos(), RING * turned.sin(), tall]);
+    let circle = f.on("CIRCLE", [[0., 0., tall], Z, X], &format!("{RING:?}"));
+    let mouth = f.edge(at, at, circle);
+    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
+    let top = f.on("PLANE", [[0., 0., tall], Z, X], "");
+    let [outer, inner] =
+        [wide, hole].map(|r| f.on("CYLINDRICAL_SURFACE", [[0.; 3], Z, X], &format!("{r:?}")));
+    let rounding = f.on(
+        "TOROIDAL_SURFACE",
+        [[0., 0., tall - ROUND], Z, X],
+        &format!("{RING:?},{ROUND:?}"),
+    );
+    let faces = [
+        (bottom, (low, false), (foot, true), true),
+        (top, (high, true), (mouth, false), true),
+        (outer, (low, true), (high, false), true),
+        (inner, (foot, false), (neck, true), false),
+        (rounding, (neck, false), (mouth, true), true),
+    ];
+    let faces = faces.map(|(on, one, two, same)| f.face(on, &[vec![one], vec![two]], same));
+    let source = f.solid(&faces);
+    let dec = &mut Decider::default();
+    let found = drawing::unproved(&source);
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.1").unwrap(),
+        ..options()
+    };
+    let drawn = drawing::of_opened(&found, 0, &options, dec).unwrap();
+    assert!(whole(&drawn), "{:?}", drawn.omitted);
+    let normals: Vec<P> = (drawn.triangles.iter())
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|v| drawn.positions[v]);
+            let side = |to: P| std::array::from_fn(|k| to[k] - a[k]);
+            cross(side(b), side(c))
+        })
+        .collect();
+    let mut sides = std::collections::BTreeMap::<_, Vec<usize>>::new();
+    for (index, triangle) in drawn.triangles.iter().enumerate() {
+        let [a, b, c] = triangle.vertices;
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            let side = (&triangle.face, from.min(to), from.max(to));
+            sides.entry(side).or_default().push(index);
+        }
+    }
+    let folded = sides.values().filter(|beside| {
+        let [one, two] = beside[..] else { return false };
+        (0..3)
+            .map(|k| normals[one][k] * normals[two][k])
+            .sum::<f64>()
+            < 0.
+    });
+    assert_eq!(folded.count(), 0);
 }

@@ -5957,6 +5957,29 @@ fn a_file_is_read_after_its_proofs_ran_out() {
         let ((whole, ..), _) = open(20_000_000);
         let solid = whole.native_admission_work_used();
         let least = whole.read_work_used() + 2 * solid + 100;
+        for limit in [
+            whole.read_work_used() + solid + 50,
+            least,
+            least + solid,
+            20_000_000,
+        ] {
+            let ((opened, spent, _), _) = open(limit);
+            let ((a, b, c), _) = with_operation_budget(20_000_000, || {
+                let dec = &mut Decider::default();
+                let used = || catallax_numbers::current_operation_work().used;
+                opened.solid(0, dec).unwrap();
+                let a = used();
+                opened.followed(0, dec).unwrap();
+                let b = used();
+                EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+                (a, b - a, used() - b)
+            });
+            eprintln!(
+                "LOOK {name} read {} R {solid} limit {limit} spent {spent} exact {} solid {a} followed {b} edit {c}",
+                whole.read_work_used(),
+                opened.exact(0).is_some()
+            );
+        }
         for extra in [0, solid / 2, 2 * solid, 5 * solid, 20 * solid] {
             let limit = least + extra;
             let ((_, spent, read), work) = open(limit);

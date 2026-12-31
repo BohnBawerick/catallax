@@ -206,23 +206,21 @@ fn placed(entities: &BTreeMap<&str, &str>, id: &str) -> (P, P, Vec<f64>) {
     (o, z.map(|x| x / long(z)), sizes.collect())
 }
 
-/// How near a corner of a file comes to where its own ball or cone closes.
+/// How near a corner of a file comes to where its own cone closes.
 fn to_the_pole(file: &str) -> f64 {
     let entities = entities(file);
     let mut poles: Vec<P> = Vec::new();
     for (id, body) in &entities {
-        let ball = body.starts_with("SPHERICAL_SURFACE");
-        if ball || body.starts_with("CONICAL_SURFACE") {
+        if body.starts_with("CONICAL_SURFACE") {
             let (o, z, sizes) = placed(&entities, id);
-            let ends = match sizes[..] {
-                [.., r] if ball => vec![r, -r],
-                [.., r, angle] => vec![-r / angle.tan()],
-                _ => panic!("{body}"),
+            let [.., r, angle] = sizes[..] else {
+                panic!("{body}")
             };
-            poles.extend(ends.iter().map(|far| [0, 1, 2].map(|i| o[i] + far * z[i])));
+            let far = -r / angle.tan();
+            poles.push([0, 1, 2].map(|i| o[i] + far * z[i]));
         }
     }
-    assert!(!poles.is_empty(), "no ball and no cone");
+    assert!(!poles.is_empty(), "no cone");
     (entities.iter())
         .filter(|(_, body)| body.starts_with("VERTEX_POINT"))
         .map(|(id, _)| numbers(&entities, refs(&entities, id)[0]))
@@ -342,15 +340,6 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
                 _ => topped(lean, cone),
             });
             let [volume, error] = weight(&first);
-            let own = &first.bodies()[0];
-            eprintln!(
-                "LOOK {name} {:?} {:?} {:?} {:?} {:?} {volume} {error} {truth}",
-                own.tier(),
-                own.approximate(),
-                own.changes(),
-                own.moved(),
-                own.checked_refusal()
-            );
             assert!(
                 (volume - truth).abs() <= error + truth * lean,
                 "{name}: {volume}, not {truth}"
@@ -368,7 +357,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
             assert!(off <= 1e-6, "{name}: a corner is {off} mm off its edges");
             // A ball may be written about another axis than it was read with, and then has
             // no corner at a pole.
-            if matches!(kind, "half ball" | "cone") {
+            if cone {
                 let off = to_the_pole(text);
                 assert!(
                     off <= 1e-6,
@@ -381,8 +370,13 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
                 "{name}: {again} once saved, was {volume}"
             );
         }
-        // An exact solid is written another way.
-        assert!(loose >= 3, "{kind}: {loose} opened within a tolerance");
+        // An exact solid is written another way. The ball and the flat alone say what half a
+        // ball is, wherever its seam ends.
+        if kind == "half ball" {
+            assert_eq!(loose, 0, "{kind}");
+        } else {
+            assert!(loose >= 3, "{kind}: {loose} opened within a tolerance");
+        }
     }
 }
 

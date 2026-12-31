@@ -6,6 +6,7 @@ use catallax_import::{
     ImportRefusal, StepFile, read_step, sha256_hex,
     tolerant::{
         Change, Error, Stage, ToleranceOptions, ToleranceRecord,
+        edit::write_opened,
         opened::{OpenedStep, Tier, open_step, reopen},
     },
 };
@@ -179,14 +180,14 @@ fn a_face_a_little_off_the_others_is_sewn_to_them() {
         assert_eq!(file.bodies()[0].tier(), Tier::RepairedSolid);
         assert!(file.bodies()[0].approximate());
         assert_eq!(shape(&file, 0), BOX);
-        // The file is as it was written, and what is exported is one box again.
+        // The file is as it was written, and what is saved is one box again.
         let declared = file.source().definition(&mut Decider::default()).unwrap();
         assert_eq!(
             outline(&declared),
             outline(&read_step(text.as_bytes()).unwrap())
         );
-        let written = file.export_step_document(&mut Decider::default()).unwrap();
-        let again = open(std::str::from_utf8(written.bytes()).unwrap());
+        let written = write_opened(&file, 0, &mut Decider::default()).unwrap();
+        let again = open(std::str::from_utf8(&written.bytes).unwrap());
         assert_eq!(again.bodies().len(), 1);
         assert_eq!(shape(&again, 0), BOX);
     }

@@ -80,8 +80,8 @@ struct Span {
     /// Whether the edge runs along the curve.
     along: bool,
     gap: f64,
-    /// What the file states of all of it, where that held when it was opened.
-    stated: f64,
+    /// How far it was when the file was opened, its ends from its corners with it.
+    opened: f64,
     places: u32,
     /// How far it or a face of it may be from the file's own.
     off: f64,
@@ -94,7 +94,7 @@ impl Span {
             range,
             along,
             gap: form.rounding(form.point(range[0])),
-            stated: 0.0,
+            opened: 0.0,
             places: 0,
             off,
         }
@@ -105,7 +105,7 @@ impl Span {
     }
     /// How far it may be.
     fn wide(&self) -> f64 {
-        self.apart().max(self.stated)
+        self.apart().max(self.opened)
     }
 }
 
@@ -215,13 +215,7 @@ pub(super) fn fill_from(
             let own = healed.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));
             if asked.as_opened {
-                let opened = &edge.tolerance_mm;
-                let held = if asked.stated == Some(opened) {
-                    &mut span.stated
-                } else {
-                    &mut span.gap
-                };
-                *held = held.max(opened.to_f64_nearest());
+                span.opened = edge.tolerance_mm.to_f64_nearest();
             }
             Some(span)
         } else {

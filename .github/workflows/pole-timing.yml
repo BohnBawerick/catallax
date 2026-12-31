@@ -24,8 +24,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: landingbase
-            sha: d538c04dd09b9668e011b633286b7662b7b7e9e0
+          - name: c000
+            sha: 7043468cf7bca8489ae6b0c8e128c5e47b410cfd
+          - name: c000
+            sha: c94637f43cb883bab7a9746f273d196fd93d63f8
+          - name: c008
+            sha: 1cd2593c88277fb3ed4e0357acbcf98f6ee0dede
+          - name: c016
+            sha: 12663ccd6dd375d93d471c0416bd621cb5ca7fed
+          - name: c024
+            sha: 05a82f69efa166c8f6976b96051039e3cf205527
+          - name: c032
+            sha: 54fa36085e4ea77f8d82a5575fb91556fdd3fc8a
+          - name: c040
+            sha: 57a63bbfaf8ff4babda53fa3bfc852b405e55bd6
+          - name: c048
+            sha: 78fe34c28393d8ff1180e3baea31d5614099091f
+          - name: c056
+            sha: 38bf5a2233aeaa95f8f9b1b0aa463df5f6683765
+          - name: c064
+            sha: 914866f723ffbc3f662dfe057c6c52d6c943e39a
     steps:
       - uses: actions/checkout@v4
         with:

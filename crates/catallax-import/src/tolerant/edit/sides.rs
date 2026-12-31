@@ -171,10 +171,20 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         either: false,
         flat: true,
     };
-    let Some((left, either, torn)) = chart.parted(&strands, &seams, &loose) else {
+    let parted = chart.parted(&strands, &seams, &loose);
+    if thin || std::env::var_os("CX_DEBUG_SIDES").is_some() {
+        eprintln!(
+            "DBG region face={face} same={} thin={} parted={:?}",
+            own.same,
+            thin,
+            parted.as_ref().map(|(l, e, t)| (l.clone(), *e, *t))
+        );
+    }
+    let Some((left, either, torn)) = parted else {
         return thin.then(flat);
     };
     if torn {
+        eprintln!("DBG torn face={face} same={} thin={}", own.same, thin);
         return Some(flat());
     }
     let mut wrong = Vec::with_capacity(own.loops.len());

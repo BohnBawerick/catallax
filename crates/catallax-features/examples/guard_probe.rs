@@ -633,7 +633,7 @@ mod pick {
             .iter()
             .enumerate()
             .filter(|(_, b)| b.solid)
-            .filter_map(|(i, b)| draw(&b.view, chord).ok().map(|m| (i, m)))
+            .filter_map(|(i, b)| draw(&b.form, chord).ok().map(|m| (i, m)))
             .collect()
     }
 

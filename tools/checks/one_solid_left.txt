@@ -132,9 +132,7 @@ TolerantBody catallax-import/src/geometry_source/sided.rs
 TolerantBody catallax-import/src/tolerant.rs
 TolerantBody catallax-import/src/tolerant/admission.rs
 TolerantBody catallax-import/src/tolerant/admission/fit.rs
-TolerantBody catallax-import/src/tolerant/admission/fit/crossing.rs
-TolerantBody catallax-import/src/tolerant/admission/fit/plain.rs
-TolerantBody catallax-import/src/tolerant/admission/fit/poles.rs
+TolerantBody catallax-import/src/tolerant/admission/fit/written.rs
 TolerantBody catallax-import/src/tolerant/edit.rs
 TolerantBody catallax-import/src/tolerant/edit/gate.rs
 TolerantBody catallax-import/src/tolerant/filled.rs
@@ -149,9 +147,5 @@ TolerantBody catallax-import/src/tolerant/healing/sewing.rs
 TolerantBody catallax-import/src/tolerant/healing/slits.rs
 TolerantBody catallax-import/src/tolerant/healing/wire.rs
 TolerantBody catallax-import/src/tolerant/opened.rs
-TolerantImport catallax-features/src/evaluate_tolerant.rs
 TolerantImport catallax-import/src/tolerant/admission.rs
 TolerantImport catallax-import/src/tolerant/opened.rs
-TolerantImport catallax-import/tests/check_once.rs
-TolerantImport catallax-mesh/tests/common/drawing.rs
-TolerantImport catallax-mesh/tests/native_trim_reconstruction.rs

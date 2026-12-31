@@ -221,7 +221,9 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
                 (0..opened.bodies().len())
                     .map(|body| {
                         let dec = &mut Decider::default();
-                        let solid = opened.solid(body, dec).map_err(|e| e.to_string())?;
+                        let solid = opened
+                            .solid(body, dec)
+                            .map_err(|error| format!("{error:?}"))?;
                         catallax_mesh::preview_body(&solid.model, solid.body, &options, dec)
                             .map_err(|error| error.to_string())
                     })

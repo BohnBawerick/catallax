@@ -68,7 +68,7 @@ pub(crate) struct Part {
     pub edges: usize,
     /// What the reader changed of the file's own body.
     pub changes: Vec<healing::HealingChange>,
-    pub found: Found,
+    pub found: Arc<Found>,
 }
 
 /// The step at which the reader could make neither a solid nor a sheet of a body.
@@ -436,7 +436,7 @@ pub(crate) fn read(
 }
 
 /// How many faces a body's shells list, without reading them. A body that says
-/// nothing of it closed as the largest.
+/// nothing of it counts as the largest.
 fn face_count(body: &super::TolerantBody) -> usize {
     use crate::geometry_source::Topology;
     let Some(root) = body.declaration() else {
@@ -580,8 +580,8 @@ fn read_bodies(
                     .filter(|active| **active)
                     .count(),
                 changes,
-                found: Found {
-                    closed: closed,
+                found: Arc::new(Found {
+                    closed,
                     gaps,
                     sided,
                     widest_mm: body.maximum_attained_mm.clone(),
@@ -590,7 +590,7 @@ fn read_bodies(
                         .filter(|((edge, _), _)| *edge)
                         .map(|((_, name), mm)| (name.to_owned(), mm))
                         .collect(),
-                },
+                }),
                 draft: body,
             })
         };

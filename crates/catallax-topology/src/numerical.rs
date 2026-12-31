@@ -403,7 +403,7 @@ impl NumericalBody {
         definition: &mut NumericalDefinition,
         native_trims: &mut [NumericalNativeTrim],
     ) {
-        let before = &self.definition();
+        let before = self.definition();
         let changed: Vec<(usize, usize, usize)> = definition
             .faces
             .iter()
@@ -419,7 +419,7 @@ impl NumericalBody {
                     && (same_use(before, definition, *f, *b, *u)
                         .is_none_or(|old| old.tag != trim.tag)
                         || !same_face_copy(
-                            native_at(&self.native_trims(), key, *b, *u),
+                            native_at(self.native_trims(), key, *b, *u),
                             native_at(&*native_trims, key, *b, *u),
                         ))
             })
@@ -431,7 +431,7 @@ impl NumericalBody {
         for binding in native_trims {
             if binding.tag == CopyTag::FittedCylinder {
                 let old = native_at(
-                    &self.native_trims(),
+                    self.native_trims(),
                     &binding.face,
                     binding.boundary,
                     binding.use_index,
@@ -500,8 +500,7 @@ impl NumericalBody {
         let accounts = match accounts {
             Some(accounts) => accounts,
             None => {
-                own =
-                    edge_gap::Accounts::for_definition(&self.definition(), gap::Limits::default());
+                own = edge_gap::Accounts::for_definition(self.definition(), gap::Limits::default());
                 &mut own
             }
         };
@@ -561,14 +560,14 @@ impl NumericalBody {
             return Ok(None);
         }
         let index = native::Index::new(
-            &self.definition(),
-            &self.native_trims(),
+            self.definition(),
+            self.native_trims(),
             &self.sampled_carriers,
             dec,
         )?;
         let mut native_trims = self.native_trims().to_vec();
         let mut rows = Vec::new();
-        let proved = tolerance::proved_uses(&self.definition(), &self.evidence);
+        let proved = tolerance::proved_uses(self.definition(), &self.evidence);
         let target_mm = target.to_f64_nearest();
         let proof_limit = target.min(&self.options.tolerance_mm);
         for &(address @ (face_index, boundary, use_index), ref before) in chosen {
@@ -579,12 +578,8 @@ impl NumericalBody {
                 continue;
             }
             let native = index.get(face_index, boundary, use_index);
-            let mut account = accounts.draw(use_slot(
-                &self.definition(),
-                face_index,
-                boundary,
-                use_index,
-            ))?;
+            let mut account =
+                accounts.draw(use_slot(self.definition(), face_index, boundary, use_index))?;
             let Some(found) =
                 edge_gap::refit_use(face, trim, edge, native, target_mm, &mut account, dec)?
             else {
@@ -710,7 +705,7 @@ impl NumericalBody {
         // The refits and the admission of the refitted body are one pass
         // over the body, on one allowance for each edge.
         let mut accounts =
-            edge_gap::Accounts::for_definition(&self.definition(), gap::Limits::default());
+            edge_gap::Accounts::for_definition(self.definition(), gap::Limits::default());
         let Some((native_trims, _)) = self.refit_uses(&chosen, &target, &mut accounts, dec)? else {
             return Ok(self);
         };

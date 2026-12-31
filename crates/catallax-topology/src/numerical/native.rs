@@ -698,8 +698,8 @@ impl NumericalBody {
             }
         }
         uses.extend(edge_proof::certified_bounds(
-            &self.definition(),
-            &self.native_trims(),
+            self.definition(),
+            self.native_trims(),
             &check,
             &self.options.tolerance_mm,
             mode,
@@ -708,13 +708,13 @@ impl NumericalBody {
         Ok(BooleanEdgeBounds {
             source: self,
             mode,
-            bounds: by_edge_key(&self.definition(), &uses),
+            bounds: by_edge_key(self.definition(), &uses),
             uses,
         })
     }
 
     fn proved_uses(&self) -> EdgeUseBounds {
-        tolerance::proved_uses(&self.definition(), &self.evidence)
+        tolerance::proved_uses(self.definition(), &self.evidence)
     }
 
     pub(super) fn edge_certificates(
@@ -755,9 +755,9 @@ impl NumericalBody {
             }
             Ok(by_edge)
         };
-        let old_uses = uses(&self.definition(), dec)?;
+        let old_uses = uses(self.definition(), dec)?;
         let new_uses = uses(definition, dec)?;
-        let [old_native, new_native] = [&self.native_trims()[..], native_trims].map(|bindings| {
+        let [old_native, new_native] = [self.native_trims(), native_trims].map(|bindings| {
             bindings
                 .iter()
                 .map(|b| ((b.face.as_str(), b.boundary, b.use_index), b))

@@ -1,31 +1,27 @@
 name: cx-one-solid-check
 
-# One scratch run. Forms of its own, on the forms slice and on main.
+# One scratch run. Thin strips and closing rings, drawn on the drawing head and on main.
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-forms
+      - scratch/cx-one-solid-check-strips
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: cx-one-solid-check-forms-${{ github.sha }}
-  cancel-in-progress: false
+  group: cx-one-solid-check-strips
+  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "4"
 
 jobs:
-  forms:
-    strategy:
-      fail-fast: false
-      matrix:
-        set: [cross]
+  strips:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,39 +30,26 @@ jobs:
         with:
           step-name: Set up Rust toolchain
       - name: Fetch the two commits
-        run: git fetch --no-tags origin main scratch/cx-own-parts-model
-      - name: OpenCASCADE
-        run: |
-          python3 -m venv "$RUNNER_TEMP/ocp"
-          "$RUNNER_TEMP/ocp/bin/pip" install cadquery-ocp==8.0.1.2.0
+        run: git fetch --no-tags origin main scratch/cx-one-solid-model-2
       - name: Keep the probe scripts
         run: cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
       - name: Build both probes
         run: |
           mkdir -p "$RUNNER_TEMP/bins"
-          for pair in main:7043468cf7bca8489ae6b0c8e128c5e47b410cfd head:f70e64996079697e4e2ee24b403870d4ab775aa4; do
+          for pair in main:7043468cf7bca8489ae6b0c8e128c5e47b410cfd head:5f9f01809fb251da68abd190b4201ae5275a9229; do
             git checkout -f --detach "${pair#*:}"
             git clean -fdq crates
-            python3 "$RUNNER_TEMP/kit/make_form_probe.py"
-            cargo build --locked --release -p catallax-features --example form_probe
-            cp target/release/examples/form_probe "$RUNNER_TEMP/bins/${pair%:*}-probe"
-            git checkout -f -- crates
-            cargo build --locked --release -p catallax-features --example guard_probe
-            cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/${pair%:*}-guard"
+            python3 "$RUNNER_TEMP/kit/make_strip_probe.py"
+            cargo build --locked --release -p catallax-features --example strip_probe
+            cp target/release/examples/strip_probe "$RUNNER_TEMP/bins/${pair%:*}-probe"
           done
-      - name: Build the drawing slice's reader
+      - name: Draw them
         run: |
-          git fetch --no-tags origin b994f4dc45e1f90ef9c0b38b24b135846207c662
-          git checkout -f --detach b994f4dc45e1f90ef9c0b38b24b135846207c662
-          git clean -fdq crates
-          cargo build --locked --release -p catallax-features --example guard_probe
-          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/draw-guard"
-      - name: Make forms and compare
-        run: |
-          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/forms.py" "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" \
-            "$RUNNER_TEMP/work" "$RUNNER_TEMP/forms-${{ matrix.set }}.json" ${{ matrix.set }}
+          python3 -I "$RUNNER_TEMP/kit/strips.py" "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: forms-${{ matrix.set }}
-          path: ${{ runner.temp }}/forms-*.json
-          if-no-files-found: error
+          name: strips-result
+          path: |
+            ${{ runner.temp }}/out/strips.json
+            ${{ runner.temp }}/out/files

@@ -599,7 +599,7 @@ impl Model {
 
     /// The largest tolerance that a body's faces, edges and vertices store. `None` for a
     /// body whose every entity is exact.
-    pub fn largest_tolerance(&self, b: BodyId) -> Option<&Tolerance> {
+    pub fn largest_tolerance(&self, b: BodyId) -> Option<&crate::Tolerance> {
         let faces = self.faces_of_body(b).into_iter();
         let edges = self.edges_of_body(b).into_iter();
         let vertices = self.vertices_of_body(b).into_iter();

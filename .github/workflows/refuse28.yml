@@ -1,0 +1,148 @@
+name: refuse 28
+on:
+  push:
+    branches:
+      - scratch/cx-lost-files-fix-probe28
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: Build guard probe for the fixed head
+        run: |
+          git fetch --no-tags origin scratch/cx-lost-files-fix-merged
+          git checkout -f --detach 024ae233e31b7a5b437d21e48549e4a9a6c265b2
+          python3 - <<'PY'
+          p = 'crates/catallax-features/examples/guard_probe.rs'
+          s = open(p).read()
+          old = '''            Err(error) => refused(&code(error)),
+        };
+        found["work"] = work.used.into();
+        found
+    }
+}
+
+fn code'''
+          new = '''            Err(error) => match error {
+                catallax_import::numerical::ImportError::Numerical(refusal) => json!({
+                    "is": "refused", "code": refusal.code, "detail": refusal.detail
+                }),
+                _ => refused(&code(error)),
+            },
+        };
+        found["work"] = work.used.into();
+        found
+    }
+}
+
+fn code'''
+          assert old in s
+          s = s.replace(old, new)
+          old = '''            "move" => run(|| part.moved(step)),
+            _ => run(|| part.built(name, step.as_array().expect("recipe steps"))),'''
+          new = '''            "move" => run(|| part.moved(step)),
+            name if name.starts_with("move:") => run(|| part.moved(step)),
+            _ => run(|| part.built(name, step.as_array().expect("recipe steps"))),'''
+          assert old in s
+          s = s.replace(old, new)
+          open(p, 'w').write(s)
+          PY
+          cargo build --locked --release -p catallax-features --example guard_probe
+      - name: Check the 28 offered distances
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, subprocess, tempfile, urllib.request
+          cases = [
+              ('gas-002', '#5410', '9.5', 0.303),
+              ('nir-013', '#12316', '2.2', 0.815),
+              ('nir-014', '#12486', '2.2', 0.815),
+              ('nir-154', '#4498', '2.8', 1.13),
+              ('nir-155', '#4528', '2.8', 1.13),
+              ('nir-158', '#6917', '2.1', 0.662),
+              ('nir-167', '#9291', '1.8', 0.572),
+              ('nir-168', '#9231', '1.8', 0.572),
+              ('pri-001', '#5749', '7.1', 1),
+              ('pri-002', '#5749', '10', 0.873),
+              ('pri-003', '#5749', '6.8', 0.962),
+              ('tur-002', '#1405', '0.53', 0.513),
+              ('nir-103', '#6361', '-18.938', 1.22),
+              ('nir-103', '#6426', '-18.938', 3.29),
+              ('nir-118', '#2193', '-10.720', 4.04),
+              ('nir-118', '#2207', '21.439', 4.11),
+              ('nir-258', '#1541', '-46.629', 43.7),
+              ('pri-006', '#1324', '-78.620', 2.2),
+              ('nir-238', '#4905', '-34.454', 0.37),
+              ('nir-238', '#4946', '-34.454', 0.399),
+              ('nir-016', '#5756', '71.900', 5.06),
+              ('nir-016', '#5756', '-35.950', 6.63),
+              ('nir-016', '#5800', '-35.950', 1.87),
+              ('nir-164', '#3562', '64.704', 4.58),
+              ('nir-164', '#3608', '64.704', 9.56),
+              ('nir-281', '#2527', '25.641', 5.24),
+              ('nir-281', '#2527', '-12.820', 5.03),
+              ('nir-281', '#2536', '-12.820', 6.06),
+          ]
+          meta = {}
+          for line in open('tools/guard/public-parts.jsonl'):
+              row = json.loads(line)
+              meta[row['part']] = row
+          work = '/tmp/refuse28'
+          os.makedirs(work, exist_ok=True)
+          paths = {}
+          for part, _, _, _ in cases:
+              if part in paths:
+                  continue
+              path = os.path.join(work, part + '.step')
+              data = urllib.request.urlopen(meta[part]['url'], timeout=120).read()
+              assert hashlib.sha256(data).hexdigest() == meta[part]['sha256'], part
+              open(path, 'wb').write(data)
+              paths[part] = path
+          binary = os.path.abspath('target/release/examples/guard_probe')
+          by_part = {}
+          for part, face, by, main in cases:
+              by_part.setdefault(part, []).append((face, by, main))
+          failures = []
+          seen = 0
+          for part, rows in by_part.items():
+              steps = {}
+              for i, (face, by, _) in enumerate(rows):
+                  steps[f'move:ask:{i}'] = {'body': 0, 'face': face, 'by': by}
+              with tempfile.TemporaryDirectory() as saves, tempfile.NamedTemporaryFile('w', suffix='.json') as handle:
+                  json.dump({'file': paths[part], 'chord': '0.5', 'steps': steps, 'saves': saves}, handle)
+                  handle.flush()
+                  proc = subprocess.run([binary, handle.name], capture_output=True, text=True, timeout=600)
+              answers = {}
+              for line in proc.stdout.splitlines():
+                  try:
+                      row = json.loads(line)
+                  except ValueError:
+                      continue
+                  answers[row.get('step')] = row.get('answer', {})
+              for i, (face, by, main) in enumerate(rows):
+                  seen += 1
+                  answer = answers.get(f'move:ask:{i}', {})
+                  detail = answer.get('detail', '')
+                  match = re.search(r'; it can move (?:out|in) by ([-0-9.]+) mm', detail)
+                  if not match:
+                      failures.append((part, face, by, main, None, detail or answer))
+                      continue
+                  offered = float(match.group(1))
+                  ok = offered + 1e-9 >= main
+                  print(f'{"PASS" if ok else "FAIL"} {part} {face} {by} main={main} offered={offered}')
+                  if not ok:
+                      failures.append((part, face, by, main, offered, detail))
+          print(f'checked {seen} cases, {len(failures)} failures')
+          if failures:
+              print(json.dumps(failures, indent=2))
+              raise SystemExit(1)
+          PY

@@ -7,6 +7,9 @@
 //! on it. Of the two ways to split four points in two triangles, one runs nearer to
 //! the surface, and this takes that one. On a ball it ends at the convex body of the
 //! points.
+//!
+//! Points on a line that bends out of the surface, as the border of a cut does, can also
+//! make a triangle that stands on its edge. The side under it is turned too.
 use std::collections::{HashMap, HashSet};
 
 use catallax_numbers::{Decider, Refusal};
@@ -45,6 +48,27 @@ const END: f64 = 1e-6;
 
 /// How much of the way between two sides that cross tells which is nearer.
 const SURE: f64 = 1.0 / 64.0;
+
+/// The cosine of the angle from which on a triangle counts as tipped off the surface.
+const TIPPED: f64 = 0.5;
+
+/// The way out of a triangle, as long as twice its area.
+fn out([a, b, c]: [P; 3]) -> P {
+    cross(sub(b, a), sub(c, a))
+}
+
+/// The cosine of the angle between two ways, 0 where one has no length.
+fn cosine(one: P, two: P) -> f64 {
+    let cosine = dot(one, two) / (norm(one) * norm(two));
+    if cosine.is_finite() { cosine } else { 0.0 }
+}
+
+/// The cosine of the angle between a triangle and the surface at its corners, each given
+/// with the way into the surface there.
+fn facing(corners: [(Corner, P); 3]) -> f64 {
+    let into = std::array::from_fn(|i| corners.iter().map(|(_, way)| way[i]).sum());
+    -cosine(out(corners.map(|(corner, _)| corner.at)), into)
+}
 
 fn ends(a: usize, b: usize) -> [usize; 2] {
     [a.min(b), a.max(b)]
@@ -107,15 +131,16 @@ pub(super) fn swap_sides(
         if row([c, d], [a, b]) && !row([a, b], [c, d]) {
             continue;
         }
-        let Some(crossing) = Crossing::of([[a, b], [c, d]].map(|side| side.map(|end| end.at)))
-        else {
-            continue;
-        };
-        if crossing.rise.abs() <= SAME_MM {
+        let crossing = Crossing::of([[a, b], [c, d]].map(|side| side.map(|end| end.at)))
+            .filter(|crossing| crossing.rise.abs() > SAME_MM);
+        let [one_out, two_out] =
+            [[a, b, c], [b, a, d]].map(|corners| out(corners.map(|corner| corner.at)));
+        let bent = cosine(one_out, two_out) < TIPPED;
+        if crossing.is_none() && !bent {
             continue;
         }
-        let mut over = 0.0;
-        for (ends, part) in [[a, b], [c, d]].into_iter().zip(crossing.parts) {
+        let mut ways = [[[0.0; 3]; 2]; 2];
+        for (ends, way) in [[a, b], [c, d]].into_iter().zip(&mut ways) {
             let mut turned = [[0.0; 3]; 2];
             for (turned, end) in turned.iter_mut().zip(ends) {
                 let known = normals.get(&end.mesh).filter(|_| end.smooth);
@@ -136,15 +161,31 @@ pub(super) fn swap_sides(
                     normal.map(|x| -x / long)
                 });
             }
-            let bow = dot(sub(turned[1], turned[0]), sub(ends[1].at, ends[0].at));
-            over += bow * 0.5 * part * (1.0 - part);
+            *way = turned;
         }
         // The surface runs over the one side by what it runs over the other and the way
         // between the two. The nearer one is the one on the hand that the surface is on.
-        let nearer = over * crossing.rise.signum() > crossing.rise.abs() * SURE;
-        if !nearer {
+        let nearer = crossing.is_some_and(|crossing| {
+            let over: f64 = ([[a, b], [c, d]].iter().zip(&ways).zip(crossing.parts))
+                .map(|((ends, way), part)| {
+                    let bow = dot(sub(way[1], way[0]), sub(ends[1].at, ends[0].at));
+                    bow * 0.5 * part * (1.0 - part)
+                })
+                .sum();
+            over * crossing.rise.signum() > crossing.rise.abs() * SURE
+        });
+        // Along a line that lies in the surface, points of three rows are as good as in one
+        // line. The triangle between them can stand on its edge however near its sides are.
+        let [[at_a, at_b], [at_c, at_d]] = ways;
+        let [a, b, c, d] = [(a, at_a), (b, at_b), (c, at_c), (d, at_d)];
+        let least = |[one, two]: [[(Corner, P); 3]; 2]| facing(one).min(facing(two));
+        let before = least([[a, b, c], [b, a, d]]);
+        let after = least([[c, a, d], [d, b, c]]);
+        let stood = bent && before < TIPPED && after > TIPPED;
+        if !stood && (!nearer || after < before.min(TIPPED)) {
             continue;
         }
+        let [a, b, c, d] = [a, b, c, d].map(|(corner, _)| corner);
         gone.insert(side);
         sides.remove(&side);
         for at in [one, two] {

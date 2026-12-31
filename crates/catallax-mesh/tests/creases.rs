@@ -1,7 +1,8 @@
 //! Solids with a face on one surface that has corners in it: a profile of pieces
 //! that meet at an angle, turned about an axis or swept along a line, and a spline
 //! patch folded at its knots. Each is drawn whole, in work that its size explains.
-//! And walls whose level edges bend in the parameters of their surface.
+//! And walls whose level edges bend in the parameters of their surface, and a wall whose
+//! two ends nearly meet.
 #[path = "common/drawing.rs"]
 mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
@@ -741,4 +742,87 @@ fn a_wall_is_drawn_whole_however_unevenly_its_parameters_run() {
         found.extend(wrong(&part, &targets));
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// A post of 1 mm over a drop 0.3 mm long, whose spline wall comes back to 0.0006 mm from
+/// where it starts. A flat wall closes it.
+fn drop_post(patch: bool) -> Part {
+    const GAP: f64 = 0.0006;
+    let mut f = File::default();
+    let profile = [[GAP, 0.], [0.3, 0.4], [-0.3, 0.4], [0., 0.]];
+    let level = |z: f64| profile.map(|[x, y]| [x, y, z]);
+    let rows = [level(0.), level(1.)];
+    let rims = rows.map(|row| curve(&mut f, 3, &row));
+    let ends = rows.map(|row| [row[0], row[3]].map(|p| (f.vertex(p), p)));
+    let round = [0, 1].map(|i| f.edge(ends[i][0].0, ends[i][1].0, rims[i]));
+    let flat = ends.map(|[start, end]| f.segment(end, start));
+    let [first, last] = [0, 1].map(|i| f.segment(ends[0][i], ends[1][i]));
+    let wall = if patch {
+        let net = (0..4).map(|i| {
+            let [low, high] = rows.map(|row| f.point(row[i]));
+            format!("(#{low},#{high})")
+        });
+        let net: Vec<String> = net.collect();
+        f.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,\
+             (4,4),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+            net.join(",")
+        ))
+    } else {
+        let way = f.direction(Z);
+        let way = f.add(format!("VECTOR('',#{way},1.)"));
+        f.add(format!(
+            "SURFACE_OF_LINEAR_EXTRUSION('',#{},#{way})",
+            rims[0]
+        ))
+    };
+    let planes = [[0., -1., 0.], DOWN, Z].map(|out| {
+        let z = if out == Z { 1. } else { 0. };
+        f.on("PLANE", [[0., 0., z], out, X], "")
+    });
+    let around = |i: usize| vec![(round[i], true), (flat[i], true)];
+    let bounds = [
+        vec![
+            (round[0], true),
+            (last, true),
+            (round[1], false),
+            (first, false),
+        ],
+        vec![
+            (flat[0], true),
+            (first, true),
+            (flat[1], false),
+            (last, false),
+        ],
+        back(&around(0)),
+        around(1),
+    ];
+    let surfaces = [wall, planes[0], planes[1], planes[2]];
+    let faces: Vec<usize> = std::iter::zip(surfaces, bounds)
+        .map(|(surface, bound)| f.face(surface, &[bound], true))
+        .collect();
+    Part {
+        name: format!("a drop, as a patch {patch}"),
+        source: f.solid(&faces),
+        // With y = 1.2 t (1 - t) and x = 0.9 t (1 - t) (1 - 2 t) + GAP (1 - t)^3, the
+        // integral of x dy.
+        volume: 1.08 / 30. + 0.18 * GAP,
+        area: 1.,
+        straight: None,
+    }
+}
+
+/// The wall is far smaller than the parts its ends are compared with elsewhere: what lies
+/// between them is 0.3 mm of wall, so 0.0006 mm is a slit, however near a file's digits.
+#[test]
+fn a_wall_that_comes_back_beside_its_start_is_drawn_open() {
+    for part in [false, true].map(drop_post) {
+        for chord in ["0.01", "0.001", "0.0001"] {
+            let mesh = drawn(&part, chord, 20_000_000).0.unwrap();
+            let (found, target) = (volume(&mesh), chord.parse::<f64>().unwrap());
+            println!("{} at {chord}: {found} of {}", part.name, part.volume);
+            assert!(whole(&mesh), "{} at {chord}: {:?}", part.name, mesh.omitted);
+            assert!((found - part.volume).abs() < target * part.area, "{found}");
+        }
+    }
 }

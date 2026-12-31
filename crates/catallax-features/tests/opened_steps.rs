@@ -1,0 +1,199 @@
+//! Steps on parts opened from files: exact ones, one of splines, one with fitted rounds
+//! and one whose numbers are rounded. Each result is held to a volume known beforehand.
+mod edits;
+
+use catallax_features::{
+    EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
+};
+use catallax_import::tolerant::edit::{EditSolid, weigh_opened};
+use catallax_import::tolerant::opened::{OpenedStep, open_step};
+use catallax_measure::weigh::{WITHIN, weigh_body};
+use catallax_numbers::{Decider, with_operation_budget};
+use catallax_recipe::{Recipe, StepId};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+struct Part {
+    name: &'static str,
+    bytes: Vec<u8>,
+    sha256: String,
+    opened: Arc<OpenedStep>,
+    low: [f64; 3],
+    high: [f64; 3],
+}
+
+fn part(name: &'static str, bytes: Vec<u8>) -> Part {
+    let sha256 = catallax_import::sha256_hex(&bytes);
+    let step = StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let opened = open_step(&bytes, &sha256, &step, Default::default(), dec).unwrap();
+    let solid = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+    let [low, high] = solid.bounds(dec).unwrap();
+    Part {
+        name,
+        bytes,
+        sha256,
+        opened: Arc::new(opened),
+        low,
+        high,
+    }
+}
+
+/// A block of 12 by 12 by 10, turned about z so that its file holds rounded numbers.
+fn turned_block() -> Vec<u8> {
+    let (sin, cos) = 0.3f64.sin_cos();
+    let rows = [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]];
+    block()
+        .placed(rows, [0.0; 3], &Clone::clone)
+        .publish(&mut Decider::default())
+        .unwrap()
+        .bytes
+}
+
+fn block() -> EditSolid {
+    edits::alone(&[edits::block("b", ["-6", "-6", "-5"], ["12", "12", "10"])])
+}
+
+fn parts() -> Vec<Part> {
+    let dec = &mut Decider::default();
+    vec![
+        part("exact block", block().publish(dec).unwrap().bytes),
+        part("turned block", turned_block()),
+        part(
+            "rounded pocket",
+            edits::part("pocket", &edits::rounded_pocket(vec![])).step,
+        ),
+        part(
+            "bored block",
+            include_bytes!("fixtures/bored-block.step").to_vec(),
+        ),
+        part(
+            "cone on a peg",
+            include_bytes!("fixtures/cone-on-a-peg.step").to_vec(),
+        ),
+        part(
+            "spline ball",
+            include_bytes!("fixtures/bored-ball-of-splines.step").to_vec(),
+        ),
+    ]
+}
+
+fn text(x: f64) -> String {
+    format!("{}/1000", (x * 1000.0).round() as i64)
+}
+
+/// The volume of what `steps` make of a part, or the code of the refusal.
+fn volume(part: &Part, steps: &[Value]) -> Result<f64, String> {
+    let mut all = vec![json!({"id": "part", "op": "import_step",
+        "file": {"name": "part.step", "sha256": part.sha256},
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}})];
+    all.extend(steps.iter().cloned());
+    let recipe = json!({"format": "catallax-recipe/6", "name": "p", "steps": all, "result": "x"});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let files = ImportFiles::from([(part.sha256.clone(), &part.bytes[..])]);
+    let opened = OpenedFiles::from([(part.sha256.clone(), Arc::clone(&part.opened))]);
+    let dec = &mut Decider::default();
+    let (built, _) = with_operation_budget(100_000_000, || {
+        evaluate_outcome_with_opened(&recipe, None, &files, &opened, dec)
+    });
+    let dec = &mut Decider::default();
+    let weight = match built.map_err(|error| format!("{error:?}"))? {
+        EvaluationOutcome::Tolerant(made) => weigh_opened(made.opened(), 0, WITHIN, dec).unwrap().0,
+        EvaluationOutcome::Model(made) => {
+            weigh_body(made.model(), made.body(), WITHIN, dec).unwrap()
+        }
+        EvaluationOutcome::Exact(made) => {
+            weigh_body(&made.built().model, made.built().result, WITHIN, dec).unwrap()
+        }
+    };
+    Ok(weight.volume.value)
+}
+
+/// A small square this far under the part, at this place in its box, swept up to the part.
+/// Also gives its area.
+fn under(part: &Part, [u, v]: [f64; 2], deep: f64) -> (Vec<Value>, f64) {
+    let at = |i: usize, f: f64| part.low[i] + f * (part.high[i] - part.low[i]);
+    // As the recipe writes them, so that the area is the square's own.
+    let round = |x: f64| (x * 1000.0).round() / 1000.0;
+    let [x, y] = [round(at(0, u)), round(at(1, v))];
+    let w = round(0.02 * (part.high[0] - part.low[0]));
+    let corner = |a: f64, b: f64| [text(x + a * w), text(y + b * w)];
+    let steps = vec![
+        json!({"id": "profile", "op": "sketch",
+            "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", text(part.low[2] - deep)]},
+            "loops": [[
+                {"kind": "line", "id": "a", "to": corner(1.0, -1.0)},
+                {"kind": "line", "id": "b", "to": corner(1.0, 1.0)},
+                {"kind": "line", "id": "c", "to": corner(-1.0, 1.0)},
+                {"kind": "line", "id": "d", "to": corner(-1.0, -1.0)}]]}),
+        json!({"id": "x", "op": "extrude_next", "target": "part", "profile": "profile"}),
+    ];
+    (steps, 4.0 * w * w)
+}
+
+#[test]
+fn a_prism_goes_up_to_the_next_face_of_an_opened_part() {
+    let places = [
+        [0.5, 0.5],
+        [0.3, 0.62],
+        [0.12, 0.5],
+        [0.12, 0.5],
+        [0.5, 0.5],
+        [0.12, 0.5],
+    ];
+    for (part, place) in parts().iter().zip(places) {
+        // Whatever the shape above, starting 5 lower makes the prism 5 longer.
+        let [near, far] = [3.0, 8.0].map(|deep| {
+            let (steps, area) = under(part, place, deep);
+            let found = volume(part, &steps).unwrap_or_else(|why| panic!("{}: {why}", part.name));
+            (found, area)
+        });
+        let (name, area) = (part.name, near.1);
+        assert!(
+            (far.0 - near.0 - 5.0 * area).abs() < 1e-3 * area,
+            "{name}: {near:?} {far:?}"
+        );
+        // The part reaches its box, or nearly: the ball's skin is farther up.
+        assert!(
+            near.0 > 3.0 * area * 0.999 && near.0 < 0.5 * (part.high[2] - part.low[2] + 6.0) * area,
+            "{name}: {near:?}"
+        );
+    }
+}
+
+#[test]
+fn a_twist_and_a_bend_keep_the_volume_of_an_opened_part() {
+    for part in &parts() {
+        let dec = &mut Decider::default();
+        let before = weigh_opened(&part.opened, 0, WITHIN, dec)
+            .unwrap()
+            .0
+            .volume
+            .value;
+        let middle = 0.5 * (part.low[1] + part.high[1]);
+        let twist = json!({"id": "x", "op": "twist", "body": "part",
+            "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+            "angle": "5", "length": "40"});
+        // The neutral surface is through the middle of the part.
+        let bend = json!({"id": "x", "op": "bend", "body": "part",
+            "axis": {"point": ["0", text(middle - 200.0), "0"], "direction": ["0", "0", "1"]},
+            "toward": ["0", "1", "0"], "radius": "200"});
+        for (op, step) in [("twist", twist), ("bend", bend)] {
+            let found = volume(part, &[step]);
+            if part.name == "spline ball" {
+                let why = found.unwrap_err();
+                assert!(why.contains("deform.unsupported-face"), "{op}: {why}");
+                continue;
+            }
+            let found = found.unwrap_or_else(|why| panic!("{} {op}: {why}", part.name));
+            // A bend keeps the volume only of a part that is the same on both sides of
+            // the neutral surface, and others change by their lean over the radius.
+            let may = if op == "twist" { 2e-3 } else { 3e-2 };
+            assert!(
+                (found - before).abs() < may * before,
+                "{} {op}: {found} {before}",
+                part.name
+            );
+        }
+    }
+}

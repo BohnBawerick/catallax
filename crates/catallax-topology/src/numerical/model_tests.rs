@@ -57,7 +57,7 @@ fn reported(body: &NumericalBody) -> (Vec<Option<Rational>>, Vec<Option<Rational
 /// that is re-tightened.
 fn expected(body: &NumericalBody) -> (Vec<Option<Rational>>, Vec<Option<Rational>>) {
     let (vertices, edges) = reported(body);
-    let exact = retighten::exact_edges(&body.definition());
+    let exact = retighten::exact_edges(body.definition());
     (
         vertices,
         edges
@@ -98,7 +98,7 @@ fn the_model_stores_what_admission_measured_and_the_one_checker_passes_it() {
     assert_eq!(body.model.check(body.body), Vec::new());
     assert_eq!(body.topology_faults(), Vec::new());
     // By key, as a caller reads it.
-    let exact = retighten::exact_edges(&body.definition());
+    let exact = retighten::exact_edges(body.definition());
     for entity in &body.tolerances.entities {
         let retightened = entity.kind == tolerance::EntityKind::Edge
             && body
@@ -195,10 +195,10 @@ fn a_body_whose_tolerances_are_missing_is_not_sound() {
     // fact was ever recorded for it: the checker says so for every vertex on
     // an edge and every edge on a face.
     let body = admitted();
-    let (unmeasured, id) = geometry_of(&body.definition()).topology(
-        &body.definition(),
+    let (unmeasured, id) = geometry_of(body.definition()).topology(
+        body.definition(),
         body.kind(),
-        &shells::of_kind(&body.definition(), body.kind()),
+        &shells::of_kind(body.definition(), body.kind()),
         None,
     );
     let faults = unmeasured.check(id);
@@ -349,7 +349,7 @@ fn a_certified_refit_accepts_and_reports_its_admitted_bound() {
     let target = q("0.00075");
     let (refitted, rows) = body.refit_face_copies(&target, &mut dec).unwrap();
     assert!(!rows.is_empty());
-    let proofs = tolerance::proved_uses(&refitted.definition(), &refitted.evidence);
+    let proofs = tolerance::proved_uses(refitted.definition(), &refitted.evidence);
     for row in rows {
         let face = refitted
             .definition()
@@ -472,7 +472,7 @@ fn a_piece_of_a_proved_edge_keeps_its_bounds_on_the_same_face_copies() {
         let body = source
             .rebuild_with_certified_edges(next, natives, &bounds, &mut Decider::default())
             .unwrap();
-        tolerance::proved_uses(&body.definition(), &body.evidence)[&index]
+        tolerance::proved_uses(body.definition(), &body.evidence)[&index]
             .values()
             .max()
             .unwrap()

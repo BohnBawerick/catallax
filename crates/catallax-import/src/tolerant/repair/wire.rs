@@ -27,7 +27,7 @@ fn resolve(
         steps += 1;
         if steps > aliases.len() {
             return Err(failure(
-                "import.healing-topology",
+                "import.repair-topology",
                 "cyclic wire endpoint plan",
             ));
         }

@@ -301,7 +301,7 @@ pub(super) fn sew_with(
     }
     if after.iter().any(|uses| uses.len() > 2) && !before.iter().any(|uses| uses.len() > 2) {
         return Err(failure(
-            "import.healing-topology",
+            "import.repair-topology",
             "sewing would introduce a non-manifold edge",
         ));
     }

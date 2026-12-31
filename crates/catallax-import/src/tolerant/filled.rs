@@ -4,8 +4,8 @@
 //! found here and stored: which part of its curve an edge is, its copy on each
 //! face that is not flat, and how far the two are apart. Nothing is moved. An
 //! edge gets the widest gap found as its tolerance, and a corner that of its
-//! edges with its own distance from their ends. How far healing took an edge or a
-//! corner from the file's own cannot be found any more, so what healing recorded of it
+//! edges with its own distance from their ends. How far repair took an edge or a
+//! corner from the file's own cannot be found any more, so what repair recorded of it
 //! counts too.
 //!
 //! A place where a side of a face's parameters is one point is a corner in the
@@ -38,7 +38,7 @@ pub struct Filled {
     pub body: BodyId,
     /// Each face by its name in the file, in the file's order.
     pub faces: Vec<(String, FaceId)>,
-    /// How far healing moved a corner of each face at most, in millimetres, in the same
+    /// How far repair moved a corner of each face at most, in millimetres, in the same
     /// order. It is no gap between the face and its edges.
     pub(super) moved: Vec<f64>,
     /// Each edge by its name in the file, in the file's order. One that is a point has
@@ -208,11 +208,11 @@ pub(super) fn fill_from(
             used[step.edge] = true;
         }
     }
-    let healed = healed(body);
+    let repaired = repaired(body);
     for (edge, used) in body.edges.iter().zip(used) {
         spans.push(if used {
             let mut span = span(&mut model, source, &mut shapes, (body, edge), &corners, dec)?;
-            let own = healed.get(&(true, edge.name.as_str()));
+            let own = repaired.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));
             if asked.as_opened {
                 span.opened = edge.tolerance_mm.to_f64_nearest();
@@ -307,9 +307,9 @@ pub(super) fn fill_from(
 
 /// The tolerance that repair needed of each edge and corner: whether it is an edge, and
 /// its name.
-pub(super) fn healed(body: &Draft) -> BTreeMap<(bool, &str), f64> {
-    let edges = (body.edges.iter()).map(|e| ((true, e.name.as_str()), &e.healed_mm));
-    let corners = (body.vertices.iter()).map(|v| ((false, v.source.name.as_str()), &v.healed_mm));
+pub(super) fn repaired(body: &Draft) -> BTreeMap<(bool, &str), f64> {
+    let edges = (body.edges.iter()).map(|e| ((true, e.name.as_str()), &e.repaired_mm));
+    let corners = (body.vertices.iter()).map(|v| ((false, v.source.name.as_str()), &v.repaired_mm));
     let needed = edges.chain(corners).filter(|(_, mm)| !mm.is_zero());
     needed
         .map(|(part, mm)| (part, mm.to_f64_nearest()))
@@ -708,7 +708,7 @@ fn build(
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
     let stated = asked.stated;
-    let healed = healed(body);
+    let repaired = repaired(body);
     let floor = body.options.initial_mm.to_f64_nearest();
     // A corner holds the ends of its edges with all that they may be off.
     let mut reach: Vec<Option<(f64, u32)>> = vec![None; corners.len()];
@@ -749,7 +749,7 @@ fn build(
     for (index, reach) in reach.iter().enumerate() {
         let Some((mm, places)) = reach else { continue };
         let source = &body.vertices[index].source;
-        let own = healed.get(&(false, source.name.as_str()));
+        let own = repaired.get(&(false, source.name.as_str()));
         let mut mm = mm.max(own.copied().unwrap_or(0.0));
         if asked.as_opened {
             mm = mm.max(body.vertices[index].tolerance_mm.to_f64_nearest());

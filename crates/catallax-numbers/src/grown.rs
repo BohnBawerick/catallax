@@ -31,18 +31,14 @@ impl<T: Clone> Default for Grown<T> {
 impl<T: Clone> Grown<T> {
     /// Adds an entry at the end.
     pub fn push(&mut self, value: T) {
-        match Arc::get_mut(&mut self.base) {
-            Some(base) => {
-                if !self.more.is_empty() {
-                    base.extend(std::mem::take(&mut self.more));
-                }
-                base.push(value);
-            }
-            // An empty base holds nothing worth sharing.
-            None if self.base.is_empty() && self.more.is_empty() => {
-                self.base = Arc::new(vec![value]);
-            }
-            None => self.more.push_back(value),
+        if self.is_empty() {
+            // Nothing is worth sharing yet.
+            self.base = Arc::new(vec![value]);
+        } else if let Some(base) = Arc::get_mut(&mut self.base) {
+            base.extend(std::mem::take(&mut self.more));
+            base.push(value);
+        } else {
+            self.more.push_back(value);
         }
     }
 

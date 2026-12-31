@@ -12,7 +12,7 @@ use crate::geometry_source::{AngleUnit, ParsedStep};
 use crate::{ImportRefusal, StepFile};
 
 use super::draft::Draft;
-use super::filled::{Asked, Filled, fill, healed};
+use super::filled::{Asked, Filled, fill, repaired};
 use super::gaps::EdgeGap;
 use super::plain::{Held, PlainReader};
 use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
@@ -45,7 +45,7 @@ pub(crate) struct Found {
     /// How far a corner was moved at most.
     pub moved_mm: Rational,
     /// How far each edge that was moved is from the file's own, by its name.
-    pub healed: BTreeMap<String, f64>,
+    pub repaired: BTreeMap<String, f64>,
 }
 
 impl Found {
@@ -570,7 +570,7 @@ fn read_bodies(
             if catallax_numbers::current_operation_work().exhausted {
                 return Err(ImportRefusal::ResourceLimit.into());
             }
-            let healed = healed(&body).into_iter();
+            let repaired = repaired(&body).into_iter();
             Ok(Part {
                 index,
                 edges: fit::active_edges(&body)
@@ -584,7 +584,7 @@ fn read_bodies(
                     sided,
                     widest_mm: body.maximum_attained_mm.clone(),
                     moved_mm,
-                    healed: healed
+                    repaired: repaired
                         .filter(|((edge, _), _)| *edge)
                         .map(|((_, name), mm)| (name.to_owned(), mm))
                         .collect(),

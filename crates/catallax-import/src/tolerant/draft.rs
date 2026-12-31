@@ -23,7 +23,7 @@ pub(crate) struct DraftVertex {
     /// How far repair moved it from where the file has it.
     pub moved_mm: Rational,
     /// The tolerance that repair needs of it, zero where it needs none.
-    pub healed_mm: Rational,
+    pub repaired_mm: Rational,
 }
 
 /// An edge, whichever way its faces use it.
@@ -38,7 +38,7 @@ pub(crate) struct DraftEdge {
     pub vertices: [usize; 2],
     pub tolerance_mm: Rational,
     /// The tolerance that repair needs of it, zero where it needs none.
-    pub healed_mm: Rational,
+    pub repaired_mm: Rational,
     /// The part of its curve that it is, in the curve's own parameter.
     pub source_range: Option<[Rational; 2]>,
     /// Whether `curve` was drawn between the edge's corners when one of them was put where
@@ -170,7 +170,7 @@ impl Draft {
             return;
         }
         vertex.tolerance_mm.clone_from(required_mm);
-        vertex.healed_mm.clone_from(required_mm);
+        vertex.repaired_mm.clone_from(required_mm);
         if *required_mm > self.maximum_attained_mm {
             self.maximum_attained_mm.clone_from(required_mm);
         }
@@ -184,7 +184,7 @@ impl Draft {
             return;
         }
         edge.tolerance_mm.clone_from(required_mm);
-        edge.healed_mm.clone_from(required_mm);
+        edge.repaired_mm.clone_from(required_mm);
         for vertex in edge.vertices {
             self.grow_vertex(vertex, required_mm);
         }
@@ -204,7 +204,7 @@ impl Draft {
             source: source.clone(),
             tolerance_mm: self.options.initial_mm.clone(),
             moved_mm: Rational::zero(),
-            healed_mm: Rational::zero(),
+            repaired_mm: Rational::zero(),
         });
         if self.options.initial_mm > self.maximum_attained_mm {
             self.maximum_attained_mm = self.options.initial_mm.clone();
@@ -243,7 +243,7 @@ impl Draft {
             curve_same_sense: source.curve_same_sense,
             vertices,
             tolerance_mm: self.options.initial_mm.clone(),
-            healed_mm: Rational::zero(),
+            repaired_mm: Rational::zero(),
             source_range: None,
             redrawn: false,
         });

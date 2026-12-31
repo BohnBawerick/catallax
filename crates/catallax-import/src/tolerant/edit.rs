@@ -670,7 +670,7 @@ impl EditSolid {
     }
 
     /// How far the body may be from the part it stands for, in millimetres: its largest
-    /// tolerance, or how far healing moved a corner of it where that is more.
+    /// tolerance, or how far repair moved a corner of it where that is more.
     pub fn tolerance_mm(&self) -> f64 {
         self.solid.known_to()
     }
@@ -853,8 +853,8 @@ pub fn weigh_opened(
         if (most..=ROOM * most).contains(&stated) {
             let edges = &opened.followed(index, dec).map_err(from_import)?.edges;
             let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
-            // How far healing took an edge is no gap any more, and counts still.
-            let healed = |gap: &EdgeGap| found.healed.get(&gap.edge).copied();
+            // How far repair took an edge is no gap any more, and counts still.
+            let repaired = |gap: &EdgeGap| found.repaired.get(&gap.edge).copied();
             let floor = n::tolerance::floor_minimum_mm().to_f64_nearest();
             for (edge, source) in solid.edges.iter_mut().zip(sources) {
                 // A corner that is off counts at the corner.
@@ -862,7 +862,7 @@ pub fn weigh_opened(
                     continue;
                 };
                 if let Some(gap) = widest(own, None) {
-                    let gap = gap.max(healed(own).unwrap_or(floor)).max(floor);
+                    let gap = gap.max(repaired(own).unwrap_or(floor)).max(floor);
                     edge.tol = edge.tol.min(1.1 * gap);
                 }
             }
@@ -1069,7 +1069,7 @@ pub struct IgesAppearance {
 }
 
 /// Writes every body of an opened file as IGES, with the widest of its stored
-/// tolerances, its measured gaps and what healing moved as the file's resolution. The
+/// tolerances, its measured gaps and what repair moved as the file's resolution. The
 /// geometry is written in binary64 as read, and the file says that its deviation is not
 /// established.
 pub fn write_iges<W: std::io::Write>(

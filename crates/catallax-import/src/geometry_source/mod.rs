@@ -151,7 +151,7 @@ impl ParsedStep {
             .in_millimetres(scale)
     }
 
-    /// How far healing had moved a corner of the part before the file was written.
+    /// How far repair had moved a corner of the part before the file was written.
     pub(crate) fn recorded_moved(
         &self,
         scale: &catallax_numbers::Rational,

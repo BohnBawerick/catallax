@@ -55,7 +55,7 @@ fn reconstructed_pole_edges_preserve_the_half_sphere_display() {
         (plane_area - std::f64::consts::PI).abs() < 0.15,
         "cut-plane area {plane_area}"
     );
-    if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+    if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
         let mut obj = String::new();
         for point in &preview.positions {
             obj.push_str(&format!("v {} {} {}\n", point[0], point[1], point[2]));

@@ -370,7 +370,7 @@ fn retained_surface_sewing_requires_closure_within_the_callers_cap() {
         .unwrap();
         assert_eq!(replayed.bodies()[0].tier(), Tier::RepairedSolid);
         assert_eq!(history(&opened), history(&replayed));
-        if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+        if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
             std::fs::write(
                 std::path::Path::new(&folder).join("stitched-surface.step"),
                 &exported,

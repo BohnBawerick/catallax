@@ -226,7 +226,7 @@ fn selected_elliptical_extrusion_export() {
         assert_eq!(parsed.representation(46).unwrap().items, [41]);
         let root = selected_ellipse::assert_selected_ellipse(&parsed, 41);
         assert_eq!(file.bodies()[0].roots, [root]);
-        if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+        if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(
                 std::path::Path::new(&folder).join(format!("ellipse-{allowance}.step")),
@@ -263,7 +263,7 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
             .unwrap();
         // The raw reader test inspects the two curves in the wall that go with the
         // two uses of its seam.
-        if let Some(folder) = std::env::var_os("CATALLAX_HEALING_EVIDENCE")
+        if let Some(folder) = std::env::var_os("CATALLAX_REPAIR_EVIDENCE")
             && shift == period
         {
             let path = std::path::Path::new(&folder).join("shifted-ellipse.step");
@@ -547,7 +547,7 @@ fn a_ball_without_edges_at_its_poles_is_closed_there() {
     assert_eq!(counts(&opened, 0)[1], 3);
     let file = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     catallax_step::check_seams(&file.bytes).expect("a face copy for each meridian and pole");
-    if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+    if let Ok(folder) = std::env::var("CATALLAX_REPAIR_EVIDENCE") {
         std::fs::write(
             std::path::Path::new(&folder).join("native-poles.step"),
             &file.bytes,

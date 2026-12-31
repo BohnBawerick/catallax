@@ -67,7 +67,7 @@ fn nonzero_sew_is_canonical_for_a_tighter_second_edit() {
             &mut Decider::default(),
         )
         .unwrap();
-        // Initial import already heals a gapped STEP fixture. Instead give the
+        // Initial import already repairs a gapped STEP fixture. Instead give the
         // real publication boundary a bounded, disconnected first-edit proposal;
         // admission and sewing are production code, not substituted evidence.
         let imperfect = proposal.iter_mut().find(|face| face.name == left).unwrap();

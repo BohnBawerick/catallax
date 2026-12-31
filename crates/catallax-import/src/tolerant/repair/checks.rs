@@ -11,7 +11,7 @@ pub(super) fn project_line(
     let length = dot(direction, direction, dec)?;
     if length.is_zero() {
         return Err(failure(
-            "import.healing-degenerate-curve",
+            "import.repair-degenerate-curve",
             "line carrier has zero direction",
         ));
     }
@@ -29,7 +29,7 @@ fn plane_squared(point: &Vec3, plane: &Placement, dec: &mut Decider) -> Result<R
     let length = dot(&plane.axis, &plane.axis, dec)?;
     if length.is_zero() {
         return Err(failure(
-            "import.healing-degenerate-surface",
+            "import.repair-degenerate-surface",
             "plane carrier has zero normal",
         ));
     }
@@ -119,7 +119,7 @@ pub(super) fn source_geometry(
             steps += 1;
             if steps > candidate.vertices.len() {
                 return Err(failure(
-                    "import.healing-topology",
+                    "import.repair-topology",
                     "cyclic vertex correspondence",
                 ));
             }
@@ -128,7 +128,7 @@ pub(super) fn source_geometry(
         let index = *candidate
             .vertex_indices
             .get(retained)
-            .ok_or_else(|| failure("import.healing-topology", "unknown retained vertex"))?;
+            .ok_or_else(|| failure("import.repair-topology", "unknown retained vertex"))?;
         Ok(candidate.vertices[index].source.point.clone())
     };
     for vertex in &source.vertices {
@@ -184,7 +184,7 @@ pub(super) fn source_geometry(
                         || (result.curve_same_sense ^ reversed) != original.curve_same_sense
                     {
                         return Err(failure(
-                            "import.healing-finite-correspondence",
+                            "import.repair-finite-correspondence",
                             "sewn conic carrier or traversal changed",
                         ));
                     }
@@ -196,7 +196,7 @@ pub(super) fn source_geometry(
                     let Some([(a, along), (b, onward)]) = lines else {
                         if !distance_squared(old, current, dec)?.is_zero() {
                             return Err(failure(
-                                "import.healing-finite-correspondence",
+                                "import.repair-finite-correspondence",
                                 "a later vertex join changed a sewn conic's finite domain",
                             ));
                         }

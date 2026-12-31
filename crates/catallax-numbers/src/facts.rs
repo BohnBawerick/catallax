@@ -192,7 +192,7 @@ impl<K: Copy + Ord> FactBook<K> {
     /// An empty book.
     pub fn new() -> Self {
         Self {
-            facts: Vector::new(),
+            facts: Grown::default(),
             keys: OrdSet::new(),
             edges: OrdMap::new(),
             classes: OrdMap::new(),
@@ -439,7 +439,7 @@ impl<K: Copy + Ord> FactBook<K> {
     }
 
     /// All facts in recording order.
-    pub fn iter(&self) -> im::vector::Iter<'_, Fact<K>> {
+    pub fn iter(&self) -> impl Iterator<Item = &Fact<K>> {
         #[cfg(feature = "work-span")]
         self.span_subjects.read("fact list", u64::MAX);
         self.note(|| FactRead::All);

@@ -338,8 +338,8 @@ fn require_distance_cap(
     let squared_cap = arithmetic(cap, cap, '*', dec)?;
     if compare(squared, &squared_cap, dec)?.is_gt() {
         return Err(failure(
-            "import.healing-cap",
-            "measured source correspondence exceeds the healing cap",
+            "import.repair-cap",
+            "measured source correspondence exceeds the largest repair allowed",
         ));
     }
     Ok(())
@@ -367,7 +367,7 @@ fn distance_upper(
         .sqrt()
         .ok_or_else(|| {
             failure(
-                "import.healing-measurement",
+                "import.repair-measurement",
                 "distance could not be enclosed",
             )
         })?

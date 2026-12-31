@@ -65,7 +65,7 @@ pub(crate) struct Face {
     pub points: Vec<usize>,
     pub origins: Vec<Origin>,
     pub tol: f64,
-    /// How far healing moved a corner of it, or of the face it was made from. The face
+    /// How far repair moved a corner of it, or of the face it was made from. The face
     /// may be that far from the part's own, and its edges are as close to it as "tol"
     /// says: what is told of the shape holds it, and no question of what meets what does.
     pub moved: f64,
@@ -927,7 +927,7 @@ impl Solid {
             .fold(0.0, f64::max)
     }
 
-    /// How far healing moved a corner of the solid.
+    /// How far repair moved a corner of the solid.
     pub fn moved(&self) -> f64 {
         self.faces.iter().map(|face| face.moved).fold(0.0, f64::max)
     }

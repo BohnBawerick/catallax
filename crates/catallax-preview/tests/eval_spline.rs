@@ -435,7 +435,7 @@ fn add_corpus(batch: &mut Batch) {
             }
             // Its surfaces are read from its file and are none of these carriers.
             EvaluationOutcome::Tolerant(_) => tolerant += 1,
-            EvaluationOutcome::Model(built) => {
+            EvaluationOutcome::Model(built) if built.admission().is_some() => {
                 fitted += 1;
                 for (index, face) in built
                     .admission()

@@ -609,7 +609,7 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
         runs.extend(run);
     }
     // A contour that runs along a drawn edge is that edge a second time.
-    let drawn = Beside::new(runs[lines..].iter().filter(|run| !run.smooth), chord);
+    let drawn = Beside::new(runs[lines..].iter().filter(|run| !run.smooth), 0.5 * chord);
     let mut k = 0;
     runs.retain(|run| {
         k += 1;

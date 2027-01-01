@@ -99,13 +99,21 @@ fn open_tray_keeps_a_rim_and_true_inward_walls() {
 }
 
 #[test]
-fn consuming_a_cavity_preserves_the_solid_and_opening_every_face_removes_it() {
+fn consuming_a_cavity_is_refused_and_opening_every_face_removes_it() {
     let consumed = recipe(
         block(),
         json!({"id":"result","op":"shell","body":"stock","open":[],"thickness":"3"}),
     );
-    volume(&build(&consumed), 480);
-    locations(&consumed, &[(["5", "4", "3"], Location::Inside)]);
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) =
+        evaluate(&consumed, &mut Decider::default())
+    else {
+        panic!("a wall that leaves no cavity must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(
+        refusal.detail.contains("the largest that works is 3 mm"),
+        "{refusal:?}"
+    );
     let empty = recipe(
         block(),
         json!({"id":"result","op":"shell","body":"stock","open":[{"face":{"step":"stock"}}],"thickness":"1"}),
@@ -199,9 +207,16 @@ fn inward_plane_offsets_regularise_collapsed_cells() {
         block(),
         json!({"id":"result","op":"offset","body":"stock","distance":"-3"}),
     );
-    let built = build(&vanished);
-    assert_eq!(built.model.body(built.result).kind, BodyKind::Empty);
-    locations(&vanished, &[(["5", "4", "3"], Location::Outside)]);
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) =
+        evaluate(&vanished, &mut Decider::default())
+    else {
+        panic!("a shrink that leaves nothing must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(
+        refusal.detail.contains("the largest that works is 3 mm"),
+        "{refusal:?}"
+    );
 }
 
 #[test]

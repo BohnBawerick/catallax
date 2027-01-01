@@ -163,6 +163,22 @@ impl CylinderSkin {
     pub fn eroded(&self, distance: &Real, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
         self.cavity(&[false; 3], distance, None, dec)
     }
+    /// The largest inward erosion that still leaves material, for a closed
+    /// cylinder between two perpendicular caps.
+    pub fn largest_wall(&self, open: &[bool], dec: &mut Decider) -> Result<Option<Real>, Refusal> {
+        if open.len() != 3 || open.iter().any(|opened| *opened) {
+            return Ok(None);
+        }
+        let radius = self.cylinder.radius();
+        let gap = self.ends[1].minus(&self.ends[0]).dot(&self.cylinder.axis);
+        let length = self.cylinder.axis.norm_squared().sqrt();
+        let half = &gap / &(&Real::from_i64(2) * &length);
+        Ok(Some(if sign(&(&radius - &half), dec)? == Sign::Negative {
+            radius
+        } else {
+            half
+        }))
+    }
     /// Distance from kept complete caps and wall, with open faces left unshifted.
     pub fn cavity(
         &self,

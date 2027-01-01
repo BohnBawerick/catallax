@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_features::{Built, evaluate};
+use catallax_features::{BuildError, Built, evaluate};
 use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, with_operation_budget};
-use catallax_recipe::{EdgeName, Origin, Recipe, Role};
+use catallax_recipe::{EdgeName, Origin, Recipe};
 use catallax_shapes::{RPoint3, Surface};
 use catallax_topology::Sense;
 use serde_json::{Value, json};
@@ -232,7 +232,7 @@ fn material_across_a_gap_has_the_positive_parallel_inner_face() {
 }
 
 #[test]
-fn holed_and_consumed_shells_preserve_the_void_and_original_volumes() {
+fn holed_shells_preserve_the_void_and_consumed_shells_refuse() {
     let mut source = holed_document();
     source["steps"][2]["thickness"] = json!("3/2");
     let mut holed = build(&source);
@@ -242,23 +242,16 @@ fn holed_and_consumed_shells_preserve_the_void_and_original_volumes() {
     volume(&holed, "300", "9");
 
     source["steps"][2]["thickness"] = json!("2");
-    let mut consumed = build(&source);
-    location(&mut consumed, ["1.6", "1.6", "2"], true);
-    location(&mut consumed, ["5", "5", "2"], false);
-    boundary(&mut consumed, ["0", "5", "2"]);
-    volume(&consumed, "336", "0");
-    for face in consumed.model.faces_of_body(consumed.result) {
-        for origin in consumed.model.face_origins(face) {
-            assert!(
-                !(origin.step.as_str() == "shell"
-                    && matches!(
-                        &origin.role,
-                        Role::Inner { .. } | Role::Round { .. } | Role::RoundCorner { .. }
-                    )),
-                "a consumed envelope cannot retain a final generated face: {origin:?}"
-            );
-        }
-    }
+    let recipe = Recipe::parse(&source.to_string()).unwrap();
+    let Err(BuildError::Geometry { refusal, .. }) = evaluate(&recipe, &mut Decider::default())
+    else {
+        panic!("a wall that leaves no cavity must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(
+        refusal.detail.contains("nothing is left inside"),
+        "{refusal:?}"
+    );
 }
 
 fn final_names(built: &Built) -> (BTreeSet<Origin>, BTreeSet<[Origin; 2]>) {

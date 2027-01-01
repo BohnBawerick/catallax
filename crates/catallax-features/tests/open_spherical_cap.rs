@@ -305,24 +305,19 @@ fn rational_poses_reflected_axis_and_scales_keep_the_same_finite_material() {
 }
 
 #[test]
-fn consumed_cavity_and_all_open_faces_regularise_without_inventing_material() {
+fn consumed_cavity_is_refused_and_all_open_faces_remove_the_body() {
     for thickness in ["3", "7/2"] {
         let mut v = value();
         v["steps"][3]["thickness"] = thickness.into();
         let recipe = parse(&v);
-        let built = evaluate(&recipe, &mut Decider::default()).unwrap();
-        assert_eq!(built.result, built.bodies[&StepId::new("clipped").unwrap()]);
-        assert_eq!(built.model.faces_of_body(built.result).len(), 3);
-        let plan = Plan::compile(&recipe).unwrap();
-        assert_eq!(
-            plan.proven_checked(
-                &RPoint3::new(r("0"), r("0"), r("1")),
-                &mut Workspace::default(),
-                &mut Decider::default()
-            )
-            .unwrap()
-            .location,
-            Location::Inside
+        let Err(BuildError::Geometry { refusal, .. }) = evaluate(&recipe, &mut Decider::default())
+        else {
+            panic!("a wall that leaves no cavity must refuse");
+        };
+        assert_eq!(refusal.code, "tolerant.too-thick");
+        assert!(
+            refusal.detail.contains("nothing is left inside"),
+            "{refusal:?}"
         );
     }
     let mut v = value();
@@ -418,11 +413,10 @@ fn decreasing_axis_cap_uses_the_same_finite_projection_proof() {
 }
 
 #[test]
-fn raised_base_handles_inner_band_loss_exact_tie_and_axial_cavity_consumption() {
+fn raised_base_handles_inner_band_loss_exact_tie_and_axial_cavity_refusal() {
     for (base, thickness, faces, point, expected) in [
         ("3", "7/4", 4, ["0", "0", "25/8"], Location::Outside),
         ("39/10", "1/2", 4, ["0", "0", "4"], Location::Outside),
-        ("39/10", "3/2", 3, ["0", "0", "4"], Location::Inside),
     ] {
         let mut v = value();
         v["steps"][0]["pose"]["translation"][2] = base.into();
@@ -456,4 +450,17 @@ fn raised_base_handles_inner_band_loss_exact_tie_and_axial_cavity_consumption() 
             "{actual:?}"
         );
     }
+    let mut v = value();
+    v["steps"][0]["pose"]["translation"][2] = "39/10".into();
+    v["steps"][3]["thickness"] = "3/2".into();
+    let recipe = parse(&v);
+    let Err(BuildError::Geometry { refusal, .. }) = evaluate(&recipe, &mut Decider::default())
+    else {
+        panic!("a consumed cavity must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(
+        refusal.detail.contains("nothing is left inside"),
+        "{refusal:?}"
+    );
 }

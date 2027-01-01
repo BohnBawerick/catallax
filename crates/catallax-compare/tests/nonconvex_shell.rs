@@ -123,12 +123,22 @@ fn cross_gap_opening_agrees_independently() {
 }
 
 #[test]
-fn holed_shell_and_consumption_agree_independently() {
+fn holed_shell_agrees_and_consumption_refuses() {
     let mut source = holed_document();
-    for thickness in ["3/2", "2"] {
-        source["steps"][2]["thickness"] = json!(thickness);
-        agree(&source, thickness);
-    }
+    source["steps"][2]["thickness"] = json!("3/2");
+    agree(&source, "3/2");
+    source["steps"][2]["thickness"] = json!("2");
+    let recipe = Recipe::parse(&source.to_string()).unwrap();
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) =
+        catallax_features::evaluate(&recipe, &mut catallax_numbers::Decider::default())
+    else {
+        panic!("a consumed cavity must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(
+        refusal.detail.contains("nothing is left inside"),
+        "{refusal:?}"
+    );
 }
 
 #[test]

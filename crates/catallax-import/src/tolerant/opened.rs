@@ -789,6 +789,7 @@ fn open_prepared(
         let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
         reservation.run(more);
     }
+    opened.file.parsed.laid().clear();
     opened.read_work_used = read_work_used;
     opened.native_admission_work_used = reading_work;
     opened.write_work_used = current_operation_work().used.saturating_sub(before);
@@ -823,7 +824,7 @@ fn write_solids(
         if current_operation_work().exhausted || dec.check_deadline().is_err() {
             return;
         }
-        if let Ok(solid) = file.fill(&part.draft, asked, dec) {
+        if let Ok(solid) = file.fill_laid(&part.draft, asked, dec) {
             outcome.solid = OnceLock::from(Arc::new(solid));
         }
     }

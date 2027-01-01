@@ -864,6 +864,17 @@ fn stroke(
         Ok(scratch.geom_mut().add_point(PointDef::Explicit(exact(p)?)))
     };
     let (curve, start, end) = if let Some((Curve::Circle(circle), sense)) = own {
+        // A cut lies on a chord of the circle; an end of a stroke lies on the circle.
+        let value = |x: &Real| x.to_f64();
+        let centre = [&circle.center.x, &circle.center.y, &circle.center.z].map(value);
+        let axis = unit([&circle.normal.x, &circle.normal.y, &circle.normal.z].map(value));
+        let radius = circle.radius_sq.to_f64().sqrt();
+        let onto = |p: V| {
+            let from = sub(p, centre);
+            let out = unit(sub(from, times(axis, dot(from, axis))));
+            add(centre, times(out, radius))
+        };
+        let [first, last] = [onto(first), onto(last)];
         let carrier = scratch.geom_mut().add_curve(Curve::Circle(circle));
         if far(first, last) <= 1e-9 * size {
             (carrier, None, None)

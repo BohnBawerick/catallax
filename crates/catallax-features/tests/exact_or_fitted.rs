@@ -353,11 +353,7 @@ fn examples() -> Vec<(&'static str, Way, Example)> {
         ),
         ("loft", Exact, own(sections())),
         ("wrap", Exact, own(vec![cube(), over(), raised(end())])),
-        (
-            "wrap",
-            Within,
-            own(vec![cone(), over(), raised(side("wall"))]),
-        ),
+        ("wrap", Within, part(vec![over(), raised(top())])),
         (
             "fill",
             Exact,

@@ -60,7 +60,10 @@ fn every_kind_of_part_within_a_tolerance_is_shown_and_drawn_whole() {
         });
         let EvaluationOutcome::Model(made) = built.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(made.checkpoint().is_none(), "{name} is not exact");
-        let (model, body) = (made.model().unwrap(), made.body().unwrap());
+        let solids = made.solids(&mut Decider::default()).unwrap();
+        let [(model, body)] = solids[..] else {
+            panic!("{name}: one solid")
+        };
         let options = PreviewOptions::default();
         let (shown, _) = with_operation_budget(20_000_000, || {
             preview_body(model, body, &options, &mut Decider::default())

@@ -348,7 +348,7 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
     if within.code == catallax_import::tolerant::edit::TOO_THICK {
         // One plain sentence: the exact limit when it is known, else the one
         // found within a tolerance.
-        if exact.code == within.code && exact.detail.contains("the largest that works is") {
+        if exact.detail.contains("the largest that works is") {
             within.detail.clone_from(&exact.detail);
         }
         return within.with_cause(exact);

@@ -106,7 +106,8 @@ fn skin(surface: &Surface, dec: &mut Decider) -> Result<(Skin, f64), Refusal> {
             let net = Net::read(s.carrier(), dec)?;
             return Ok((Arc::new(NetSkin::new(Arc::new(net))), off));
         }
-        Surface::Charted(_) => {
+        // By its parameters: an extruded or turned curve, or a surface beside another.
+        _ => {
             return Ok((Arc::new(FormSkin::new(SurfaceForm::of(surface, dec)?)), 0.0));
         }
     };

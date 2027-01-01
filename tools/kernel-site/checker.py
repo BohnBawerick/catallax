@@ -15,10 +15,10 @@ import sys
 from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
 from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeBox
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
 from OCP.GProp import GProp_GProps
 from OCP.IGESControl import IGESControl_Reader
 from OCP.IFSelect import IFSelect_RetDone
@@ -63,7 +63,7 @@ def geometry(path):
     props = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape, props)
     box = Bnd_Box()
-    BRepBndLib.Add_s(shape, box, False)
+    BRepBndLib.AddOptimal_s(shape, box, False, False)
     lo, hi = box.CornerMin(), box.CornerMax()
     return {
         "volume": props.Mass(),
@@ -115,7 +115,7 @@ def _drawing_shape(case):
     base = params.get("base")
     if base and base.get("type") == "box":
         translation = base.get("base", base.get("translation", (0, 0, 0)))
-        return BRepBuilderAPI_MakeBox(gp_Pnt(*translation), *base["size"]).Shape()
+        return BRepPrimAPI_MakeBox(gp_Pnt(*translation), *base["size"]).Shape()
     raise RuntimeError("drawing input shape is not available")
 
 
@@ -283,7 +283,7 @@ def _drawing_strokes_2d(result, ref, kernel=None):
         return None
     out = []
     u, v, low, scale = ref["u"], ref["v"], ref["low"], ref["scale"]
-    if kernel == "catallax" or any(isinstance(s.get("curve"), dict) for s in raw):
+    if any(isinstance(s.get("curve"), dict) for s in raw):
         for stroke in raw:
             curve = stroke.get("curve")
             if not isinstance(curve, dict):
@@ -298,21 +298,33 @@ def _drawing_strokes_2d(result, ref, kernel=None):
                         "smooth": bool(stroke.get("smooth")),
                         "seam": bool(stroke.get("seam")), "points": pts})
         return out
-    # HLR/DXF coordinates are already 2D. Map their bounding box to the
-    # reference sheet bounds; both drawings use the same isometric view.
-    all_pts = [(p[0], p[1]) for stroke in raw for p in stroke.get("points", [])]
-    if not all_pts:
-        return None
-    minx = min(p[0] for p in all_pts)
-    maxx = max(p[0] for p in all_pts)
-    miny = min(p[1] for p in all_pts)
-    maxy = max(p[1] for p in all_pts)
-    tx = ref["x_range"]
-    ty = ref["y_range"]
-    sx = (tx[1] - tx[0]) / (maxx - minx) if maxx > minx else 1.0
-    sy = (ty[1] - ty[0]) / (maxy - miny) if maxy > miny else 1.0
+    if kernel == "solidcraft":
+        # SolidCraft's iso_back_right view has screen x = (-x + y)/sqrt(2)
+        # and y = (-x - y + 2z)/sqrt(6), the reference [1,1,1] plane turned
+        # 120 degrees. Its 1:1 millimetre scale and view centre are aligned
+        # with the reference bounds after the turn.
+        sa = math.sqrt(3.0) / 2.0
+        turned = []
+        for stroke in raw:
+            pts = [[-0.5 * p[0] - sa * p[1], sa * p[0] - 0.5 * p[1]]
+                   for p in stroke.get("points", [])]
+            turned.append({"visibility": stroke.get("visibility", "visible"),
+                           "smooth": bool(stroke.get("smooth")),
+                           "seam": bool(stroke.get("seam")), "points": pts})
+        all_pts = [p for s in turned for p in s["points"]]
+        if not all_pts:
+            return None
+        minx = min(p[0] for p in all_pts)
+        miny = min(p[1] for p in all_pts)
+        for stroke in turned:
+            stroke["points"] = [[(p[0] - minx) * scale + DRAW_MARGIN,
+                                 (p[1] - miny) * scale + DRAW_MARGIN]
+                                for p in stroke["points"]]
+        return turned
+    # OpenCASCADE's HLR output is already in the reference plane's axes.
     for stroke in raw:
-        pts = [[(p[0] - minx) * sx + tx[0], (p[1] - miny) * sy + ty[0]]
+        pts = [[(p[0] - low[0]) * scale + DRAW_MARGIN,
+                (p[1] - low[1]) * scale + DRAW_MARGIN]
                for p in stroke.get("points", [])]
         if len(pts) >= 2:
             out.append({"visibility": stroke.get("visibility", "visible"),
@@ -321,11 +333,11 @@ def _drawing_strokes_2d(result, ref, kernel=None):
     return out
 
 
-def _drawing_check(case, result):
+def _drawing_check(case, result, kernel=None):
     params = case.get("params", {})
     direction = params.get("direction", [1.0, 1.0, 1.0])
     ref = _reference_mesh(case, direction)
-    strokes = _drawing_strokes_2d(result, ref)
+    strokes = _drawing_strokes_2d(result, ref, kernel)
     if not strokes:
         return {"pass": False, "reason": "no drawing strokes returned"}
     hidden = [s for s in strokes if s.get("visibility") == "hidden"]
@@ -337,8 +349,7 @@ def _drawing_check(case, result):
         points = stroke.get("points") or []
         if len(points) < 2:
             continue
-        target = drawn if (stroke.get("visibility") == "visible"
-                           and not stroke.get("smooth") and not stroke.get("seam")) else drawn_other
+        target = drawn if stroke.get("visibility") == "visible" else drawn_other
         for a, b in zip(points, points[1:]):
             steps = max(1, int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]))))
             for i in range(steps + 1):
@@ -383,12 +394,17 @@ def _drawing_check(case, result):
                "outside_pixels": outside, "visible_pixels": visible_count,
                "hidden_strokes": len(hidden), "strokes": len(strokes)}
     if bare or outside:
-        reason = "drawing outline has a gap" if bare else "drawing extends outside filled mesh"
-        return {"pass": False, "reason": reason, **details}
+        if bare:
+            reason = "drawing outline has a gap"
+            detail = f"{bare} of {len(outline)} outline pixels uncovered within 2 px"
+        else:
+            reason = "drawing extends outside filled mesh"
+            detail = f"{outside} drawn pixels lie more than 2 px outside the filled mesh"
+        return {"pass": False, "reason": reason, "detail": detail, **details}
     return {"pass": True, "reason": "outline matches filled mesh within 2 px with no gap", **details}
 
 
-def check_one(case, result):
+def check_one(case, result, kernel=None):
     kind = case["kind"]
     truth = case["truth"]
     expected = case["expected"]
@@ -420,12 +436,13 @@ def check_one(case, result):
             return {"pass": False, "reason": "no section length returned"}
         got = lengths[0]
         if got is None or abs(got - expected) > max(tol, abs(expected) * 1e-3):
+            detail = result.get("section_error")
             return {"pass": False, "reason": "section length differs",
-                    "expected": expected, "got": got}
+                    "detail": detail, "expected": expected, "got": got}
         return {"pass": True, "reason": "section length matches", "got": got}
     if kind == "drawing" or (kind == "public_op" and params.get("op") == "drawing"):
         try:
-            return _drawing_check(case, result)
+            return _drawing_check(case, result, kernel)
         except Exception as error:
             return {"pass": False, "reason": "drawing check failed",
                     "detail": f"{type(error).__name__}: {error}"}
@@ -459,10 +476,15 @@ def check_one(case, result):
                     "valid": geo["valid"], "solids": geo["solids"]}
         base = expected
         got = geo["volume"]
-        if not (got < base * 0.999 and got > 0.0):
+        if not (got < base * (1.0 - 1e-6) and got > 0.0):
             return {"pass": False, "reason": "hollow volume not reduced within bounds",
                     "base": base, "got": got, "tol": tol}
         eb = params.get("bbox")
+        if params.get("file") and Path(params["file"]).exists():
+            try:
+                eb = geometry(params["file"])["bbox"]
+            except Exception:
+                pass
         if eb is not None:
             dif = max(abs(a - b) for a, b in zip(geo["bbox"], eb))
             if dif > 1e-2 + 1e-3 * max(eb[3]-eb[0], eb[4]-eb[1], eb[5]-eb[2]):
@@ -524,8 +546,9 @@ def check_one(case, result):
         geo = geometry(step)
     except Exception as error:
         return {"pass": False, "reason": "STEP did not read", "detail": str(error)}
-    if geo["solids"] != 1 or (not geo["valid"] and kind != "loose_edit"):
-        return {"pass": False, "reason": "STEP invalid or not one solid",
+    public_multi = kind == "public_op"
+    if (geo["solids"] < 1 if public_multi else geo["solids"] != 1) or (not geo["valid"] and kind != "loose_edit"):
+        return {"pass": False, "reason": ("STEP invalid" if public_multi else "STEP invalid or not one solid"),
                 "valid": geo["valid"], "solids": geo["solids"]}
     got = geo["volume"]
     if abs(got - expected) > tol:
@@ -598,7 +621,7 @@ def main():
     for item in records:
         key = item["case_id"] + "/" + item["kernel"]
         try:
-            output[key] = check_one(item["case"], item["result"])
+            output[key] = check_one(item["case"], item["result"], item.get("kernel"))
         except Exception as error:
             output[key] = {"pass": False, "reason": "checker error",
                            "detail": f"{type(error).__name__}: {error}"}

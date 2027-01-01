@@ -406,6 +406,82 @@ def circular_edge_info(edge):
     return [mid.X(), mid.Y(), mid.Z()], radius, [axis.X(), axis.Y(), axis.Z()], length, [center.X(), center.Y(), center.Z()]
 
 
+def tangent_contour_edges(shape, start_edge):
+    """Edges joined to start_edge through smooth tangent vertices."""
+    edges = walk(shape, "edge")
+    info = []
+    by_vertex = {}
+    def key(p):
+        return (round(p.X(), 5), round(p.Y(), 5), round(p.Z(), 5))
+    for i, e in enumerate(edges):
+        c = BRepAdaptor_Curve(e)
+        a, b = c.FirstParameter(), c.LastParameter()
+        p0, p1 = c.Value(a), c.Value(b)
+        d0, d1 = c.DN(a, 1), c.DN(b, 1)
+        def unit(v):
+            n = math.sqrt(v.X()*v.X() + v.Y()*v.Y() + v.Z()*v.Z()) or 1.0
+            return (v.X()/n, v.Y()/n, v.Z()/n)
+        item = {"edge": e, "ends": [(p0, unit(d0)), (p1, unit(d1))]}
+        info.append(item)
+        for p, _ in item["ends"]:
+            by_vertex.setdefault(key(p), []).append(i)
+    start = next((i for i, item in enumerate(info) if item["edge"].IsSame(start_edge)), None)
+    if start is None:
+        return [start_edge]
+    seen = {start}
+    stack = [start]
+    while stack:
+        i = stack.pop()
+        for p, tangent in info[i]["ends"]:
+            for j in by_vertex.get(key(p), []):
+                if j in seen:
+                    continue
+                other = info[j]
+                match = None
+                for q, t2 in other["ends"]:
+                    if key(q) == key(p):
+                        match = t2
+                        break
+                if match is None:
+                    continue
+                dot = abs(sum(tangent[k] * match[k] for k in range(3)))
+                if dot > 0.9999:
+                    seen.add(j)
+                    stack.append(j)
+    return [info[i]["edge"] for i in sorted(seen)]
+
+
+def fillet_contour_removed(shape, edge, radius):
+    """Volume a convex round of radius removes along the edge's tangent chain."""
+    r = float(radius)
+    area = r * r * (1.0 - PI / 4.0)
+    moment = r ** 3 * (5.0 / 6.0 - PI / 4.0)
+    contour = tangent_contour_edges(shape, edge)
+    total = 0.0
+    for e in contour:
+        c = BRepAdaptor_Curve(e)
+        a, b = c.FirstParameter(), c.LastParameter()
+        if c.GetType() == GeomAbs_Circle:
+            R = c.Circle().Radius()
+            if R <= r:
+                return None
+            length = abs(b - a) * R
+            total += length * area - (length / R) * moment
+        elif c.GetType() == GeomAbs_Line:
+            length = c.Value(a).Distance(c.Value(b))
+            total += length * area
+        else:
+            prev = None
+            length = 0.0
+            for i in range(101):
+                q = c.Value(a + (b - a) * i / 100.0)
+                if prev is not None:
+                    length += prev.Distance(q)
+                prev = q
+            total += length * area
+    return total
+
+
 def apply_fillet(shape, edge, radius):
     maker = BRepFilletAPI_MakeFillet(shape)
     maker.Add(float(radius), edge)
@@ -593,7 +669,9 @@ def main():
                     probe = [mid[i] + s[i]/ln * 0.05 for i in range(3)]
                     if solid_state(shape, probe) != TopAbs_OUT:
                         continue
-                    expected = base - length * ROUND_R * ROUND_R * (1.0 - PI/4.0)
+                    removed = fillet_contour_removed(shape, e, ROUND_R)
+                    expected = (base - length * ROUND_R * ROUND_R * (1.0 - PI/4.0)
+                                if removed is None else base - removed)
                     groups["round_edge"].append({"op": "round_edge", **base_rec,
                         "point": mid, "length": length, "radius": ROUND_R,
                         "expected": expected})

@@ -670,7 +670,7 @@ _PUBLIC_METHOD = {
     "drill": "base volume - pi x 2^2 x through thickness",
     "slot": "base volume - 10 x 4 x through thickness",
     "mirror_unite": "2 x base volume; mirror plane is a flat face of the part (one solid or two touching bodies)",
-    "round_edge": "base volume - edge length x 1^2 x (1 - pi/4)",
+    "round_edge": "base volume - removed fillet volume along the edge's tangent chain (straight edge formula 1^2 x (1 - pi/4), with curvature correction on convex arcs)",
     "round_rim": "base volume - 2 x pi x ((R - 1) x 1^2 x (1 - pi/4) + 1/6)",
     "hollow": "valid single solid; volume reduced; outer bounds unchanged; second program reads STEP",
     "section": "OpenCASCADE section perimeter of the public input at the fixed plane, measured before the run",

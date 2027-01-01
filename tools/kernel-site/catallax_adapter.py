@@ -666,7 +666,11 @@ def run_public_catallax(case, outdir, tools):
             return record
         record["status"] = "answered"
         if op == "section":
-            record["section_lengths"] = [s.get("length") for s in record.get("sections", [])]
+            sections = record.get("sections", [])
+            record["section_lengths"] = [s.get("length") for s in sections]
+            refused = [s.get("refused") for s in sections if s.get("refused")]
+            if refused:
+                record["section_error"] = refused[0]
         else:
             view = (record.get("views") or [{}])[0]
             record["visible"] = view.get("visible")
@@ -841,7 +845,11 @@ def run_catallax(case, outdir, tools):
             return record
         record["status"] = "answered"
         if kind == "section":
-            record["section_lengths"] = [s.get("length") for s in record.get("sections", [])]
+            sections = record.get("sections", [])
+            record["section_lengths"] = [s.get("length") for s in sections]
+            refused = [s.get("refused") for s in sections if s.get("refused")]
+            if refused:
+                record["section_error"] = refused[0]
         else:
             view = (record.get("views") or [{}])[0]
             record["visible"] = view.get("visible")

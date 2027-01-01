@@ -202,13 +202,18 @@ def parse_dxf_view(path, cx, cy, radius=None):
         pts = []
         if entity["type"] == "LWPOLYLINE":
             x = None
+            closed = False
             for code, val in entity["pairs"]:
                 if code == 8:
                     layer = val
+                elif code == 70:
+                    closed = bool(int(val) & 1)
                 elif code == 10:
                     x = float(val)
                 elif code == 20:
                     pts.append((x, float(val)))
+            if closed and len(pts) >= 2 and pts[0] != pts[-1]:
+                pts.append(pts[0])
         elif entity["type"] == "LINE":
             x0 = y0 = x1 = y1 = None
             for code, val in entity["pairs"]:
@@ -224,17 +229,61 @@ def parse_dxf_view(path, cx, cy, radius=None):
                     y1 = float(val)
             if None not in (x0, y0, x1, y1):
                 pts = [(x0, y0), (x1, y1)]
+        elif entity["type"] == "ARC":
+            ax = ay = rad = a0 = a1 = None
+            for code, val in entity["pairs"]:
+                if code == 8:
+                    layer = val
+                elif code == 10:
+                    ax = float(val)
+                elif code == 20:
+                    ay = float(val)
+                elif code == 40:
+                    rad = float(val)
+                elif code == 50:
+                    a0 = float(val)
+                elif code == 51:
+                    a1 = float(val)
+            if None not in (ax, ay, rad, a0, a1):
+                sweep = (a1 - a0) % 360.0
+                if sweep == 0.0 and a1 != a0:
+                    sweep = 360.0
+                n = max(2, int(math.ceil(abs(sweep) / 5.0)))
+                pts = [(ax + rad * math.cos(math.radians(a0 + sweep * i / n)),
+                        ay + rad * math.sin(math.radians(a0 + sweep * i / n)))
+                       for i in range(n + 1)]
+        elif entity["type"] == "CIRCLE":
+            ax = ay = rad = None
+            for code, val in entity["pairs"]:
+                if code == 8:
+                    layer = val
+                elif code == 10:
+                    ax = float(val)
+                elif code == 20:
+                    ay = float(val)
+                elif code == 40:
+                    rad = float(val)
+            if None not in (ax, ay, rad):
+                n = max(24, int(math.ceil(2 * math.pi * rad / 1.0)))
+                pts = [(ax + rad * math.cos(2 * math.pi * i / n),
+                        ay + rad * math.sin(2 * math.pi * i / n))
+                       for i in range(n + 1)]
         if len(pts) < 2:
             continue
         if radius is not None and any(abs(px - cx) > radius or abs(py - cy) > radius for px, py in pts):
             continue
-        if radius is None and all(
-            abs(px - 5) < 0.2 or abs(px - 10) < 0.2 or abs(px - 410) < 0.2
-            or abs(px - 415) < 0.2 or abs(px - 420) < 0.2
-            or abs(py - 5) < 0.2 or abs(py - 10) < 0.2 or abs(py - 287) < 0.2
-            or abs(py - 292) < 0.2 or abs(py - 297) < 0.2
-            for px, py in pts):
-            continue
+        if radius is None:
+            if layer == "THIN":
+                continue
+            if all(-0.2 <= px <= 420.2 and -0.2 <= py <= 297.2 for px, py in pts):
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                on_rect = (all(abs(px - 10.0) < 0.2 or abs(px - 410.0) < 0.2 for px, py in pts)
+                           or all(abs(py - 10.0) < 0.2 or abs(py - 287.0) < 0.2 for px, py in pts))
+                near_edge = (max(xs) <= 10.2 or min(xs) >= 409.8
+                             or max(ys) <= 10.2 or min(ys) >= 286.8)
+                if on_rect or near_edge:
+                    continue
         length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
         if layer in ("VISIBLE", "THIN", "OUTLINE"):
             vis += length
@@ -333,7 +382,7 @@ def run_public(spec, out, home, timeout, export_step, measure):
              "params": {"name": "Drawing", "standard_views": False,
                         "omit_first_sheet_title_block": True}},
             {"command": "drawing.view.base",
-             "params": {"sheet": "Sheet 1", "view": "iso", "position_mm": [100, 100],
+             "params": {"sheet": "Sheet 1", "view": "iso_back_right", "position_mm": [100, 100],
                         "scale": "1:1", "visual_style": "visible_hidden"}},
             {"command": "drawing.export",
              "params": {"sheet": "Sheet 1", "format": "dxf", "path": str(dxf_path)}},
@@ -1010,7 +1059,7 @@ def run_case(spec, outdir, home, timeout=180):
              "params": {"name": "Drawing", "standard_views": False,
                         "omit_first_sheet_title_block": True}},
             {"command": "drawing.view.base",
-             "params": {"sheet": "Sheet 1", "view": "iso", "position_mm": [100, 100],
+             "params": {"sheet": "Sheet 1", "view": "iso_back_right", "position_mm": [100, 100],
                         "scale": "1:1", "visual_style": "visible_hidden"}},
             {"command": "drawing.export",
              "params": {"sheet": "Sheet 1", "format": "dxf", "path": str(dxf_path)}},

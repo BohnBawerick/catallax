@@ -1,66 +1,15 @@
-# Catallax failures on the new cases
+# Catallax failures
 
-One line per failing public-part or harder case from the fixed list, with its input file; these are to be cured before the release.
+One line per failing case, with its input file where there is one, and the cause in plain words; these are to be cured before the release.
 
-- `pub-open-00003888` (00003888.step): claimed volume differs
-- `pub-save-00006587` (00006587.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"edge #133 does not lie exactly on face #31\" }", "stage": null, "step": "part"}
-- `pub-save-00003888` (00003888.step): refused — {"code": "import.unsupported", "detail": "Unsupported { entity: \"#27\", type_name: \"ADVANCED_FACE (spline support admission: the centre-tangent projection folds the patch or turns it over)\" }", "stage": null, "step":
-- `pub-drill-00005249` (00005249.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"a vertex of edge #225 does not lie exactly on its curve\" }", "stage": null, "step": "part"}
-- `pub-drill-00007309` (00007309.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"edge #233 does not lie exactly on face #51\" }", "stage": null, "step": "part"}
-- `pub-mirror-unite-00000251` (00000251.step): not one solid after unite
-- `pub-mirror-unite-00005817` (00005817.step): not one solid after unite
-- `pub-mirror-unite-00004494` (00004494.step): not one solid after unite
-- `pub-mirror-unite-00008510` (00008510.step): not one solid after unite
-- `pub-mirror-unite-00009120` (00009120.step): not one solid after unite
-- `pub-mirror-unite-00006451` (00006451.step): not one solid after unite
-- `pub-mirror-unite-00004460` (00004460.step): not one solid after unite
-- `pub-mirror-unite-00009954` (00009954.step): not one solid after unite
-- `pub-mirror-unite-00001453` (00001453.step): not one solid after unite
-- `pub-mirror-unite-00006701` (00006701.step): not one solid after unite
-- `pub-mirror-unite-00002964` (00002964.step): not one solid after unite
-- `pub-mirror-unite-00006348` (00006348.step): not one solid after unite
-- `pub-mirror-unite-00008326` (00008326.step): not one solid after unite
-- `pub-mirror-unite-00007257` (00007257.step): not one solid after unite
-- `pub-mirror-unite-00003649` (00003649.step): not one solid after unite
-- `pub-mirror-unite-00006221` (00006221.step): not one solid after unite
-- `pub-mirror-unite-00001624` (00001624.step): not one solid after unite
-- `pub-mirror-unite-00001883` (00001883.step): not one solid after unite
-- `pub-mirror-unite-00000134` (00000134.step): not one solid after unite
-- `pub-mirror-unite-00009686` (00009686.step): not one solid after unite
-- `pub-round-edge-00000159` (00000159.step): refused — {"code": "intersect.traced-pair-required", "detail": "non-coaxial cone/cylinder intersection requires certified branch tracing", "stage": null, "step": "round"}
-- `pub-round-edge-00003811` (00003811.step): refused — {"code": "fillet.radius-too-large", "detail": "no ball of this radius rolls along the edge against both faces; proof: a strict affine offset-contact condition is negative; contact upper bound exactly 62191005090747511799
-- `pub-round-edge-00006466` (00006466.step): refused — {"code": "fillet.unsupported-topology", "detail": "nearest-edge selection among closed edges needs an exact trimmed-edge distance query; maximum unknown", "stage": null, "step": "round"}
-- `pub-round-edge-00008329` (00008329.step): volume differs
-- `pub-round-edge-00005249` (00005249.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"a vertex of edge #225 does not lie exactly on its curve\" }", "stage": null, "step": "part"}
-- `pub-round-rim-00001453` (00001453.step): refused — {"code": "fillet.unsupported-overflow", "detail": "a non-end neighbour intersects the blend carrier; its trimmed contact continuation must be resolved before publishing; face [{\"step\":\"part\",\"role\":{\"imported\":{\
-- `pub-round-rim-00006587` (00006587.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"edge #133 does not lie exactly on face #31\" }", "stage": null, "step": "part"}
-- `pub-round-rim-00007312` (00007312.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"vertex #187 of a vertex loop does not lie exactly on face #44\" }", "stage": null, "step": "part"}
-- `pub-round-rim-00007309` (00007309.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"edge #233 does not lie exactly on face #51\" }", "stage": null, "step": "part"}
-- `pub-round-rim-00005673` (00005673.step): refused — {"code": "fillet.unsupported-overflow", "detail": "a non-end neighbour intersects the blend carrier; its trimmed contact continuation must be resolved before publishing; face [{\"step\":\"part\",\"role\":{\"imported\":{\
-- `pub-round-rim-00003227` (00003227.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"a vertex of edge #2740 does not lie exactly on its curve\" }", "stage": null, "step": "part"}
-- `pub-hollow-00004460` (00004460.step): refused — {"code": "distance.cylinder-domain", "detail": "the convex circular supports do not match one complete input shell; maximum unknown", "stage": null, "step": "shell"}
-- `pub-hollow-00009954` (00009954.step): refused — {"code": "distance.cylinder-domain", "detail": "the convex circular supports do not match one complete input shell; maximum unknown", "stage": null, "step": "shell"}
-- `pub-hollow-00006701` (00006701.step): hollow outer bounds changed
-- `pub-hollow-00006587` (00006587.step): refused — {"code": "import.not-solid", "detail": "NotSolid { detail: \"edge #133 does not lie exactly on face #31\" }", "stage": null, "step": "part"}
-- `pub-hollow-00008326` (00008326.step): hollow outer bounds changed
-- `pub-hollow-00003888` (00003888.step): refused — {"code": "import.unsupported", "detail": "Unsupported { entity: \"#27\", type_name: \"ADVANCED_FACE (spline support admission: the centre-tangent projection folds the patch or turns it over)\" }", "stage": null, "step":
-- `pub-hollow-00001235` (00001235.step): hollow outer bounds changed
-- `hard-draft-after-round` (hard-draft-after-round): refused — {"code": "draft.unsupported-arrangement", "detail": "round-cell construction needs two complete planar caps", "stage": null, "step": "d"}
-- `hard-spring-plate` (hard-spring-plate): refused — {"code": "intersect.parametric-surface", "detail": "section of a spline wall with rational patch: this intersection needs a finite parametric surface solver", "stage": null, "step": "all"}
-- `hard-freeform-hole-round` (hard-freeform-hole-round): refused — {"code": "fillet.unsupported-contact", "detail": "fillets need a line between planes, parallel cylinders or a cylinder and a parallel plane, a closed plane section of a cylinder or cone, or a circle where two surfaces of
-- `pub-section-00006587` (00006587.step): refused — Geometry { step: StepId("part"), refusal: Refusal { code: "import.not-solid", detail: "NotSolid { detail: \"edge #133 does not lie exactly on face #31\" }" } }
-- `pub-section-00003888` (00003888.step): refused — Geometry { step: StepId("part"), refusal: Refusal { code: "import.unsupported", detail: "Unsupported { entity: \"#27\", type_name: \"ADVANCED_FACE (spline support admission: the centre-tangent projection folds the patch
-- `pub-drawing-00005817` (00005817.step): drawing lengths differ
-- `pub-drawing-00006891` (00006891.step): drawing lengths differ
-- `pub-drawing-00008510` (00008510.step): drawing lengths differ
-- `pub-drawing-00009120` (00009120.step): drawing lengths differ
-- `pub-drawing-00006451` (00006451.step): drawing lengths differ
-- `pub-drawing-00004460` (00004460.step): drawing lengths differ
-- `pub-drawing-00009954` (00009954.step): drawing lengths differ
-- `pub-drawing-00001453` (00001453.step): drawing lengths differ
-- `pub-drawing-00006701` (00006701.step): drawing lengths differ
-- `pub-drawing-00006587` (00006587.step): refused — Geometry { step: StepId("part"), refusal: Refusal { code: "import.not-solid", detail: "NotSolid { detail: \"edge #133 does not lie exactly on face #31\" }" } }
-- `pub-drawing-00002964` (00002964.step): drawing lengths differ
-- `pub-drawing-00006348` (00006348.step): drawing lengths differ
-- `pub-drawing-00008326` (00008326.step): drawing lengths differ
-- `pub-drawing-00003888` (00003888.step): refused — Geometry { step: StepId("part"), refusal: Refusal { code: "import.unsupported", detail: "Unsupported { entity: \"#27\", type_name: \"ADVANCED_FACE (spline support admission: the centre-tangent projection folds the patch
+- `pub-open-00003888` (00003888.step): the volume the program reports differs from the fixed reference
+- `export-cone`: no IGES file was written
+- `pub-round-edge-00003811` (00003811.step): the 1 mm rounding radius is too large for this edge
+- `pub-hollow-00004460` (00004460.step): hollow refused because a 1 mm wall does not fit this part
+- `pub-hollow-00009954` (00009954.step): hollow refused because a 1 mm wall does not fit this part
+- `pub-hollow-00003888` (00003888.step): the exported STEP contains 2 solids instead of one
+- `hard-draft-after-round` (hard shape): draft refused after a round because the rounded faces need a construction it does not have
+- `hard-spring-plate` (hard shape): spring union refused a spline wall section it cannot intersect
+- `hard-freeform-hole-round` (hard shape): rounding refused a freeform face contact it does not construct
+- `pub-section-00003888` (00003888.step): the section cut refused a surface pair it cannot intersect
+- `pub-drawing-00003888` (00003888.step): the visible drawing outline has a gap against the filled mesh (55 of 1885 outline pixels uncovered within 2 px)

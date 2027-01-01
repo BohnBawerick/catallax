@@ -83,7 +83,8 @@ def short_outcome(check, result):
         return "yes"
     status = result.get("status")
     reason = check.get("reason") or ""
-    detail = str(check.get("detail") or result.get("error") or result.get("reason") or "")
+    detail = str(check.get("detail") or result.get("error") or result.get("reason")
+                 or result.get("section_error") or result.get("iges_error") or "")
     if status == "not_expressible":
         return "not expressible"
     if status == "failed":
@@ -99,10 +100,23 @@ def short_outcome(check, result):
         return "no IGES written"
     if reason == "IGES volume differs":
         return "IGES volume differs"
-    if reason == "outside volume differs":
+    if reason in ("outside volume differs", "claimed volume differs", "mirrored volume differs"):
         return "volume differs"
-    if reason == "STEP invalid or not one solid":
-        return "STEP invalid"
+    if reason in ("STEP invalid or not one solid", "STEP invalid or too many bodies", "STEP invalid"):
+        solids = check.get("solids")
+        if isinstance(solids, int) and solids != 1:
+            return f"{solids} solids" if solids > 1 else "no solid"
+        return "invalid STEP"
+    if reason in ("hollow volume not reduced within bounds",):
+        return "volume not reduced"
+    if reason in ("hollow outer bounds changed", "outer bounds changed"):
+        return "outer bounds changed"
+    if reason in ("drawing outline has a gap",):
+        return "drawing outline has a gap"
+    if reason in ("drawing extends outside filled mesh",):
+        return "drawing outside filled mesh"
+    if reason in ("drawing has no hidden lines",):
+        return "no hidden lines"
     if reason == "no status":
         return "no answer"
     if status == "refused":
@@ -110,6 +124,92 @@ def short_outcome(check, result):
     if status == "timeout":
         return "timeout"
     return reason or status or "failed"
+
+
+REFUSAL_CAUSES = {
+    "import.not-solid": "the file's faces and edges do not meet closely enough for a sealed solid",
+    "import.unsupported": "the file has a face or surface the importer does not support",
+    "fillet.unsupported-topology": "rounding refused an edge topology it cannot construct",
+    "fillet.unsupported-overflow": "rounding refused because a neighbouring face cuts the blend",
+    "fillet.radius-too-large": "the 1 mm rounding radius is too large for this edge",
+    "fillet.unsupported-contact": "rounding refused a freeform face contact it does not construct",
+    "intersect.traced-pair-required": "rounding refused a curved face intersection it cannot trace",
+    "intersect.parametric-surface": "spring union refused a spline wall section it cannot intersect",
+    "distance.cylinder-domain": "hollow refused a cylinder offset whose domain does not fit",
+    "tolerant.too-thick": "hollow refused because a 1 mm wall does not fit this part",
+    "draft.unsupported-arrangement": "draft refused after a round because the rounded faces need a construction it does not have",
+    "intersect.unsupported-pair": "the section cut refused a surface pair it cannot intersect",
+    "iges.unrepresentable-definition": "the IGES writer cannot represent the cone's rational slope",
+}
+
+
+def plain_cause(check, result):
+    reason = check.get("reason") or ""
+    detail = str(check.get("detail") or result.get("error") or result.get("reason") or "")
+    if isinstance(result.get("refusal"), dict) and result["refusal"].get("code"):
+        code = result["refusal"]["code"]
+    else:
+        code = ""
+        for pattern in (r'"code"\s*:\s*"([^"]+)"', r'code:\s*"([^"]+)"'):
+            m = re.search(pattern, detail)
+            if m:
+                code = m.group(1)
+                break
+    if code in REFUSAL_CAUSES:
+        return REFUSAL_CAUSES[code]
+    if code:
+        return f"refused by Catallax ({code})"
+    if reason == "claimed volume differs":
+        return "the volume the program reports differs from the fixed reference"
+    if reason in ("outside volume differs", "mirrored volume differs"):
+        return "the exported shape's volume differs from the fixed formula"
+    if reason in ("STEP invalid or not one solid", "STEP invalid or too many bodies", "STEP invalid"):
+        solids = check.get("solids")
+        if solids == 0:
+            return "the exported STEP contains no solid"
+        if isinstance(solids, int) and solids > 1:
+            return f"the exported STEP contains {solids} solids instead of one"
+        return "the exported STEP is invalid"
+    if reason == "hollow outer bounds changed":
+        return "the hollowed part moves outside the input's outer bounds"
+    if reason == "hollow volume not reduced within bounds":
+        return "the hollowed part does not remove the expected material"
+    if reason == "drawing outline has a gap":
+        return ("the visible drawing outline has a gap against the filled mesh"
+                + (f" ({check.get('detail')})" if check.get("detail") else ""))
+    if reason == "drawing extends outside filled mesh":
+        return ("the drawing has visible lines outside the filled mesh"
+                + (f" ({check.get('detail')})" if check.get("detail") else ""))
+    if reason == "drawing has no hidden lines":
+        return "the drawing shows no hidden lines"
+    if reason == "section length differs":
+        code = ""
+        for pattern in (r'"code"\s*:\s*"([^"]+)"', r'code:\s*"([^"]+)"'):
+            m = re.search(pattern, detail)
+            if m:
+                code = m.group(1)
+                break
+        if code in REFUSAL_CAUSES:
+            return REFUSAL_CAUSES[code]
+        if result.get("section_lengths") == [None]:
+            return "the section returned no length"
+    if reason == "no STEP exported":
+        return "no STEP file was written"
+    if reason == "no hidden lines":
+        return "the drawing shows no hidden lines"
+    if reason == "second program could not open saved STEP":
+        return "the second program could not open the saved STEP"
+    if reason == "no IGES exported":
+        return "no IGES file was written"
+    if reason == "IGES volume differs":
+        return "the IGES file's volume differs from the formula"
+    if result.get("status") == "not_expressible":
+        return detail or "not expressible in this program"
+    if result.get("status") == "failed":
+        return detail[:180] if detail else "the operation failed"
+    if detail and not detail.lstrip().startswith("{"):
+        return detail[:180]
+    return reason or result.get("status") or "failed"
 
 
 def load_raw(raw_dir, soliddraft_path, labels, measured_on, machine_note):
@@ -175,6 +275,7 @@ def load_raw(raw_dir, soliddraft_path, labels, measured_on, machine_note):
                     "pass": passed,
                     "outcome": outcome,
                     "reason": check.get("reason"),
+                    "cause": sanitize(plain_cause(check, result)) if not passed else "",
                     "detail": sanitize(str(check.get("detail") or result.get("error") or result.get("reason") or ""))[:220],
                 }
                 line_record["counts"][kernel]["total"] += 1
@@ -218,6 +319,8 @@ def load_raw(raw_dir, soliddraft_path, labels, measured_on, machine_note):
             "occt": labels.get("occt_version", "8.0.1.2.0"),
             "solidcraft": labels.get("solidcraft_version", "v0.79.0"),
             "soliddraft": "v0.11.2",
+            "timings_note": labels.get("timings_note", ""),
+            "timings_revision": labels.get("timings_revision", ""),
         },
         "machine": {
             "description": machine_note,
@@ -504,10 +607,19 @@ def render_page(data):
     caveats = [
         f'Catallax {escape(labels["catallax"])} is a release-candidate build measured before the release tag; '
         f'the numbers are rerun on the release tag before publication.',
+    ]
+    if data["labels"].get("timings_note"):
+        caveats.append(escape(data["labels"]["timings_note"]))
+    caveats += [
         'Public-part picks were fixed before any kernel ran: the first 20 valid single solids meeting the '
         'operation precondition in byte-size order from the 300-file public selection, the same files for '
         'every kernel. Formulas and reference lengths for those cases are computed from the input geometry, '
-        'never from a kernel answer.',
+        'never from a kernel answer. Public parts are opened within each program\'s tolerance before every '
+        'operation. Mirroring uses a flat face of the part as its plane and expects twice the input volume; '
+        'one solid or two touching valid solids are accepted. Drawings are compared with the filled mesh of '
+        'the input: on an 800 px sheet every visible-outline pixel must lie within 2 px of a drawn visible '
+        'line and every drawn line must stay within 2 px of the filled shape, with no gap and with hidden '
+        'lines present. The same rules apply to all three programs.',
         'Chosen harder shapes are fixed cases too: three radii at one corner, hollowing a rounded part, '
         'taper after a round, a freeform body with a hole and a round, and a spring through a plate.',
         'Hollowing and the harder shapes without a closed-form volume are checked by a valid single solid, '
@@ -533,10 +645,12 @@ def render_page(data):
         f'{load1(machine.get("loadavg_end"))} after opening. One thread per program where it exposes the choice.</p>'
         f'<p><b>Capability cases.</b> {total_cases} cases: 65 base cases, 220 public-part cases '
         f'(20 picks for each of 11 operations) and five harder shapes. Each case carries its outside check '
-        f'fixed with the case: a closed-form volume, a stored reference, a section or drawing length, '
-        f'a weight error interval containing the formula, or a valid STEP opened by an outside program. '
-        f'OpenCASCADE reads exported STEP and IGES; Catallax is a second reader for SolidCraft where a reader '
-        f'and the formula disagree.</p>'
+        f'fixed with the case: a closed-form volume, a stored reference, a section length, a drawing outline '
+        f'compared with the filled mesh within 2 px with no gap, a weight error interval containing the '
+        f'formula, or a valid STEP opened by an outside program. Public parts are opened within each '
+        f'program\'s tolerance before every operation. A mirror about a flat face of the part may end as one '
+        f'solid or two touching solids, with twice the input volume. OpenCASCADE reads exported STEP and '
+        f'IGES; Catallax is a second reader for SolidCraft where a reader and the formula disagree.</p>'
         f'<p><b>Opening.</b> 300 public STEP files, every tenth file of the P1 selection sorted by size, '
         f'each pinned by SHA-256 in the raw data. The same 30 s wall limit applies to every program. '
         f'The displayed time is each program\'s internal open time; process start is excluded and recorded '
@@ -688,26 +802,30 @@ def write_our_failures(data):
     out_dir = ROOT / "data" / "cx-kernel-site-comparison"
     out_dir.mkdir(parents=True, exist_ok=True)
     lines = [
-        "# Catallax failures on the new cases",
+        "# Catallax failures",
         "",
-        "One line per failing public-part or harder case from the fixed list, with its input file; these are to be cured before the release.",
+        "One line per failing case, with its input file where there is one, and the cause in plain words; these are to be cured before the release.",
         "",
     ]
     count = 0
     for line in data["lines"]:
         for case in line["cases"]:
-            if not (case.get("kind") == "public_op" or case.get("kind", "").startswith("hard_")):
-                continue
             item = case.get("kernels", {}).get("catallax", {})
             if item.get("pass"):
                 continue
-            source = (case.get("model_id", "") + ".step") if case.get("kind") == "public_op" else case["id"]
-            detail = (item.get("detail") or "").replace("\n", " ").strip()
-            text = f"{item.get('outcome', 'failed')}" + (f" — {detail}" if detail else "")
-            lines.append(f"- `{case['id']}` ({source}): {text}")
+            kind = case.get("kind", "")
+            model = case.get("model_id", "")
+            if kind == "public_op" and model:
+                where = f" ({model}.step)"
+            elif kind.startswith("hard_"):
+                where = " (hard shape)"
+            else:
+                where = ""
+            cause = (item.get("cause") or item.get("outcome") or "failed").replace("\n", " ").strip()
+            lines.append(f"- `{case['id']}`{where}: {cause}")
             count += 1
     if count == 0:
-        lines.append("- None: every new case passed for Catallax.")
+        lines.append("- None: every case passed for Catallax.")
     (out_dir / "our-failures.md").write_text("\n".join(lines) + "\n")
 
 
@@ -720,8 +838,14 @@ def write_evidence(data, raw_path):
     lines.append(f"Measured {data['measured_on']} on {data['machine']['description']} "
                  f"({data['machine'].get('cpu') or ''}), one pinned core, no other jobs. "
                  "Catallax 0.9.0 is the upcoming release built from main at "
-                 f"`{labels['catallax_revision']}`; Cargo still reports 0.8.0. This note and the site page "
-                 "are held in a draft until the measurement reruns on the release tag.\n")
+                 f"`{labels['catallax_revision']}`; Cargo still reports 0.8.0.")
+    if labels.get("timings_note"):
+        rev = labels.get("timings_revision")
+        lines[-1] += (f" {labels['timings_note']}"
+                      + (f" (timing build `{rev}`)." if rev else ""))
+    else:
+        lines.append(lines.pop() + " This note and the site page are held in a draft until the "
+                     "measurement reruns on the release tag.\n")
     lines.append("## Versions\n")
     lines.append("| Kernel | Version | Revision or build |")
     lines.append("|---|---|---|")
@@ -737,8 +861,9 @@ def write_evidence(data, raw_path):
                  "single solids meeting each operation's geometric precondition, the same files for every "
                  "kernel; `tools/kernel-site/public-picks.json` records them. A case counts only when the "
                  "kernel answers and the result passes the outside check recorded with that case: formula "
-                 "volume difference, stored reference, section or drawing length, stated error interval, "
-                 "or valid STEP opened by an outside program. OpenCASCADE reads exported STEP and IGES. "
+                 "volume difference, stored reference, section length, drawing outline against the filled "
+                 "mesh, stated error interval, or valid STEP opened by an outside program. OpenCASCADE reads "
+                 "exported STEP and IGES. "
                  "For SolidCraft, Catallax is a second outside reader where OpenCASCADE and the formula "
                  "differ.\n")
     lines.append("| Line | Catallax 0.9.0 | OpenCASCADE 8.0.1.2.0 | SolidCraft v0.79.0 |")
@@ -812,7 +937,18 @@ def write_evidence(data, raw_path):
     lines.append(f"- SolidCraft {labels['solidcraft']} passed {totals['solidcraft']['passed']} of {total_cases}. "
                  "Lines with failures: " + (failed_summary("solidcraft") or "none") + ".")
     lines.append("- Public-part cases judge the same fixed 20 picks per operation; a public part that a "
-                 "program cannot import or operate on counts as a failure for that program.")
+                 "program cannot import or operate on counts as a failure for that program. Public parts are "
+                 "opened within each program's tolerance before every operation. Mirroring uses a flat face "
+                 "of the part as its plane and expects twice the input volume; one solid or two touching valid solids "
+                 "are accepted. Drawings are compared with the filled mesh on an 800 px sheet: every "
+                 "visible-outline pixel must be within 2 px of a drawn visible line, every drawn line must "
+                 "stay within 2 px of the filled shape, with no gap and with hidden lines present. The same "
+                 "rules apply to all three programs.")
+    lines.append("- Hollow outer bounds use tight geometric bounds, not loose surface-control boxes; on the "
+                 "flagged public hollows every program that returned a solid kept the input bounds. "
+                 "OpenCASCADE's pub-hollow-00001235 output is a shell (no solid) and its pub-hollow-00000159 "
+                 "output is unchanged from the input. Catallax's two 1 mm hollows refuse because the part is "
+                 "only 0.63 mm and 0.87 mm thick at its deepest point; SolidCraft refuses the same two.")
     lines.append("- Cases are a fixed sample of 13 lines and 11 public operations, not a complete feature matrix.")
     lines.append("- Timings are one machine and one pinned core, not a general speed ranking.")
     lines.append("\n## Raw data and rerun\n")

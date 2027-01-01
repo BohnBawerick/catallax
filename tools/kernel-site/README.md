@@ -11,7 +11,7 @@ The fixed cases, runners and one-command release rerun behind
 | `catallax_adapter.py` | Translates a fixed case to a Catallax recipe and calls `catallax-verify`, `site_probe` or `guard_probe`. |
 | `occt_runner.py` | Runs the same case with the pinned OpenCASCADE Python bindings (`cadquery-ocp==8.0.1.2.0`). |
 | `solidcraft_runner.py` | Runs the same case with the published SolidCraft CLI and its command scripts. |
-| `checker.py` | Outside checks: reads exported STEP/IGES with OpenCASCADE and compares volume, section or drawing lengths with the case formula or stored reference. |
+| `checker.py` | Outside checks: reads exported STEP/IGES with OpenCASCADE and compares volume, section lengths and drawn outlines against the filled mesh with the case formula or stored reference. |
 | `measure.py` | Main driver: capability cases, ten ordinary jobs (three measured runs after one warm-up job per kernel), and opening 300 public STEP files under the same 30 s limit. Pins one core with `taskset` when `--core` is given. |
 | `open-files.json` | Public selection of 300 P1 census STEP files (every tenth file sorted by size, pinned by size and SHA-256); download or collect from `tools/guard/list` inputs. |
 | `soliddraft_steps.py` | Drives SolidDraft v0.11.2 over its local MCP server under `xvfb-run` and times whole person steps. Not part of the kernel bars. |
@@ -58,8 +58,12 @@ python3 -B site/render/compare.py --check
 - Capability lines have five cases each (six for lofts and sweeps): 65 cases
   total. A case counts only when the kernel answers and an outside check
   fixed with the case passes: a closed-form volume, a stored reference, a
-  section or drawing length, a weight error interval containing the formula,
-  or STEP/IGES re-read by an outside program. OpenCASCADE is the outside
+  section length, a drawing outline compared with the filled mesh within
+  2 px with no gap and hidden lines present, a weight error interval
+  containing the formula, or STEP/IGES re-read by an outside program.
+  Public parts are opened within each program's tolerance before every
+  operation. A mirror about a flat face may end as one solid or two
+  touching solids with twice the input volume. OpenCASCADE is the outside
   reader for Catallax and SolidCraft; Catallax is a second outside reader
   for SolidCraft where OpenCASCADE and the formula disagree.
 - Ordinary jobs run with one warm-up job per kernel, three measured runs,

@@ -2733,6 +2733,11 @@ fn the_bounds_and_the_degree_other_writers_state_are_read() {
     let shorter = format!("{before}PLANE_ANGLE_MEASURE(1.745329251994E-02){after}");
 
     let other = mutate(&mutate(&file, record, &swapped), degree, &shorter);
+    let other = mutate(
+        &other,
+        "(PLANE_ANGLE_MEASURE(135.)",
+        "(POSITIVE_PLANE_ANGLE_MEASURE(135.)",
+    );
 
     assert_eq!(
         sorted(read_planar(&other, &report)),

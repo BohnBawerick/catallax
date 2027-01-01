@@ -1323,7 +1323,10 @@ impl<'a> Reader<'a> {
             return None;
         }
         match params.first() {
-            Some(Param::Typed(typed)) if typed.0 == "PLANE_ANGLE_MEASURE" => {
+            Some(Param::Typed(typed))
+                if typed.0 == "PLANE_ANGLE_MEASURE"
+                    || typed.0 == "POSITIVE_PLANE_ANGLE_MEASURE" =>
+            {
                 number(typed.1.first())
             }
             _ => None,

@@ -331,7 +331,7 @@ impl Exporter<'_> {
                     self.origin(&c.apex)?,
                     self.unit(&c.axis)?,
                     self.unit(&c.ref_dir)?,
-                    ex::rational(&c.slope, self.dec)?,
+                    self.number(&c.slope)?,
                     true,
                 ),
                 _ => unreachable!("caller selects a cylinder or a cone"),

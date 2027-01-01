@@ -1053,9 +1053,10 @@ impl Sweep {
                 }
                 Err("an arc that is neither a parallel nor a meridian")
             }
-            Curve::BSpline(spline) => self
-                .meridian(spline.geometry.controls())
-                .ok_or("a spline that is not a meridian"),
+            Curve::BSpline(spline) => self.meridian(spline.geometry.controls()).ok_or(
+                "a spline that is not a meridian, as where a turned face is cut at a \
+                     slant, which is not read from IGES yet; a STEP file of the part opens",
+            ),
             _ => Err("a curve that is neither a parallel nor a meridian"),
         }
     }

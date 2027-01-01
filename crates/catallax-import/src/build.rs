@@ -1025,6 +1025,15 @@ impl Builder<'_> {
                         .is_some_and(|derived| derived.replaces(&e.edge));
                     let spline_surface = matches!(face.surface, Surface::BSpline(_));
                     let spline_edge = matches!(e.curve, Curve::BSpline(_)) && !rebuilt_curve;
+                    // The exact weigher is wrong for a face cut this way. Where
+                    // the two faces give the section itself, it stands in.
+                    if !self.scratch && spline_edge && rings_the_axis(&face.surface, e) {
+                        return Err(BuildRefusal::from(unsupported(
+                            &e.edge,
+                            "EDGE_CURVE (a spline edge running round a cylinder or cone, as where one \
+                             is cut at a slant, is not read exactly yet; a STEP file of the part opens)",
+                        )));
+                    }
                     if !self.scratch || spline_surface || spline_edge {
                         if !spline_surface {
                             let whole_curve = if spline_edge {
@@ -1272,6 +1281,57 @@ pub(crate) fn chains<'e>(
     edges: &'e [OrientedEdge],
 ) -> Result<Vec<Vec<(&'e OrientedEdge, bool)>>, ImportRefusal> {
     Builder::chains(face, orientation, edges)
+}
+
+/// Whether an edge is a closed spline that goes round the axis of the cylinder or
+/// cone it bounds, told by the way its controls go round it.
+fn rings_the_axis(surface: &Surface, edge: &OrientedEdge) -> bool {
+    let place = match surface {
+        Surface::Cylinder(place, _) | Surface::Cone45(place, _) | Surface::Cone(place, ..) => place,
+        _ => return false,
+    };
+    let Curve::BSpline(spline) = &edge.curve else {
+        return false;
+    };
+    if !crate::spline_build::closed_ring(edge) {
+        return false;
+    }
+    let axis = &place.axis;
+    let Some(x) = (0..3)
+        .map(|i| {
+            let mut e: Vec3 = std::array::from_fn(|_| Rational::zero());
+            e[i] = Rational::one();
+            cross(axis, &e)
+        })
+        .find(|x| !is_zero(x))
+    else {
+        return false;
+    };
+    // The lengths of the two directions do not change the count of turns.
+    let y = cross(axis, &x);
+    let flat: Vec<(Rational, Rational)> = spline
+        .geometry
+        .controls()
+        .iter()
+        .map(|p| {
+            let d = sub(p, &place.origin);
+            (dot(&d, &x), dot(&d, &y))
+        })
+        .collect();
+    let mut turns = 0i32;
+    for (a, b) in flat.iter().zip(flat.iter().cycle().skip(1)) {
+        let from = a.1.sign() == catallax_numbers::Sign::Positive;
+        let to = b.1.sign() == catallax_numbers::Sign::Positive;
+        if from != to {
+            let side = (&(&a.0 * &b.1) - &(&a.1 * &b.0)).sign();
+            if to && side == catallax_numbers::Sign::Positive {
+                turns += 1;
+            } else if !to && side == catallax_numbers::Sign::Negative {
+                turns -= 1;
+            }
+        }
+    }
+    turns != 0
 }
 
 /// End points of the seams of a face: edges used once each way in one bound.

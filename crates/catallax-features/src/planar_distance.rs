@@ -102,9 +102,9 @@ impl ConvexCell {
                         }
                         let mut inside = true;
                         for (normal, reach, height) in &rows {
-                            let point = &(&(&normal[0] * &x) + &(&normal[1] * &y))
-                                + &(&normal[2] * &z);
-                            let slack = height - point - &(&reach * &r);
+                            let sum = &(&normal[0] * &x) + &(&normal[1] * &y);
+                            let point = &sum + &(&normal[2] * &z);
+                            let slack = &(height - &point) - &(reach * &r);
                             if sign(&slack, dec)? == Sign::Negative {
                                 inside = false;
                                 break;

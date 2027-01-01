@@ -911,7 +911,7 @@ const ROOM: f64 = 1.2;
 
 /// The surfaces of a body's faces, to ask the way out of the body beside an edge.
 #[derive(Debug)]
-pub struct FaceNormals(BTreeMap<FaceId, (std::sync::Arc<solid::Surface>, bool)>);
+pub struct FaceNormals(BTreeMap<FaceId, (std::sync::Arc<geom::Surface>, bool)>);
 
 impl FaceNormals {
     /// The way out of the body through a face, at a point of it or close beside. Where

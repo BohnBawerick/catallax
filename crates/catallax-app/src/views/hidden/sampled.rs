@@ -89,6 +89,8 @@ struct Run {
     points: Vec<(V, V)>,
     smooth: bool,
     seam: bool,
+    /// A contour of a hollow side, which the body hides wherever it runs.
+    hollow: bool,
 }
 
 /// The triangles as they lie on the sheet, by the cells they cover.
@@ -399,6 +401,7 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
         }
     }
 
+    let surfaces = face_normals(model, body, dec).ok();
     let mut runs = Vec::new();
     for range in &mesh.faces {
         for line in contours(
@@ -408,18 +411,35 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
             &normals,
             d,
         ) {
+            // A step toward the viewer from a contour: where the way out of the body turns
+            // away from the viewer over it, the surface comes round into the sight line.
+            let turns = |p: V| {
+                let surfaces = surfaces.as_ref()?;
+                let here = surfaces.outward(range.face, p)?;
+                let on = surfaces.outward(range.face, add(p, times(d, 1e-3 * size)))?;
+                // By more than a bend of twice the body's size would turn it.
+                Some(dot(on, d) - dot(here, d) < -5e-4)
+            };
+            let places = line.len().min(5);
+            dec.charge_work(32 * places as u64)?;
+            let away = (0..places)
+                .filter(|k| {
+                    let i = (2 * k + 1) * line.len() / (2 * places);
+                    turns(line[i].0) == Some(true)
+                })
+                .count();
             runs.push(Run {
                 source: StrokeSource::Contour(range.face),
                 points: line,
                 smooth: false,
                 seam: false,
+                hollow: 2 * away > places,
             });
         }
     }
     let lines = runs.len();
     // Edges. One between two faces is smooth or sharp along its whole length, as their
     // surfaces have it; one the surfaces say nothing of is cut where the mesh turns.
-    let surfaces = face_normals(model, body, dec).ok();
     // The triangles beside one piece of an edge, each with its face and the surface's own
     // normal just inside that face from the middle of the piece.
     let beside = |a: usize, b: usize, ask: bool| {
@@ -494,6 +514,7 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
                         points: vec![(positions[a], out), (positions[b], out)],
                         smooth,
                         seam,
+                        hollow: false,
                     });
                 }
             }
@@ -838,7 +859,7 @@ fn strokes(
                     pieces.push((
                         at(share(k as f64)),
                         at(share(k as f64 + 1.0)),
-                        covered(at(t), test),
+                        run.hollow || covered(at(t), test),
                         std::mem::take(&mut crossed),
                     ));
                 }

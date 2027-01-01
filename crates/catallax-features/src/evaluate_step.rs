@@ -348,6 +348,15 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
     if within.undecided().is_some() || own_fault(&within) {
         return within;
     }
+    // Where the exact builders know what the round runs into or how large it
+    // may be, that is what the caller can act on: their refusal stands as it
+    // is, and what the other construction found is kept as its cause.
+    if ["; reaches face ", "; radius limit "]
+        .iter()
+        .any(|known| exact.detail.contains(known))
+    {
+        return exact.with_cause(within);
+    }
     if within.code == catallax_import::tolerant::edit::TOO_THICK {
         if exact.code == within.code {
             // One plain sentence for the same too-thick answer: the exact

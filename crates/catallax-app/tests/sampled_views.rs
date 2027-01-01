@@ -114,6 +114,81 @@ fn every_kind_of_part_within_a_tolerance_is_shown_and_drawn_whole() {
     }
 }
 
+/// A box takes one side of a loft away from a quarter of its height up. The walls left
+/// bow in and out again, and a large triangle on one of them can have its centre and the
+/// middles of its sides on the wall while the rest of it is not.
+#[test]
+fn a_wall_that_bows_both_ways_is_drawn_as_close_as_asked() {
+    let square = |id: &str, half: &str, z: &str| {
+        let line = |id: &str, x: String, y: String| serde_json::json!({"kind": "line", "id": id, "to": [x, y]});
+        let (plus, minus) = (half.to_string(), format!("-{half}"));
+        serde_json::json!({"id": id, "op": "sketch",
+            "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", z]},
+            "loops": [[line("a", plus.clone(), plus.clone()), line("b", minus.clone(), plus.clone()),
+                line("c", minus.clone(), minus.clone()), line("d", plus, minus)]]})
+    };
+    // The walls are a natural cubic spline through the three squares.
+    let (half, step) = ([4.59, 3.82, 5.35], 13.13);
+    let bend = 6.0 * ((half[2] - half[1]) - (half[1] - half[0])) / step / (4.0 * step);
+    let wall = |z: f64| {
+        let (from, to, near) = if z < step {
+            (half[0], half[1], z)
+        } else {
+            (half[2], half[1], 2.0 * step - z)
+        };
+        let part = near / step;
+        from + (to - from) * part + bend * step * step / 6.0 * (part * part * part - part)
+    };
+    let (low, all) = (6.565, 2.0 * step);
+    let layers = 100_000;
+    let volume = (0..layers)
+        .map(|k| {
+            let z = (f64::from(k) + 0.5) * all / f64::from(layers);
+            let whole = 4.0 * wall(z) * wall(z);
+            if z < low { whole } else { whole / 2.0 }
+        })
+        .sum::<f64>()
+        * all
+        / f64::from(layers);
+    let recipe = serde_json::json!({"format": catallax_recipe::FORMAT_V6, "name": "cut loft",
+        "result": "cut", "steps": [square("s0", "4.59", "0"), square("s1", "3.82", "13.13"),
+            square("s2", "5.35", "26.26"),
+            {"id": "loft", "op": "loft", "shape": "smooth", "sections": [
+                {"profile": "s0", "start": ["a"]}, {"profile": "s1", "start": ["a"]},
+                {"profile": "s2", "start": ["a"]}]},
+            {"id": "box", "op": "block", "size": ["40", "60", "60"],
+                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "-30", "6.565"]}},
+            {"id": "cut", "op": "boolean", "kind": "subtract", "target": "loft", "tool": "box"}]});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let built = evaluate_incremental_outcome(&recipe, None, &Default::default(), dec).unwrap();
+    let EvaluationOutcome::Model(made) = built;
+    let solids = made.solids(dec).unwrap();
+    let weighed = catallax_measure::volume(solids[0].0, solids[0].1, &Default::default(), dec);
+    let weighed = weighed.unwrap().value.lo.to_f64_nearest();
+    assert!((weighed / volume - 1.0).abs() < 1e-5, "{weighed} {volume}");
+    for chord in ["1/100", "1/1000"] {
+        let options = PreviewOptions {
+            chord_tolerance: Rational::parse(chord).unwrap(),
+            ..Default::default()
+        };
+        let shown = preview_body(solids[0].0, solids[0].1, &options, dec).unwrap();
+        let drawn: f64 = (shown.triangles.iter())
+            .map(|t| {
+                let [a, b, c] = t.vertices.map(|i| shown.positions[i]);
+                let n = cross(b, c);
+                (a[0] * n[0] + a[1] * n[1] + a[2] * n[2]) / 6.0
+            })
+            .sum();
+        // No farther off anywhere than asked, over 902 mm2 of faces.
+        let most = 902.0 * options.chord_tolerance.to_f64_nearest();
+        assert!(
+            (drawn - volume).abs() < most,
+            "{chord}: {drawn} for {volume}"
+        );
+    }
+}
+
 fn unit(a: [f64; 3]) -> [f64; 3] {
     let long = a.iter().map(|x| x * x).sum::<f64>().sqrt();
     a.map(|x| x / long)

@@ -571,7 +571,12 @@ pub(crate) fn torus_seam_outside(
     // through the face instead.
     let probe;
     let meridian = if meridian.crossings.is_empty() {
-        probe = meridian_with(geometry, model, face, false, false, dec)?;
+        probe = match meridian_with(geometry, model, face, false, false, dec) {
+            // No meridian crosses a boundary, as where whole tube circles
+            // bound the face: the equator runs into the face from them.
+            Err(refusal) if refusal.code == "step.budget-exhausted" => return Ok(false),
+            found => found?,
+        };
         &probe
     } else {
         meridian

@@ -607,6 +607,21 @@ impl<'a> Query<'a> {
                 )
             });
         }
+        // A cone face bounded by one whole circle is the cap up to its apex, and
+        // nothing of the boundary names that point.
+        if let Surface::Cone(cone) = surface
+            && let [lp] = self.model.face(id).loops.as_slice()
+            && let Loop::Coedges(coedges) = self.model.loop_(*lp)
+            && let [coedge] = coedges.as_slice()
+            && let edge = self.model.edge(self.model.coedge(*coedge).edge)
+            && edge.start.is_none()
+            && matches!(
+                self.model.geom().curve(edge.curve),
+                catallax_shapes::Curve::Circle(_)
+            )
+        {
+            merge(&mut total, self.budget.point(&cone.apex, dec)?);
+        }
         for candidate in interior_candidates(surface, dec)? {
             let scratch = self.scratch.get_or_insert_with(|| self.model.clone());
             if catallax_boolean::face_contains(scratch, id, &candidate, dec)? {

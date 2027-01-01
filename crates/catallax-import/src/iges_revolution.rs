@@ -1422,24 +1422,98 @@ impl Sweep {
         Ok((at(&a)?, at(&b)?))
     }
 
-    /// Where a parallel through \`point\` lies along the generatrix.
+    /// Whether the parallel about `centre` passes through `q`.
+    fn through(&self, centre: &Vec3, radius: &Rational, q: &Vec3) -> bool {
+        let d = sub(q, centre);
+        if self.tolerance.sign() == Sign::Positive {
+            plane_within(q, centre, &self.axis, &self.tolerance)
+                && root_within(&dot(&d, &d), radius, &self.tolerance)
+        } else {
+            dot(&d, &self.axis).is_zero() && dot(&d, &d) == radius * radius
+        }
+    }
+
+    /// Whether a meridian of a circular generatrix is run, as the loop goes,
+    /// towards the generatrix's end.
+    fn runs_forward(&self, piece: &Piece, along: bool) -> Result<bool, String> {
+        let open = || format!("its trim {} does not say which way it runs", piece.name);
+        let Generatrix::Arc { centre, normal, .. } = &self.generatrix else {
+            return Err(open());
+        };
+        let Curve::Circle(place, _) = &piece.curve else {
+            return Err(open());
+        };
+        // A quarter turn on from the start, the way the circle runs.
+        let quarter = add(
+            &place.origin,
+            &scale(
+                &cross(&place.axis, &sub(&piece.start, &place.origin)),
+                &unit_scale(&place.axis),
+            ),
+        );
+        let meridian = |q: &Vec3| {
+            let v = sub(q, &self.origin);
+            let radial = reject(&v, &self.axis);
+            let height =
+                ball(&dot(&v, &self.axis)).checked_div(&root(&dot(&self.axis, &self.axis)))?;
+            Some([root(&dot(&radial, &radial)), height])
+        };
+        let [cr, ch] = self.written(centre).ok_or_else(open)?;
+        let [ar, ah] = meridian(&piece.start).ok_or_else(open)?;
+        let [br, bh] = meridian(&quarter).ok_or_else(open)?;
+        let y = &(&(&ar - &cr) * &(&bh - &ch)) - &(&(&ah - &ch) * &(&br - &cr));
+        let turned = dot(normal, &cross(&self.reference, &self.axis)).sign() == Sign::Negative;
+        if positive(&y) {
+            Ok(along != turned)
+        } else if negative(&y) {
+            Ok(along == turned)
+        } else {
+            Err(open())
+        }
+    }
+
+    /// Where a parallel through the seam of a closed generatrix lies: at the
+    /// end the meridian before it in the loop runs to.
+    fn seam_side(
+        &self,
+        ring: &[(Piece, bool)],
+        placed: &[Placed],
+        k: usize,
+    ) -> Result<Place, String> {
+        let before = (1..ring.len())
+            .map(|back| (k + ring.len() - back) % ring.len())
+            .find(|&j| matches!(placed[j], Placed::Meridian(_)))
+            .ok_or("a parallel through both ends of its generatrix")?;
+        let (piece, along) = &ring[before];
+        Ok(if self.runs_forward(piece, *along)? {
+            Place::End
+        } else {
+            Place::Start
+        })
+    }
+
+    /// Whether an angle is the seam of a full turn, as near as the file states
+    /// its lengths on a circle of this radius.
+    fn on_seam(&self, angle: &Ball, radius: &Rational) -> bool {
+        let turn = Self::turn();
+        let reach = ball(&self.tolerance);
+        (-2i64..=2).any(|turns| {
+            let off = &(angle - &ball(&self.start)) - &(&turn * &ball(&Rational::from_i64(turns)));
+            let arc = &off * &ball(radius);
+            off.is_exact_zero()
+                || self.tolerance.sign() == Sign::Positive
+                    && negative(&(&arc - &reach))
+                    && positive(&(&arc + &reach))
+        })
+    }
+
+    /// Where a parallel through `point` lies along the generatrix.
     fn place(&self, centre: &Vec3, radius: &Rational, point: &Vec3) -> Result<Place, String> {
         let (a, b) = self.generatrix_ends()?;
-        let through = |q: &Vec3| {
-            let d = sub(q, centre);
-            let coplanar = if self.tolerance.sign() == Sign::Positive {
-                plane_within(q, centre, &self.axis, &self.tolerance)
-            } else {
-                dot(&d, &self.axis).is_zero()
-            };
-            coplanar
-                && if self.tolerance.sign() == Sign::Positive {
-                    root_within(&dot(&d, &d), radius, &self.tolerance)
-                } else {
-                    dot(&d, &d) == radius * radius
-                }
-        };
-        match (through(&a), through(&b)) {
+        match (
+            self.through(centre, radius, &a),
+            self.through(centre, radius, &b),
+        ) {
             (true, false) => Ok(Place::Start),
             (false, true) => Ok(Place::End),
             (true, true) => Err("a parallel through both ends of its generatrix".into()),
@@ -1549,7 +1623,15 @@ impl Sweep {
                 travel,
             } = here
             {
-                let x = self.position(&self.place(centre, radius, &piece.start)?)?;
+                let seam = matches!(self.generatrix, Generatrix::Arc { .. })
+                    && within(&a, &b, &self.tolerance)
+                    && self.through(centre, radius, &a);
+                let place = if seam {
+                    self.seam_side(ring, &placed, k)?
+                } else {
+                    self.place(centre, radius, &piece.start)?
+                };
+                let x = self.position(&place)?;
                 total = &total + travel;
                 area = &area + &(&x * travel);
             }
@@ -1607,9 +1689,7 @@ impl Sweep {
                 }
                 if !placed.iter().all(|p| match p {
                     Placed::Parallel { .. } => true,
-                    Placed::Meridian(angle) => {
-                        self.unrolled(angle).is_ok_and(|a| a.is_exact_zero())
-                    }
+                    Placed::Meridian(angle) => self.on_seam(angle, radius),
                 }) {
                     return Err("a trim loop round the axis that is not one parallel".into());
                 }

@@ -15,6 +15,7 @@ use catallax_recipe::{EdgeName, Origin, Role, StepId};
 
 use super::blend::Blend;
 use super::boolean::{self, Sheet, chord_gap};
+use super::corner;
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Spline, Surface, V, add, cross, dist, dot, mid, mul, norm,
     sub, unit,
@@ -63,6 +64,8 @@ struct End {
 /// How a strip ends, before it is made.
 #[derive(Clone)]
 enum Stop {
+    /// It closes in a point at the edge's end, where its radius is zero.
+    Point,
     /// It hangs over by this much of the edge's parameter.
     Free(f64),
     /// Square to the edge, on a flat piece, where the strip carried on would
@@ -86,7 +89,7 @@ impl Stop {
     fn over(&self) -> f64 {
         match self {
             Self::Free(l) | Self::Walls(_, _, l) | Self::Mitre(l) | Self::Square(l) => *l,
-            Self::Joint | Self::Rest(_) => 0.0,
+            Self::Point | Self::Joint | Self::Rest(_) => 0.0,
         }
     }
 }
@@ -288,6 +291,9 @@ impl Builder<'_> {
             .section(t)
             .ok_or_else(|| kind.large("the strip does not reach the end of the edge"))?;
         let wide = section.q.iter().map(|q| dist(*q, p)).fold(0.0, f64::max);
+        if wide <= 1e-5 {
+            return Ok(Stop::Point);
+        }
         let last = piece.side.own[1].face;
         let done = |face: usize, _: usize| face == last;
         let (edges, mut faces) = fan(self.read, piece.side.edge, piece.side.own[0].face, v, &done)
@@ -1059,6 +1065,9 @@ pub(super) struct Ball {
     centre: V,
     faces: [Support; 3],
     ball: f64,
+    /// The fullness of the patch that closes the corner where it is not the
+    /// ball's own sphere.
+    smooth: Option<f64>,
     /// The sections of the three strips round the ball.
     sections: [(Section, [usize; 2]); 3],
     origins: Vec<Origin>,
@@ -1074,9 +1083,7 @@ impl Ball {
         blend: Blend,
         step: &StepId,
     ) -> Option<Self> {
-        let Blend::Round(radius) = blend else {
-            return None;
-        };
+        let radius = blend.ball()?;
         let solid = supports.read.solid;
         let mut faces: Vec<usize> = edges.iter().flat_map(|(_, faces)| *faces).collect();
         faces.sort_unstable();
@@ -1130,17 +1137,23 @@ impl Ball {
         for side in &sides {
             origins.extend(named(supports.read, side, blend, step));
         }
+        let smooth = match blend {
+            Blend::Curvature { fullness, .. } => Some(fullness),
+            _ => (!supports.ramps.is_empty()).then_some(1.0),
+        };
         Some(Self {
             centre: c,
             faces: on,
             ball,
+            smooth,
             sections: <[_; 3]>::try_from(sections).ok()?,
             origins,
         })
     }
 
-    /// The piece of the ball between the three strips, for a body that has
-    /// them.
+    /// The piece that closes the three strips, for a body that has them: the
+    /// ball's own, or the patch that the recipe defines for strips of
+    /// continuous curvature.
     pub fn sheet(&self, body: &Solid, blend: Blend) -> Option<Sheet> {
         let radius = blend.reach();
         let mut solid = Solid::default();
@@ -1186,11 +1199,20 @@ impl Ball {
                 u.forward = !u.forward;
             }
         }
-        let axis = super::geom::square_to(unit(middle)?);
-        let surface = Arc::new(Surface::Sphere {
-            f: Frame::new(self.centre, axis, None)?,
-            r: radius,
-        });
+        let (surface, same) = match self.smooth {
+            Some(fullness) => {
+                let axes = [0, 1, 2].map(|k: usize| mul(sub(p[k], self.centre), 1.0 / radius));
+                let surface = corner::square(self.centre, axes, radius, fullness)?;
+                let at = surface.foot(add(self.centre, mul(unit(middle)?, radius)), None);
+                let away = dot(at.normal, unit(middle)?) * out > 0.0;
+                (Arc::new(surface), away)
+            }
+            None => {
+                let axis = super::geom::square_to(unit(middle)?);
+                let f = Frame::new(self.centre, axis, None)?;
+                (Arc::new(Surface::Sphere { f, r: radius }), out > 0.0)
+            }
+        };
         // The strips are the faces that hold the arcs. They and the three
         // faces touch the ball and no more.
         let holds = |face: &Face, i: usize| {
@@ -1198,8 +1220,12 @@ impl Ball {
             (0..=4).all(|k| {
                 let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 4.0;
                 let foot = face.surface.foot(e.curve.point(t), None);
+                // A sphere's normal is along the radius too.
+                let round = matches!(*surface, Surface::Sphere { .. });
                 foot.signed.abs() < 1e-5
-                    && norm(cross(foot.normal, sub(e.curve.point(t), self.centre))) < 1e-3 * radius
+                    && (!round
+                        || norm(cross(foot.normal, sub(e.curve.point(t), self.centre)))
+                            < 1e-3 * radius)
             })
         };
         let strips: Vec<usize> = (0..body.faces.len())
@@ -1242,7 +1268,7 @@ impl Ball {
             .collect();
         solid.faces.push(Face {
             surface,
-            same: out > 0.0,
+            same,
             loops: vec![row],
             points: Vec::new(),
             origins: self.origins.clone(),
@@ -1279,7 +1305,7 @@ fn named(read: &Read<'_>, side: &Side<'_>, blend: Blend, step: &StepId) -> Optio
         .map(|edge| Origin {
             step: step.clone(),
             role: match blend {
-                Blend::Round(_) => Role::Blend { edge },
+                Blend::Round(_) | Blend::Curvature { .. } => Role::Blend { edge },
                 Blend::Bevel(_) => Role::Bevel { edge },
             },
         })
@@ -1571,6 +1597,15 @@ impl<'a> Builder<'a> {
                         ends[n][k] = make.on_walls(piece, &strips[n], k, edges, walls, dec)?;
                     }
                     Stop::Square(_) => ends[n][k] = make.squared(piece, &strips[n], k, dec)?,
+                    Stop::Point => {
+                        let (t, edge) = (piece.range[k], &read.solid.edges[piece.side.edge]);
+                        let p = strips[n].rails[0].point(t);
+                        let v = make.vertex(p, read.solid.vertices[edge.ends[k]].tol.max(1e-6));
+                        ends[n][k] = End {
+                            at: [(t, v); 2],
+                            path: Vec::new(),
+                        };
+                    }
                     Stop::Free(over) => {
                         let t = piece.range[k] + if k == 1 { *over } else { -over };
                         ends[n][k] = make.across(piece, &strips[n], t)?;
@@ -2008,7 +2043,9 @@ impl Builder<'_> {
                 };
                 let (_, d) = spine(piece.side.curve(), last_at);
                 let n = match kind {
-                    Blend::Round(_) => cross(sub(s.q[0], s.c), sub(s.q[1], s.c)),
+                    Blend::Round(_) | Blend::Curvature { .. } => {
+                        cross(sub(s.q[0], s.c), sub(s.q[1], s.c))
+                    }
                     Blend::Bevel(_) => d,
                 };
                 let Some(f) = Frame::new(s.q[0], n, None) else {
@@ -2177,7 +2214,7 @@ impl Builder<'_> {
         // edge. The one whose plane holds the edge's end is the last.
         let mut t = e.range[k];
         let mut d = spine(&e.curve, t).1;
-        if let Blend::Round(_) = kind {
+        if kind.ball().is_some() {
             for _ in 0..40 {
                 let s = piece.side.section(t).ok_or_else(lost)?;
                 let w = spine(&e.curve, t).1;
@@ -2459,12 +2496,40 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
 
 /// The section's own arc or line from its first point to its second.
 fn square(section: &Section, ends: [V; 2], kind: &Blend) -> Option<(Curve, [f64; 2])> {
+    if let Some(rim) = section.rim {
+        let weights: Vec<f64> = rim.iter().map(|c| c[3]).collect();
+        let mut controls: Vec<V> = rim
+            .iter()
+            .map(|c| mul([c[0], c[1], c[2]], 1.0 / c[3]))
+            .collect();
+        let mut weights = weights;
+        // A corner goes round its sections either way.
+        if dist(ends[0], controls[5]) < dist(ends[0], controls[0]) {
+            controls.reverse();
+            weights.reverse();
+        }
+        (controls[0], controls[5]) = (ends[0], ends[1]);
+        let mut knots = vec![0.0; 6];
+        knots.extend([1.0; 6]);
+        let rational = weights.iter().any(|w| (w - 1.0).abs() > 1e-12);
+        let curve = Curve::Spline(Spline {
+            degree: 5,
+            knots,
+            controls,
+            weights: rational.then_some(weights),
+            kept: Default::default(),
+        });
+        return Some((curve, [0.0, 1.0]));
+    }
     match kind {
+        Blend::Curvature { .. } => None,
         Blend::Bevel(_) => {
             let d = unit(sub(ends[1], ends[0]))?;
             Some((Curve::Line { o: ends[0], d }, [0.0, dist(ends[0], ends[1])]))
         }
-        Blend::Round(r) => {
+        Blend::Round(_) => {
+            // The radius of this section, which a law changes along its edge.
+            let r = &dist(section.c, section.q[0]);
             let x = sub(section.q[0], section.c);
             let z = cross(x, sub(section.q[1], section.c));
             let f = Frame::new(section.c, z, Some(x))?;

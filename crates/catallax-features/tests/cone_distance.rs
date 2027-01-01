@@ -6,7 +6,6 @@ use catallax_field::{Location, Plan, Workspace};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::Recipe;
 use catallax_shapes::{RPoint3, Surface};
-use catallax_topology::BodyKind;
 use serde_json::{Value, json};
 
 fn pose() -> Value {

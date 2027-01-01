@@ -287,7 +287,7 @@ fn long_and_flat_forms_are_solids() {
         let (solid, work) =
             with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
         let solid = solid.unwrap_or_else(|error| panic!("{name}: {error} {work:?}"));
-        assert_eq!(solid.counts().faces, cage.faces.len(), "{name}");
+        assert_eq!(solid.counts().unwrap().faces, cage.faces.len(), "{name}");
     }
 }
 
@@ -376,7 +376,7 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
         let solid = solid.unwrap();
         // One closed ball: a vertex, an edge and a face for each of the cage's.
         let legal = form_cage(&cage).unwrap();
-        let counts = solid.counts();
+        let counts = solid.counts().unwrap();
         assert_eq!(
             (
                 counts.lumps,
@@ -394,9 +394,9 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
             ),
             "{name}"
         );
-        let model = solid.model();
+        let model = solid.model().unwrap();
         let mut named: Vec<u64> = model
-            .faces_of_body(solid.body())
+            .faces_of_body(solid.body().unwrap())
             .into_iter()
             .map(|face| match model.face_origins(face) {
                 [origin] => match origin.role {
@@ -412,7 +412,7 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
         if cage.faces.len() < 20 {
             let dec = &mut Decider::default();
             let (weight, weigh_work) = with_operation_budget(DEFAULT_WORK, || {
-                weigh_body(solid.model(), solid.body(), WITHIN, dec)
+                weigh_body(solid.model().unwrap(), solid.body().unwrap(), WITHIN, dec)
             });
             within("weigh", weigh_work);
             let weight = weight.unwrap();
@@ -430,8 +430,8 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
             }
             let (drawn, draw_work) = with_operation_budget(DEFAULT_WORK, || {
                 preview_body(
-                    solid.model(),
-                    solid.body(),
+                    solid.model().unwrap(),
+                    solid.body().unwrap(),
                     &Default::default(),
                     &mut Decider::default(),
                 )
@@ -497,7 +497,7 @@ fn thin_walls_and_many_hard_points_build_within_the_default_allowance() {
             with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
         assert!(!work.exhausted, "{name}: {work:?}");
         let solid = solid.unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(solid.counts().faces, cage.faces.len(), "{name}");
+        assert_eq!(solid.counts().unwrap().faces, cage.faces.len(), "{name}");
     }
 }
 
@@ -658,11 +658,13 @@ fn a_bend_and_a_twist_of_a_form_build() {
         });
         assert!(!work.exhausted, "{name}: {work:?}");
         let built = built.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let EvaluationOutcome::Model(built) = built else {
-            panic!("{name}: a bend or a twist of a form is a body of the model");
-        };
+        let EvaluationOutcome::Model(built) = built;
+        assert!(
+            built.checkpoint().is_none() && built.opened().is_none(),
+            "a fitted body"
+        );
         assert!(built.deform_bounds().is_some(), "{name}");
-        assert_eq!(built.counts().faces, 6, "{name}");
+        assert_eq!(built.counts().unwrap().faces, 6, "{name}");
     }
 }
 

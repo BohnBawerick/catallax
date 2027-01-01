@@ -158,9 +158,9 @@ fn measure_and_export(turns: u32, pitch_mm: u32, work_target: u64) {
     let text = std::str::from_utf8(&file.bytes).unwrap();
     assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
     let (min_z, max_z) = step_vertex_z_bounds(text);
-    let model = body.body().model();
+    let model = body.body().model().unwrap();
     let mut source_z = model
-        .vertices_of_body(body.body().body())
+        .vertices_of_body(body.body().body().unwrap())
         .into_iter()
         .map(|vertex| model.geom().position(model.vertex(vertex).point).z.to_f64());
     let first = source_z.next().expect("spring source has vertices");

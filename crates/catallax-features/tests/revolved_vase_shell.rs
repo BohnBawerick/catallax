@@ -107,11 +107,13 @@ fn vase_shell_builds_a_fitted_cavity_within_its_bound() {
     });
     println!("build {work:?}");
     assert!(!work.exhausted);
-    let EvaluationOutcome::Model(body) = outcome.unwrap() else {
-        panic!("the vase shell builds only within a tolerance");
-    };
-    let model = body.model();
-    let faces = model.faces_of_body(body.body());
+    let EvaluationOutcome::Model(body) = outcome.unwrap();
+    assert!(
+        body.checkpoint().is_none() && body.opened().is_none(),
+        "a fitted body"
+    );
+    let model = body.model().unwrap();
+    let faces = model.faces_of_body(body.body().unwrap());
     // Six kept walls, the rim in the opened plane and six cavity walls.
     assert_eq!(faces.len(), 13);
     let bounds = body.offset_bounds().expect("offset bounds");

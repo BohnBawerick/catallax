@@ -10,9 +10,10 @@
 #[path = "../../catallax-mesh/tests/common/drawing.rs"]
 mod drawing;
 
+use catallax_features::model_body::ModelBody;
 use catallax_features::{
-    BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
-    evaluate_incremental_outcome, evaluate_outcome_with_opened,
+    BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_incremental_outcome,
+    evaluate_outcome_with_opened,
 };
 use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::opened::open_step;
@@ -244,8 +245,8 @@ fn a_wall_is_what_lies_within_its_thickness() {
 
 /// The volume inside the display mesh. The error of the outer side and that of
 /// the hollow go against each other.
-fn volume(result: &TolerantEvaluation) -> f64 {
-    let opened = result.opened();
+fn volume(result: &ModelBody) -> f64 {
+    let opened = result.opened().unwrap();
     let options = catallax_mesh::preview::PreviewOptions {
         chord_tolerance: Rational::parse("0.002").unwrap(),
         ..Default::default()
@@ -266,10 +267,10 @@ fn volume(result: &TolerantEvaluation) -> f64 {
     (0..opened.bodies().len()).map(of).sum()
 }
 
-fn built(steps: &[Value]) -> Result<Arc<TolerantEvaluation>, (String, String)> {
+fn built(steps: &[Value]) -> Result<Arc<ModelBody>, (String, String)> {
     let dec = &mut Decider::default();
     match evaluate_incremental_outcome(&recipe(steps), None, &ImportFiles::new(), dec) {
-        Ok(EvaluationOutcome::Tolerant(result)) => Ok(result),
+        Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => Ok(result),
         Err(BuildError::Geometry { refusal, .. }) => Err((refusal.code.into(), refusal.detail)),
         other => panic!("{other:?}"),
     }
@@ -302,7 +303,8 @@ fn the_mouse_and_the_bottle_have_their_worked_volumes() {
     let ratio = volume(&mouse) / 21_459.5;
     assert!((ratio - 1.0).abs() < 5e-4, "mouse: {ratio}");
     // Every inner face says which face it is the inner side of.
-    let inner = mouse.face_origins().values().flatten();
+    let origins = mouse.face_origins();
+    let inner = origins.values().flatten();
     let inner = inner
         .filter(|o| matches!(o.role, Role::Inner { .. }))
         .count();
@@ -426,7 +428,7 @@ fn an_imported_part_is_hollowed_and_goes_on() {
         all.extend(steps.iter().cloned());
         let dec = &mut Decider::default();
         match evaluate_outcome_with_opened(&recipe(&all), None, &files, &opened, dec) {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
             other => panic!("{other:?}"),
         }
     };

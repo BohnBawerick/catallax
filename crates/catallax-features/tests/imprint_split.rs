@@ -30,10 +30,8 @@ fn build(recipe: &Recipe, prefix: Option<EvaluationCheckpoint>) -> EvaluationChe
         evaluate_incremental_outcome(recipe, prefix, &Default::default(), &mut Decider::default())
     });
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Exact(checkpoint) = outcome.unwrap() else {
-        panic!("imprint and split of a block build exactly");
-    };
-    checkpoint
+    let EvaluationOutcome::Model(checkpoint) = outcome.unwrap();
+    checkpoint.checkpoint().expect("an exact body").clone()
 }
 
 fn origin(step: &str, role: Role) -> Origin {

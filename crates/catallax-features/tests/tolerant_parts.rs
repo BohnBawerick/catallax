@@ -7,9 +7,10 @@
 #[path = "../../catallax-mesh/tests/common/drawing.rs"]
 mod drawing;
 
+use catallax_features::model_body::ModelBody;
 use catallax_features::{
-    BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
-    evaluate_incremental_outcome, evaluate_outcome_with_opened,
+    BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_incremental_outcome,
+    evaluate_outcome_with_opened,
 };
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened, write_opened};
@@ -102,13 +103,13 @@ impl Part {
         })
     }
 
-    fn tolerant(&self, name: &str, steps: &[Value]) -> Arc<TolerantEvaluation> {
+    fn tolerant(&self, name: &str, steps: &[Value]) -> Arc<ModelBody> {
         let (built, work) = self.build(steps);
         // A rebuild reads what was opened: no step comes near the cost of
         // opening and admitting the file again.
         assert!(work.used < 2_000_000, "{name}: {work:?}");
         match built {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
             other => panic!("{name}: {other:?}"),
         }
     }
@@ -161,8 +162,8 @@ fn told(opened: &OpenedStep) {
 }
 
 /// The volume inside the display mesh, which is close on these parts.
-fn volume(result: &TolerantEvaluation) -> f64 {
-    let opened = result.opened();
+fn volume(result: &ModelBody) -> f64 {
+    let opened = result.opened().unwrap();
     told(opened);
     let options = catallax_mesh::preview::PreviewOptions {
         chord_tolerance: Rational::parse("0.001").unwrap(),
@@ -234,7 +235,11 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
             assert!(STATED.contains(&tolerance), "{which} {name}: {tolerance}");
-            assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
+            assert_eq!(
+                result.opened().unwrap().bodies().len(),
+                lumps,
+                "{which} {name}"
+            );
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");
             // Every face keeps a name, and the file reads back the same.
@@ -255,7 +260,7 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
                     .map(|(name, _)| name)
                     .collect()
             };
-            let names = face_names(result.opened());
+            let names = face_names(result.opened().unwrap());
             assert_eq!(names.len(), result.face_origins().len());
             assert!(result.face_origins().values().all(|o| !o.is_empty()));
             assert_eq!(names, face_names(&again));
@@ -275,7 +280,7 @@ fn a_seam_that_misses_its_corners_leaves_a_cone_to_be_rounded() {
         "edges": edge(["#144", "#105"])}),
     ];
     let result = part.tolerant("round", &steps);
-    let found = weigh_opened(result.opened(), 0, WITHIN, &mut Decider::default()).unwrap();
+    let found = weigh_opened(result.opened().unwrap(), 0, WITHIN, &mut Decider::default()).unwrap();
     // The ball's centre is as far from the cone as from the flat. Between them it fills
     // two right triangles beside the line to the corner, less a sector (Pappus).
     let (r, pi) = (0.8f64, std::f64::consts::PI);
@@ -361,8 +366,13 @@ fn an_edge_may_cross_the_border_of_a_closed_spline() {
         &[slot.clone(), boolean("cut", "subtract", "part", "tool")],
     );
     let step = StepId::new("cut").unwrap();
-    let result =
-        EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+    let result = EditSolid::of_opened(
+        result.opened().unwrap(),
+        &step,
+        None,
+        &mut Decider::default(),
+    )
+    .unwrap();
     // The same rod as a plain cylinder says what is left.
     let plain = tool_solid(&rod(["0", "0", "0"], "5", "10"));
     let wrong = wrong_line(
@@ -686,13 +696,16 @@ fn a_tool_may_touch_the_part_in_any_way() {
         let (built, work) = part.build(&[tool, boolean("result", kind, "part", "tool")]);
         assert!(work.used < 2_000_000, "{name}: {work:?}");
         let result = match built {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
             other => {
                 wrong.push(format!("{name}: {other:?}"));
                 continue;
             }
         };
-        let found = (result.opened().bodies().len(), !result.touches().is_empty());
+        let found = (
+            result.opened().unwrap().bodies().len(),
+            !result.touches().is_empty(),
+        );
         if found != (lumps, touches) {
             wrong.push(format!("{name}: {found:?}, not {:?}", (lumps, touches)));
         }
@@ -701,8 +714,13 @@ fn a_tool_may_touch_the_part_in_any_way() {
         } else {
             BooleanKind::Subtract
         };
-        let result =
-            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let result = EditSolid::of_opened(
+            result.opened().unwrap(),
+            &step,
+            None,
+            &mut Decider::default(),
+        )
+        .unwrap();
         wrong.extend(
             wrong_line([&block, &solid, &result], kind, &lines).map(|why| format!("{name}: {why}")),
         );
@@ -1372,7 +1390,7 @@ fn a_slit_ring_shows_all_its_walls() {
     assert!((found - whole).abs() < 1.0, "{found} for {whole}");
     let hole = drilled(["-8", "0", "8"], "2", json!("through"));
     let result = ring.tolerant("a hole in a slit ring", &[hole]);
-    let left = shown(result.opened());
+    let left = shown(result.opened().unwrap());
     assert!((found - left - 8.0 * PI).abs() < 0.05, "{found}, {left}");
 }
 
@@ -1418,7 +1436,7 @@ fn a_slit_ring_shows_its_walls_after_a_cut_at_the_slit() {
     for (name, at, size, lost) in cuts {
         let steps = [cube(at, size), boolean("cut", "subtract", "part", "tool")];
         let result = ring.tolerant(name, &steps);
-        let left = shown(result.opened());
+        let left = shown(result.opened().unwrap());
         assert!(
             (before - left - lost).abs() < 0.1,
             "{name}: {before}, {left}, {lost}"
@@ -1438,9 +1456,8 @@ fn a_hole_cut_through_its_tip_is_drawn_in_little_time() {
         cube(["-6", "20", "5.6"], ["72", "24", "4.8"]),
         boolean("cut", "subtract", "part", "tool"),
     ];
-    let Ok(EvaluationOutcome::Exact(cut)) = drilled.build(&steps).0 else {
-        panic!("the part and the block are exact");
-    };
+    let EvaluationOutcome::Model(cut) = drilled.build(&steps).0.unwrap();
+    let cut = cut.checkpoint().expect("the part and the block are exact");
     let left = drawn(&cut.built().model, cut.built().result);
     assert!((left - 30_660.5).abs() < 0.3, "{left}");
 }
@@ -1458,7 +1475,7 @@ fn no_triangle_of_a_cut_ring_stands_on_its_edge() {
     ];
     let result = ring.tolerant("a cut ring", &steps);
     let dec = &mut Decider::default();
-    let solid = result.opened().solid(0, dec).unwrap();
+    let solid = result.opened().unwrap().solid(0, dec).unwrap();
     let options = catallax_mesh::PreviewOptions {
         chord_tolerance: Rational::parse("0.0051").unwrap(),
         ..Default::default()
@@ -1498,7 +1515,7 @@ fn every_wall_of_splines_is_read_after_a_hole() {
         json!({"blind": "10.0969"}),
     );
     let result = tilted.tolerant("a hole beside spline walls", &[hole]);
-    let lost = before - shown(result.opened());
+    let lost = before - shown(result.opened().unwrap());
     // The drill is no longer than its shank and its tip.
     let radius = 0.49005f64;
     let tip = radius / 59f64.to_radians().tan();
@@ -1522,7 +1539,8 @@ fn a_loose_cone_is_written_longer_at_its_rim_only() {
     let cut = boolean("cut", "subtract", "part", "tool");
     let result = cone.tolerant("a cut in a loose cone", &[tool, cut]);
     // A solid with a face that may look either way has no weight.
-    let (weight, _) = weigh_opened(result.opened(), 0, 1e-9, &mut Decider::default()).unwrap();
+    let (weight, _) =
+        weigh_opened(result.opened().unwrap(), 0, 1e-9, &mut Decider::default()).unwrap();
     let found = weight.volume.value;
     assert!((found - 782.17).abs() < 1.0, "{found}");
 }
@@ -1660,9 +1678,7 @@ fn a_part_is_written_under_its_own_name() {
         let opened = OpenedFiles::from([(part.sha256.clone(), Arc::clone(&part.opened))]);
         let mut dec = Decider::default();
         let built = evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut dec);
-        let Ok(EvaluationOutcome::Tolerant(result)) = built else {
-            panic!("{built:?}");
-        };
+        let EvaluationOutcome::Model(result) = built.unwrap();
         holds(result.step_bytes().unwrap(), "Cover plate");
     }
 }
@@ -1675,7 +1691,13 @@ fn a_strip_may_break_into_a_hollow() {
     let step = StepId::new("part").unwrap();
     let solid = |steps: &[Value]| {
         let result = part.tolerant("hollow", steps);
-        EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap()
+        EditSolid::of_opened(
+            result.opened().unwrap(),
+            &step,
+            None,
+            &mut Decider::default(),
+        )
+        .unwrap()
     };
     let pocket = json!({"id": "tool", "op": "block", "size": ["4", "1.5", "1.5"],
         "pose": turned(UP, ["-2", "-7.7", "4"])});
@@ -1818,8 +1840,13 @@ fn a_through_hole_may_start_far_away() {
             "depth": "through", "tip": "flat",
             "at": [{"id": "h", "point": ["-6", "4", z], "direction": ["0", "0", "-1"]}]});
         let result = part.tolerant(z, &[hole]);
-        let solid =
-            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let solid = EditSolid::of_opened(
+            result.opened().unwrap(),
+            &step,
+            None,
+            &mut Decider::default(),
+        )
+        .unwrap();
         let line = [[-6.0, 4.0, 20.0], [0.0, 0.0, -1.0]];
         let spans = solid
             .spans_inside(&[line], &mut Decider::default())
@@ -2022,11 +2049,12 @@ fn a_hole_goes_where_a_person_puts_it() {
                 hole["head"] = head.clone();
             }
             let result = part.tolerant(&name, &[hole]);
-            assert_eq!(result.opened().bodies().len(), 1, "{name}");
+            assert_eq!(result.opened().unwrap().bodies().len(), 1, "{name}");
             let tolerance = result.tolerance_mm().to_f64_nearest();
             assert!(STATED.contains(&tolerance), "{name}: {tolerance}");
             let solid =
-                EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
+                EditSolid::of_opened(result.opened().unwrap(), &id, None, &mut Decider::default())
+                    .unwrap();
             let found = whole - volume_along(&solid);
             if (found - removed).abs() > 0.15 {
                 wrong.push(format!("{name}: {found}, not {removed}"));
@@ -2068,8 +2096,8 @@ fn volume_along(solid: &EditSolid) -> f64 {
 
 /// The edges of the display mesh that no second triangle closes, with points
 /// that fall together taken as one.
-fn open_edges(result: &TolerantEvaluation) -> usize {
-    let opened = result.opened();
+fn open_edges(result: &ModelBody) -> usize {
+    let opened = result.opened().unwrap();
     let mut open = 0;
     for i in 0..opened.bodies().len() {
         assert!(opened.gaps(i).is_some());
@@ -2178,7 +2206,7 @@ fn a_vase_with_a_loose_corner_at_its_seam_is_hollowed() {
         ),
     ] {
         let result = part.tolerant(name, &[step]);
-        assert_eq!(result.opened().bodies().len(), solids, "{name}");
+        assert_eq!(result.opened().unwrap().bodies().len(), solids, "{name}");
         assert_eq!(open_edges(&result), 0, "{name}");
         let ratio = volume(&result) / expected;
         assert!((ratio - 1.0).abs() < 1e-3, "{name}: {ratio}");
@@ -2349,7 +2377,7 @@ fn features_go_on_from_each_other() {
                 "layout": {"linear": {"vector": ["0", "30", "0"], "count": 3}}}),
         ],
     );
-    assert_eq!(result.opened().bodies().len(), 3);
+    assert_eq!(result.opened().unwrap().bodies().len(), 3);
     // A face with a pole, as a drill's tip has, is written in two, and both
     // have the face's name: the names are counted, not the written faces.
     let named = |role: &str| {
@@ -2380,7 +2408,7 @@ fn a_loose_part_writes_iges() {
             boolean("cut", "subtract", "part", "tool"),
         ],
     );
-    for (opened, faces) in [(part.opened.as_ref(), 7), (cut.opened(), 11)] {
+    for (opened, faces) in [(part.opened.as_ref(), 7), (cut.opened().unwrap(), 11)] {
         let appearance = IgesAppearance {
             bodies: [(0, "Block".to_owned())].into(),
             ..IgesAppearance::default()
@@ -2463,11 +2491,12 @@ fn an_exact_part_stays_exact() {
     let (without, plain) = with_operation_budget(20_000_000, || {
         evaluate_incremental_outcome(&part.recipe(&steps), None, &files, &mut Decider::default())
     });
-    let (Ok(EvaluationOutcome::Exact(with)), Ok(EvaluationOutcome::Exact(without))) =
-        (with, without)
-    else {
-        panic!("an exact part gives an exact result");
-    };
+    let [with, without] = [with, without].map(|outcome| {
+        let EvaluationOutcome::Model(body) = outcome.unwrap();
+        body.checkpoint()
+            .expect("an exact part gives an exact result")
+            .clone()
+    });
     // What the opening proved of the part is not proved again.
     let all = |work: OperationWork| work.used + work.uncharged;
     assert!(all(work) < all(plain), "{work:?} {plain:?}");
@@ -2712,21 +2741,29 @@ fn a_thin_tube_takes_every_step_however_its_rims_are_cut() {
             let name = format!("{name} of {outer} / {inner} in {arcs}");
             let (built, _) = part.build(&steps);
             let result = match built {
-                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
                 other => {
                     wrong.push(format!("{name}: {other:?}"));
                     continue;
                 }
             };
-            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
-                .unwrap();
+            let made = EditSolid::of_opened(
+                result.opened().unwrap(),
+                &step,
+                None,
+                &mut Decider::default(),
+            )
+            .unwrap();
             wrong.extend(wrong_place(&made, around, inside).map(|why| format!("{name}: {why}")));
         }
         let (built, _) = part.build(&[json!({"id": "pair", "op": "mirror", "body": "part",
             "keep_original": true,
             "plane": {"point": [(far + 5).to_string(), "0", "0"], "normal": ["1", "0", "0"]}})]);
         match built {
-            Ok(EvaluationOutcome::Tolerant(result)) if result.opened().bodies().len() == 2 => {}
+            Ok(EvaluationOutcome::Model(result))
+                if result
+                    .opened()
+                    .is_some_and(|opened| opened.bodies().len() == 2) => {}
             other => wrong.push(format!("mirror of {outer} / {inner} in {arcs}: {other:?}")),
         }
     }
@@ -2768,17 +2805,25 @@ fn a_thin_ring_on_a_ball_is_mirrored_however_its_rims_are_cut() {
                 "keep_original": keep,
                 "plane": {"point": ["40", "0", "0"], "normal": ["1", "0", "0"]}})]);
             let result = match built {
-                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
                 other => {
                     wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
                     continue;
                 }
             };
-            if result.opened().bodies().len() != 1 + usize::from(keep) {
-                wrong.push(format!("{name}: {} bodies", result.opened().bodies().len()));
+            if result.opened().unwrap().bodies().len() != 1 + usize::from(keep) {
+                wrong.push(format!(
+                    "{name}: {} bodies",
+                    result.opened().unwrap().bodies().len()
+                ));
             }
-            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
-                .unwrap();
+            let made = EditSolid::of_opened(
+                result.opened().unwrap(),
+                &step,
+                None,
+                &mut Decider::default(),
+            )
+            .unwrap();
             // Round the far ends of the tube and of its image, where the
             // thin rings are.
             for (which, centre) in [("image", 80.0), ("original", 0.0)] {
@@ -2838,8 +2883,12 @@ fn a_round_says_where_its_body_touches_itself() {
 fn an_unchanged_import_keeps_its_bodies_and_names() {
     for (which, bytes, edges) in [("numerical", NUMERICAL, 15), ("sampled", SAMPLED, 16)] {
         let result = part(bytes).tolerant(which, &[]);
-        assert_eq!(result.opened().bodies().len(), 1, "{which}");
-        let solid = result.opened().solid(0, &mut Decider::default()).unwrap();
+        assert_eq!(result.opened().unwrap().bodies().len(), 1, "{which}");
+        let solid = result
+            .opened()
+            .unwrap()
+            .solid(0, &mut Decider::default())
+            .unwrap();
         let counts = solid.model.counts(solid.body);
         assert_eq!(
             (counts.lumps, counts.shells, counts.faces),
@@ -3008,8 +3057,13 @@ fn an_edge_in_pieces_is_rounded_whole() {
             let mut strip = json!({"id": "strip", "op": op, "body": "part", "edges": edge(faces)});
             strip[key] = json!(size.to_string());
             let result = part.tolerant(&name, &[strip]);
-            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
-                .unwrap();
+            let made = EditSolid::of_opened(
+                result.opened().unwrap(),
+                &step,
+                None,
+                &mut Decider::default(),
+            )
+            .unwrap();
             let why = wrong_place(&made, around, |p| block_blended(rim, blend, p));
             wrong.extend(why.map(|why| format!("{name}: {why}")));
         }
@@ -3198,7 +3252,7 @@ fn a_run_between_two_references_has_one_bevel_or_none() {
                 ("b", vec![&other], [0.3, 1.0]),
             ] {
                 let result = match part.build(&[bevel(json!(edges))]).0 {
-                    Ok(EvaluationOutcome::Tolerant(result)) => result,
+                    Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
                     other => {
                         wrong.push(format!(
                             "{name}, {order}: {:?}",
@@ -3207,9 +3261,13 @@ fn a_run_between_two_references_has_one_bevel_or_none() {
                         continue;
                     }
                 };
-                let made =
-                    EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
-                        .unwrap();
+                let made = EditSolid::of_opened(
+                    result.opened().unwrap(),
+                    &step,
+                    None,
+                    &mut Decider::default(),
+                )
+                .unwrap();
                 // From the top to the bore: how far in from the wall, and
                 // how far below the top.
                 let around = [[-4.5, -4.5, 4.5], [4.5, 4.5, 6.5]];
@@ -3755,14 +3813,19 @@ fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
             steps.push(boolean("made", "union", "hollow", "i"));
         }
         let result = match ball.build(&steps).0 {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
             other => {
                 wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
                 continue;
             }
         };
-        let made =
-            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let made = EditSolid::of_opened(
+            result.opened().unwrap(),
+            &step,
+            None,
+            &mut Decider::default(),
+        )
+        .unwrap();
         let why = wrong_place(&made, [[-1.0, -1.0, -1.0], [61.0, 61.0, 46.0]], |p| {
             let block = within(p, [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]);
             block.min(from_centre(p) - 7.0).max(inside(p))
@@ -3823,13 +3886,13 @@ fn a_spline_ball_takes_a_hole_wherever_its_rim_meets_the_seam() {
             2.0 * ring - whole + 16.0 / 3.0 * small.powi(3) / (1.0 - side * side).sqrt()
         };
         let result = match ball.build(&hole(way)).0 {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
             other => {
                 wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
                 continue;
             }
         };
-        let found = weigh_opened(result.opened(), 0, 1e-9, &mut Decider::default());
+        let found = weigh_opened(result.opened().unwrap(), 0, 1e-9, &mut Decider::default());
         let holds = found.as_ref().is_ok_and(|(weight, _)| {
             let volume = weight.volume;
             (volume.value - left).abs() <= volume.error && volume.error < 1e-2
@@ -3960,14 +4023,15 @@ fn a_spline_ellipsoid_takes_a_block_at_any_size() {
             _ => boolean("made", "union", "part", "b"),
         };
         let result = match part(s.part).build(&[slab("b", s.at, s.size), last]).0 {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
             other => {
                 wrong.push(format!("{}: {:?}", s.name, other.map(|_| "not tolerant")));
                 continue;
             }
         };
         let made =
-            EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
+            EditSolid::of_opened(result.opened().unwrap(), &id, None, &mut Decider::default())
+                .unwrap();
         // Lines through the box round both, read at steps of a three
         // hundredth of its width: the same share of a part of any size.
         let low: [f64; 3] = std::array::from_fn(|k| s.at[k].min(s.centre[k] - s.half[k]));
@@ -4052,14 +4116,19 @@ fn a_cut_exact_body_is_a_tool_like_any_other() {
             ];
             let name = format!("{kind} at {shift:?}");
             let result = match part.build(&steps).0 {
-                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
                 other => {
                     wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
                     continue;
                 }
             };
-            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
-                .unwrap();
+            let made = EditSolid::of_opened(
+                result.opened().unwrap(),
+                &step,
+                None,
+                &mut Decider::default(),
+            )
+            .unwrap();
             let low = at([3.0, -4.0, -3.5]);
             let high = at([6.0, 4.0, 3.5]);
             let why = wrong_place(&made, [low, high], |p| {
@@ -4125,14 +4194,19 @@ fn a_lump_along_a_chosen_edge_keeps_its_own_edge() {
                 strip,
             ];
             let result = match part.build(&steps).0 {
-                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
                 other => {
                     wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
                     continue;
                 }
             };
-            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
-                .unwrap();
+            let made = EditSolid::of_opened(
+                result.opened().unwrap(),
+                &step,
+                None,
+                &mut Decider::default(),
+            )
+            .unwrap();
             let why = wrong_place(&made, around, |p| block_blended(rim, blend, p).max(lump(p)));
             wrong.extend(why.map(|why| format!("{name}: {why}")));
         }
@@ -4156,7 +4230,7 @@ fn a_point_at_a_cut_of_an_edge_picks_the_edge() {
         let bevel = json!({"id": "bevel", "op": "chamfer", "body": "part", "distance": "1",
             "edges": edges});
         let result = match part.build(&[bevel]).0 {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
             other => {
                 wrong.push(format!(
                     "loose {loose}: {:?}",
@@ -4165,8 +4239,13 @@ fn a_point_at_a_cut_of_an_edge_picks_the_edge() {
                 continue;
             }
         };
-        let made =
-            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let made = EditSolid::of_opened(
+            result.opened().unwrap(),
+            &step,
+            None,
+            &mut Decider::default(),
+        )
+        .unwrap();
         let around = [[8.0, -9.0, 4.0], [10.5, 9.0, 6.5]];
         let why = wrong_place(&made, around, |p| {
             block_blended(false, Blend::Bevel([1.0, 1.0]), p)
@@ -4411,7 +4490,7 @@ fn an_exact_part_goes_on_within_a_tolerance() {
     assert!(work.refunded > 0, "{work:?}");
     let (short, spent) = part.build_within(&steps, work.used);
     assert!(
-        matches!(short, Ok(EvaluationOutcome::Tolerant(_))),
+        matches!(&short, Ok(EvaluationOutcome::Model(body)) if body.opened().is_some()),
         "{spent:?}"
     );
     // Two sides of 10.0125 mm, less what the corner of 5.7 degrees shares.
@@ -5862,7 +5941,7 @@ fn a_drilled_hole_beside_the_side_of_a_plate_is_as_one_cut_with_a_rod() {
         ];
         for (name, steps) in [("drilled", &drilled[..]), ("cut", &cut[..])] {
             match plate.build(steps).0 {
-                Ok(EvaluationOutcome::Tolerant(made)) => {
+                Ok(EvaluationOutcome::Model(made)) if made.opened().is_some() => {
                     assert!(builds, "{name} at {at} builds");
                     assert!((volume(&made) - 22_554.867).abs() < 5.0, "{name} at {at}");
                 }
@@ -6110,9 +6189,14 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
     // that was measured at some places.
     for (opened, shells, expected, stated) in [
         (loose.opened.as_ref(), 1, 512.0 * pi, 0.002..0.00221),
-        (hollow.opened(), 2, 912.0 + 10.0 * pi, STATED),
+        (hollow.opened().unwrap(), 2, 912.0 + 10.0 * pi, STATED),
         (ball.opened.as_ref(), 1, 4.0 / 3.0 * 343.0 * pi, 0.0..1e-6),
-        (shell.opened(), 2, 4.0 / 3.0 * 127.0 * pi, 0.0..1e-6),
+        (
+            shell.opened().unwrap(),
+            2,
+            4.0 / 3.0 * 127.0 * pi,
+            0.0..1e-6,
+        ),
     ] {
         let mut file = Vec::new();
         let report = write_iges(
@@ -6400,7 +6484,7 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
         // The floor leans by 0.0002 mm over 480 square millimetres.
         let found = volume(&result);
         assert!((found - expected).abs() < 0.3, "{name}: {found}");
-        holds(name, result.opened(), expected);
+        holds(name, result.opened().unwrap(), expected);
         holds(name, &again(result.step_bytes().unwrap()), expected);
     }
     // A copy of the part as it was opened knows it too, though its own corners are where

@@ -4,9 +4,9 @@
 #[path = "../../catallax-mesh/tests/common/drawing.rs"]
 mod drawing;
 
+use catallax_features::model_body::ModelBody;
 use catallax_features::{
-    BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
-    evaluate_outcome_with_opened,
+    BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
 };
 use catallax_import::tolerant::edit::{EditSheet, EditSolid};
 use catallax_import::tolerant::opened::{OpenedStep, open_step};
@@ -36,7 +36,7 @@ fn opened(bytes: &[u8]) -> Arc<OpenedStep> {
     Arc::new(open_step(bytes, &sha256, &step, Default::default(), dec).unwrap())
 }
 
-fn build(steps: &[Value]) -> Result<Arc<TolerantEvaluation>, BuildError> {
+fn build(steps: &[Value]) -> Result<Arc<ModelBody>, BuildError> {
     let sha256 = catallax_import::sha256_hex(BLOCK);
     let mut all = vec![
         json!({"id": "part", "op": "import_step", "pose": pose(["0", "0", "0"]),
@@ -54,7 +54,7 @@ fn build(steps: &[Value]) -> Result<Arc<TolerantEvaluation>, BuildError> {
         evaluate_outcome_with_opened(&recipe, None, &files, &opened, dec)
     });
     built.map(|built| match built {
-        EvaluationOutcome::Tolerant(result) => result,
+        EvaluationOutcome::Model(result) if result.opened().is_some() => result,
         other => panic!("{other:?}"),
     })
 }
@@ -98,8 +98,8 @@ fn volume(steps: &[Value]) -> f64 {
     assert!(known < 1e-4 || (0.003..0.0031).contains(&known), "{known}");
     assert!(built.face_origins().values().all(|own| !own.is_empty()));
     let again = opened(built.step_bytes().unwrap());
-    assert_eq!(again.bodies().len(), built.opened().bodies().len());
-    drawn_volume(built.opened(), "0.0001")
+    assert_eq!(again.bodies().len(), built.opened().unwrap().bodies().len());
+    drawn_volume(built.opened().unwrap(), "0.0001")
 }
 
 fn refusal(steps: &[Value]) -> &'static str {

@@ -1,6 +1,6 @@
 //! Numerical fillet retention without an exact checkpoint or model conversion.
 
-use super::tolerant::{OpenedFiles, TolerantEvaluation};
+use super::tolerant::OpenedFiles;
 use super::*;
 use crate::model_body::{self, Apart, HeldModel, ModelBody};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
@@ -47,16 +47,11 @@ fn near_small_features(
     })
 }
 
-/// An exact continuation checkpoint or a separately admitted numerical result.
+/// What a recipe makes. Every result is one body of a model, exact or within a stated
+/// tolerance ([`crate::model_body::ModelBody`]).
 #[derive(Clone, Debug)]
 pub enum EvaluationOutcome {
-    /// Every retained body and continuation state remains on the exact path.
-    Exact(EvaluationCheckpoint),
-    /// A recipe on an imported part that is not exact, built within the
-    /// part's stored tolerances. It always states a tolerance.
-    Tolerant(Arc<TolerantEvaluation>),
-    /// A fitted body, stored as one body of the model. It states a tolerance
-    /// and is never an exact continuation checkpoint.
+    /// The result. An exact one keeps the checkpoint that later steps go on from.
     Model(Arc<crate::model_body::ModelBody>),
 }
 
@@ -1716,7 +1711,7 @@ pub fn evaluate_outcome_with_opened(
                 refusal,
             })?
     {
-        return Ok(EvaluationOutcome::Tolerant(Arc::new(result)));
+        return Ok(EvaluationOutcome::Model(Arc::new(result.into_model())));
     }
     if let Some(result) = context.bodies.remove(&recipe.result) {
         let body = Arc::unwrap_or_clone(result).into_model();
@@ -1735,7 +1730,9 @@ pub fn evaluate_outcome_with_opened(
             ),
         });
     }
-    Ok(EvaluationOutcome::Exact(checkpoint(state, recipe, dec)))
+    let exact = checkpoint(state, recipe, dec);
+    let body = ModelBody::exact(Arc::new(recipe.clone()), exact);
+    Ok(EvaluationOutcome::Model(Arc::new(body)))
 }
 
 #[cfg(test)]

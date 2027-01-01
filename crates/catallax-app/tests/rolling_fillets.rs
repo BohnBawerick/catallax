@@ -83,14 +83,16 @@ fn the_owner_pocket_rim_builds_exports_and_displays() {
         let (outcome, work) = build(&rim(radius, &WHOLE_RIM));
         println!("pocket rim R{radius}: {work:?}");
         assert!(!work.exhausted, "R{radius}: {work:?}");
-        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
-            panic!("R{radius}: the exact builders refuse this rim");
-        };
+        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap();
+        assert!(
+            result.checkpoint().is_none() && result.opened().is_none(),
+            "a fitted body"
+        );
         // The exact attempt gave its charges back, and they stay on the record.
         assert!(work.refunded > 0, "R{radius}: {work:?}");
-        let kind = result.model().body(result.body()).kind;
+        let kind = result.model().unwrap().body(result.body().unwrap()).kind;
         assert_eq!(kind, catallax_topology::BodyKind::Solid);
-        assert_eq!(result.counts().faces, 19, "R{radius}");
+        assert_eq!(result.counts().unwrap().faces, 19, "R{radius}");
         let blends = result
             .face_origins()
             .values()
@@ -194,10 +196,12 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
         let (outcome, work) = build(&rim(radius, &five));
         println!("five-edge rim R{radius}: {work:?}");
         assert!(!work.exhausted, "R{radius}: {work:?}");
-        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
-            panic!("the exact builders refuse an arc strip ending on a wall");
-        };
-        assert_eq!(result.counts().faces, 18, "R{radius}");
+        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap();
+        assert!(
+            result.checkpoint().is_none() && result.opened().is_none(),
+            "a fitted body"
+        );
+        assert_eq!(result.counts().unwrap().faces, 18, "R{radius}");
         let (step, export) =
             with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
         let step = step.unwrap();
@@ -215,19 +219,27 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
 #[test]
 fn naming_the_default_overflow_and_corner_builds_the_same_rim() {
     let (plain, plain_work) = build(&rim("1", &WHOLE_RIM));
-    let EvaluatedApplicationOutcome::Model(plain) = plain.unwrap() else {
-        panic!("the exact builders refuse this rim");
-    };
+    let EvaluatedApplicationOutcome::Model(plain) = plain.unwrap();
+    assert!(
+        plain.checkpoint().is_none() && plain.opened().is_none(),
+        "a fitted body"
+    );
     for options in [
         json!({"overflow": "roll_over"}),
         json!({"corner": "cliff"}),
         json!({"overflow": "roll_over", "corner": "cliff"}),
     ] {
         let (named, work) = build(&rim_with("1", &WHOLE_RIM, options.clone()));
-        let EvaluatedApplicationOutcome::Model(named) = named.unwrap() else {
-            panic!("{options}: the exact builders refuse this rim");
-        };
-        assert_eq!(named.counts().faces, plain.counts().faces, "{options}");
+        let EvaluatedApplicationOutcome::Model(named) = named.unwrap();
+        assert!(
+            named.checkpoint().is_none() && named.opened().is_none(),
+            "a fitted body"
+        );
+        assert_eq!(
+            named.counts().unwrap().faces,
+            plain.counts().unwrap().faces,
+            "{options}"
+        );
         assert_eq!(work.used, plain_work.used, "{options}");
         assert_eq!(work.refunded, plain_work.refunded, "{options}");
     }
@@ -280,10 +292,8 @@ fn a_fillet_the_exact_builders_finish_stays_exact_and_takes_later_features() {
     assert!(!work.exhausted, "{work:?}");
     // Nothing was refused, so nothing was refunded.
     assert_eq!(work.refunded, 0, "{work:?}");
-    let EvaluatedApplicationOutcome::Exact(body) = outcome.unwrap() else {
-        panic!("a box fillet is exact");
-    };
-    let built = body.checkpoint.built();
+    let EvaluatedApplicationOutcome::Model(body) = outcome.unwrap();
+    let built = body.checkpoint().expect("an exact body").built();
     assert_eq!(built.model.faces_of_body(built.result).len(), 26);
     // An exact fillet keeps its continuation: a later cut reads it.
     let cut = boxed(
@@ -306,7 +316,7 @@ fn a_fillet_the_exact_builders_finish_stays_exact_and_takes_later_features() {
     assert!(!work.exhausted, "{work:?}");
     assert!(matches!(
         outcome.unwrap(),
-        EvaluatedApplicationOutcome::Exact(_)
+        EvaluatedApplicationOutcome::Model(body) if body.checkpoint().is_some()
     ));
 }
 
@@ -318,11 +328,13 @@ fn a_near_point_picks_between_two_arcs_of_one_circle() {
     let (outcome, work) = build(&recipe);
     println!("boss foot arc R1: {work:?}");
     assert!(!work.exhausted, "{work:?}");
-    let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("the exact builders refuse an arc strip ending on the flange");
-    };
+    let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     // Eighteen faces of the sample part and the one strip.
-    assert_eq!(result.counts().faces, 19);
+    assert_eq!(result.counts().unwrap().faces, 19);
 }
 
 #[test]
@@ -342,12 +354,14 @@ fn a_near_point_picks_between_two_straight_edges_of_one_cylinder() {
         let (outcome, work) = build(&recipe);
         println!("boss side at x = {sign}sqrt(44), R1: {work:?}");
         assert!(!work.exhausted, "{work:?}");
-        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
-            panic!("the exact builders refuse a strip ending on the flange and the boss top");
-        };
-        let (model, body) = (result.model(), result.body());
+        let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap();
+        assert!(
+            result.checkpoint().is_none() && result.opened().is_none(),
+            "a fitted body"
+        );
+        let (model, body) = (result.model().unwrap(), result.body().unwrap());
         // Eighteen faces of the sample part and the one strip.
-        assert_eq!(result.counts().faces, 19);
+        assert_eq!(result.counts().unwrap().faces, 19);
         // The part is symmetric in x, so its two sharp edges ended on four
         // vertices at (-sqrt(44), 10) and (+sqrt(44), 10). The strip replaces
         // the two of the edge that was picked and leaves the other two.

@@ -11,9 +11,8 @@ mod drawing;
 use std::collections::BTreeMap;
 
 use catallax_features::form::form_surface;
-use catallax_features::{
-    EvaluationOutcome, ImportFiles, TolerantEvaluation, evaluate_incremental_outcome,
-};
+use catallax_features::model_body::ModelBody;
+use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
 use catallax_import::tolerant::edit::{Blend, EditSolid};
 use catallax_mesh::preview::PreviewOptions;
 use catallax_numbers::{Decider, with_operation_budget};
@@ -168,15 +167,14 @@ impl Rim {
         let name = format!("{} at {} rounded {radius}", self.form, self.level);
         let (built, work) = with_operation_budget(DEFAULT_WORK, || build(&self.recipe(radius)));
         let built = built.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let EvaluationOutcome::Tolerant(result) = built else {
-            panic!("{name}: a rounded form states a tolerance")
-        };
+        let EvaluationOutcome::Model(result) = built;
+        assert!(result.opened().is_some(), "a file holds the body");
         assert!(work.used < DEFAULT_WORK / 2, "{name}: {work:?}");
         let tolerance = result.tolerance_mm().to_f64_nearest();
         assert!(tolerance < self.slack, "{name}: {tolerance}");
         let step = StepId::new("again").unwrap();
         let dec = &mut Decider::default();
-        let solid = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
+        let solid = EditSolid::of_opened(result.opened().unwrap(), &step, None, dec).unwrap();
         let radius: f64 = radius.parse().unwrap();
         let balls = balls_on_form(self.form, f64::from(self.level), radius, self.plate);
         assert!(balls.len() >= 12, "{name}: {}", balls.len());
@@ -196,14 +194,15 @@ fn build(recipe: &Recipe) -> Result<EvaluationOutcome, catallax_features::BuildE
 }
 
 /// The volume of a body as it is drawn, or what keeps the drawing from closing.
-fn drawn_volume(result: &TolerantEvaluation) -> Result<f64, String> {
+fn drawn_volume(result: &ModelBody) -> Result<f64, String> {
     let mut volume = 0.0;
-    for i in 0..result.opened().bodies().len() {
-        if result.opened().gaps(i).is_none() {
+    for i in 0..result.opened().unwrap().bodies().len() {
+        if result.opened().unwrap().gaps(i).is_none() {
             return Err(format!("body {i} has no drawing within a tolerance"));
         }
         let dec = &mut Decider::default();
-        let mesh = drawing::of_opened(result.opened(), i, &PreviewOptions::default(), dec).unwrap();
+        let mesh = drawing::of_opened(result.opened().unwrap(), i, &PreviewOptions::default(), dec)
+            .unwrap();
         if let Some(omission) = mesh.omitted.first() {
             return Err(format!("{omission:?}"));
         }
@@ -325,9 +324,8 @@ fn a_rounded_rim_is_drawn_closed() {
             {"id": "round", "op": "fillet", "body": "cut", "radius": "3",
                 "edges": [{"between": [{"step": "tool"}, {"step": "form"}]}]}]});
     let recipe = Recipe::parse(&recipe.to_string()).unwrap();
-    let EvaluationOutcome::Tolerant(result) = build(&recipe).unwrap() else {
-        panic!("a rounded form states a tolerance")
-    };
+    let EvaluationOutcome::Model(result) = build(&recipe).unwrap();
+    assert!(result.opened().is_some(), "a file holds the body");
     // OpenCASCADE's volume of the same file. Chords of 0.01 mm lie inside.
     let volume = drawn_volume(&result).unwrap();
     assert!((0.0..60.0).contains(&(142_191.93 - volume)), "{volume}");

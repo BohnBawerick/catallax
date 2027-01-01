@@ -416,7 +416,8 @@ fn add_corpus(batch: &mut Batch) {
     let mut tolerant = 0;
     for (id, built) in corpus::bodies(None) {
         match built {
-            EvaluationOutcome::Exact(checkpoint) => {
+            EvaluationOutcome::Model(checkpoint) if checkpoint.checkpoint().is_some() => {
+                let checkpoint = checkpoint.checkpoint().expect("matched as exact").clone();
                 exact += 1;
                 let built = checkpoint.built();
                 for (index, face) in built
@@ -434,7 +435,7 @@ fn add_corpus(batch: &mut Batch) {
                 }
             }
             // Its surfaces are read from its file and are none of these carriers.
-            EvaluationOutcome::Tolerant(_) => tolerant += 1,
+            EvaluationOutcome::Model(built) if built.opened().is_some() => tolerant += 1,
             EvaluationOutcome::Model(built) if built.admission().is_some() => {
                 fitted += 1;
                 for (index, face) in built
@@ -450,8 +451,12 @@ fn add_corpus(batch: &mut Batch) {
             }
             EvaluationOutcome::Model(built) => {
                 fitted += 1;
-                let model = built.model();
-                for (index, face) in model.faces_of_body(built.body()).into_iter().enumerate() {
+                let model = built.model().unwrap();
+                for (index, face) in model
+                    .faces_of_body(built.body().unwrap())
+                    .into_iter()
+                    .enumerate()
+                {
                     add_face(
                         batch,
                         id,

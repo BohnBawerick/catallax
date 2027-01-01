@@ -23,7 +23,7 @@ mod tolerant;
 pub use numerical_fillet::{
     EvaluationOutcome, evaluate_incremental_outcome, evaluate_outcome_with_opened, fitted_verdict,
 };
-pub use tolerant::{OpenedFiles, TolerantEvaluation};
+pub use tolerant::OpenedFiles;
 
 /// Immutable STEP, IGES and mesh source bytes, keyed by the SHA-256 saved in the recipe.
 /// File names are labels, not paths the evaluator opens.

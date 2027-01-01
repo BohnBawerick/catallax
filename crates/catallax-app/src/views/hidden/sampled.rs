@@ -6,9 +6,9 @@
 //! The answer carries [`VIEW_SAMPLED_MARK`] with the chord it was sampled to. Nothing is
 //! proved.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use catallax_import::tolerant::edit::face_normals;
+use catallax_import::tolerant::edit::{FaceNormals, face_normals};
 use catallax_mesh::{PreviewOmission, PreviewOptions, preview_body};
 use catallax_numbers::{Answer, BoundKind, Decider, Mark, MarkLog, Rational, Real, Refusal};
 use catallax_shapes::{BSplineCurve, Curve, Line, Point3, PointDef, RVector3, Surface, Vector3};
@@ -26,12 +26,12 @@ pub const VIEW_SAMPLED_MARK: &str = "app.view-sampled";
 const CHORD: f64 = 1e-3;
 /// How many pieces the body's size is cut into where visibility is asked.
 const STEPS: f64 = 200.0;
-/// The lean of a normal towards the viewer under which the surface is edge-on there. A
+/// The lean of a normal towards the viewer above which the surface faces the viewer there. A
 /// wider band would swallow the silhouette of a face that is seen nearly end on.
 const EDGE_ON: f64 = 1e-4;
-/// The lean under which a smooth edge is the outline seen from that side: it is judged by
-/// the surfaces' own normals, over the whole edge.
-const OUTLINE: f64 = 0.02;
+/// The lean under which an edge lies along the outline's own turn, and each side is read
+/// further inside.
+const ALONG: f64 = 1e-3;
 /// The cosine of the angle that the two normals of a smooth edge stay within.
 const SMOOTH: f64 = 0.999_848;
 /// A contour shorter than this share of the body's size is noise of the mesh.
@@ -87,6 +87,9 @@ pub(super) fn serves(model: &Model, body: BodyId) -> bool {
 struct Run {
     source: StrokeSource,
     points: Vec<(V, V)>,
+    /// Where each point is drawn, where that is not where visibility is asked: a contour's on
+    /// the surface itself, which the mesh lies inside.
+    shown: Option<Vec<V>>,
     smooth: bool,
     seam: bool,
     /// A contour of a hollow side, which the body hides wherever it runs.
@@ -402,15 +405,67 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
     }
 
     let surfaces = face_normals(model, body, dec).ok();
+    for sum in normals.values_mut() {
+        *sum = unit(*sum);
+    }
+    // Along a face's border the triangles lie to one side, and their mean leans with them:
+    // there the surface's own normal is read, just inside the face.
+    if let Some(surfaces) = &surfaces {
+        let border: HashSet<usize> = (mesh.edges.iter())
+            .flat_map(|edge| edge.vertices.iter().map(|&v| weld[v]))
+            .collect();
+        let mut read = HashSet::new();
+        for t in &mesh.triangles {
+            let [a, b, c] = t.vertices.map(|i| positions[i]);
+            let middle = times(add(add(a, b), c), 1.0 / 3.0);
+            for v in t.vertices {
+                if !border.contains(&weld[v]) || !read.insert((t.face, weld[v])) {
+                    continue;
+                }
+                dec.charge_work(16)?;
+                let inside = add(positions[v], times(sub(middle, positions[v]), 0.01));
+                let mean = normals.entry((t.face, weld[v])).or_default();
+                if let Some(own) = surfaces.outward(t.face, inside)
+                    && dot(own, *mean) > 0.5
+                {
+                    *mean = own;
+                }
+            }
+        }
+    }
+    let lean = |face: FaceId, v: usize| dot(normals[&(face, v)], d);
     let mut runs = Vec::new();
     for range in &mesh.faces {
-        for line in contours(
+        for mut line in contours(
             &mesh.triangles[range.triangles.clone()],
             &weld,
             positions,
             &normals,
             d,
         ) {
+            let long: f64 = line.windows(2).map(|p| far(p[0].0, p[1].0)).sum();
+            if long < NOISE * size && far(line[0].0, line[line.len() - 1].0) <= 1e-9 * size {
+                continue;
+            }
+            // The mesh lies inside the surface by up to its chord: the outline is drawn out on
+            // the surface itself, and asked about on the mesh, which hides what lies behind.
+            let mut shown = None;
+            if let Some(surfaces) = &surfaces {
+                dec.charge_work(16 * line.len() as u64)?;
+                shown = Some(
+                    (line.iter_mut())
+                        .map(
+                            |(p, way)| match square(surfaces, range.face, *p, d, chord) {
+                                Some((on, out)) if far(on, *p) <= 4.0 * chord => {
+                                    *way = out;
+                                    on
+                                }
+                                _ => *p,
+                            },
+                        )
+                        .collect(),
+                );
+            }
             // A step toward the viewer from a contour: where the way out of the body turns
             // away from the viewer over it, the surface comes round into the sight line.
             let turns = |p: V| {
@@ -431,6 +486,7 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
             runs.push(Run {
                 source: StrokeSource::Contour(range.face),
                 points: line,
+                shown,
                 smooth: false,
                 seam: false,
                 hollow: 2 * away > places,
@@ -482,10 +538,6 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
             })
             .collect();
         let known = (!looked.is_empty()).then(|| looked.iter().all(|[m, n]| dot(*m, *n) > SMOOTH));
-        // A smooth edge, or a seam, where the surface is edge-on all along is the outline
-        // seen from there, and drawn as one.
-        let on = |[m, n]: &[V; 2]| dot(unit(add(*m, *n)), d).abs() < OUTLINE;
-        let outline = known == Some(true) && looked.iter().all(on);
         let mut run: Option<Run> = None;
         for pair in edge.vertices.windows(2) {
             let [a, b] = [pair[0], pair[1]];
@@ -495,27 +547,62 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
             let mut faces: Vec<FaceId> = near.iter().map(|(face, _, _)| *face).collect();
             faces.sort_unstable();
             faces.dedup();
-            let seam = faces.len() == 1 && ways.len() == 2 && !outline;
-            let smooth = !seam
-                && !outline
-                && known.unwrap_or_else(|| {
-                    ways.len() == 2
-                        && dot(ways[0], ways[1]) > 0.98
-                        && (dot(ways[0], d) > 0.0) == (dot(ways[1], d) > 0.0)
-                });
-            match &mut run {
-                Some(run) if run.smooth == smooth && run.seam == seam => {
-                    run.points.push((positions[b], out));
+            // The outline runs along the edge where one side faces the viewer and the other
+            // does not. Each side is its two ends and the corner of its triangle across.
+            let [from, to] = [weld[a], weld[b]];
+            let sides: Vec<[f64; 3]> = (sides.get(&(from.min(to), from.max(to))).into_iter())
+                .flatten()
+                .map(|&k| {
+                    let t = &mesh.triangles[k];
+                    let across = (t.vertices.iter())
+                        .find(|&&v| weld[v] != from && weld[v] != to)
+                        .map_or(from, |&v| weld[v]);
+                    [from, to, across].map(|v| lean(t.face, v))
+                })
+                .collect();
+            let mut cuts = vec![0.0, 1.0];
+            for [here, there, _] in &sides {
+                if (*here > EDGE_ON) != (*there > EDGE_ON) && here.abs().max(there.abs()) > ALONG {
+                    cuts.push((here - EDGE_ON) / (here - there));
                 }
-                _ => {
-                    runs.extend(run.take());
-                    run = Some(Run {
-                        source: StrokeSource::Edge(edge.edge),
-                        points: vec![(positions[a], out), (positions[b], out)],
-                        smooth,
-                        seam,
-                        hollow: false,
+            }
+            cuts.sort_by(f64::total_cmp);
+            let place = |t: f64| add(positions[a], times(sub(positions[b], positions[a]), t));
+            for part in cuts.windows(2) {
+                let [low, high] = [part[0], part[1]];
+                if high - low <= 1e-9 {
+                    continue;
+                }
+                let faces_viewer = |&[here, there, across]: &[f64; 3]| {
+                    let there = here + (there - here) * 0.5 * (low + high);
+                    let read = if there.abs() > ALONG { there } else { across };
+                    read > EDGE_ON
+                };
+                let outline =
+                    sides.len() == 2 && faces_viewer(&sides[0]) != faces_viewer(&sides[1]);
+                let seam = !outline && faces.len() == 1 && ways.len() == 2;
+                let smooth = !seam
+                    && !outline
+                    && known.unwrap_or_else(|| {
+                        ways.len() == 2
+                            && dot(ways[0], ways[1]) > 0.98
+                            && (dot(ways[0], d) > 0.0) == (dot(ways[1], d) > 0.0)
                     });
+                match &mut run {
+                    Some(run) if run.smooth == smooth && run.seam == seam => {
+                        run.points.push((place(high), out));
+                    }
+                    _ => {
+                        runs.extend(run.take());
+                        run = Some(Run {
+                            source: StrokeSource::Edge(edge.edge),
+                            points: vec![(place(low), out), (place(high), out)],
+                            shown: None,
+                            smooth,
+                            seam,
+                            hollow: false,
+                        });
+                    }
                 }
             }
         }
@@ -553,9 +640,34 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
     })
 }
 
-/// The contours of one face: across each triangle whose corners face both ways, from one
-/// side to the other where the normal turns, and joined into lines. A corner where the
-/// surface is edge-on is on the contour, so a face seen edge-on has none.
+/// The place of a face's surface near a point where the way out is square to the view, or a
+/// hair towards the viewer: from there the sight line leaves the surface.
+fn square(surfaces: &FaceNormals, face: FaceId, p: V, d: V, chord: f64) -> Option<(V, V)> {
+    const HAIR: f64 = 1e-7;
+    let (mut on, mut out) = surfaces.nearest(face, p)?;
+    for _ in 0..3 {
+        let short = dot(out, d) - HAIR;
+        if short.abs() < HAIR {
+            break;
+        }
+        // Along the surface towards the viewer, the way out turns at some rate.
+        let along = unit(sub(d, times(out, dot(d, out))));
+        let probe = 0.1 * chord;
+        let (_, there) = surfaces.nearest(face, add(on, times(along, probe)))?;
+        let step = -short * probe / dot(sub(there, out), d);
+        // A flat place gives no rate.
+        if !step.is_finite() || step.abs() > 4.0 * chord {
+            break;
+        }
+        (on, out) = surfaces.nearest(face, add(on, times(along, step)))?;
+    }
+    Some((on, out))
+}
+
+/// The contours of one face: where it turns from facing the viewer to facing away, across
+/// each triangle whose corners do both, joined into lines. With the pieces of the face's
+/// border across which the two sides differ, they bound what faces the viewer, so the
+/// outline has no gaps.
 fn contours(
     triangles: &[catallax_mesh::Triangle],
     weld: &[usize],
@@ -566,36 +678,23 @@ fn contours(
     type Key = (usize, usize);
     let mut crossings: BTreeMap<Key, (V, V)> = BTreeMap::new();
     let mut segments: Vec<[Key; 2]> = Vec::new();
-    // Edges with both ends on the contour, and which sides the faces beside them lean to.
-    let mut along: BTreeMap<Key, [bool; 2]> = BTreeMap::new();
     for t in triangles {
-        let normal = t.vertices.map(|i| unit(normals[&(t.face, weld[i])]));
-        let lean = normal.map(|n| dot(n, d));
-        let side = lean.map(|s| i8::from(s > EDGE_ON) - i8::from(s < -EDGE_ON));
-        let on: Vec<usize> = (0..3).filter(|&i| side[i] == 0).collect();
-        if let [i, j] = on[..] {
-            let [from, to] = [weld[t.vertices[i]], weld[t.vertices[j]]];
-            for (own, i) in [(from, i), (to, j)] {
-                crossings.insert((own, own), (positions[t.vertices[i]], normal[i]));
-            }
-            let seen = along.entry((from.min(to), from.max(to))).or_default();
-            seen[usize::from(side[3 - i - j] > 0)] = true;
-            continue;
-        }
+        let normal = t.vertices.map(|i| normals[&(t.face, weld[i])]);
+        let lean = normal.map(|n| dot(n, d) - EDGE_ON);
         let mut ends = Vec::new();
         for i in 0..3 {
             let j = (i + 1) % 3;
-            if side[i] == 0 {
-                let own = weld[t.vertices[i]];
-                crossings.insert((own, own), (positions[t.vertices[i]], normal[i]));
-                ends.push((own, own));
-            }
-            if side[i] * side[j] >= 0 {
+            if (lean[i] > 0.0) == (lean[j] > 0.0) {
                 continue;
             }
-            let [from, to] = [weld[t.vertices[i]], weld[t.vertices[j]]];
-            let key = (from.min(to), from.max(to));
-            let share = (lean[i] / (lean[i] - lean[j])).clamp(0.0, 1.0);
+            // Read from the same end by both triangles of the side.
+            let [i, j] = if weld[t.vertices[i]] < weld[t.vertices[j]] {
+                [i, j]
+            } else {
+                [j, i]
+            };
+            let key = (weld[t.vertices[i]], weld[t.vertices[j]]);
+            let share = lean[i] / (lean[i] - lean[j]);
             let [p, q] = [t.vertices[i], t.vertices[j]].map(|v| positions[v]);
             crossings.entry(key).or_insert_with(|| {
                 (
@@ -605,19 +704,10 @@ fn contours(
             });
             ends.push(key);
         }
-        let turns = side.contains(&1) && side.contains(&-1);
-        if let [a, b] = ends[..]
-            && turns
-        {
+        if let [a, b] = ends[..] {
             segments.push([a, b]);
         }
     }
-    segments.extend(
-        along
-            .into_iter()
-            .filter(|(_, seen)| seen[0] && seen[1])
-            .map(|((a, b), _)| [(a, a), (b, b)]),
-    );
     let mut at: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
     for (k, ends) in segments.iter().enumerate() {
         for end in ends {
@@ -825,16 +915,13 @@ fn strokes(
     let mut strokes = Vec::new();
     let cuts = crossings(&skin.runs, onto, size);
     for (run, cuts) in skin.runs.iter().zip(cuts) {
-        let long: f64 = run.points.windows(2).map(|p| far(p[0].0, p[1].0)).sum();
-        if matches!(run.source, StrokeSource::Contour(_)) && long < NOISE * size {
-            continue;
-        }
         // The run in pieces no longer than a step, each with whether it is hidden and
         // whether another line crosses the run where it starts.
         let mut pieces: Vec<(V, V, bool, bool)> = Vec::new();
         let mut crossed = false;
-        for (pair, mut cuts) in run.points.windows(2).zip(cuts) {
+        for (k, (pair, mut cuts)) in run.points.windows(2).zip(cuts).enumerate() {
             let [(a, m), (b, n)] = [pair[0], pair[1]];
+            let [from, to] = (run.shown.as_ref()).map_or([a, b], |shown| [shown[k], shown[k + 1]]);
             let length = far(a, b);
             if length <= 0.0 {
                 continue;
@@ -852,13 +939,14 @@ fn strokes(
                 dec.charge_work(count as u64)?;
                 for k in 0..count {
                     let at = |t: f64| add(a, times(sub(b, a), t));
+                    let drawn = |t: f64| add(from, times(sub(to, from), t));
                     let share = |k: f64| low + (high - low) * k / count as f64;
                     let t = share(k as f64 + 0.5);
                     let way = unit(add(m, times(sub(n, m), t)));
                     let test = add(at(t), times(way, off));
                     pieces.push((
-                        at(share(k as f64)),
-                        at(share(k as f64 + 1.0)),
+                        drawn(share(k as f64)),
+                        drawn(share(k as f64 + 1.0)),
                         run.hollow || covered(at(t), test),
                         std::mem::take(&mut crossed),
                     ));

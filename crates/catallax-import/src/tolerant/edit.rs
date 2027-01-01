@@ -922,6 +922,16 @@ impl FaceNormals {
         let n = surface.foot(p, None).normal;
         Some(if *same { n } else { n.map(|x| -x) })
     }
+
+    /// The place of a face's surface nearest to a point, with the way out of the body there.
+    /// `None` where the surface ends before it.
+    pub fn nearest(&self, face: FaceId, p: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+        let (surface, same) = self.0.get(&face)?;
+        let foot = surface.foot(p, None);
+        let on = std::array::from_fn(|i| p[i] - foot.signed * foot.normal[i]);
+        let out = foot.normal.map(|x| if *same { x } else { -x });
+        (!foot.border).then_some((on, out))
+    }
 }
 
 /// The face normals of a body.

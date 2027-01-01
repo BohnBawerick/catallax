@@ -873,7 +873,7 @@ fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
                 run
             })
             .collect();
-        if runs.iter().all(|run| run.2 < 3.0 * step) {
+        if runs.iter().all(|run| run.2 < 2.0 * step) {
             let hidden: f64 = runs
                 .iter()
                 .filter(|run| stretch[run.0].2)
@@ -888,11 +888,11 @@ fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
             // first long one.
             let mut class = runs
                 .iter()
-                .find(|run| run.2 >= 3.0 * step)
+                .find(|run| run.2 >= 2.0 * step)
                 .map(|run| stretch[run.0].2)
                 .unwrap_or_default();
             for (from, to, length) in runs {
-                if length >= 3.0 * step {
+                if length >= 2.0 * step {
                     class = stretch[from].2;
                 } else {
                     for piece in &mut stretch[from..to] {

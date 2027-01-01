@@ -20,7 +20,7 @@
 
 use catallax_numbers::{
     Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work, optional_work_leaving, uncharged_memo,
+    beside_the_allowance, operation_budget_active, optional_work, optional_work_leaving,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -32,7 +32,9 @@ use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::reading::{self, FileSource, Found, Part, Reading, Stage};
 use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
-use crate::geometry_source::{Holders, ParsedStep, UnsureSide, face_name, reaches_far, way_home};
+use crate::geometry_source::{
+    AngleUnit, Holders, ParsedStep, UnsureSide, face_name, reaches_far, way_home,
+};
 use crate::{ImportRefusal, StepFile};
 
 mod selected_step;
@@ -252,27 +254,46 @@ impl OpenedStep {
             self.asked.insert(index);
             return Ok(());
         }
-        if let (false, Some(refusal)) = (outcome.proof_left, &outcome.checked_refusal) {
-            return Err(refusal.clone());
-        }
+        // A refusal that opening the file came to stands, and is not asked for again.
+        let told = (!outcome.proof_left)
+            .then(|| outcome.checked_refusal.clone())
+            .flatten();
         self.told = Arc::default();
         guarded(|| {
             let _verdicts = crate::intersect::verdict_scope();
             crate::intersect::trust(&self.proved);
             let outcome = &mut self.bodies[index];
-            let built = build_exact(&self.file, None, index, outcome, &self.step, None, dec);
+            let built = match &told {
+                Some(refusal) => Err(Unproved {
+                    error: refusal.clone().into(),
+                    left: false,
+                }),
+                None => build_exact(&self.file, None, index, outcome, &self.step, None, dec),
+            };
             let refusal = match built {
                 Ok(exact) => {
                     exact.replace(outcome);
-                    self.asked.insert(index);
                     None
                 }
-                Err(unproved) => {
-                    let error = unproved.error.clone();
-                    unproved.note(outcome);
-                    Some(error)
-                }
+                // A file may store plain shapes as freeform ones, which an exact build
+                // does not take. With each written plain the body is built once more.
+                Err(unproved) => match made_plain(&self.file, index, outcome, &self.step, dec)? {
+                    Some(exact) => {
+                        exact.replace(outcome);
+                        None
+                    }
+                    None => {
+                        let error = unproved.error.clone();
+                        if told.is_none() {
+                            unproved.note(outcome);
+                        }
+                        Some(error)
+                    }
+                },
             };
+            if refusal.is_none() {
+                self.asked.insert(index);
+            }
             self.proved = crate::intersect::passed();
             refusal.map_or(Ok(()), Err)
         })
@@ -359,7 +380,7 @@ impl OpenedStep {
         if let Some(near) = near(&self.homes) {
             return Ok(Some((taken, near)));
         }
-        let moved = uncharged_memo(|| {
+        let moved = beside_the_allowance(|| {
             let moved = parsed.body_brought(body, off, holders, scale, dec)?;
             let options = self.file.declared.options.clone();
             let file = reading::prepare_parsed(moved, options, &Pose::identity(), dec)?;
@@ -697,10 +718,10 @@ pub fn open_step_placed(
         };
         // A file this large costs more to open than a request may spend on all it does,
         // and what opening takes is bounded by the file itself. It is opened beside the
-        // allowance, which the steps on its bodies then have whole. The deadline still
-        // stops it.
+        // allowance, which the steps on its bodies then have whole. The deadline and a
+        // cancel still stop it.
         if bytes.len() > LARGE_FILE {
-            uncharged_memo(open)
+            beside_the_allowance(open)
         } else {
             open()
         }
@@ -956,6 +977,35 @@ fn sure(
 /// Why nothing is said of a body with a wrong mark that opening its file did not turn.
 pub(super) const TURNED: &str =
     "the file marks it the wrong way round, and it was not put right while the file was opened";
+
+/// The body built exactly with its splines that are plain shapes written as those,
+/// or `None` where it has none such or is not built so either.
+fn made_plain(
+    file: &FileSource,
+    index: usize,
+    outcome: &BodyOutcome,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<Option<Exact>, Error> {
+    let declared = &file.declared;
+    let Some(body) = declared.bodies.get(index).and_then(entity_of) else {
+        return Ok(None);
+    };
+    let radians = matches!(file.angles, AngleUnit::Radians);
+    let Some(plain) = file
+        .parsed
+        .with_plain_shapes(body, &declared.mm_per_unit, radians, dec)?
+    else {
+        return Ok(None);
+    };
+    let options = declared.options.clone();
+    let again = reading::prepare_parsed(plain, options, &Pose::identity(), dec)?;
+    match build_exact(&again, None, 0, outcome, step, None, dec) {
+        Ok(exact) => Ok(Some(exact)),
+        Err(unproved) if super::native::control(&unproved.error) => Err(unproved.error),
+        Err(_) => Ok(None),
+    }
+}
 
 /// Builds one body exactly, for no more than `share` where there is one. `part` is what
 /// the reader has of it, where that is still at hand.

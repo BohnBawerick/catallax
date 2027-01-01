@@ -133,7 +133,12 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
     let mut schemas = Vec::new();
     let mut schema_error = None;
     let mut names = Names::default();
-    for statement in Statements(&text) {
+    for (count, statement) in Statements(&text).enumerate() {
+        // A file of a few hundred megabytes takes seconds to parse, so whoever
+        // cancels the request is heard on the way. Looking costs it no work.
+        if count % LOOK == LOOK - 1 && catallax_numbers::current_operation_work().exhausted {
+            return Err(ImportRefusal::ResourceLimit);
+        }
         let statement = statement?;
         let statement = statement.trim();
         if statement.is_empty() {
@@ -227,6 +232,10 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
         schema_error,
     })
 }
+
+/// How many statements the parser reads between two looks at whether its request
+/// is still wanted.
+const LOOK: usize = 4096;
 
 /// The description strings of the header's `FILE_DESCRIPTION`, or none where
 /// the header has none this reader can parse. Only the header is read: the
@@ -567,5 +576,25 @@ impl<'a> Cursor<'a> {
             }
             _ => Err(malformed(format!("unreadable parameter in `{}`", self.s))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_request_stops_a_long_parse() {
+        let points: String = (1..=2 * LOOK)
+            .map(|id| format!("#{id}=CARTESIAN_POINT('',(0.,0.,0.));\n"))
+            .collect();
+        let file = format!("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{points}ENDSEC;\n");
+        assert!(parse_document(file.as_bytes()).is_ok());
+        // A charge past the limit leaves the request as a cancel does.
+        let (parsed, _) = catallax_numbers::with_operation_budget(1, || {
+            let _ = catallax_numbers::Decider::default().charge_work(2);
+            parse_document(file.as_bytes())
+        });
+        assert!(matches!(parsed, Err(ImportRefusal::ResourceLimit)));
     }
 }

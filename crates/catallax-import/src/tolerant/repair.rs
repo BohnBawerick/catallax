@@ -298,6 +298,109 @@ fn leave_out_unread(
     Ok(())
 }
 
+/// Takes out the faces of a surface body that are on a broken edge: one from a corner
+/// to itself whose curve's ends are farther apart than any corner may take. The rest
+/// of the body opens. A solid without one of its faces would be no solid, and is left
+/// to be refused for the edge.
+fn leave_out_broken(
+    body: &mut Draft,
+    reader: &mut super::plain::PlainReader<'_>,
+    unread: &mut Vec<LeftOutFace>,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    if body.declared_solid {
+        return Ok(());
+    }
+    let mut broken = std::collections::BTreeSet::new();
+    let cap = body.options.maximum_mm.to_f64_nearest();
+    for (index, edge) in body.edges.iter().enumerate() {
+        if edge.vertices[0] == edge.vertices[1] && !closes(body, edge, reader, cap, dec)? {
+            broken.insert(index);
+        }
+    }
+    if broken.is_empty() {
+        return Ok(());
+    }
+    for shell in &mut body.shells {
+        shell.faces.retain(|face| {
+            let edges = face.loops.iter().flat_map(|ring| &ring.edges);
+            let on = edges.map(|step| step.edge).find(|edge| broken.contains(edge));
+            if let Some(edge) = on {
+                unread.push(LeftOutFace {
+                    face: face.name.clone(),
+                    why: format!("{}: its curve ends away from the one corner", body.edges[edge].name),
+                });
+            }
+            on.is_none()
+        });
+    }
+    Ok(())
+}
+
+/// Takes out the faces of a surface body whose edges were all shorter than the repair
+/// may keep: specks with no more than a corner left of them, on a surface that does not
+/// say which part of it they were.
+fn leave_out_collapsed(before: &Draft, after: &mut Draft, plan: &mut Plan) {
+    if after.declared_solid {
+        return;
+    }
+    let bounded = |face: &DraftFace| face.loops.iter().any(|ring| !ring.edges.is_empty());
+    let had: std::collections::BTreeSet<&str> = (before.shells.iter())
+        .flat_map(|shell| &shell.faces)
+        .filter(|face| bounded(face))
+        .map(|face| face.name.as_str())
+        .collect();
+    let mut faces = Vec::new();
+    for shell in &mut after.shells {
+        shell.faces.retain(|face| {
+            let collapsed = !bounded(face) && had.contains(face.name.as_str());
+            if collapsed {
+                faces.push(LeftOutFace {
+                    face: face.name.clone(),
+                    why: "its edges are no longer than a gap that may be closed".into(),
+                });
+            }
+            !collapsed
+        });
+    }
+    if !faces.is_empty() {
+        plan.changes.push(Change::FacesLeftOut {
+            body: after.name.clone(),
+            faces,
+        });
+    }
+}
+
+/// Whether the curve of an edge from a corner to itself comes back to where it began.
+/// One that cannot be read is left to what reads it later.
+fn closes(
+    body: &Draft,
+    edge: &DraftEdge,
+    reader: &mut super::plain::PlainReader<'_>,
+    cap: f64,
+    dec: &mut Decider,
+) -> Result<bool, Error> {
+    let Some(entity) = edge.source_curve(reader.source(), dec)? else {
+        return Ok(true);
+    };
+    let curve = match reader.curve(entity, dec) {
+        Ok(Some(curve)) => curve,
+        Err(error) if super::native::control(&error) => return Err(error),
+        _ => return Ok(true),
+    };
+    if curve.period().is_some() {
+        return Ok(true);
+    }
+    let point = body.vertices[edge.vertices[0]].source.point.each_ref().map(Rational::to_f64_nearest);
+    let mut meter = super::plain::Meter::default();
+    let end = curve.project(point, &mut meter);
+    let range = curve.finite_range([end, end], edge.curve_same_sense, true, &mut meter);
+    let [(first, a), (last, b)] = range.map(|t| curve.point(t, &mut meter));
+    meter.charge(dec)?;
+    let apart = (0..3).fold(0.0f64, |far, k| libm::hypot(far, first[k] - last[k]));
+    Ok(apart <= cap + a + b)
+}
+
 /// Repair source walks and shell orientations without asking for a global
 /// geometry or solid certificate. The native sampled tier performs its own fits.
 pub(crate) fn repair_native_topology(
@@ -311,6 +414,7 @@ pub(crate) fn repair_native_topology(
     *stage = super::reading::Stage::BodyBuild;
     let (mut decoded, mut unread) = declared.draft_readable(options, dec)?;
     leave_out_unread(&mut decoded, file.parsed, reader, &mut unread, dec)?;
+    leave_out_broken(&mut decoded, reader, &mut unread, dec)?;
     let source = &mut decoded;
     for edge in &mut source.edges {
         if let Curve::Retained(geometry) = &edge.curve
@@ -344,6 +448,7 @@ pub(crate) fn repair_native_topology(
     }
     *stage = super::reading::Stage::WireConnection;
     wire::fix(source, &mut candidate, &mut plan, Some(reader), dec)?;
+    leave_out_collapsed(source, &mut candidate, &mut plan);
     if let Some(issue) = plan
         .issues
         .iter()

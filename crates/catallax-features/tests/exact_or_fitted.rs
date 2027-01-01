@@ -66,6 +66,15 @@ fn bulged() -> [Value; 2] {
         json!({"id": "b", "op": "extrude", "profile": "s", "distance": "16"}),
     ]
 }
+/// A prism that leans, so that two of its sides are not square to the edges between its
+/// top and the other two.
+fn leaning() -> [Value; 2] {
+    [
+        square(["0", "0"], ["16", "20"], "0"),
+        json!({"id": "b", "op": "extrude", "profile": "s", "distance": "14",
+            "direction": ["0", "1/4", "1"]}),
+    ]
+}
 /// A turned solid whose side is a spline.
 fn vase() -> [Value; 2] {
     let line = |id: &str, to: [&str; 2]| json!({"kind": "line", "id": id, "to": to});
@@ -307,10 +316,20 @@ fn examples() -> Vec<(&'static str, Way, Example)> {
         ("fillet", Within, with(&side_s, round([end(), side("l3")]))),
         (
             "fillet_variable",
-            Within,
+            Exact,
             own(vec![cube(), changing([x(), y()], end())]),
         ),
-        ("fillet_g2", Within, own(vec![cube(), even([x(), y()])])),
+        (
+            "fillet_variable",
+            Within,
+            with(&leaning(), changing([end(), side("b")], side("a"))),
+        ),
+        ("fillet_g2", Exact, own(vec![cube(), even([x(), y()])])),
+        (
+            "fillet_g2",
+            Within,
+            with(&leaning(), even([end(), side("b")])),
+        ),
         ("chamfer", Exact, own(vec![cube(), bevel([x(), y()])])),
         ("chamfer", Within, part(vec![bevel([top(), front()])])),
         ("shell", Exact, own(vec![cube(), shell()])),
@@ -337,14 +356,14 @@ fn examples() -> Vec<(&'static str, Way, Example)> {
         (
             "wrap",
             Within,
-            own(vec![cone(), over(), raised(face(json!("side")))]),
+            own(vec![cone(), over(), raised(side("wall"))]),
         ),
         (
             "fill",
             Exact,
             own(vec![
-                over(),
-                json!({"id": "x", "op": "fill", "boundary": "s"}),
+                cube(),
+                json!({"id": "x", "op": "fill", "body": "b", "face": end()}),
             ]),
         ),
         (

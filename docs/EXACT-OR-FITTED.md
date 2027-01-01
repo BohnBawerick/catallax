@@ -34,8 +34,8 @@ no, the step goes on within a tolerance, and the no has cost next to nothing. Th
 | `imprint` | on an exact body | on an opened part or another body with tolerances |
 | `split` | of an exact body | of an opened part |
 | `fillet` | the rolling ball leaves planes, cylinders, cones, spheres and tori, or an envelope with a proved form | the ball rolls on other faces, or the body has tolerances |
-| `fillet_variable` | never | always |
-| `fillet_g2` | never | always |
+| `fillet_variable` | the edge is between two flats, and the flats at its ends are square to it | any other edge, or the body has tolerances |
+| `fillet_g2` | the edge is between two flats, and the flats at its ends are square to it | any other edge, or the body has tolerances |
 | `chamfer` | of an exact body | of an opened part |
 | `shell` | the faces inside have exact offsets | another face is offset, or the body has tolerances |
 | `offset` | the faces have exact offsets | another face is offset, or the body has tolerances |
@@ -44,7 +44,7 @@ no, the step goes on within a tolerance, and the no has cost next to nothing. Th
 | `sweep` | along lines and arcs | never |
 | `loft` | ruled, between straight edges | never |
 | `wrap` | onto a plane or a cylinder of an exact body | onto any other face, or the body has tolerances |
-| `fill` | a loop of its own | a face of an opened part |
+| `fill` | a path of its own, or a face of an exact body | a face of an opened part |
 | `pattern` | of an exact body | of an opened part |
 | `mirror` | of an exact body | of an opened part |
 | `twist` | never | always |

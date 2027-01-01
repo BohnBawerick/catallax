@@ -53,11 +53,12 @@ fn every_kind_of_part_within_a_tolerance_is_shown_and_drawn_whole() {
     for part in parts {
         let name = part["name"].as_str().unwrap();
         let recipe = Recipe::parse(&part.to_string()).unwrap();
-        let dec = &mut Decider::default();
-        let built = evaluate_incremental_outcome(&recipe, None, &Default::default(), dec);
-        let EvaluationOutcome::Model(made) = built.unwrap_or_else(|e| panic!("{name}: {e}")) else {
-            panic!("{name}: one body of the model")
-        };
+        // The application's allowance. Without one the exact rounds take as long as they like.
+        let (built, _) = with_operation_budget(100_000_000, || {
+            let dec = &mut Decider::default();
+            evaluate_incremental_outcome(&recipe, None, &Default::default(), dec)
+        });
+        let EvaluationOutcome::Model(made) = built.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(made.checkpoint().is_none(), "{name} is not exact");
         let (model, body) = (made.model().unwrap(), made.body().unwrap());
         let options = PreviewOptions::default();

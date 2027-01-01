@@ -157,7 +157,10 @@ fn closed_two_open_caps_and_consumed_cavities_keep_the_distance_definition() {
         panic!("a wall that leaves no cavity must refuse");
     };
     assert_eq!(refusal.code, "tolerant.too-thick");
-    assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
+    assert!(
+        refusal.detail.contains("nothing is left inside"),
+        "{refusal:?}"
+    );
 }
 
 #[test]

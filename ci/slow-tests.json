@@ -209,7 +209,7 @@
   "catallax-compare import_revolution::two_axis_quarter_torus_keeps_names_and_agrees": 19.7,
   "catallax-compare import_revolution::two_axis_sphere_keeps_names_and_agrees": 8.4,
   "catallax-compare nonconvex_shell::cross_gap_opening_agrees_independently": 2.2,
-  "catallax-compare nonconvex_shell::holed_shell_and_consumption_agree_independently": 14.0,
+  "catallax-compare nonconvex_shell::holed_shell_agrees_and_consumption_refuses": 14.0,
   "catallax-compare nonconvex_shell::reentrant_tray_agrees_independently": 3.4,
   "catallax-compare nonconvex_shell::thickness_edit_retains_independent_names_and_directions": 22.9,
   "catallax-compare p3_field::p3_incomplete_comparison_resource_exhaustion_remains_a_refusal": 19.3,

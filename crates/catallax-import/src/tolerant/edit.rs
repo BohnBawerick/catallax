@@ -72,6 +72,7 @@ pub use boolean::Kind as BooleanKind;
 pub use draft::Draft;
 pub use drill::DrillBand;
 pub use halve::{Halved, halve};
+pub use level::{TOO_THICK, too_thick};
 pub use split::EditSheet;
 pub use start::HoleStart;
 

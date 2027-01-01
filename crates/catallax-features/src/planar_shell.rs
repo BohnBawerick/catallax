@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_boolean::{Containment, PatchSelection};
+use catallax_import::tolerant::edit::too_thick;
 use catallax_numbers::{Decider, MarkLog, Outcome, Real, Refusal, Sign};
 use catallax_recipe::{EdgeName, FaceRef, Origin, Role, StepId, VertexName};
 use catallax_shapes::distance::PlanarBoundary;
@@ -283,6 +284,7 @@ pub(super) fn build(
         .map_err(|error| bad(error.detail))?;
     let selected = skin.resolve_faces(open, dec)?;
     if selected.len() == skin.patches.len() {
+        // Opening every face removes the body; callers rely on the empty result.
         return Ok(catallax_topology::empty(model));
     }
     let kept = |i: usize| !selected.contains(&i);
@@ -475,7 +477,7 @@ pub(super) fn build(
         squared: thickness.square(),
     };
     let source_ids: BTreeSet<_> = source_faces.iter().copied().collect();
-    catallax_boolean::arrange(
+    let answer = catallax_boolean::arrange(
         model,
         source,
         &candidates,
@@ -537,6 +539,19 @@ pub(super) fn build(
         },
         dec,
     )
-    .map(|answer| answer.body)
-    .map_err(|error| error.refusal)
+    .map_err(|error| error.refusal)?;
+    let body = answer.body;
+    let changed = model.faces_of_body(body).into_iter().any(|face| {
+        model
+            .face_origins(face)
+            .iter()
+            .any(|origin| origin.step == *step)
+    });
+    match region {
+        Region::Shell if !changed => Err(too_thick("nothing is left inside", None)),
+        Region::Erosion if model.body(body).kind == catallax_topology::BodyKind::Empty => {
+            Err(too_thick("nothing is left inside", None))
+        }
+        _ => Ok(body),
+    }
 }

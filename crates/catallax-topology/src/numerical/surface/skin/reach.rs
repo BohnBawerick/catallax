@@ -1428,7 +1428,7 @@ impl<'a> Reach<'a> {
     /// Proves that the skin does not fold on the way to a distance: that it is
     /// nowhere curved to that side as tightly as the distance. Two parts of it
     /// may still run into each other.
-    pub fn unfolded(&mut self, d: f64, dec: &mut Decider) -> Result<Found, Refusal> {
+    pub fn unfolded(&mut self, d: f64, first: bool, dec: &mut Decider) -> Result<Found, Refusal> {
         let mut stop: Option<Stop> = None;
         let mut stack: Vec<usize> = (0..self.cells.len()).collect();
         while let Some(i) = stack.pop() {
@@ -1443,6 +1443,9 @@ impl<'a> Reach<'a> {
             }
             let before = stop.map(|stop| stop.radius);
             self.witness(i, i, d, &mut stop);
+            if first && stop.is_some() {
+                break;
+            }
             // A tighter place is looked for only where the last one was looser.
             if before.is_some_and(|radius| radius * curved <= 1.0) {
                 continue;
@@ -1472,9 +1475,9 @@ impl<'a> Reach<'a> {
     /// Proves the skin clear to a distance, or to the largest that a place
     /// found on the way allows. What is proved for one distance holds for
     /// every smaller one and is kept.
-    pub fn search(&mut self, d: f64, dec: &mut Decider) -> Result<Found, Refusal> {
+    pub fn search(&mut self, d: f64, first: bool, dec: &mut Decider) -> Result<Found, Refusal> {
         let (mut distance, mut stop) = (d, None);
-        match self.prove(&mut distance, &mut stop, dec) {
+        match self.prove(&mut distance, &mut stop, first, dec) {
             Ok(()) => Ok(Found {
                 distance: Some(distance),
                 stop,
@@ -1504,6 +1507,7 @@ impl<'a> Reach<'a> {
         &mut self,
         distance: &mut f64,
         stop: &mut Option<Stop>,
+        first_stop: bool,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let asked = *distance;
@@ -1517,6 +1521,10 @@ impl<'a> Reach<'a> {
         for i in 0..self.cells.len() {
             self.witness(i, i, *distance, &mut worst);
             lower(&mut worst, distance, stop);
+        }
+        // Every cell has been looked at once, so the bound is close to the tightest.
+        if first_stop && stop.is_some() {
+            return Ok(());
         }
         let (mut most, mut rounds) = (CELLS, ROUNDS);
         loop {
@@ -1561,6 +1569,9 @@ impl<'a> Reach<'a> {
                     }
                 }
                 lower(&mut worst, distance, stop);
+                if first_stop && stop.is_some() {
+                    return Ok(());
+                }
             }
             dec.charge_work(64 * cuts.len() as u64)?;
             for (i, axes) in cuts {

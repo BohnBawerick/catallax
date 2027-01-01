@@ -224,3 +224,117 @@ fn a_solid_opened_from_step_saves_as_iges() {
         saves_and_reopens(name, &solid.model, solid.body, &[SourceFormat::Iges]);
     }
 }
+
+fn imported_iges(name: &str, bytes: &[u8]) -> (Model, BodyId) {
+    let mut model = Model::new();
+    let imported = apply_source(&mut model, SourceFormat::Iges, bytes, "part", None)
+        .unwrap_or_else(|error| panic!("{name}: refused: {error:?}"));
+    assert_eq!(imported.bodies.len(), 1, "{name}");
+    (model, imported.bodies[0].1)
+}
+
+fn weighs(name: &str, model: &Model, body: BodyId, expected: f64) {
+    let weight = first_volume(model, body).0.to_f64_nearest();
+    assert!((weight - expected).abs() < 1e-4, "{name}: volume {weight}");
+}
+
+#[test]
+fn a_drilled_cone_keeps_its_apex() {
+    let bytes = &include_bytes!("../../catallax-import/tests/fixtures/iges/occ-cone-apex.igs")[..];
+    let sha = sha256_hex(bytes);
+    let recipe = json!({
+        "format": FORMAT_V6,
+        "name": "drilled cone",
+        "steps": [
+            {
+                "id": "part", "op": "import_iges",
+                "file": {"name": "part.igs", "sha256": sha},
+                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+            },
+            {
+                "id": "hole", "op": "hole", "target": "part",
+                "at": [{"id": "a", "point": ["3", "0", "25"], "direction": ["0", "0", "-1"]}],
+                "diameter": "2", "depth": "through", "tip": "flat",
+            },
+        ],
+        "result": "hole",
+    })
+    .to_string();
+    let recipe = Recipe::parse(&recipe).unwrap();
+    let files = ImportFiles::from([(sha, bytes)]);
+    let built = catallax_numbers::with_operation_budget(100_000_000, || {
+        evaluate_with_files(&recipe, &files, &mut Decider::default())
+    })
+    .0
+    .unwrap();
+    weighs("drilled cone", &built.model, built.result, 2969.024256);
+    let found = bounding_box(
+        &built.model,
+        built.result,
+        &Accuracy::default(),
+        &mut Decider::default(),
+    )
+    .unwrap()
+    .value
+    .unwrap();
+    assert!((found.max[2].to_f64_nearest() - 20.0).abs() < 1e-6);
+    // Other readers stop the cone at the hole unless the file names its apex.
+    let mut step = Vec::new();
+    write_step(
+        &built.model,
+        &[built.result],
+        &StepOptions::default(),
+        &mut Decider::default(),
+        &mut step,
+    )
+    .unwrap();
+    assert!(String::from_utf8(step).unwrap().contains("VERTEX_LOOP"));
+}
+
+#[test]
+fn a_spindle_and_a_half_ball_save_as_iges() {
+    let bytes = include_bytes!("../../catallax-import/tests/fixtures/iges/occ-spindle.igs");
+    let (model, body) = imported_iges("spindle", bytes);
+    weighs("spindle", &model, body, 4523.893421);
+    saves_and_reopens("spindle", &model, body, &[SourceFormat::Iges]);
+}
+
+#[test]
+fn a_part_cut_at_a_slant_reads_back_from_iges_right_side_out() {
+    // pi 10 10 20, and two thirds of pi 10 10 10.
+    for (name, bytes, expected) in [
+        (
+            "slant cylinder",
+            &include_bytes!("../../catallax-import/tests/fixtures/iges/occ-slant-cylinder.step")[..],
+            6283.185307,
+        ),
+        (
+            "half ball",
+            &include_bytes!("../../catallax-import/tests/fixtures/iges/occ-half-ball.step")[..],
+            2094.395102,
+        ),
+    ] {
+        let mut dec = Decider::default();
+        let step = StepId::new("part").unwrap();
+        let opened = open_step(
+            bytes,
+            &sha256_hex(bytes),
+            &step,
+            Default::default(),
+            &mut dec,
+        )
+        .unwrap();
+        let solid = opened.solid(0, &mut dec).unwrap();
+        let mut iges = Vec::new();
+        write_iges(
+            &solid.model,
+            &[solid.body],
+            &IgesOptions::default(),
+            &mut Decider::default(),
+            &mut iges,
+        )
+        .unwrap_or_else(|error| panic!("{name}: IGES save refused: {error:?}"));
+        let (model, body) = imported_iges(name, &iges);
+        weighs(name, &model, body, expected);
+    }
+}

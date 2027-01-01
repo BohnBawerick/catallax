@@ -256,7 +256,7 @@ impl numerical_fillet::Context {
         match step.op {
             // The exact side wraps onto planes and whole bands of cylinders. What
             // it refuses, such as a cone, unrolls on the solid.
-            Operation::Wrap { .. } => return true,
+            Operation::Wrap { .. } => true,
             // The envelope of a field is not the body it stands for.
             Operation::Boolean { .. }
             | Operation::Hole { .. }

@@ -317,6 +317,9 @@ pub(super) fn own_fault(refusal: &Refusal) -> bool {
             | "chamfer.ambiguous-order"
             | "chamfer.conflicting-distances"
             | "fillet.non-positive-radius"
+            // The exact side proves the edge shorter than the setback, by what
+            // no construction in floating point can see.
+            | "fillet.setback-too-long"
             | "chamfer.non-positive-distance"
             | "distance.non-positive-thickness"
             | "import.invalid-decision"

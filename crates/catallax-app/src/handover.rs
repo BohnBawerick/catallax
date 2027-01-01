@@ -40,8 +40,7 @@ pub fn read_body(bytes: &[u8], decider: &mut Decider) -> Result<Built, Refusal> 
     bounded(|| transfer::decode(bytes, decider))
 }
 
-/// Writes a fitted body with its recipe, the tolerance it was checked within
-/// and the checks of its admission.
+/// Writes a fitted body with its recipe and the tolerance it was checked within.
 pub fn write_model(body: &ModelBody, decider: &mut Decider) -> Result<Vec<u8>, Refusal> {
     if body.model().is_none() {
         return Err(Refusal::new(

@@ -2,14 +2,10 @@
 //! the apex vertex lifted off the ends of its four edges. The apex is near
 //! the base's interior while every edge and vertex of the base is tens of
 //! millimetres away.
+use crate::parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
 use catallax_numbers::Rational;
 use catallax_shapes::{Curve, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{
-    Sense,
-    numerical::{
-        CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalTrim, NumericalVertex,
-    },
-};
+use catallax_topology::Sense;
 use std::collections::BTreeMap;
 
 /// The base face's key.
@@ -51,7 +47,7 @@ fn vector(p: &[Rational; 3]) -> catallax_shapes::Vector3 {
 /// a further `lift` above that, so the vertex is `height + lift` above the
 /// base and `lift` off its edges' ends.
 #[allow(dead_code)]
-pub fn tent(height: &str, lift: &str) -> NumericalDefinition {
+pub fn tent(height: &str, lift: &str) -> Parts {
     let h = rational(height);
     let corner = |x: i64, y: i64| {
         [
@@ -71,16 +67,15 @@ pub fn tent(height: &str, lift: &str) -> NumericalDefinition {
     lifted[2] = &h + &rational(lift);
     let mut points: Vec<[Rational; 3]> = corners.to_vec();
     points.push(apex.clone());
-    let mut d = NumericalDefinition {
-        name: "tent".into(),
+    let mut d = Parts {
         vertices: corners
             .iter()
             .enumerate()
-            .map(|(i, p)| NumericalVertex {
+            .map(|(i, p)| PartVertex {
                 key: format!("b{i}"),
                 position: p.clone(),
             })
-            .chain(std::iter::once(NumericalVertex {
+            .chain(std::iter::once(PartVertex {
                 key: APEX.into(),
                 position: lifted,
             }))
@@ -123,7 +118,7 @@ pub fn tent(height: &str, lift: &str) -> NumericalDefinition {
             pair.sort();
             let index = *edges.entry(pair).or_insert_with(|| {
                 let (a, b) = (&points[pair[0]], &points[pair[1]]);
-                d.edges.push(NumericalEdge {
+                d.edges.push(PartEdge {
                     key: format!("e{}{}", pair[0], pair[1]),
                     curve: Curve::Line(Line {
                         origin: point(a),
@@ -134,18 +129,17 @@ pub fn tent(height: &str, lift: &str) -> NumericalDefinition {
                 });
                 d.edges.len() - 1
             });
-            trims.push(NumericalTrim {
-                edge: index,
-                sense: if d.edges[index].vertices == ends {
+            trims.push(PartUse::new(
+                index,
+                if d.edges[index].vertices == ends {
                     Sense::Same
                 } else {
                     Sense::Reversed
                 },
-                uv: ends.map(|i| uv(&points[i])),
-                tag: CopyTag::Independent,
-            });
+                ends.map(|i| uv(&points[i])),
+            ));
         }
-        d.faces.push(NumericalFace {
+        d.faces.push(PartFace {
             key: key.into(),
             surface: Surface::Plane(Plane {
                 origin: point(p0),

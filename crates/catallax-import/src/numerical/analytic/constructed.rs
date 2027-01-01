@@ -2,11 +2,13 @@
 
 use super::*;
 use crate::tolerant::{Change, ToleranceOptions};
+use catallax_topology::BodyKind;
 
 /// A separately admitted numerical solid and what the sewing changed.
 #[derive(Debug)]
 pub struct SewnSurfaceBody {
-    body: n::Admission,
+    name: String,
+    body: n::FittedBody,
     faces: std::sync::Arc<[crate::Face]>,
     changes: Vec<Change>,
     pair_checks: Vec<NumericalSourcePairCheck>,
@@ -15,8 +17,13 @@ pub struct SewnSurfaceBody {
 }
 
 impl SewnSurfaceBody {
-    /// Checked closed material, always numerical even when all gaps are zero.
-    pub fn body(&self) -> &n::Admission {
+    /// What the solid is called.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Checked closed material, always numerical even when all gaps are zero. Its faces
+    /// have the names of the faces it was made from.
+    pub fn body(&self) -> &n::FittedBody {
         &self.body
     }
     /// Canonical 3D inputs used by the completed numerical reconstruction.
@@ -107,27 +114,17 @@ pub(crate) fn sew_with_reconstruction(
     reconstruct(&mut file.solids[0].faces, dec)?;
     let source_checks = intersection_checks(&file, OPTIONAL_EXACT_WORK, dec)?;
     let mut topology_repairs = Vec::new();
-    // The fitted u/v curves of elliptic arcs on cylinders go with the body.
-    let mut fitted = Vec::new();
-    let definition = definition(
-        &file.solids[0],
-        &mut topology_repairs,
-        &mut fitted,
-        &options,
-        dec,
-    )?;
-    let body = n::admit_import(definition, fitted, options, dec)?;
-    if body.counts().lumps != 1 {
+    let edit = laid_out(&file.solids[0], &mut topology_repairs, &options, dec)?;
+    let shells = edit.solid_shells(dec)?;
+    if shells.len() != 1 {
         return Err(not_one_solid());
     }
+    let body = n::FittedBody::measured(edit, BodyKind::Solid, &shells, options, dec)?;
     dec.check_deadline()?;
-    let faces = file
-        .solids
-        .pop()
-        .expect("one constructed solid")
-        .faces
-        .into();
+    let solid = file.solids.pop().expect("one constructed solid");
+    let faces = solid.faces.into();
     Ok(SewnSurfaceBody {
+        name: solid.name,
         body,
         faces,
         changes: sewn.changes,

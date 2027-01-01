@@ -3,14 +3,10 @@
 //! its eighth-span polygon samples straddle its rightmost point (1, 0). With the rectangle's right side at x = 0.99 the arc crosses that
 //! side between two samples while every sample stays left of it.
 #![allow(dead_code)]
+use crate::parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
 use catallax_numbers::{Ball, Rational, Real};
 use catallax_shapes::{Circle, Curve, Cylinder, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{
-    Sense,
-    numerical::{
-        CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalTrim, NumericalVertex,
-    },
-};
+use catallax_topology::Sense;
 
 type Uv = [Rational; 2];
 
@@ -98,17 +94,16 @@ fn curve(from: &Uv, to: &Uv, arc: &Option<[Rational; 2]>, z: &Rational) -> (Curv
     }
 }
 
-fn empty(name: &str) -> NumericalDefinition {
-    NumericalDefinition {
-        name: name.into(),
+fn empty() -> Parts {
+    Parts {
         vertices: Vec::new(),
         edges: Vec::new(),
         faces: Vec::new(),
     }
 }
 
-fn vertex(def: &mut NumericalDefinition, uv: &Uv, z: &Rational) -> usize {
-    def.vertices.push(NumericalVertex {
+fn vertex(def: &mut Parts, uv: &Uv, z: &Rational) -> usize {
+    def.vertices.push(PartVertex {
         key: format!("v{}", def.vertices.len()),
         position: [uv[0].clone(), uv[1].clone(), z.clone()],
     });
@@ -116,11 +111,11 @@ fn vertex(def: &mut NumericalDefinition, uv: &Uv, z: &Rational) -> usize {
 }
 
 fn edge(
-    def: &mut NumericalDefinition,
+    def: &mut Parts,
     (curve, parameters): (Curve, [Rational; 2]),
     vertices: [usize; 2],
 ) -> usize {
-    def.edges.push(NumericalEdge {
+    def.edges.push(PartEdge {
         key: format!("e{}", def.edges.len()),
         curve,
         parameters,
@@ -129,18 +124,13 @@ fn edge(
     def.edges.len() - 1
 }
 
-fn trim(edge: usize, sense: Sense, uv: [Uv; 2]) -> NumericalTrim {
-    NumericalTrim {
-        tag: CopyTag::Independent,
-        edge,
-        sense,
-        uv,
-    }
+fn trim(edge: usize, sense: Sense, uv: [Uv; 2]) -> PartUse {
+    PartUse::new(edge, sense, uv)
 }
 
 /// The profile as one planar face in z = 0.
-pub fn face(right: &str) -> NumericalDefinition {
-    let mut def = empty("notched-face");
+pub fn face(right: &str) -> Parts {
+    let mut def = empty();
     let zero = q("0");
     let mut boundaries = Vec::new();
     for lp in profile(right) {
@@ -159,7 +149,7 @@ pub fn face(right: &str) -> NumericalDefinition {
         }
         boundaries.push(trims);
     }
-    def.faces.push(NumericalFace {
+    def.faces.push(PartFace {
         key: "notched".into(),
         surface: plane(&zero),
         sense: Sense::Same,
@@ -169,8 +159,8 @@ pub fn face(right: &str) -> NumericalDefinition {
 }
 
 /// The profile swept from z = 0 to z = 1: a closed solid of nine faces.
-pub fn prism(right: &str) -> NumericalDefinition {
-    let mut def = empty("notched-prism");
+pub fn prism(right: &str) -> Parts {
+    let mut def = empty();
     let heights = [q("0"), q("1")];
     let loops = profile(right);
     let mut top = Vec::new();
@@ -237,7 +227,7 @@ pub fn prism(right: &str) -> NumericalDefinition {
             };
             let [a, b] = ends;
             let (z0, z1) = (heights[0].clone(), heights[1].clone());
-            sides.push(NumericalFace {
+            sides.push(PartFace {
                 key: format!("side-{}", sides.len()),
                 surface,
                 sense,
@@ -265,13 +255,13 @@ pub fn prism(right: &str) -> NumericalDefinition {
         top.push(upper);
         bottom.push(lower);
     }
-    def.faces.push(NumericalFace {
+    def.faces.push(PartFace {
         key: "bottom".into(),
         surface: plane(&heights[0]),
         sense: Sense::Reversed,
         loops: bottom,
     });
-    def.faces.push(NumericalFace {
+    def.faces.push(PartFace {
         key: "top".into(),
         surface: plane(&heights[1]),
         sense: Sense::Same,

@@ -547,18 +547,13 @@ fn build(
         if context.tolerant_step(step, inputs, model, dec)? {
             return Ok(Value::Numerical);
         }
-        // And so do a bend and a twist: the body's own definition is refitted,
-        // and a form's is read from the model.
+        // And so do a bend and a twist of a fitted body, which is refitted.
         if let Operation::Twist { body, .. } | Operation::Bend { body, .. } = &step.op
             && context.has(body)
         {
             let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
             let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-            if context.held.contains_key(body) {
-                context.deform_held(body, &warp, &bounds, &step.id, dec)?;
-            } else {
-                context.deform_numerical(body, &warp, &bounds, &step.id, dec)?;
-            }
+            context.deform_held(body, &warp, &bounds, &step.id, dec)?;
             return Ok(Value::Numerical);
         }
         context.exact_inputs(step)?;
@@ -575,7 +570,7 @@ fn build(
                     "a form builds within a tolerance; build through the numerical outcome",
                 )
             })?;
-            context.form(cage, &step.id, recipe, dec)?;
+            context.form(cage, &step.id, dec)?;
             return Ok(Value::Numerical);
         }
         Operation::ImportStep {
@@ -1764,7 +1759,7 @@ fn build(
                 )
             })?;
             let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-            context.deform(model, &bodies[body], &warp, &bounds, &step.id, recipe, dec)?;
+            context.deform(model, &bodies[body], &warp, &bounds, &step.id, dec)?;
             return Ok(Value::Numerical);
         }
         Operation::Offset { body, distance } => {
@@ -1792,7 +1787,6 @@ fn build(
                     crate::distance_build::spline_prism::Request::Inset,
                     &distance.value().abs(),
                     &step.id,
-                    recipe,
                     refusal,
                     dec,
                 )
@@ -1851,7 +1845,6 @@ fn build(
                         open,
                         thickness.value(),
                         &step.id,
-                        recipe,
                         refusal,
                         dec,
                     );
@@ -1865,7 +1858,6 @@ fn build(
                     },
                     thickness.value(),
                     &step.id,
-                    recipe,
                     refusal,
                     dec,
                 )

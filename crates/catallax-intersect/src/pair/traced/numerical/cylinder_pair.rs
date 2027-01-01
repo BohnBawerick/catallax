@@ -69,9 +69,7 @@ fn build(
             dec.charge_work(1)?;
             let mut check = check.clone();
             match &mut check {
-                NumericalCheck::Passed { scope, .. }
-                | NumericalCheck::Samples { scope, .. }
-                | NumericalCheck::ProvedRange { scope, .. } => {
+                NumericalCheck::Passed { scope, .. } | NumericalCheck::Samples { scope, .. } => {
                     *scope = format!("cylinder-{side}/{scope}");
                 }
             }

@@ -1,7 +1,8 @@
 //! Circular iso-curves on a ring torus, including a wrapped-contact counterexample.
+use crate::parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
 use catallax_numbers::{Ball, Rational};
 use catallax_shapes::{Circle, Curve, RPoint3, RVector3, Surface, Torus};
-use catallax_topology::{Sense, numerical as n};
+use catallax_topology::Sense;
 use std::collections::BTreeMap;
 
 fn q(value: f64) -> Rational {
@@ -34,9 +35,8 @@ fn sin_cos(angle: &Rational) -> (f64, f64) {
     angle.to_f64_nearest().sin_cos()
 }
 
-fn patch(corners: Vec<[Rational; 2]>, seam: Option<[usize; 2]>) -> n::NumericalDefinition {
-    let mut result = n::NumericalDefinition {
-        name: "torus-sheet".into(),
+fn patch(corners: Vec<[Rational; 2]>, seam: Option<[usize; 2]>) -> Parts {
+    let mut result = Parts {
         vertices: Vec::new(),
         edges: Vec::new(),
         faces: Vec::new(),
@@ -55,7 +55,7 @@ fn patch(corners: Vec<[Rational; 2]>, seam: Option<[usize; 2]>) -> n::NumericalD
                 let (s, c) = sin_cos(&corners[corner][0]);
                 let (sv, cv) = sin_cos(&corners[corner][1]);
                 let index = result.vertices.len();
-                result.vertices.push(n::NumericalVertex {
+                result.vertices.push(PartVertex {
                     key: format!("v{index}"),
                     position: [(3.0 + cv) * c, (3.0 + cv) * s, sv].map(q),
                 });
@@ -63,22 +63,21 @@ fn patch(corners: Vec<[Rational; 2]>, seam: Option<[usize; 2]>) -> n::NumericalD
             })
         })
         .collect();
-    let mut trims: Vec<n::NumericalTrim> = Vec::new();
+    let mut trims: Vec<PartUse> = Vec::new();
     for i in 0..count {
         let uv = [corners[i].clone(), corners[(i + 1) % count].clone()];
         if let Some([a, b]) = seam
             && i == b
         {
-            trims.push(n::NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: trims[a].edge,
-                sense: if trims[a].sense == Sense::Same {
+            trims.push(PartUse::new(
+                trims[a].edge,
+                if trims[a].sense == Sense::Same {
                     Sense::Reversed
                 } else {
                     Sense::Same
                 },
                 uv,
-            });
+            ));
             continue;
         }
         let axis = usize::from(uv[0][0] == uv[1][0]);
@@ -97,7 +96,7 @@ fn patch(corners: Vec<[Rational; 2]>, seam: Option<[usize; 2]>) -> n::NumericalD
         };
         let edge = result.edges.len();
         let radius = q(radius);
-        result.edges.push(n::NumericalEdge {
+        result.edges.push(PartEdge {
             key: format!("e{edge}"),
             curve: Curve::Circle(Circle {
                 center: point(center),
@@ -108,18 +107,17 @@ fn patch(corners: Vec<[Rational; 2]>, seam: Option<[usize; 2]>) -> n::NumericalD
             parameters: ends.map(|end| corners[end][axis].clone()),
             vertices: ends.map(|end| vertices[end]),
         });
-        trims.push(n::NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
+        trims.push(PartUse::new(
             edge,
-            sense: if forward {
+            if forward {
                 Sense::Same
             } else {
                 Sense::Reversed
             },
             uv,
-        });
+        ));
     }
-    result.faces.push(n::NumericalFace {
+    result.faces.push(PartFace {
         key: "torus".into(),
         surface: Surface::Torus(Torus {
             center: point([0.0; 3]),
@@ -134,7 +132,7 @@ fn patch(corners: Vec<[Rational; 2]>, seam: Option<[usize; 2]>) -> n::NumericalD
     result
 }
 
-pub fn quarter() -> n::NumericalDefinition {
+pub fn quarter() -> Parts {
     let h = period() / Rational::from_i64(4);
     patch(
         vec![
@@ -146,7 +144,7 @@ pub fn quarter() -> n::NumericalDefinition {
         None,
     )
 }
-pub fn band() -> n::NumericalDefinition {
+pub fn band() -> Parts {
     let t = period();
     let h = &t / &Rational::from_i64(4);
     patch(
@@ -159,7 +157,7 @@ pub fn band() -> n::NumericalDefinition {
         Some([1, 3]),
     )
 }
-pub fn unpaired_wrapped_contact() -> n::NumericalDefinition {
+pub fn unpaired_wrapped_contact() -> Parts {
     let t = period();
     let inset = &t - &q(1.0);
     let half = &t / &Rational::from_i64(2);

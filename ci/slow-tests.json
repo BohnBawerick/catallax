@@ -263,6 +263,7 @@
   "catallax-features edit_chain_curved_housing::the_cut_builds_for_both_middle_radii_on_both_surfaces": 51.6,
   "catallax-features edit_chain_curved_housing::the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step": 95.7,
   "catallax-features equal_crossing_fillets::equal_radius_offset_axes_and_unequal_crossing_axes_still_build": 28.3,
+  "catallax-features exact_walls::walls_just_below_the_largest_keep_their_weight": 4.5,
   "catallax-features extrusion_options::a_pattern_of_a_sector_cut_takes_its_limit_from_a_pick_anywhere_on_the_cone": 14.3,
   "catallax-features extrusion_options::sector_and_wedge_cuts_to_the_exit_cone_remove_the_wall": 13.9,
   "catallax-features fill::f2_three_quarter_circles_fill_with_three_patches": 2.1,

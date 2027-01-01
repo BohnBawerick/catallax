@@ -122,7 +122,7 @@ pub(super) fn pieces<'a>(
             }
         }
     }
-    if matches!(blend, Blend::Round(_)) && items.iter().any(|item| !item.clear) {
+    if blend.ball().is_some() && items.iter().any(|item| !item.clear) {
         items = rolled(supports, run, items, &mut halt, dec)?;
     }
     let mut lost: Vec<usize> = items

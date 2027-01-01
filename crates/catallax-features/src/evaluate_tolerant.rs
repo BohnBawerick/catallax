@@ -260,6 +260,18 @@ impl numerical_fillet::Context {
             return false;
         }
         match step.op {
+            // The exact side wraps onto planes and whole bands of cylinders. What
+            // it refuses, such as a cone, unrolls on the solid.
+            Operation::Wrap { .. } => return true,
+            // A body that is fitted and not exact takes these on its solid, opened
+            // from a file or not.
+            Operation::Imprint { .. }
+            | Operation::FilletVariable { .. }
+            | Operation::FilletG2 { .. }
+                if inputs.iter().any(|(id, _)| self.has(id)) =>
+            {
+                return true;
+            }
             // The envelope of a field is not the body it stands for.
             Operation::Boolean { .. }
             | Operation::Hole { .. }
@@ -280,6 +292,9 @@ impl numerical_fillet::Context {
             | Operation::Twist { .. }
             | Operation::Bend { .. }
             | Operation::Fill { .. }
+            | Operation::Imprint { .. }
+            | Operation::FilletVariable { .. }
+            | Operation::FilletG2 { .. }
                 if !self.opened.is_empty() => {}
             _ => return false,
         }
@@ -416,13 +431,148 @@ impl numerical_fillet::Context {
                 radius,
                 overflow,
                 corner,
-                ..
+                setback,
+                fit,
             } => {
                 if !numerical_fillet::rolls(overflow.as_ref(), *corner) {
                     return Err(numerical_fillet::closure_refusal());
                 }
                 let solid = self.solid_of(body, bodies, model, dec)?;
-                let size = edit::Blend::Round(radius.value().to_f64_nearest());
+                let radius = radius.value().to_f64_nearest();
+                if *corner == Some(catallax_recipe::FilletCorner::Curvature) {
+                    let closed = edit::Corner {
+                        setback: setback.as_ref().map(|s| s.value().to_f64_nearest()),
+                        fit: *fit,
+                    };
+                    solid.blend_cornered(edges, radius, closed, &step.id, dec)?
+                } else {
+                    let size = edit::Blend::Round(radius);
+                    solid.blend(edges, size, false, &step.id, dec)?
+                }
+            }
+            Operation::Wrap {
+                profile,
+                body,
+                face,
+                mode,
+                height,
+            } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                let height = height.as_ref().map(|h| h.value().clone());
+                opened_steps::wrap(
+                    &source,
+                    &inputs.profiles[profile],
+                    face,
+                    *mode,
+                    height.as_ref(),
+                    &step.id,
+                    dec,
+                )?
+            }
+            Operation::Imprint {
+                target,
+                tool,
+                path,
+                direction,
+                faces,
+            } => {
+                let target = self.solid_of(target, bodies, model, dec)?;
+                match (tool, path) {
+                    (Some(tool), None) => {
+                        let tool = self.solid_of(tool, bodies, model, dec)?;
+                        target.imprint(&tool, dec)?
+                    }
+                    (None, Some(path)) => {
+                        let path = inputs.paths.get(path).ok_or_else(|| {
+                            Refusal::new("imprint.tool", "the path is one only a sweep follows")
+                        })?;
+                        // A cut that stops inside a face makes no faces, as on the exact
+                        // side.
+                        let stops = |refusal: Refusal| {
+                            if refusal.code == "tolerant.section" {
+                                Refusal::new(
+                                    "boolean.imprint-open-end",
+                                    "a path that marks a face has to cross it or close on itself",
+                                )
+                            } else {
+                                refusal
+                            }
+                        };
+                        // The path and its sheet are tools and no part of the model.
+                        let mut own = Model::default();
+                        match direction {
+                            None => {
+                                let wire = crate::surface_tools::path_wire(&mut own, path, dec)?;
+                                target.imprint_wire(&own, wire, dec).map_err(stops)?
+                            }
+                            Some(direction) => {
+                                let sheet = crate::surface_tools::swept_sheet(
+                                    &mut own,
+                                    path,
+                                    &step::vector(direction),
+                                    &reach(&target, dec)?,
+                                    &[],
+                                    dec,
+                                )?
+                                .ok_or_else(|| {
+                                    Refusal::new(
+                                        "imprint.no-contact",
+                                        "an empty path marks nothing",
+                                    )
+                                })?;
+                                let sheet = EditSheet::of_model(&own, sheet, dec)?;
+                                target.imprint_sheet(&sheet, faces, dec).map_err(stops)?
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(Refusal::new(
+                            "imprint.tool",
+                            "an imprint takes a body or a path, one of the two",
+                        ));
+                    }
+                }
+            }
+            Operation::FilletVariable { body, edges } => {
+                // A radius that is the same everywhere is an ordinary round.
+                let mut radii = Vec::new();
+                for law in edges {
+                    radii.extend(numerical_fillet::end_radii(&law.radius)?);
+                }
+                let one = radii.first().filter(|one| radii.iter().all(|r| r == *one));
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                if let Some(radius) = one {
+                    let selection = catallax_recipe::EdgeSelection::Refs(
+                        edges.iter().map(|law| law.edge.clone()).collect(),
+                    );
+                    let size = edit::Blend::Round(radius.to_f64_nearest());
+                    solid.blend(&selection, size, false, &step.id, dec)?
+                } else {
+                    let asks: Vec<edit::RadiusAsk> = edges
+                        .iter()
+                        .zip(radii.chunks(2))
+                        .map(|(law, radii)| edit::RadiusAsk {
+                            edge: law.edge.clone(),
+                            from: law.from.clone(),
+                            radii: [radii[0].to_f64_nearest(), radii[1].to_f64_nearest()],
+                        })
+                        .collect();
+                    solid.blend_laws(&asks, &step.id, dec)?
+                }
+            }
+            Operation::FilletG2 {
+                body,
+                edges,
+                radius,
+                fullness,
+            } => {
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                let size = edit::Blend::Curvature {
+                    radius: radius.value().to_f64_nearest(),
+                    fullness: fullness
+                        .as_ref()
+                        .map_or(1.0, |f| f.value().to_f64_nearest()),
+                };
                 solid.blend(edges, size, false, &step.id, dec)?
             }
             Operation::Chamfer {

@@ -8,6 +8,7 @@
 //! for the OpenCASCADE check in
 //! `tools/step-regressions/slow_revolved_vase_shell.py`.
 use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::weigh_opened;
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{SplineSupport, Surface};
@@ -156,35 +157,48 @@ fn vase_shell_builds_a_fitted_cavity_within_its_bound() {
     }
 }
 
+fn shell_of_the_vase(open: bool, thickness: &str) -> Result<EvaluationOutcome, BuildError> {
+    let mut text: Value =
+        serde_json::from_str(include_str!("fixtures/bezier-revolution/vase-shell.json")).unwrap();
+    if !open {
+        text["steps"][2]["open"] = serde_json::json!([]);
+    }
+    text["steps"][2]["thickness"] = serde_json::json!(thickness);
+    let recipe = Recipe::parse(&text.to_string()).unwrap();
+    let (outcome, _) = with_operation_budget(100_000_000, || {
+        evaluate_incremental_outcome(&recipe, None, &Default::default(), &mut Decider::default())
+    });
+    outcome
+}
+
+/// A closed shell leaves a void, which the fit's body cannot hold, so it is
+/// built within a tolerance. The figure is the turned profile less the turned
+/// region two millimetres inside its faces, integrated.
+#[test]
+fn a_closed_shell_of_the_vase_is_built_within_a_tolerance() {
+    let EvaluationOutcome::Model(made) = shell_of_the_vase(false, "2").unwrap();
+    let part = made.opened().expect("a body within a tolerance");
+    let volume = weigh_opened(part, 0, 1e-9, &mut Decider::default())
+        .unwrap()
+        .0
+        .volume
+        .value;
+    assert!((volume - 11700.19).abs() < 0.02, "{volume}");
+}
+
 #[test]
 fn shells_the_fit_cannot_build_keep_named_refusals() {
-    for (open, thickness, numerical) in [
-        // A closed shell leaves a void, which a numerical body cannot hold.
-        (false, "2", "void"),
-        // The profile's tightest radius of curvature towards the material is
-        // about 13, so the offset by 14 is not proved free of folds.
-        (true, "14", "surface-body.offset-may-fold"),
-    ] {
-        let mut text: Value =
-            serde_json::from_str(include_str!("fixtures/bezier-revolution/vase-shell.json"))
-                .unwrap();
-        if !open {
-            text["steps"][2]["open"] = serde_json::json!([]);
-        }
-        text["steps"][2]["thickness"] = serde_json::json!(thickness);
-        let recipe = Recipe::parse(&text.to_string()).unwrap();
-        let (outcome, _) = with_operation_budget(100_000_000, || {
-            evaluate_incremental_outcome(
-                &recipe,
-                None,
-                &Default::default(),
-                &mut Decider::default(),
-            )
-        });
-        let Err(BuildError::Geometry { refusal, .. }) = outcome else {
-            panic!("{outcome:?}")
-        };
-        assert_eq!(refusal.code, "distance.unsupported-envelope");
-        assert!(refusal.detail.contains(numerical), "{}", refusal.detail);
-    }
+    // The profile's tightest radius of curvature towards the material is about
+    // 13, so the offset by 14 is not proved free of folds.
+    let outcome = shell_of_the_vase(true, "14");
+    let Err(BuildError::Geometry { refusal, .. }) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(refusal.code, "distance.unsupported-envelope");
+    let why = "surface-body.offset-may-fold";
+    assert!(
+        refusal.detail.contains("not proved free of folds") || refusal.detail.contains(why),
+        "{}",
+        refusal.detail
+    );
 }

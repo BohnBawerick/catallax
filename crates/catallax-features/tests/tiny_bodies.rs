@@ -23,9 +23,8 @@ fn evaluated(recipe: &Recipe) -> EvaluationOutcome {
 
 /// The STEP text of the exact result of a recipe.
 fn step_text(recipe: &Recipe) -> String {
-    let EvaluationOutcome::Exact(built) = evaluated(recipe) else {
-        panic!("{} is exact", recipe.name)
-    };
+    let EvaluationOutcome::Model(built) = evaluated(recipe);
+    let built = built.checkpoint().expect("an exact body").clone();
     let (model, body) = (&built.built().model, built.built().result);
     let mut bytes = Vec::new();
     catallax_step::write_step(

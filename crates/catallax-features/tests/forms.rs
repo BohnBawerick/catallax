@@ -658,9 +658,11 @@ fn a_bend_and_a_twist_of_a_form_build() {
         });
         assert!(!work.exhausted, "{name}: {work:?}");
         let built = built.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let EvaluationOutcome::Model(built) = built else {
-            panic!("{name}: a bend or a twist of a form is a body of the model");
-        };
+        let EvaluationOutcome::Model(built) = built;
+        assert!(
+            built.checkpoint().is_none() && built.opened().is_none(),
+            "a fitted body"
+        );
         assert!(built.deform_bounds().is_some(), "{name}");
         assert_eq!(built.counts().faces, 6, "{name}");
     }

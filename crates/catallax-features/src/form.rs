@@ -393,9 +393,7 @@ pub fn form_solid(cage: &Cage, dec: &mut Decider) -> Result<Arc<ModelBody>, Buil
         result: id,
         materials: Vec::new(),
     };
-    match evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)? {
-        EvaluationOutcome::Model(form) => Ok(form),
-        EvaluationOutcome::Exact(_) => unreachable!("a form is admitted within a tolerance"),
-        EvaluationOutcome::Tolerant(_) => unreachable!("nothing was cut from the form"),
-    }
+    let EvaluationOutcome::Model(form) =
+        evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)?;
+    Ok(form)
 }

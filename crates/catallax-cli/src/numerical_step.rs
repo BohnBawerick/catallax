@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, DeformBounds, EvaluationOutcome, ImportFiles, OffsetBounds, StandIn,
-    TolerantEvaluation, fitted_verdict, model_body::ModelBody,
+    fitted_verdict, model_body::ModelBody,
 };
 use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_numbers::{
@@ -139,14 +139,16 @@ fn follow(
     *dec = Decider::default();
     let retained = |dec: &mut Decider| {
         catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(|outcome| {
-            match outcome {
-                // A hole or a tool against a fitted body leaves one that
-                // states a tolerance.
-                EvaluationOutcome::Tolerant(body) => Fitted::Tolerant(body),
-                EvaluationOutcome::Model(body) => Fitted::Model(body),
-                EvaluationOutcome::Exact(_) => {
-                    unreachable!("the exact evaluation refused this recipe")
-                }
+            let EvaluationOutcome::Model(body) = outcome;
+            assert!(
+                body.checkpoint().is_none(),
+                "the exact evaluation refused this recipe"
+            );
+            // A hole or a tool against a fitted body leaves one that a file holds.
+            if body.opened().is_some() {
+                Fitted::Tolerant(body)
+            } else {
+                Fitted::Model(body)
             }
         })
     };
@@ -189,7 +191,7 @@ fn follow(
 /// A body the evaluation went on to after an exact step refused.
 enum Fitted {
     /// The body was written as STEP, opened from it, and states a tolerance.
-    Tolerant(Arc<TolerantEvaluation>),
+    Tolerant(Arc<ModelBody>),
     /// A fitted body stored as one body of the model.
     Model(Arc<ModelBody>),
 }
@@ -407,7 +409,7 @@ fn publish_recipe(
 
 /// The file of a body with a stated tolerance, where it may be published.
 fn tolerant_step<'a>(
-    built: &'a TolerantEvaluation,
+    built: &'a ModelBody,
     export_tolerance: Option<&Rational>,
 ) -> Result<&'a [u8], Refusal> {
     if StandIn::read_by_result(built.recipe()) {
@@ -428,8 +430,8 @@ fn tolerant_step<'a>(
 
 /// How many lumps, shells, faces, edges and vertices the bodies of a part have in all,
 /// in that order.
-fn tolerant_counts(built: &TolerantEvaluation, dec: &mut Decider) -> Result<[usize; 5], Refusal> {
-    let opened = built.opened();
+fn tolerant_counts(built: &ModelBody, dec: &mut Decider) -> Result<[usize; 5], Refusal> {
+    let opened = built.opened().expect("a file holds the body");
     let mut all = [0; 5];
     for index in 0..opened.bodies().len() {
         let solid = opened.solid(index, dec)?;
@@ -444,7 +446,7 @@ fn tolerant_counts(built: &TolerantEvaluation, dec: &mut Decider) -> Result<[usi
 /// is what those bytes were opened as, so nothing is rounded on the way out.
 /// Its tolerance was measured at samples, and no gap is proved.
 fn publish_tolerant(
-    built: &TolerantEvaluation,
+    built: &ModelBody,
     bytes: &[u8],
     counts: [usize; 5],
     out: &Path,

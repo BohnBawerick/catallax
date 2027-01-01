@@ -128,15 +128,15 @@ fn edited(source: &[u8], steps: &[Value]) -> Result<[f64; 2], String> {
     let files = ImportFiles::from([(sha256.clone(), source)]);
     let opened = OpenedFiles::from([(sha256, Arc::new(opened))]);
     match evaluate_outcome_with_opened(&recipe, None, &files, &opened, dec) {
-        Ok(EvaluationOutcome::Tolerant(done)) => {
-            if done.opened().gaps(0).is_none() {
+        Ok(EvaluationOutcome::Model(done)) if done.opened().is_some() => {
+            if done.opened().unwrap().gaps(0).is_none() {
                 return Err("no approximate body".into());
             }
             let options = PreviewOptions::default();
-            let drawn = drawing::of_opened(done.opened(), 0, &options, dec);
+            let drawn = drawing::of_opened(done.opened().unwrap(), 0, &options, dec);
             drawn
                 .and_then(|mesh| mesh.closed())
-                .and_then(|()| weigh_opened(done.opened(), 0, WITHIN, dec))
+                .and_then(|()| weigh_opened(done.opened().unwrap(), 0, WITHIN, dec))
                 .map(|(weight, _)| [weight.volume.value, weight.volume.error])
                 .map_err(|refusal| format!("{refusal:?}"))
         }

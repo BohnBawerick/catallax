@@ -3,7 +3,7 @@
 //! numerical body, or one with a stated tolerance after a hole or a tool, never
 //! an exact checkpoint.
 use super::*;
-use catallax_features::{EvaluationOutcome, TolerantEvaluation, model_body::ModelBody};
+use catallax_features::{EvaluationOutcome, model_body::ModelBody};
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_recipe::Origin;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,14 +11,14 @@ use std::sync::Arc;
 
 pub(super) enum Fitted {
     Numerical(Arc<ModelBody>),
-    Tolerant(Arc<TolerantEvaluation>),
+    Tolerant(Arc<ModelBody>),
 }
 
 impl Fitted {
     fn face_origins(&self) -> BTreeMap<String, Vec<Origin>> {
         match self {
             Self::Numerical(evaluation) => evaluation.face_origins(),
-            Self::Tolerant(evaluation) => evaluation.face_origins().clone(),
+            Self::Tolerant(evaluation) => evaluation.face_origins(),
         }
     }
 }
@@ -43,9 +43,10 @@ pub(super) fn build(
         Some(EvaluationOutcome::Model(evaluation)) if evaluation.admission().is_some() => {
             Some(Fitted::Numerical(evaluation))
         }
-        Some(EvaluationOutcome::Tolerant(evaluation)) => Some(Fitted::Tolerant(evaluation)),
+        Some(EvaluationOutcome::Model(evaluation)) if evaluation.opened().is_some() => {
+            Some(Fitted::Tolerant(evaluation))
+        }
         Some(EvaluationOutcome::Model(_)) => return None,
-        Some(EvaluationOutcome::Exact(_)) => return None,
         None => None,
     };
     if evaluation.is_none()
@@ -129,9 +130,9 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
 
 /// The same phases of a body with a stated tolerance. Its file is the one it
 /// was opened from.
-fn stated(evaluation: &TolerantEvaluation, out: &Path, limit: u64) -> io::Result<Value> {
+fn stated(evaluation: &ModelBody, out: &Path, limit: u64) -> io::Result<Value> {
     let (meshes, mut preview) = observe(limit, || {
-        let opened = evaluation.opened();
+        let opened = evaluation.opened().expect("a file holds the body");
         (0..opened.bodies().len())
             .map(|body| {
                 let dec = &mut Decider::default();

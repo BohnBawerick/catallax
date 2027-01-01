@@ -32,7 +32,10 @@ fn build(recipe: &Recipe, prefix: Option<EvaluationCheckpoint>) -> EvaluationChe
     });
     assert!(!work.exhausted, "{work:?}");
     match outcome {
-        Ok(EvaluationOutcome::Exact(checkpoint)) => checkpoint,
+        Ok(EvaluationOutcome::Model(checkpoint)) if checkpoint.checkpoint().is_some() => {
+            let checkpoint = checkpoint.checkpoint().expect("matched as exact").clone();
+            checkpoint
+        }
         Ok(_) => panic!("the example builds exactly"),
         Err(error) => panic!("the example builds: {error:?}"),
     }

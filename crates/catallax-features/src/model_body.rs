@@ -1,9 +1,10 @@
 //! Fitted bodies held as one body of the model: how a maker's faces become
 //! one, what the recipe answers with, and what a later warp reads back.
 
-use crate::OffsetBounds;
 use crate::deform::DeformBounds;
+use crate::{EvaluationCheckpoint, OffsetBounds};
 use catallax_import::tolerant::edit::{EditSolid, Published};
+use catallax_import::tolerant::opened::OpenedStep;
 use catallax_numbers::{Decider, MarkLog, NumericalEvidence, Rational, Real, Refusal};
 use catallax_recipe::{Origin, Recipe};
 use catallax_shapes::{Point3, PointDef};
@@ -19,7 +20,8 @@ use catallax_topology::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// A fitted body kept as one body of the model, with the recipe that built it.
+/// What a recipe makes: one body of a model with the recipe that built it. An exact one
+/// states no tolerance and keeps the checkpoint that later steps go on from.
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct ModelBody {
     recipe: Arc<Recipe>,
@@ -36,6 +38,23 @@ pub struct ModelBody {
     /// is not handed between threads.
     #[transfer(skip)]
     admission: Option<Arc<Admission>>,
+    /// The exact evaluation, where the body is exact. It is not handed between threads.
+    #[transfer(skip)]
+    checkpoint: Option<EvaluationCheckpoint>,
+    /// The file the body was written to, or opened from unchanged, where it was.
+    #[transfer(skip)]
+    file: Option<Arc<FileBody>>,
+}
+
+/// A body as a STEP file holds it.
+#[derive(Debug)]
+pub(crate) struct FileBody {
+    pub(crate) opened: Arc<OpenedStep>,
+    /// The origins of each face, by its name in the opened body.
+    pub(crate) origins: BTreeMap<String, Vec<Origin>>,
+    pub(crate) touches: Vec<[f64; 3]>,
+    /// The written file, where a step changed the body.
+    pub(crate) step: Option<Arc<Vec<u8>>>,
 }
 
 impl ModelBody {
@@ -51,7 +70,76 @@ impl ModelBody {
             edge_keys: held.edge_keys,
             evidence: None,
             admission: None,
+            checkpoint: None,
+            file: None,
         }
+    }
+
+    /// The exact result of a checkpoint.
+    pub(crate) fn exact(recipe: Arc<Recipe>, checkpoint: EvaluationCheckpoint) -> Self {
+        let built = checkpoint.built();
+        Self {
+            recipe,
+            model: built.model.clone(),
+            body: built.result,
+            tolerance_mm: Rational::zero(),
+            deformation: None,
+            offset: None,
+            face_keys: BTreeMap::new(),
+            edge_keys: BTreeMap::new(),
+            evidence: None,
+            admission: None,
+            checkpoint: Some(checkpoint),
+            file: None,
+        }
+    }
+
+    /// A body with stored tolerances, which is held as `body` of `model` and as a file.
+    pub(crate) fn filed(
+        recipe: Arc<Recipe>,
+        model: Model,
+        body: BodyId,
+        tolerance_mm: Rational,
+        file: FileBody,
+    ) -> Self {
+        Self {
+            recipe,
+            model,
+            body,
+            tolerance_mm,
+            deformation: None,
+            offset: None,
+            face_keys: BTreeMap::new(),
+            edge_keys: BTreeMap::new(),
+            evidence: None,
+            admission: None,
+            checkpoint: None,
+            file: Some(Arc::new(file)),
+        }
+    }
+
+    /// The exact evaluation, where the body is exact: later steps go on from it.
+    pub fn checkpoint(&self) -> Option<&EvaluationCheckpoint> {
+        self.checkpoint.as_ref()
+    }
+
+    /// The opened file that holds the body, one entry for each lump, where a file does.
+    /// Display, measuring and export can read it as they read any import.
+    pub fn opened(&self) -> Option<&Arc<OpenedStep>> {
+        self.file.as_deref().map(|file| &file.opened)
+    }
+
+    /// The STEP file the body was written to. `None` where no step wrote one.
+    pub fn step_bytes(&self) -> Option<&[u8]> {
+        let file = self.file.as_deref()?;
+        file.step.as_deref().map(Vec::as_slice)
+    }
+
+    /// Where the body touches itself, or two of its lumps touch, without a shared edge,
+    /// such as two bores that meet along a line: one point for each contact of two faces.
+    /// The wall or the gap has no thickness there, so a maker should be told.
+    pub fn touches(&self) -> &[[f64; 3]] {
+        self.file.as_deref().map_or(&[], |file| &file.touches)
     }
 
     /// The same body with the admission that proved it edge by edge.
@@ -80,8 +168,12 @@ impl ModelBody {
         self.face_keys.get(&face).map(String::as_str)
     }
 
-    /// The origins of every face, by the key its maker gave it.
+    /// The origins of every face: by its name in [`Self::opened`] where a file holds the
+    /// body, and by the key its maker gave it otherwise.
     pub fn face_origins(&self) -> BTreeMap<String, Vec<Origin>> {
+        if let Some(file) = &self.file {
+            return file.origins.clone();
+        }
         self.face_keys
             .iter()
             .map(|(face, key)| (key.clone(), self.model.face_origins(*face).to_vec()))
@@ -104,8 +196,8 @@ impl ModelBody {
         self.body
     }
 
-    /// The tolerance the body was checked within, in millimetres. No vertex or
-    /// edge of it has a wider one.
+    /// The tolerance the body states, in millimetres, zero for an exact one. No vertex
+    /// or edge of it has a wider one.
     pub fn tolerance_mm(&self) -> &Rational {
         &self.tolerance_mm
     }

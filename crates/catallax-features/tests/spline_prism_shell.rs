@@ -51,9 +51,11 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
 fn fitted_walls(recipe: &Recipe) -> Arc<ModelBody> {
     let (outcome, work) = build(recipe);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("a spline prism shell builds only within a tolerance");
-    };
+    let EvaluationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     println!("{}: build {work:?}", recipe.name);
     result
 }
@@ -233,11 +235,13 @@ fn shells_the_fit_cannot_build_keep_named_refusals() {
 /// The volume of an answer within a tolerance.
 fn volume(recipe: &Recipe) -> f64 {
     let (outcome, work) = build(recipe);
-    let EvaluationOutcome::Tolerant(built) = outcome.unwrap() else {
-        panic!("a body within a tolerance: {work:?}");
-    };
+    let EvaluationOutcome::Model(built) = outcome.unwrap();
+    assert!(
+        built.opened().is_some(),
+        "a body within a tolerance: {work:?}"
+    );
     let dec = &mut Decider::default();
-    weigh_opened(built.opened(), 0, 1e-9, dec)
+    weigh_opened(built.opened().unwrap(), 0, 1e-9, dec)
         .unwrap()
         .0
         .volume

@@ -124,11 +124,10 @@ fn assert_pattern_origins(
     [corner, size]: [[f64; 3]; 2],
     back: &dyn Fn(usize, [f64; 3]) -> [f64; 3],
 ) {
-    let EvaluationOutcome::Tolerant(edited) = build(recipe).0.unwrap() else {
-        panic!("{pattern}: a cut across fitted rounds states a tolerance");
-    };
+    let EvaluationOutcome::Model(edited) = build(recipe).0.unwrap();
+    assert!(edited.opened().is_some(), "a file holds the body");
     let mut points = std::collections::BTreeMap::<String, Vec<[f64; 3]>>::new();
-    let opened = edited.opened();
+    let opened = edited.opened().unwrap();
     for body in 0..opened.bodies().len() {
         let options = PreviewOptions::default();
         let mesh = drawing::of_opened(opened, body, &options, &mut Decider::default()).unwrap();
@@ -141,7 +140,7 @@ fn assert_pattern_origins(
         }
     }
     let mut counts = vec![0; expected.len()];
-    for (key, origins) in edited.face_origins() {
+    for (key, origins) in &edited.face_origins() {
         let mut named = None;
         for origin in origins {
             let found = match &origin.role {
@@ -504,12 +503,11 @@ fn a_long_rod_cuts_along_a_tall_boss() {
 
 /// Holds a line through a body that states a tolerance to the lengths of it that are inside.
 fn assert_spans(outcome: &EvaluationOutcome, line: [[f64; 3]; 2], expected: &[[f64; 2]]) {
-    let EvaluationOutcome::Tolerant(result) = outcome else {
-        panic!("the step states a tolerance");
-    };
+    let EvaluationOutcome::Model(result) = outcome;
+    assert!(result.opened().is_some(), "a file holds the body");
     let dec = &mut Decider::default();
     let step = StepId::new("read").unwrap();
-    let solid = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
+    let solid = EditSolid::of_opened(result.opened().unwrap(), &step, None, dec).unwrap();
     let spans = solid.spans_inside(&[line], dec).unwrap().remove(0).unwrap();
     assert_eq!(spans.len(), expected.len(), "{spans:?}");
     for (have, want) in spans.iter().flatten().zip(expected.iter().flatten()) {

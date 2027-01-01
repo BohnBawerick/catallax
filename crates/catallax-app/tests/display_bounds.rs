@@ -1121,8 +1121,10 @@ fn checked_corpus_faces_stay_within_their_reported_bounds() {
             },
         );
         let body = match body {
-            Ok(EvaluatedApplicationOutcome::Exact(body)) => body,
-            Ok(EvaluatedApplicationOutcome::Tolerant(_)) => {
+            Ok(EvaluatedApplicationOutcome::Model(body)) if body.checkpoint().is_some() => {
+                body.checkpoint().expect("matched as exact").clone()
+            }
+            Ok(EvaluatedApplicationOutcome::Model(body)) if body.opened().is_some() => {
                 eprintln!("{case}: tolerant outcome has no per-face exact display bound");
                 continue;
             }
@@ -1135,7 +1137,7 @@ fn checked_corpus_faces_stay_within_their_reported_bounds() {
                 continue;
             }
         };
-        let built = body.checkpoint.built();
+        let built = body.built();
         let started = Instant::now();
         let (mesh, work) = with_operation_budget(u64::MAX, || {
             mesh_body(

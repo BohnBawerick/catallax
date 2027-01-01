@@ -777,28 +777,7 @@ fn build(
             let profile = &profiles[profile];
             crate::check_face_profile(&profile.pose, dec)?;
             let support = &bodies[body];
-            let planes = model
-                .faces_of_body(support.body)
-                .into_iter()
-                .filter(|id| {
-                    model
-                        .face_origins(*id)
-                        .iter()
-                        .any(|origin| face.matches(origin))
-                })
-                .map(|id| {
-                    let native = model.face(id);
-                    let catallax_shapes::Surface::Plane(plane) =
-                        model.geom().surface(native.surface)
-                    else {
-                        return Err(Refusal::new(
-                            "extrude.nonplanar-face",
-                            "the sketch support is not planar",
-                        ));
-                    };
-                    Ok(plane.clone())
-                })
-                .collect::<Result<Vec<_>, Refusal>>()?;
+            let planes = support_planes(model, support.body, face)?;
             let map = crate::face_placement(
                 &planes,
                 &vector(normal_direction),
@@ -2327,4 +2306,33 @@ mod tests {
         // A point as near to two edges may be at a cut of one edge.
         assert!(!own_fault(&Refusal::new("recipe.ambiguous-reference", "")));
     }
+}
+
+/// The planes of the faces of a body that a reference names, which a sketch can lie on.
+pub(crate) fn support_planes(
+    model: &Model,
+    body: BodyId,
+    face: &catallax_recipe::OriginPattern,
+) -> Result<Vec<catallax_shapes::Plane>, Refusal> {
+    model
+        .faces_of_body(body)
+        .into_iter()
+        .filter(|id| {
+            model
+                .face_origins(*id)
+                .iter()
+                .any(|origin| face.matches(origin))
+        })
+        .map(|id| {
+            let native = model.face(id);
+            let catallax_shapes::Surface::Plane(plane) = model.geom().surface(native.surface)
+            else {
+                return Err(Refusal::new(
+                    "extrude.nonplanar-face",
+                    "the sketch support is not planar",
+                ));
+            };
+            Ok(plane.clone())
+        })
+        .collect()
 }

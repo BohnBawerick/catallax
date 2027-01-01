@@ -507,7 +507,8 @@ async fn check_corpus(adapter: wgpu::Adapter) {
         let started = std::time::Instant::now();
         let result: Result<(), String> = async {
             match outcome {
-                EvaluationOutcome::Exact(checkpoint) => {
+                EvaluationOutcome::Model(checkpoint) if checkpoint.checkpoint().is_some() => {
+            let checkpoint = checkpoint.checkpoint().expect("matched as exact").clone();
                     let built = checkpoint.built();
                     let description =
                         describe_body(&built.model, built.result, &corpus_display_options())
@@ -550,7 +551,7 @@ async fn check_corpus(adapter: wgpu::Adapter) {
                     }))
                     .map_err(|_| "geometry check failed".to_owned())
                 }
-                EvaluationOutcome::Tolerant(_) => {
+                EvaluationOutcome::Model(body) if body.opened().is_some() => {
                     Err("a body with a stated tolerance has no GPU description".to_owned())
                 }
                 EvaluationOutcome::Model(body) if body.admission().is_none() => {

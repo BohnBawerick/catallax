@@ -5,9 +5,8 @@
 //! each part is written to (docs/evidence/cage-forms.md).
 
 use catallax_features::form::form_surface;
-use catallax_features::{
-    EvaluationOutcome, ImportFiles, TolerantEvaluation, evaluate_incremental_outcome,
-};
+use catallax_features::model_body::ModelBody;
+use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
 use catallax_import::tolerant::edit;
 use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, with_operation_budget};
@@ -81,7 +80,7 @@ fn mouth(step: &str, base: &str) -> Vec<Value> {
     ]
 }
 
-fn build(name: &str, steps: &[Value]) -> Arc<TolerantEvaluation> {
+fn build(name: &str, steps: &[Value]) -> Arc<ModelBody> {
     let result = steps.last().unwrap()["id"].clone();
     let recipe = json!({"format": FORMAT_V6, "name": "part", "steps": steps, "result": result});
     let recipe = Recipe::parse(&recipe.to_string()).unwrap();
@@ -89,14 +88,14 @@ fn build(name: &str, steps: &[Value]) -> Arc<TolerantEvaluation> {
         evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), &mut Decider::default())
     });
     match built {
-        Ok(EvaluationOutcome::Tolerant(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
         other => panic!("{name}: {other:?} {work:?}"),
     }
 }
 
 /// The volume over the result's own faces, and the error it states.
-fn volume(result: &TolerantEvaluation) -> [f64; 2] {
-    let opened = result.opened();
+fn volume(result: &ModelBody) -> [f64; 2] {
+    let opened = result.opened().unwrap();
     let mut sum = [0.0; 2];
     for i in 0..opened.bodies().len() {
         let dec = &mut Decider::default();
@@ -109,7 +108,7 @@ fn volume(result: &TolerantEvaluation) -> [f64; 2] {
 
 /// The volume is the expected one within the error it states and `digits`, what the
 /// expected one itself is known to.
-fn agrees(name: &str, result: &TolerantEvaluation, expected: f64, digits: f64) {
+fn agrees(name: &str, result: &ModelBody, expected: f64, digits: f64) {
     let [found, error] = volume(result);
     let off = (found - expected).abs();
     println!(
@@ -131,7 +130,7 @@ fn check(part: &str, stages: Vec<(&str, Vec<Value>, f64)>) {
         steps.extend(more);
         let name = format!("{part} {stage}");
         let result = build(&name, &steps);
-        assert_eq!(result.opened().bodies().len(), 1, "{name}");
+        assert_eq!(result.opened().unwrap().bodies().len(), 1, "{name}");
         assert!(result.touches().is_empty(), "{name}");
         assert!(result.face_origins().values().all(|o| !o.is_empty()));
         agrees(&name, &result, expected, 1e-6);
@@ -233,7 +232,7 @@ fn a_twisted_bar_takes_a_cut_and_joins_a_plate() {
         ("join", plate, 16_000.0 + 40.0 * 40.0 * 10.0 - 400.0 * 5.0),
     ] {
         let result = build(name, &[bar.as_slice(), &more].concat());
-        assert_eq!(result.opened().bodies().len(), 1, "{name}");
+        assert_eq!(result.opened().unwrap().bodies().len(), 1, "{name}");
         agrees(name, &result, expected, 1e-9);
     }
 }

@@ -228,6 +228,8 @@ struct Told {
     unsure: Option<(u64, Option<String>)>,
     /// What it weighs with the names of its faces, for one accuracy.
     weight: Option<(u64, f64, Arc<Weighed>)>,
+    /// Whether the copies of its edges on its faces were made, paid for and let go.
+    followed: bool,
 }
 
 /// What a body weighs, with the name of each of its faces.
@@ -616,9 +618,35 @@ impl OpenedStep {
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
-        let solid = self.solid(index, dec)?;
-        let made = solid.followed(self.file.stated().as_ref(), dec)?;
+        let paid = self.told(index, |told| told.followed);
+        let made = if paid {
+            uncharged_memo(|| self.follow(index, dec))?
+        } else {
+            self.follow(index, dec)?
+        };
         Ok(kept.get_or_init(|| Arc::new(made)))
+    }
+
+    /// [`Self::followed`] for one who reads the body once and keeps nothing of it. The
+    /// copies of a large body's edges on its faces are large, and once its weight is known
+    /// they are needed no more. Whoever asks for them later has them made again, and is
+    /// not charged for what was paid for here.
+    pub(super) fn followed_once(
+        &self,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<Arc<Filled>, Error> {
+        if let Some(solid) = self.bodies[index].followed.get() {
+            return Ok(Arc::clone(solid));
+        }
+        let made = self.follow(index, dec)?;
+        self.told(index, |told| told.followed = true);
+        Ok(Arc::new(made))
+    }
+
+    fn follow(&self, index: usize, dec: &mut Decider) -> Result<Filled, Error> {
+        let solid = self.solid(index, dec)?;
+        solid.followed(self.file.stated().as_ref(), dec)
     }
 
     /// The model a body was built and proved exactly in, and where in it. `None` for a

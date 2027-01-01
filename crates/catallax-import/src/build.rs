@@ -339,16 +339,9 @@ fn build_placed(
     // Whether the next way is the fit, and the most it may spend.
     let mut turns = std::collections::VecDeque::new();
     let spline = has_spline_faces(&solid.faces);
-    let ring_spline = solid.faces.iter().any(|face| {
-        face.loops.iter().any(|bound| {
-            bound.edges.iter().any(|edge| {
-                matches!(edge.curve, Curve::BSpline(_)) && edge.start.point == edge.end.point
-            })
-        })
-    });
     let stands = !spline && fit::stands(&solid.faces);
     if spline {
-        if respelled || ring_spline {
+        if respelled || has_cut_rings(&solid.faces) {
             turns.push_back((false, FIT_WORK));
         }
     } else if stands {
@@ -494,6 +487,28 @@ fn read_for_build(solid: &Solid) -> Option<Solid> {
         changed |= bounds::end_at_tip(face);
     }
     changed.then_some(read)
+}
+
+/// Whether a closed spline edge lies between two faces that are not splines, as
+/// where a drill cuts a ring or a ball: the exact build derives such an edge from
+/// its two faces.
+fn has_cut_rings(faces: &[StepFace]) -> bool {
+    let on_spline: std::collections::BTreeSet<&str> = faces
+        .iter()
+        .filter(|face| matches!(face.surface, Surface::BSpline(_)))
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| &bound.edges)
+        .map(|edge| edge.edge.as_str())
+        .collect();
+    let mut edges = faces
+        .iter()
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| &bound.edges);
+    edges.any(|edge| {
+        matches!(edge.curve, Curve::BSpline(_))
+            && edge.start.point == edge.end.point
+            && !on_spline.contains(edge.edge.as_str())
+    })
 }
 
 fn has_spline_faces(faces: &[StepFace]) -> bool {

@@ -45,6 +45,25 @@ fn patch_work(carrier: &catallax_shapes::spline_tools::RationalSplineSurface) ->
         .saturating_mul(limbs.saturating_mul(4))
 }
 
+/// Whether a spline is a turned face as this kernel writes it: closed the first
+/// way only, on four rational quadratic arcs over evenly spaced knots. A swept
+/// surface that the reader turned itself is not one.
+fn saved_turn(source: &StepSplineSurface) -> bool {
+    let knots = source.geometry.knots()[0];
+    if source.swept
+        || source.closed != [Some(true), Some(false)]
+        || source.geometry.degrees()[0] != 2
+        || knots.len() != 12
+    {
+        return false;
+    }
+    let step = &knots[3] - &knots[0];
+    knots
+        .iter()
+        .zip([0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4])
+        .all(|(knot, arcs)| *knot == &knots[0] + &(&step * &Rational::from_i64(arcs)))
+}
+
 pub(crate) fn surface(
     face: &Face,
     source: &StepSplineSurface,
@@ -55,11 +74,13 @@ pub(crate) fn surface(
         source.closed[0] == Some(true),
         source.closed[1] == Some(true),
     ];
-    // A STEP revolution with an open meridian already has an approximate
-    // opening path; only a periodic closed spline, or a trimmed IGES
-    // revolution, needs the atlas as its exact support.
-    let atlas_fallback =
-        periodic.iter().any(|&closed| closed) || source.source_format == crate::SourceFormat::Iges;
+    // The atlas is the exact support of a fully periodic surface, of an IGES
+    // surface, and of a turned face as this kernel saves it. Other STEP surfaces
+    // closed one way open within a tolerance: their exact build does not end,
+    // and trying it takes many times as long as opening the part.
+    let atlas_fallback = periodic == [true, true]
+        || source.source_format == crate::SourceFormat::Iges
+        || saved_turn(source);
     let result = (|| {
         dec.charge_work(patch_work(carrier))?;
         let trimmed = rectangular_trim(face, source, dec)?

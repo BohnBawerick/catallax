@@ -1116,7 +1116,7 @@ pub(super) fn build(
             fit,
         } => {
             let target = &bodies[body];
-            let exact = |model: &mut Model, dec: &mut Decider| {
+            let mut exact = |model: &mut Model, dec: &mut Decider| {
                 let closure = corner.unwrap_or(catallax_recipe::FilletCorner::Cliff);
                 if let Some(catallax_recipe::FilletOverflow::KeepNeighbours(limits)) = overflow {
                     crate::fillet_build::fillet_setback::build(
@@ -1187,7 +1187,7 @@ pub(super) fn build(
                     maximum = maximum.max(radius.clone());
                 }
             }
-            let exact = |model: &mut Model, dec: &mut Decider| {
+            let mut exact = |model: &mut Model, dec: &mut Decider| {
                 crate::fillet_build::build_variable(
                     model,
                     target.body,

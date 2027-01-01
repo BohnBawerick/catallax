@@ -92,7 +92,7 @@ fn made(
         work.used + work.refunded + work.uncharged
     };
     let (used, refunded, before) = (work().used, work().refunded, counted());
-    let exact = || {
+    let mut exact = || {
         step::build(
             Way::Exact,
             recipe,

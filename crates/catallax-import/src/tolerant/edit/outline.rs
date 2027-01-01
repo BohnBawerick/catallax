@@ -2716,10 +2716,22 @@ mod tests {
             };
             let solid = Solid {
                 vertices: corners.map(|p| Vertex { p, tol: 0.0 }).to_vec(),
-                edges: vec![line(4, 0), circle, line(0, 1), line(1, 2), line(2, 3), line(3, 4)],
+                edges: vec![
+                    line(4, 0),
+                    circle,
+                    line(0, 1),
+                    line(1, 2),
+                    line(2, 3),
+                    line(3, 4),
+                ],
                 ..Solid::default()
             };
-            let row: Vec<Use> = (0..6).map(|edge| Use { edge, forward: true }).collect();
+            let row: Vec<Use> = (0..6)
+                .map(|edge| Use {
+                    edge,
+                    forward: true,
+                })
+                .collect();
             simple(&solid, &plane, true, &Shape::of(&plane), &row).len()
         };
         assert_eq!(cut(0.0), 2);

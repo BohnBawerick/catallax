@@ -1394,7 +1394,8 @@ pub(crate) fn boolean_by(
         Kind::Intersect => {
             for lump in &targets {
                 for tool in &tools {
-                    if let Outcome::Joined(solid) = pair(lump, tool, kind, corners, &mut near, dec)? {
+                    if let Outcome::Joined(solid) = pair(lump, tool, kind, corners, &mut near, dec)?
+                    {
                         out.push(solid);
                     }
                 }

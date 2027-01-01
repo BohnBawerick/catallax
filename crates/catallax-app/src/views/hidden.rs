@@ -88,7 +88,10 @@ mod generator;
 pub(super) mod geo;
 mod open_conic;
 mod ray;
+mod sampled;
 mod surface;
+
+pub use sampled::VIEW_SAMPLED_MARK;
 
 pub use assembly::{AssemblyStroke, AssemblyView, InstanceView, assembly_drawing, assembly_view};
 use geo::{Box3, Geo, Sheet, V3};
@@ -2154,6 +2157,10 @@ fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<
 /// [`VIEW_RAY_MARK`] mark. Lines along the view draw nothing and are left
 /// out.
 ///
+/// A solid that is not exact, with stored tolerances or faces known by their parameters
+/// alone, is drawn from its display mesh instead: contours, edges and visibility are sampled
+/// in binary64, and the answer carries a [`VIEW_SAMPLED_MARK`] mark.
+///
 /// Edges keep their ids. A contour generator that runs along an edge is
 /// drawn as that edge, whose pieces there are not smooth. Seams are marked,
 /// not dropped. Edges on intersection branches without a closed form, patch
@@ -2182,6 +2189,9 @@ pub fn hidden_line_view(
         dec.check_deadline()?;
         if direction.is_zero() {
             return Err(Refusal::new("app.view-direction", "view direction is zero"));
+        }
+        if model.body(body).kind == BodyKind::Solid && sampled::serves(model, body) {
+            return sampled::view(model, body, direction, dec);
         }
         let mut part = prepare(model, body, direction.to_real(), dec)?;
         let mut notes = Notes::default();

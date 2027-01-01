@@ -295,6 +295,7 @@ impl numerical_fillet::Context {
             | Operation::ExtrudeNext { .. }
             | Operation::Twist { .. }
             | Operation::Bend { .. }
+            | Operation::Fill { .. }
                 if !self.opened.is_empty() => {}
             _ => return false,
         }
@@ -635,6 +636,17 @@ impl numerical_fillet::Context {
                     role: Role::End,
                 };
                 source.sweep_up_to(limit, &sweep, along, &[end], dec)?
+            }
+            // The exact filler, on the body's own edges.
+            Operation::Fill {
+                boundary: None,
+                body: Some(body),
+                face: Some(face),
+            } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                let (mut own, body) = source.to_model(dec)?;
+                let (made, _) = crate::fill::face_of(&mut own, body, face, &step.id, dec)?;
+                EditSolid::of_model(&own, made, dec)?.named(&self.name)
             }
             _ => return Ok(false),
         };

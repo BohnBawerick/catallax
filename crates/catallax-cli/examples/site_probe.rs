@@ -95,7 +95,7 @@ fn measure_exact(model: &Model, body: catallax_topology::BodyId) -> Result<Value
 }
 
 fn open_command(args: &[String]) -> Result<Value, String> {
-    let file = args.get(0).ok_or("open needs FILE")?;
+    let file = args.first().ok_or("open needs FILE")?;
     let out = args.get(1).ok_or("open needs OUT_DIR")?;
     let timing_only = args.iter().any(|a| a == "--timing-only");
     let path = Path::new(file);
@@ -217,7 +217,7 @@ fn parse_recipe(value: &Value) -> Result<Recipe, String> {
 }
 
 fn build_command(args: &[String]) -> Result<Value, String> {
-    let request_file = args.get(0).ok_or("build needs REQUEST.json")?;
+    let request_file = args.first().ok_or("build needs REQUEST.json")?;
     let out = args.get(1).ok_or("build needs OUT_DIR")?;
     let request: Value =
         serde_json::from_slice(&fs::read(request_file).map_err(|e| e.to_string())?)
@@ -318,7 +318,7 @@ fn build_command(args: &[String]) -> Result<Value, String> {
 }
 
 fn views_command(args: &[String]) -> Result<Value, String> {
-    let request_file = args.get(0).ok_or("views needs REQUEST.json")?;
+    let request_file = args.first().ok_or("views needs REQUEST.json")?;
     let _out = args.get(1);
     let request: Value =
         serde_json::from_slice(&fs::read(request_file).map_err(|e| e.to_string())?)

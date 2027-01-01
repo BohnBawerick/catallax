@@ -70,6 +70,117 @@ pub(crate) struct Repair {
 /// What the faces of a sewn body say of their marks. All that was wrong is turned.
 pub(crate) type Sided = Result<(), crate::geometry_source::UnsureSide>;
 
+/// The cosine past which two faces go on from each other: 0.008 degrees. A flat cone meets
+/// its base at an angle far wider than that.
+const TANGENT: f64 = 1.0 - 1e-8;
+
+/// A face with one loop of edges and loops that are single corners, which folds back on a
+/// face that goes on smoothly from it: at some edge their normals point against each other,
+/// and at none the same way. Two faces cannot join so. Some files mark an eighth of a ball
+/// that way and list the ball's far pole beside it, and read as marked the face is the other
+/// seven eighths. Its sense is turned and the corners are left out. Where every edge is
+/// sharp, either part of the surface may be meant, and the file's word stands.
+fn turn_folded_faces(
+    body: &mut Draft,
+    reader: &mut super::plain::PlainReader<'_>,
+    plan: &mut Plan,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    let cornered = |face: &DraftFace| {
+        let with_edges = face
+            .loops
+            .iter()
+            .filter(|own| !own.edges.is_empty())
+            .count();
+        with_edges == 1 && face.loops.iter().any(|own| own.vertex.is_some())
+    };
+    let faces: Vec<&DraftFace> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
+    let suspects: Vec<usize> = (0..faces.len()).filter(|&k| cornered(faces[k])).collect();
+    if suspects.is_empty() {
+        return Ok(());
+    }
+    let mut uses: Vec<Vec<usize>> = vec![Vec::new(); body.edges.len()];
+    for (place, face) in faces.iter().enumerate() {
+        for usage in face.loops.iter().flat_map(|own| &own.edges) {
+            dec.charge_work(1)?;
+            uses[usage.edge].push(place);
+        }
+    }
+    let mut meter = super::plain::Meter::default();
+    let mut normal = |face: &DraftFace, at: [f64; 3], dec: &mut Decider| {
+        let Some(id) = face
+            .name
+            .strip_prefix('#')
+            .and_then(|name| name.parse().ok())
+        else {
+            return Ok::<_, Error>(None);
+        };
+        let crate::geometry_source::Topology::Face {
+            surface: Some(surface),
+            ..
+        } = reader.source().topology(id, dec)?
+        else {
+            return Ok(None);
+        };
+        let Some(surface) = reader.surface(surface, dec)? else {
+            return Ok(None);
+        };
+        let found = surface.normal_near(at, &mut meter);
+        meter.charge(dec)?;
+        let sense = if face.same_sense { 1.0 } else { -1.0 };
+        Ok(found.map(|own| own.map(|x| sense * x)))
+    };
+    let mut folded = Vec::new();
+    for place in suspects {
+        let face = faces[place];
+        // Edges where the face beside goes on from this one the wrong way, and the right.
+        let [mut against, mut along] = [0, 0];
+        for usage in face.loops.iter().flat_map(|own| &own.edges) {
+            let [one, other] = uses[usage.edge][..] else {
+                continue;
+            };
+            let beside = if one == place { other } else { one };
+            // Halfway along the chord, which each surface takes to its own nearest point:
+            // on a circle, the middle of the arc.
+            let [from, to] = body.edges[usage.edge].vertices.map(|v| {
+                body.vertices[v]
+                    .source
+                    .point
+                    .each_ref()
+                    .map(Rational::to_f64_nearest)
+            });
+            let at = std::array::from_fn(|k| 0.5 * (from[k] + to[k]));
+            let pair = (normal(face, at, dec)?, normal(faces[beside], at, dec)?);
+            let (Some(own), Some(next)) = pair else {
+                continue;
+            };
+            let lean: f64 = (0..3).map(|k| own[k] * next[k]).sum();
+            if beside != place {
+                against += usize::from(lean < -TANGENT);
+                along += usize::from(lean > TANGENT);
+            }
+        }
+        if against > 0 && along == 0 {
+            folded.push(place);
+        }
+    }
+    let name = body.name.clone();
+    let faces = body.shells.iter_mut().flat_map(|shell| &mut shell.faces);
+    for (place, face) in faces.enumerate() {
+        if !folded.contains(&place) {
+            continue;
+        }
+        face.same_sense = !face.same_sense;
+        face.loops.retain(|own| !own.edges.is_empty());
+        plan.changes.push(Change::FaceReversed {
+            body: name.clone(),
+            face: face.name.clone(),
+            cause: "folded-against-its-neighbours".into(),
+        });
+    }
+    Ok(())
+}
+
 /// The source entity that declares a body.
 fn entity_of(body: &Draft) -> Option<crate::geometry_source::EntityId> {
     body.name.strip_prefix('#')?.parse().ok()
@@ -251,6 +362,7 @@ pub(crate) fn repair_native_topology(
     *stage = super::reading::Stage::Sewing;
     native_sewing::sew(&mut candidate, reader, &mut plan, dec)?;
     *stage = super::reading::Stage::ShellIncidence;
+    turn_folded_faces(&mut candidate, reader, &mut plan, dec)?;
     checks::shells(&mut candidate, &mut plan, dec)?;
     // A source that declares no solid may be a sheet. The incidence check that
     // follows refuses one no sheet can have.

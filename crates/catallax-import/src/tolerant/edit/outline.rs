@@ -2276,6 +2276,7 @@ fn simple(
     for k in 0..row.len() {
         if let Some(at) = held.iter().position(|h| one(*h, k))
             && !flat_part(&held[at..])
+            && !grazing(solid, row, &held[at..], starts[k])
         {
             let part = held.split_off(at);
             out.push(part.into_iter().map(|i| row[i]).collect());
@@ -2284,6 +2285,32 @@ fn simple(
     }
     out.push(held.into_iter().map(|i| row[i]).collect());
     out
+}
+
+/// An edge farther off its faces than this is loose where another leaves a
+/// corner along it: a fitted curve is not.
+const LOOSE: f64 = 10.0 * JOIN;
+
+/// Whether the part of a boundary that would be cut off at a corner leaves the
+/// corner along the rest of it, with a loose edge there. A reader tells two
+/// boundaries that touch apart by how they leave the corner, and takes loose
+/// ones that leave it along each other for boundaries that cross. The one
+/// boundary that passes the corner twice is read right.
+fn grazing(solid: &Solid, row: &[Use], part: &[usize], corner: usize) -> bool {
+    let mut ways: [Vec<(V, f64)>; 2] = [Vec::new(), Vec::new()];
+    for (i, u) in row.iter().enumerate() {
+        let e = &solid.edges[u.edge];
+        for end in (0..2).filter(|end| e.ends[*end] == corner) {
+            if let Some(way) = e.curve.tangent(e.range[end]) {
+                ways[usize::from(part.contains(&i))].push((way, e.tol));
+            }
+        }
+    }
+    let [rest, own] = ways;
+    own.iter().any(|(way, tol)| {
+        rest.iter()
+            .any(|(other, wide)| tol.max(*wide) > LOOSE && norm(cross(*way, *other)) <= 1e-3)
+    })
 }
 
 /// Gives every face boundaries that each pass a place once, and makes a face
@@ -2647,6 +2674,68 @@ mod tests {
             r: 10.0,
             slope: 0.5
         }));
+    }
+
+    /// A square with a circle inside that touches its lower side at a corner, as one
+    /// boundary. With tight edges the circle is a hole of its own. A loose circle
+    /// that leaves the corner along the side stays in the boundary.
+    #[test]
+    fn a_loose_ring_along_its_corner_stays_in_the_boundary() {
+        let plane = Surface::Plane(Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap());
+        let corners = [
+            [5.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let line = |a: usize, b: usize| {
+            let d = std::array::from_fn(|i| corners[b][i] - corners[a][i]);
+            let long = norm(d);
+            Edge {
+                curve: Arc::new(Curve::Line {
+                    o: corners[a],
+                    d: d.map(|x| x / long),
+                }),
+                range: [0.0, long],
+                ends: [a, b],
+                tol: 0.0,
+            }
+        };
+        let down = Frame::new([5.0, 1.0, 0.0], [0.0, 0.0, -1.0], Some([0.0, -1.0, 0.0])).unwrap();
+        let cut = |tol: f64| {
+            let circle = Edge {
+                curve: Arc::new(Curve::Ellipse {
+                    f: down,
+                    a: 1.0,
+                    b: 1.0,
+                }),
+                range: [0.0, TAU],
+                ends: [0, 0],
+                tol,
+            };
+            let solid = Solid {
+                vertices: corners.map(|p| Vertex { p, tol: 0.0 }).to_vec(),
+                edges: vec![
+                    line(4, 0),
+                    circle,
+                    line(0, 1),
+                    line(1, 2),
+                    line(2, 3),
+                    line(3, 4),
+                ],
+                ..Solid::default()
+            };
+            let row: Vec<Use> = (0..6)
+                .map(|edge| Use {
+                    edge,
+                    forward: true,
+                })
+                .collect();
+            simple(&solid, &plane, true, &Shape::of(&plane), &row).len()
+        };
+        assert_eq!(cut(0.0), 2);
+        assert_eq!(cut(0.005), 1);
     }
 
     /// A ball of 10 mm cut by a plane that goes by its pole: the rim goes once round the

@@ -143,11 +143,16 @@ struct Work<'a> {
 }
 
 impl<'a> Work<'a> {
-    fn new(target: &'a Solid, tool: &'a Solid, dec: &mut Decider) -> Result<Self, Refusal> {
+    fn new(
+        target: &'a Solid,
+        tool: &'a Solid,
+        corners: Corners,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let reads = [Read::new(target, dec)?, Read::new(tool, dec)?];
-        let mut vertices = zones(target);
+        let mut vertices = zones(target, corners);
         let start = vertices.len();
-        vertices.extend(zones(tool));
+        vertices.extend(zones(tool, corners));
         let made = vertices.len();
         let solids = [target, tool];
         let shift = [0, start];
@@ -695,7 +700,13 @@ impl<'a> Work<'a> {
 /// walls that are each 1 off a corner leave edges that end 1.41 from it, and
 /// meet 1.73 from it. An edge of another body that lies in two of the faces
 /// goes through the third there, and that is the corner and no second one.
-fn zones(solid: &Solid) -> Vec<Vertex> {
+///
+/// Surfaces that touch come together anywhere along their contact, so a point far
+/// along it says nothing of the corner, and held corners do not go there. Surfaces
+/// that cross at a shallow angle meet as far off, and that is their corner. Which
+/// of the two it is shows in what can be built: a judged Boolean holds its corners
+/// back first, and takes the meeting point where that is refused.
+fn zones(solid: &Solid, corners: Corners) -> Vec<Vertex> {
     let mut out = solid.vertices.clone();
     if out.iter().all(|v| v.tol <= JOIN) {
         return out;
@@ -714,11 +725,17 @@ fn zones(solid: &Solid) -> Vec<Vertex> {
             }
         }
     }
+    let mut bounds = Bounds::EMPTY;
+    for v in &solid.vertices {
+        bounds.take(v.p);
+    }
+    let widest = widest_corner(bounds.size());
     for (i, v) in out.iter_mut().enumerate().filter(|(_, v)| v.tol > JOIN) {
         let surfaces = faces[i].iter().map(|face| &*solid.faces[*face].surface);
         // Not half way to the next corner: that one is another place.
         if let Some(p) = common_point(surfaces.collect(), v.p)
             && dist(p, v.p) < 0.5 * beside[i]
+            && (corners == Corners::Met || dist(p, v.p) <= v.tol + widest)
         {
             v.tol = v.tol.max(dist(p, v.p));
         }
@@ -1311,6 +1328,36 @@ pub(crate) fn boolean(
     kind: Kind,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    boolean_by([target, tool], kind, Corners::Met, dec)
+}
+
+/// How far a loose corner is taken in where the faces at it meet. See [`zones`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Corners {
+    /// To the point where they meet.
+    Met,
+    /// No farther than one corner may stand for, on faces that touch.
+    Held,
+}
+
+/// Whether [`Corners::Held`] leaves a corner of either body narrower than
+/// [`Corners::Met`] does, so that the Boolean by the one is another than by the
+/// other.
+pub(crate) fn corners_differ(solids: [&Solid; 2]) -> bool {
+    solids.into_iter().any(|solid| {
+        let met = zones(solid, Corners::Met);
+        let held = zones(solid, Corners::Held);
+        met.iter().zip(&held).any(|(met, held)| met.tol > held.tol)
+    })
+}
+
+/// [`boolean`] with loose corners taken one way or the other.
+pub(crate) fn boolean_by(
+    [target, tool]: [&Solid; 2],
+    kind: Kind,
+    corners: Corners,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
     let (targets, tools) = (
         super::write::parts(target, dec)?,
         super::write::parts(tool, dec)?,
@@ -1330,7 +1377,7 @@ pub(crate) fn boolean(
                 for tool in &tools {
                     let mut next = Vec::new();
                     for lump in rest {
-                        match pair(&lump, tool, kind, &mut near, dec)? {
+                        match pair(&lump, tool, kind, corners, &mut near, dec)? {
                             Outcome::Apart => next.push(lump),
                             Outcome::Empty => {}
                             Outcome::Joined(solid) => {
@@ -1343,11 +1390,12 @@ pub(crate) fn boolean(
                 out.extend(rest);
             }
         }
-        Kind::Unite => out = unite(targets, tools, &mut near, dec)?,
+        Kind::Unite => out = unite(targets, tools, corners, &mut near, dec)?,
         Kind::Intersect => {
             for lump in &targets {
                 for tool in &tools {
-                    if let Outcome::Joined(solid) = pair(lump, tool, kind, &mut near, dec)? {
+                    if let Outcome::Joined(solid) = pair(lump, tool, kind, corners, &mut near, dec)?
+                    {
                         out.push(solid);
                     }
                 }
@@ -1388,7 +1436,8 @@ pub(crate) fn imprinted(
             dec,
             |loose, near, dec| {
                 let along = (&[][..], &[][..]);
-                let Some(cuts) = cuts(&lump, tool, None, along, loose, near, dec)? else {
+                let how = (loose, Corners::Met);
+                let Some(cuts) = cuts(&lump, tool, None, along, how, near, dec)? else {
                     return Ok(None);
                 };
                 let mut regions = Vec::new();
@@ -1458,6 +1507,7 @@ pub(super) fn touching(
 fn unite(
     targets: Vec<Solid>,
     tools: Vec<Solid>,
+    corners: Corners,
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Vec<Solid>, Refusal> {
@@ -1468,7 +1518,8 @@ fn unite(
     let mut made: BTreeMap<[usize; 2], Solid> = BTreeMap::new();
     for a in 0..first {
         for b in first..lumps.len() {
-            if let Outcome::Joined(solid) = pair(&lumps[a], &lumps[b], Kind::Unite, near, dec)? {
+            let made_of = pair(&lumps[a], &lumps[b], Kind::Unite, corners, near, dec)?;
+            if let Outcome::Joined(solid) = made_of {
                 links.push([a, b]);
                 made.insert([a, b], solid);
             }
@@ -1492,7 +1543,7 @@ fn unite(
             own.push(next);
             whole = Some(match whole {
                 None => made.remove(&link).expect("what the pair makes"),
-                Some(whole) => match pair(&whole, &lumps[next], Kind::Unite, near, dec)? {
+                Some(whole) => match pair(&whole, &lumps[next], Kind::Unite, corners, near, dec)? {
                     Outcome::Joined(solid) => solid,
                     Outcome::Apart | Outcome::Empty => {
                         return Err(refuse(
@@ -1546,17 +1597,10 @@ type OwnContact = (usize, [usize; 2], Section);
 
 impl Cuts<'_> {
     /// The parts that some pieces cut a face into.
-    fn regions(
-        &self,
-        side: usize,
-        face: usize,
-        across: &[usize],
-        dec: &mut Decider,
-    ) -> Result<Vec<Region>, Refusal> {
-        let work = &self.work;
-        let f = &work.reads[side].solid.faces[face];
-        let rows: Vec<Vec<Dart>> = f
-            .loops
+    /// The loops of a face by the pieces of its edges.
+    fn rows(&self, side: usize, face: usize) -> Vec<Vec<Dart>> {
+        let f = &self.work.reads[side].solid.faces[face];
+        f.loops
             .iter()
             .map(|row| {
                 row.iter()
@@ -1579,7 +1623,19 @@ impl Cuts<'_> {
                     .collect()
             })
             .filter(|row: &Vec<Dart>| !row.is_empty())
-            .collect();
+            .collect()
+    }
+
+    fn regions(
+        &self,
+        side: usize,
+        face: usize,
+        across: &[usize],
+        dec: &mut Decider,
+    ) -> Result<Vec<Region>, Refusal> {
+        let work = &self.work;
+        let f = &work.reads[side].solid.faces[face];
+        let rows = self.rows(side, face);
         dec.charge_work(1 + 4 * across.len() as u64)?;
         // Each face of the other body that goes through this one along a
         // piece has the other body's inside on one hand of the piece and its
@@ -1649,11 +1705,21 @@ impl Cuts<'_> {
 
     /// A part of a face as a face.
     fn face(&self, region: &Region) -> Face {
+        // A face that no curve crosses keeps its loops as they are. One may pass
+        // a corner twice, as one round a pole of its surface does, and parting
+        // it there would leave two rings that a reader takes for other faces.
+        let as_it_was = region.loops == self.rows(region.side, region.face);
         Face {
             loops: region
                 .loops
                 .iter()
-                .flat_map(|row| simple_loops(row, &self.work.pieces))
+                .flat_map(|row| {
+                    if as_it_was {
+                        vec![row.clone()]
+                    } else {
+                        simple_loops(row, &self.work.pieces)
+                    }
+                })
                 .map(|row| {
                     row.iter()
                         .map(|d| Use {
@@ -1677,17 +1743,18 @@ const SLACK: f64 = super::sheet::JOINT;
 ///
 /// Where the second is an open sheet, it tells which pairs of faces share
 /// nothing but edges it has already, and which lie in one surface. The faces are
-/// cut along the contacts in `along` too. `loose` is told in [`as_loose`].
+/// cut along the contacts in `along` too. `loose` is told in [`as_loose`], and
+/// `corners` in [`zones`].
 fn cuts<'a>(
     target: &'a Solid,
     tool: &'a Solid,
     sheet: Option<&Sheet>,
     (along_contacts, own_contacts): (&[Contact], &[OwnContact]),
-    loose: bool,
+    (loose, corners): (bool, Corners),
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Option<Cuts<'a>>, Refusal> {
-    let mut work = Work::new(target, tool, dec)?;
+    let mut work = Work::new(target, tool, corners, dec)?;
     work.loose = loose;
     if !work.reads[0]
         .bounds
@@ -2041,6 +2108,7 @@ fn pair(
     target: &Solid,
     tool: &Solid,
     kind: Kind,
+    corners: Corners,
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Outcome, Refusal> {
@@ -2049,7 +2117,7 @@ fn pair(
         |_| true,
         near,
         dec,
-        |loose, near, dec| pair_with(target, tool, kind, loose, near, dec),
+        |loose, near, dec| pair_with(target, tool, kind, (loose, corners), near, dec),
     )
 }
 
@@ -2096,11 +2164,11 @@ fn pair_with(
     target: &Solid,
     tool: &Solid,
     kind: Kind,
-    loose: bool,
+    how: (bool, Corners),
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Outcome, Refusal> {
-    let (made, contacts) = pair_along([target, tool], kind, (&[], &[]), loose, near, dec)?;
+    let (made, contacts) = pair_along([target, tool], kind, (&[], &[]), how, near, dec)?;
     let Outcome::Joined(whole) = &made else {
         return Ok(made);
     };
@@ -2114,7 +2182,7 @@ fn pair_with(
     }
     let mut close = Vec::new();
     let along = (&*contacts, &*own);
-    match pair_along([target, tool], kind, along, loose, &mut close, dec) {
+    match pair_along([target, tool], kind, along, how, &mut close, dec) {
         Ok((Outcome::Joined(parted), _)) if parted.shells().len() > whole.shells().len() => {
             near.extend(close);
             Ok(Outcome::Joined(parted))
@@ -2214,11 +2282,11 @@ fn pair_along(
     [target, tool]: [&Solid; 2],
     kind: Kind,
     along: (&[Contact], &[OwnContact]),
-    loose: bool,
+    how: (bool, Corners),
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<(Outcome, Vec<Contact>), Refusal> {
-    let Some(mut cuts) = cuts(target, tool, None, along, loose, near, dec)? else {
+    let Some(mut cuts) = cuts(target, tool, None, along, how, near, dec)? else {
         let outcome = if kind == Kind::Intersect {
             Outcome::Empty
         } else {
@@ -2513,7 +2581,8 @@ fn glue_with(
 ) -> Result<Glued, Refusal> {
     let mut near = Vec::new();
     let none: (&[Contact], &[OwnContact]) = (&[], &[]);
-    let cuts = cuts(body, &sheet.solid, Some(sheet), none, loose, &mut near, dec)?;
+    let how = (loose, Corners::Met);
+    let cuts = cuts(body, &sheet.solid, Some(sheet), none, how, &mut near, dec)?;
     let Some(mut cuts) = cuts else {
         return Ok(Glued::Lost);
     };
@@ -3864,4 +3933,68 @@ fn classify(
         }
     }
     Ok(classes)
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::*;
+
+    /// A cylinder, the plane that touches it along a line and a plane tilted a little
+    /// against that line meet exactly only some way along it. A corner that is within
+    /// its tolerance of all three already stays as wide as it was.
+    #[test]
+    fn a_corner_on_faces_that_touch_is_not_carried_along_the_contact() {
+        let frame = |o: V, z: V| Frame::new(o, z, None).expect("a direction");
+        let surfaces = [
+            Surface::Cylinder {
+                f: frame([0.0; 3], [1.0, 0.0, 0.0]),
+                r: 1.0,
+            },
+            Surface::Plane(frame([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])),
+            Surface::Plane(frame([0.0, 0.0, 1.0 - 0.000_84], [-0.004_6, 0.0, 1.0])),
+        ];
+        let vertex = |p, tol| Vertex { p, tol };
+        let solid = Solid {
+            vertices: vec![
+                vertex([0.0, 0.0, 1.0], 0.006_5),
+                vertex([0.0, 0.0, 3.0], 0.0),
+            ],
+            edges: vec![Edge {
+                curve: Arc::new(Curve::Line {
+                    o: [0.0, 0.0, 1.0],
+                    d: [0.0, 0.0, 1.0],
+                }),
+                range: [0.0, 2.0],
+                ends: [0, 1],
+                tol: 0.0,
+            }],
+            faces: surfaces
+                .into_iter()
+                .map(|surface| Face {
+                    surface: Arc::new(surface),
+                    same: true,
+                    loops: vec![vec![Use {
+                        edge: 0,
+                        forward: true,
+                    }]],
+                    points: Vec::new(),
+                    origins: Vec::new(),
+                    tol: 0.0,
+                    moved: 0.0,
+                    body: 0,
+                })
+                .collect(),
+            ..Solid::default()
+        };
+        let together = common_point(
+            solid.faces.iter().map(|f| &*f.surface).collect(),
+            solid.vertices[0].p,
+        );
+        assert!(
+            together.is_some_and(|p| (p[0] - 0.1826).abs() < 1e-3),
+            "{together:?}"
+        );
+        assert!(zones(&solid, Corners::Held)[0].tol < 0.012);
+        assert!(zones(&solid, Corners::Met)[0].tol > 0.1);
+    }
 }

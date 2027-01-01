@@ -86,11 +86,13 @@ fn cut(x: f64) -> f64 {
 }
 
 fn thick(why: &str, largest: Option<f64>) -> Refusal {
+    stated(why, largest, "the largest that works is")
+}
+
+fn stated(why: &str, largest: Option<f64>, what: &str) -> Refusal {
     let most = largest
         .filter(|most| *most > 1e-3)
-        .map_or(String::new(), |most| {
-            format!("; the largest that works is {} mm", cut(most))
-        });
+        .map_or(String::new(), |most| format!("; {what} {} mm", cut(most)));
     refuse(THICK, format!("too thick: {why}{most}"))
 }
 
@@ -544,6 +546,10 @@ struct Build<'a> {
     beside: BTreeMap<(usize, usize), Known>,
     /// Why the distance is too large, each with the largest that is not.
     limits: Vec<(String, Option<f64>)>,
+    /// Whether a skin was left unasked because another is too tight already. Each that
+    /// is too tight costs far more to measure than the rest of the step, and one is
+    /// enough to refuse it.
+    skipped: bool,
     step: &'a StepId,
     /// Whether a moved face keeps the name of its face.
     keeps: bool,
@@ -1100,6 +1106,7 @@ impl Level<'_> {
             apart: BTreeSet::new(),
             beside: BTreeMap::new(),
             limits: Vec::new(),
+            skipped: false,
             step: self.step,
             keeps: self.keeps,
         };
@@ -1210,7 +1217,12 @@ impl Build<'_> {
         let least = |most: &Option<f64>| most.unwrap_or(0.0);
         let limits = std::mem::take(&mut self.limits).into_iter();
         let (why, most) = limits.min_by(|a, b| least(&a.1).total_cmp(&least(&b.1)))?;
-        Some(thick(&why, most))
+        // Where not every place was measured, another may allow less still.
+        Some(if self.skipped {
+            stated(&why, most, "no wall thicker than this works:")
+        } else {
+            thick(&why, most)
+        })
     }
 
     /// Cuts the edges of a key at a place, and gives the corner there. Every
@@ -1442,6 +1454,10 @@ impl Build<'_> {
             join_mm: JOINED,
             ..skin::SkinOptions::default()
         };
+        if !self.limits.is_empty() {
+            self.skipped = true;
+            return Ok(());
+        }
         let mut moved = skin::move_skin(&skin, self.by, options, dec);
         if let Err(skin::SkinRefusal::TooFar(limit)) = &moved
             && limit.why != skin::WallStop::Curve

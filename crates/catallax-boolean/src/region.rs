@@ -557,7 +557,7 @@ fn torus_chart<const CACHE: bool>(
     dec: &mut Decider,
 ) -> Result<(Projection, i64), Refusal> {
     let loops: Vec<_> = loop_groups.iter().flatten().copied().collect();
-    let choices: Vec<u32> = (0..crate::geometry::DIRECTION_ATTEMPTS).collect();
+    let choices = clear_of_sections(model, surface, &loops, dec)?;
     match chart_in_order::<CACHE>(
         model,
         surface,
@@ -590,6 +590,88 @@ fn torus_chart<const CACHE: bool>(
         work,
         dec,
     )
+}
+
+/// The torus chart choices in their fixed order, those whose parallel a plane meets
+/// last, where the plane cuts a closed section of the torus that bounds the face.
+///
+/// Such a parallel is a circle, and whether a plane meets it is one comparison. To find
+/// the same by sampling the section takes the whole allowance. Where the plane meets
+/// every parallel of the tube, each of the section's loops goes round the tube and
+/// crosses all of them, so no choice is clear and the face has no such chart.
+fn clear_of_sections(
+    model: &Model,
+    surface: &Surface,
+    loops: &[LoopId],
+    dec: &mut Decider,
+) -> Result<Vec<u32>, Refusal> {
+    const AROUND: u32 = 256;
+    let Surface::Torus(torus) = surface else {
+        unreachable!("torus chart");
+    };
+    let choices = 0..crate::geometry::DIRECTION_ATTEMPTS;
+    let mut planes = Vec::new();
+    for lp in loops {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            continue;
+        };
+        for coedge in coedges {
+            let edge = model.edge(model.coedge(*coedge).edge);
+            if let (None, None) = (edge.start, edge.end)
+                && let catallax_shapes::Curve::Intersection(branch) = model.geom().curve(edge.curve)
+            {
+                let pair = branch.surfaces.map(|side| model.geom().surface(side));
+                planes.extend(pair.into_iter().filter_map(|side| match side {
+                    Surface::Plane(plane) => Some(plane),
+                    _ => None,
+                }));
+            }
+        }
+    }
+    if planes.is_empty() {
+        return Ok(choices.collect());
+    }
+    let mut read = |value: &Real| -> Result<f64, Refusal> {
+        Ok(dec.enclose_at(value, 64)?.mid().to_f64_nearest())
+    };
+    let [major, minor] = [read(&torus.major)?, read(&torus.minor)?];
+    let axis = read(&torus.axis.norm_squared())?.sqrt();
+    let mut sections = Vec::with_capacity(planes.len());
+    for plane in planes {
+        let size = read(&plane.normal.norm_squared())?.sqrt();
+        let lean = read(&plane.normal.dot(&torus.axis))? / (size * axis);
+        let away = read(&plane.origin.minus(&torus.center).dot(&plane.normal))? / size;
+        sections.push([lean, (1.0 - lean * lean).max(0.0).sqrt(), away]);
+    }
+    // How far a plane is from the parallel at this angle round the tube. Below zero it
+    // meets it.
+    let free = |[lean, flat, away]: &[f64; 3], [c, s]: [f64; 2]| {
+        (minor * s * lean - away).abs() - (major + minor * c) * flat
+    };
+    // What lies between two of the angles looked at is no farther off than this.
+    let between = 2.0 * minor * std::f64::consts::TAU / f64::from(AROUND);
+    let round = |section: &[f64; 3]| {
+        (0..AROUND).all(|k| {
+            let (s, c) = (std::f64::consts::TAU * f64::from(k) / f64::from(AROUND)).sin_cos();
+            free(section, [c, s]) < -between
+        })
+    };
+    if sections.iter().any(round) {
+        return Err(refusal(
+            "boolean.torus-chart-required",
+            "a section of the torus goes round its tube, so no tube parallel is clear of it",
+        ));
+    }
+    let mut ordered = [Vec::new(), Vec::new()];
+    for choice in choices {
+        let Projection::Torus { pole, .. } = Projection::new(surface, i64::from(choice))? else {
+            unreachable!("torus chart");
+        };
+        let pole = [read(&pole[0])?, read(&pole[1])?];
+        let met = sections.iter().any(|section| free(section, pole) <= 0.0);
+        ordered[usize::from(met)].push(choice);
+    }
+    Ok(ordered.concat())
 }
 
 /// The first chart, among `choices` in their order, whose omitted tube

@@ -417,7 +417,7 @@ impl BodyEdit {
                 Some(edge) => Refusal::new(
                     "topology.edge-use",
                     format!(
-                        "edge {} bounds {} faces of a solid, and every edge bounds two",
+                        "edge {} has {} faces of the solid, and every edge has two",
                         self.edge_key(edge),
                         times[edge]
                     ),

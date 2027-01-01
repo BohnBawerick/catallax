@@ -249,11 +249,12 @@ fn a_wall_little_thicker_than_its_bore_is_off_is_a_solid() {
 
 #[test]
 fn a_rod_without_its_side_is_refused_for_the_edge_that_shows_it() {
+    // The two flats alone are two shells, and no line says which lies in which.
     let mut parts = periodic::annulus("2");
-    parts.faces.truncate(3);
+    parts.faces.truncate(2);
     let refusal = solid(&parts).unwrap_err();
     assert_eq!(refusal.code, "topology.edge-use");
-    assert!(refusal.detail.contains("outer-rim-0"), "{refusal:?}");
+    assert!(refusal.detail.contains("rim-0 "), "{refusal:?}");
 }
 
 /// One fault each in a body that is sound without it.

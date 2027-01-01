@@ -552,6 +552,35 @@ fn waiting(
     out
 }
 
+/// Refuses strips of continuous curvature that meet at a corner. Their mitre
+/// is not the shape the recipe defines there.
+fn meets(solid: &Solid, chosen: &[Chosen]) -> Result<(), Refusal> {
+    // The ways out of each vertex along the chosen edges.
+    let mut ways: BTreeMap<usize, Vec<V>> = BTreeMap::new();
+    for &(edge, _) in chosen {
+        let e = &solid.edges[edge];
+        for (k, sense) in [1.0, -1.0].into_iter().enumerate() {
+            let (_, d) = e.curve.at(e.range[k]);
+            if let Some(way) = unit(d) {
+                ways.entry(e.ends[k]).or_default().push(mul(way, sense));
+            }
+        }
+    }
+    let goes_on = |ways: &[V]| match ways {
+        [_] => true,
+        [a, b] => dot(*a, mul(*b, -1.0)) > BEND.cos(),
+        _ => false,
+    };
+    if ways.values().all(|ways| goes_on(ways)) {
+        return Ok(());
+    }
+    Err(refuse(
+        "fillet.unsupported-corner",
+        "Coming soon: rounds with continuous curvature that meet at a corner, on a part that is not \
+         exact",
+    ))
+}
+
 /// Replaces the chosen edges of a body of [`whole_edges`]. Also gives what is
 /// asked of the result.
 pub(crate) fn blend(
@@ -575,6 +604,9 @@ pub(crate) fn blend(
     let lumps = super::write::lumps(source, &shells, dec)?;
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen, ordered)?;
+    if matches!(kind, Blend::Curvature { .. }) {
+        meets(source, &chosen)?;
+    }
     let uses = users(source);
     let wants: Vec<Want> = chosen.iter().map(|c| Want::of(source, &uses, *c)).collect();
     let mut found = vec![false; wants.len()];

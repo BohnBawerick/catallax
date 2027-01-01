@@ -3,7 +3,9 @@
 use super::{Carrier, Path, Way};
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, along, cross, dot, length, scaled, sub, unit};
-use catallax_shapes::binary64::{Conic, Frame, Jet, Knot, Net, Round, Strand, Tube, Uv, climb};
+use catallax_shapes::binary64::{
+    Conic, Frame, Jet, Knot, Net, Round, Strand, SurfaceForm, Tube, Uv, climb,
+};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 

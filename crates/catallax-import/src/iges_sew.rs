@@ -18,12 +18,14 @@ use std::collections::BTreeMap;
 
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, Sign};
+use catallax_shapes::spline_tools::RationalSplineCurve;
 use catallax_topology::Model;
 
 use crate::exact::{cross, dot, is_zero, sub};
+use crate::iges::SewnGroup;
 use crate::{
-    Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, Placement, Solid, StepSplineSurface,
-    Surface, SurfaceModel, SurfaceShell, Vec3, Vertex,
+    Curve, Face, FaceLoop, FaceTolerance, ImportRefusal, OrientedEdge, Placement, Solid,
+    StepSplineCurve, StepSplineSurface, Surface, SurfaceModel, SurfaceShell, Vec3, Vertex,
 };
 
 /// One model-space boundary curve, with its ends along its own direction.
@@ -74,25 +76,46 @@ fn gap(face: &str, from: &Vec3, to: &Vec3) -> ImportRefusal {
 /// Puts the pieces of one boundary in travel order. Each piece is travelled
 /// from whichever end meets the previous piece; the first follows the second.
 pub(crate) fn chain(face: &str, pieces: Vec<Piece>) -> Result<Vec<(Piece, bool)>, ImportRefusal> {
+    chain_within(face, pieces, &Rational::zero())
+}
+
+/// Whether two points are the same point, or within `tolerance` of each other.
+fn within(a: &Vec3, b: &Vec3, tolerance: &Rational) -> bool {
+    if tolerance.sign() != Sign::Positive {
+        return a == b;
+    }
+    let d = sub(a, b);
+    dot(&d, &d) <= tolerance * tolerance
+}
+
+/// Puts the pieces of one boundary in travel order within a tolerance.
+pub(crate) fn chain_within(
+    face: &str,
+    pieces: Vec<Piece>,
+    tolerance: &Rational,
+) -> Result<Vec<(Piece, bool)>, ImportRefusal> {
     let Some(first) = pieces.first() else {
         return Err(ImportRefusal::Malformed {
             detail: format!("{face} has an empty boundary"),
         });
     };
     if pieces.len() == 1 {
-        if first.start != first.end {
+        if !within(&first.start, &first.end, tolerance) {
             return Err(gap(face, &first.end, &first.start));
         }
         return Ok(pieces.into_iter().map(|p| (p, true)).collect());
     }
     let next = &pieces[1];
-    let forward = if first.end == next.start || first.end == next.end {
-        true
-    } else if first.start == next.start || first.start == next.end {
-        false
-    } else {
-        return Err(gap(face, &first.end, &next.start));
-    };
+    let forward =
+        if within(&first.end, &next.start, tolerance) || within(&first.end, &next.end, tolerance) {
+            true
+        } else if within(&first.start, &next.start, tolerance)
+            || within(&first.start, &next.end, tolerance)
+        {
+            false
+        } else {
+            return Err(gap(face, &first.end, &next.start));
+        };
     let origin = if forward {
         first.start.clone()
     } else {
@@ -103,9 +126,9 @@ pub(crate) fn chain(face: &str, pieces: Vec<Piece>) -> Result<Vec<(Piece, bool)>
     for (i, piece) in pieces.into_iter().enumerate() {
         let along = if i == 0 {
             forward
-        } else if piece.start == at {
+        } else if within(&piece.start, &at, tolerance) {
             true
-        } else if piece.end == at {
+        } else if within(&piece.end, &at, tolerance) {
             false
         } else {
             return Err(gap(face, &at, &piece.start));
@@ -117,7 +140,7 @@ pub(crate) fn chain(face: &str, pieces: Vec<Piece>) -> Result<Vec<(Piece, bool)>
         };
         out.push((piece, along));
     }
-    if at != origin {
+    if !within(&at, &origin, tolerance) {
         return Err(gap(face, &at, &origin));
     }
     Ok(out)
@@ -180,7 +203,8 @@ pub(crate) fn key(piece: &Piece) -> (Key, bool) {
         }
         Curve::BSpline(spline) => {
             let g = &spline.geometry;
-            let along = a <= b;
+            let closed = a == b;
+            let along = if closed { true } else { a <= b };
             let w0 = g.weights()[0].clone();
             let mut controls: Vec<Vec3> = g.controls().to_vec();
             let mut weights: Vec<Rational> = g.weights().iter().map(|w| w / &w0).collect();
@@ -194,6 +218,30 @@ pub(crate) fn key(piece: &Piece) -> (Key, bool) {
                 let first = weights[0].clone();
                 weights = weights.iter().map(|w| w / &first).collect();
                 unit = unit.iter().rev().map(|k| &Rational::one() - k).collect();
+            }
+            if closed {
+                let mut reversed = controls.clone();
+                reversed.reverse();
+                let reverse_weights = {
+                    let mut reversed_weights = g.weights().to_vec();
+                    reversed_weights.reverse();
+                    let first = reversed_weights[0].clone();
+                    reversed_weights
+                        .iter()
+                        .map(|w| w / &first)
+                        .collect::<Vec<_>>()
+                };
+                let reverse_unit = unit
+                    .iter()
+                    .rev()
+                    .map(|k| &Rational::one() - k)
+                    .collect::<Vec<_>>();
+                if (&reversed, &reverse_weights, &reverse_unit) < (&controls, &weights, &unit) {
+                    return (
+                        Key::Spline(g.degree(), reversed, reverse_weights, reverse_unit),
+                        false,
+                    );
+                }
             }
             (Key::Spline(g.degree(), controls, weights, unit), along)
         }
@@ -373,11 +421,294 @@ fn find(parents: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+fn cell(value: &Rational, tolerance: &Rational) -> i64 {
+    let scaled = value / tolerance;
+    scaled.floor().to_i64().unwrap_or(0)
+}
+
+struct PointClusters {
+    tolerance: Rational,
+    points: Vec<Vec3>,
+    grid: BTreeMap<[i64; 3], Vec<usize>>,
+    lookup: BTreeMap<Vec3, Vec3>,
+}
+
+impl PointClusters {
+    fn new(tolerance: &Rational) -> Self {
+        Self {
+            tolerance: tolerance.clone(),
+            points: Vec::new(),
+            grid: BTreeMap::new(),
+            lookup: BTreeMap::new(),
+        }
+    }
+
+    fn canonical(&mut self, point: &Vec3) -> Vec3 {
+        if let Some(found) = self.lookup.get(point) {
+            return found.clone();
+        }
+        if self.tolerance.sign() != Sign::Positive {
+            self.lookup.insert(point.clone(), point.clone());
+            return point.clone();
+        }
+        let at = [
+            cell(&point[0], &self.tolerance),
+            cell(&point[1], &self.tolerance),
+            cell(&point[2], &self.tolerance),
+        ];
+        let limit = &self.tolerance * &self.tolerance;
+        let mut chosen = None;
+        'search: for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let key = [
+                        at[0].saturating_add(dx),
+                        at[1].saturating_add(dy),
+                        at[2].saturating_add(dz),
+                    ];
+                    if let Some(list) = self.grid.get(&key) {
+                        for &index in list {
+                            let d = sub(point, &self.points[index]);
+                            if dot(&d, &d) <= limit {
+                                chosen = Some(self.points[index].clone());
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let canonical = match chosen {
+            Some(point) => point,
+            None => {
+                let index = self.points.len();
+                self.points.push(point.clone());
+                self.grid.entry(at).or_default().push(index);
+                point.clone()
+            }
+        };
+        self.lookup.insert(point.clone(), canonical.clone());
+        canonical
+    }
+}
+
+fn point_movement(a: &Vec3, b: &Vec3) -> Rational {
+    (0..3).fold(Rational::zero(), |sum, i| sum + (&a[i] - &b[i]).abs())
+}
+
+fn axis_movement(old: &Vec3, new: &Vec3, radius: &Rational) -> Rational {
+    let same = (0..3).fold(Rational::zero(), |sum, i| sum + (&old[i] - &new[i]).abs());
+    let flipped = (0..3).fold(Rational::zero(), |sum, i| sum + (&old[i] + &new[i]).abs());
+    &same.min(flipped) * radius
+}
+
+fn canonical_radius(
+    radii: &mut Vec<Rational>,
+    radius: &Rational,
+    tolerance: &Rational,
+) -> Rational {
+    for found in radii.iter() {
+        if (radius - found).abs() <= tolerance.clone() {
+            return found.clone();
+        }
+    }
+    radii.push(radius.clone());
+    radius.clone()
+}
+
+fn canonical_direction(
+    directions: &mut Vec<Vec3>,
+    axis: &Vec3,
+    radius: &Rational,
+    tolerance: &Rational,
+) -> Vec3 {
+    let axis2 = dot(axis, axis);
+    let radius2 = radius * radius;
+    for found in directions.iter() {
+        let cr = cross(axis, found);
+        let cr2 = dot(&cr, &cr);
+        let fits = if tolerance.sign() == Sign::Positive {
+            let limit = tolerance * tolerance;
+            &cr2 * &radius2 <= &limit * &(&axis2 * &dot(found, found))
+        } else {
+            cr2.is_zero()
+        };
+        if fits {
+            return if dot(axis, found).sign() == Sign::Negative {
+                found.each_ref().map(|value| -value.clone())
+            } else {
+                found.clone()
+            };
+        }
+    }
+    directions.push(axis.clone());
+    axis.clone()
+}
+
+fn rebased(place: &Placement, origin: Vec3, axis: Vec3) -> Placement {
+    let axis2 = dot(&axis, &axis);
+    let fit = |candidate: &Vec3| -> Vec3 {
+        let along = &dot(candidate, &axis) / &axis2;
+        std::array::from_fn(|i| &candidate[i] - &(&along * &axis[i]))
+    };
+    let mut ref_dir = fit(&place.ref_dir);
+    if ref_dir.iter().all(Rational::is_zero) {
+        let pick = [Rational::one(), Rational::zero(), Rational::zero()];
+        ref_dir = fit(&pick);
+        if ref_dir.iter().all(Rational::is_zero) {
+            let pick = [Rational::zero(), Rational::one(), Rational::zero()];
+            ref_dir = fit(&pick);
+        }
+    }
+    Placement {
+        origin,
+        axis,
+        ref_dir,
+    }
+}
+
+/// Snaps boundary points, circles and spline controls that agree within the
+/// file's stated tolerance to one exact representative.
+fn canonicalize(
+    patches: &mut [Patch],
+    tolerance: &Rational,
+    dec: &Decider,
+) -> Result<Vec<Rational>, ImportRefusal> {
+    let mut all = Vec::new();
+    for patch in patches.iter() {
+        for ring in &patch.loops {
+            for (piece, _) in ring {
+                all.push(piece.start.clone());
+                all.push(piece.end.clone());
+                match &piece.curve {
+                    Curve::Circle(place, _) => all.push(place.origin.clone()),
+                    Curve::BSpline(spline) => {
+                        all.extend(spline.geometry.controls().iter().cloned())
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut points = PointClusters::new(tolerance);
+    for point in &all {
+        points.canonical(point);
+    }
+    let mut radii = Vec::new();
+    let mut directions = Vec::new();
+    let mut moved = vec![Rational::zero(); patches.len()];
+    for (patch_index, patch) in patches.iter_mut().enumerate() {
+        for ring in &mut patch.loops {
+            for (piece, _) in ring.iter_mut() {
+                let start = points.canonical(&piece.start);
+                let end = points.canonical(&piece.end);
+                let start_moved = point_movement(&piece.start, &start);
+                let end_moved = point_movement(&piece.end, &end);
+                let (curve, curve_moved) = match &piece.curve {
+                    Curve::Line(..) => (
+                        Curve::Line(start.clone(), sub(&end, &start)),
+                        Rational::zero(),
+                    ),
+                    Curve::Circle(place, radius) => {
+                        let center = points.canonical(&place.origin);
+                        let new_radius = canonical_radius(&mut radii, radius, tolerance);
+                        let axis = canonical_direction(
+                            &mut directions,
+                            &place.axis,
+                            &new_radius,
+                            tolerance,
+                        );
+                        let movement = point_movement(&place.origin, &center)
+                            .max((radius - &new_radius).abs())
+                            .max(axis_movement(&place.axis, &axis, &new_radius));
+                        let placement = rebased(place, center, axis);
+                        (Curve::Circle(placement, new_radius), movement)
+                    }
+                    Curve::BSpline(spline) => {
+                        let g = &spline.geometry;
+                        let controls: Vec<Vec3> = g
+                            .controls()
+                            .iter()
+                            .map(|point| points.canonical(point))
+                            .collect();
+                        let movement = g
+                            .controls()
+                            .iter()
+                            .zip(&controls)
+                            .fold(Rational::zero(), |most, (old, new)| {
+                                most.max(point_movement(old, new))
+                            });
+                        let geometry = RationalSplineCurve::new(
+                            g.degree(),
+                            g.knots().to_vec(),
+                            controls.clone(),
+                            g.weights().to_vec(),
+                            dec,
+                        )
+                        .map_err(crate::recognize::source_error)?;
+                        (
+                            Curve::BSpline(StepSplineCurve {
+                                geometry,
+                                closed: spline.closed,
+                                self_intersect: spline.self_intersect,
+                            }),
+                            movement,
+                        )
+                    }
+                    other => (other.clone(), Rational::zero()),
+                };
+                let movement = start_moved.max(end_moved).max(curve_moved);
+                if movement > moved[patch_index] {
+                    moved[patch_index] = movement;
+                }
+                piece.start = start;
+                piece.end = end;
+                piece.curve = curve;
+            }
+        }
+    }
+    Ok(moved)
+}
+
+fn feature_size_squared(faces: &[Face]) -> String {
+    let mut lengths = Vec::new();
+    for face in faces {
+        match &face.surface {
+            Surface::Cylinder(_, r) | Surface::Sphere(_, r) => lengths.push(r * r),
+            Surface::Torus(_, major, minor) => lengths.extend([major * major, minor * minor]),
+            _ => {}
+        }
+        for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
+            if let Curve::Circle(_, r) = &edge.curve {
+                lengths.push(r * r);
+            }
+            let chord = sub(&edge.end.point, &edge.start.point);
+            lengths.push(dot(&chord, &chord));
+        }
+    }
+    lengths
+        .into_iter()
+        .filter(|length| length.sign() == Sign::Positive)
+        .min()
+        .unwrap_or_else(Rational::zero)
+        .to_string()
+}
+
+fn upper_decimal(value: &Rational) -> String {
+    value.to_decimal_bounds(12).1
+}
+
 /// Sews faces into solids and surface models, in the order of their first face.
 pub(crate) fn sew(
-    patches: Vec<Patch>,
+    mut patches: Vec<Patch>,
     dec: &Decider,
-) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
+    tolerance: &Rational,
+) -> Result<SewnGroup, ImportRefusal> {
+    let moved = if tolerance.sign() == Sign::Positive {
+        canonicalize(&mut patches, tolerance, dec)?
+    } else {
+        vec![Rational::zero(); patches.len()]
+    };
     let sides: Vec<Sided> = patches.iter().map(sided).collect();
     // The first piece written for each key names the edge and fixes its data.
     let mut templates: BTreeMap<Key, (OrientedEdge, bool)> = BTreeMap::new();
@@ -480,10 +811,8 @@ pub(crate) fn sew(
                 .loops
                 .iter()
                 .enumerate()
-                .map(|(ring, pieces)| FaceLoop {
-                    outer: ring == 0,
-                    orientation: side.reversed[ring] == flip,
-                    edges: pieces
+                .map(|(ring, pieces)| {
+                    let mut edges: Vec<OrientedEdge> = pieces
                         .iter()
                         .map(|(piece, travel)| {
                             let (k, along_key) = key(piece);
@@ -493,8 +822,29 @@ pub(crate) fn sew(
                                 ..template.clone()
                             }
                         })
-                        .collect(),
-                    vertex: None,
+                        .collect();
+                    let mut cut = vec![false; edges.len()];
+                    for i in 0..edges.len() {
+                        for j in i + 1..edges.len() {
+                            if edges[i].edge == edges[j].edge
+                                && edges[i].forward != edges[j].forward
+                            {
+                                cut[i] = true;
+                                cut[j] = true;
+                            }
+                        }
+                    }
+                    edges = edges
+                        .into_iter()
+                        .zip(cut)
+                        .filter_map(|(edge, cut)| (!cut).then_some(edge))
+                        .collect();
+                    FaceLoop {
+                        outer: ring == 0,
+                        orientation: side.reversed[ring] == flip,
+                        edges,
+                        vertex: None,
+                    }
                 })
                 .collect();
             Face {
@@ -516,19 +866,36 @@ pub(crate) fn sew(
     ordered.sort_by_key(|members| members[0]);
     let mut solids = Vec::new();
     let mut surfaces = Vec::new();
+    let mut face_tolerances = Vec::new();
+    let approved = tolerance
+        .to_decimal_exact()
+        .unwrap_or_else(|| tolerance.to_decimal_bounds(17).1);
     for members in ordered {
         let name = patches[members[0]].name.clone();
         let closed = !members.iter().any(|f| boundary[*f]);
         let mut group: Vec<Face> = members.iter().map(|f| faces[*f].clone()).collect();
-        if closed {
-            if inside_out(&name, &group, dec)? {
-                for face in &mut group {
-                    face.same_sense = !face.same_sense;
-                    for bound in &mut face.loops {
-                        bound.orientation = !bound.orientation;
-                    }
+        if closed && inside_out(&name, &group, dec)? {
+            for face in &mut group {
+                face.same_sense = !face.same_sense;
+                for bound in &mut face.loops {
+                    bound.orientation = !bound.orientation;
                 }
             }
+        }
+        let feature = feature_size_squared(&group);
+        for member in &members {
+            if moved[*member].sign() == Sign::Positive {
+                face_tolerances.push(FaceTolerance {
+                    solid: name.clone(),
+                    face: patches[*member].name.clone(),
+                    deviation_lower_mm: "0".into(),
+                    deviation_upper_mm: upper_decimal(&moved[*member]),
+                    approved_tolerance_mm: approved.clone(),
+                    feature_size_squared_mm2: feature.clone(),
+                });
+            }
+        }
+        if closed {
             solids.push(Solid {
                 name,
                 faces: group,
@@ -546,7 +913,7 @@ pub(crate) fn sew(
             });
         }
     }
-    Ok((solids, surfaces))
+    Ok((solids, surfaces, face_tolerances))
 }
 
 /// Whether a scratch build of a closed group proves a negative volume. A

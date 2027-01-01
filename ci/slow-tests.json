@@ -588,6 +588,7 @@
   "catallax-import build::fit::tests::a_fitted_solid_builds_and_no_longer_does_with_one_number_a_trace_off": 6.3,
   "catallax-import build::spherical_and_toroidal_faces_off_their_circles_are_refused": 6.8,
   "catallax-import hollow_solids::walls_of_a_solid_and_of_its_hollows_move_and_save": 2.5,
+  "catallax-import iges_occt::a_turned_spline_body_opens_in_both_formats_and_weighs_its_formula": 97.8,
   "catallax-import native_tolerant::a_part_closed_at_a_pole_opens_again_from_its_own_saved_file": 2.9,
   "catallax-import native_tolerant::an_edge_of_no_length_bounds_nothing": 3.9,
   "catallax-import numerical::analytic::spline::p22_offset_carrier_replays_legacy_revolution_once": 9.3,

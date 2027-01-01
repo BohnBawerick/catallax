@@ -47,6 +47,23 @@ fn precedes(o: Outcome<StrictOrder>) -> Result<bool, NotVerified> {
     }
 }
 
+/// Whether the two surfaces cross transversely at a point on both.
+fn crossing_surfaces(
+    model: &Model,
+    fa: FaceId,
+    fb: FaceId,
+    at: PointId,
+    dec: &mut Decider,
+) -> Result<bool, NotVerified> {
+    let geom = model.geom();
+    let first = geom.normal(model.face(fa).surface, at, dec)?;
+    let second = geom.normal(model.face(fb).surface, at, dec)?;
+    Ok(matches!(
+        dec.sign(&first.cross(&second).norm_squared()),
+        Outcome::Proven(_)
+    ))
+}
+
 fn face_edges(model: &Model, face: FaceId) -> Vec<EdgeId> {
     let mut out = Vec::new();
     for &l in &model.face(face).loops {
@@ -292,8 +309,16 @@ fn curve_pieces_intersect(
                             model.geom().curve(curve),
                             catallax_shapes::Curve::BSpline(_)
                         ));
-                    let same =
-                        !finite_spline && coincident(same_curve(model.geom(), k, curve, dec))?;
+                    let mut same = false;
+                    let mut unproven = None;
+                    if !finite_spline {
+                        match same_curve(model.geom(), k, curve, dec) {
+                            Outcome::ProvenCoincident(_) => same = true,
+                            Outcome::Proven(_) => {}
+                            Outcome::NotExact(n) => unproven = Some(Refusal::from(n)),
+                            Outcome::Refused(r) => unproven = Some(r),
+                        }
+                    }
                     let mut on_k = false;
                     for v in [ends.0, ends.1].into_iter().flatten() {
                         if coincident(on_curve(model.geom(), k, v, dec))? {
@@ -301,7 +326,7 @@ fn curve_pieces_intersect(
                             on_k = true;
                         }
                     }
-                    if !same && !on_k && ends.0.is_none() {
+                    if !same && !on_k && ends.0.is_none() && ends.1.is_none() {
                         // A ring has no end to test; test a point of it.
                         let sample = exact(
                             arc_point(model.geom(), curve, None, None, dec)?,
@@ -309,10 +334,25 @@ fn curve_pieces_intersect(
                         )?;
                         let id = model.geom_mut().add_point(PointDef::Explicit(sample));
                         if coincident(on_curve(model.geom(), k, id, dec))? {
-                            return Err(uncovered(
-                                "a ring edge lies in both carriers and meets this curve without matching it",
-                            ));
+                            let ring_matches = !finite_spline
+                                && curve_is_closed(model.geom(), k, dec).unwrap_or(false)
+                                && crossing_surfaces(model, fa, fb, id, dec).unwrap_or(false);
+                            if ring_matches {
+                                // Both regular curves lie in the transverse
+                                // intersection of the two surfaces and meet:
+                                // a smooth 1-manifold through the point has one
+                                // local branch, so the whole closed component
+                                // is the ring.
+                                same = true;
+                            } else if unproven.is_none() {
+                                return Err(uncovered(
+                                    "a ring edge lies in both carriers and meets this curve without matching it",
+                                ));
+                            }
                         }
+                    }
+                    if !same && let Some(error) = unproven {
+                        return Err(error);
                     }
                 }
                 CurveSurface::Meets(list) => {

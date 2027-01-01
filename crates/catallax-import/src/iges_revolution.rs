@@ -23,7 +23,7 @@ use catallax_shapes::spline_tools::RationalSplineCurve;
 
 use crate::exact::{cross, dot, is_zero, rational_sqrt, sub};
 use crate::iges_sew::Piece;
-use crate::{Curve, ImportRefusal, Placement, StepSplineCurve, Surface, Vec3};
+use crate::{Curve, ImportRefusal, Placement, SemiAngle, StepSplineCurve, Surface, Vec3};
 
 /// Working precision of the angle enclosures, in bits.
 const BITS: u32 = 256;
@@ -82,6 +82,24 @@ pub(crate) enum Generatrix {
 }
 
 impl Generatrix {
+    /// The generatrix as an exact rational B-spline curve.
+    pub(crate) fn profile(&self, dec: &Decider) -> Result<StepSplineCurve, ImportRefusal> {
+        match self {
+            Self::Line { start, end, .. } => line_spline(start, end, dec),
+            Self::Arc {
+                centre,
+                start,
+                end,
+                normal,
+                ..
+            } => {
+                let r2 = dot(&sub(start, centre), &sub(start, centre));
+                arc_spline(centre, start, end, normal, &r2, dec)
+            }
+            Self::Spline { curve, .. } => Ok(curve.clone()),
+        }
+    }
+
     pub fn entity(&self) -> usize {
         match self {
             Self::Line { entity, .. } | Self::Arc { entity, .. } | Self::Spline { entity, .. } => {
@@ -126,6 +144,8 @@ pub(crate) struct Sweep {
     pub generatrix: Generatrix,
     /// An upper bound on any surface point's distance from the axis, in mm.
     pub reach: Rational,
+    /// The length tolerance the file states, in millimetres.
+    pub tolerance: Rational,
 }
 
 /// The half-plane bounded by the axis that holds the generatrix.
@@ -162,6 +182,56 @@ fn ball(q: &Rational) -> Ball {
 
 fn root(q: &Rational) -> Ball {
     ball(q).sqrt().expect("nonnegative square")
+}
+
+/// Whether `|sqrt(q) - r| <= tolerance`, proved with a ball.
+pub(crate) fn root_within(q: &Rational, r: &Rational, tolerance: &Rational) -> bool {
+    if tolerance.sign() != Sign::Positive {
+        return rational_sqrt(q).is_some_and(|exact| exact == *r);
+    }
+    let d = root(q) - ball(r);
+    d.hi() <= *tolerance && d.lo() >= -tolerance.clone()
+}
+
+/// The simplest rational square root of `q` within `tolerance`, when there is
+/// one.
+pub(crate) fn radius_within(q: &Rational, tolerance: &Rational) -> Option<Rational> {
+    if let Some(exact) = rational_sqrt(q) {
+        return Some(exact);
+    }
+    if tolerance.sign() != Sign::Positive {
+        return None;
+    }
+    let near = Rational::from_f64_exact(q.to_f64_nearest().sqrt())?;
+    let slack = &near * &Rational::from_ratio(1, 1_000_000_000_000_000)?;
+    let candidate = Rational::simplest_between(&(&near - &slack), &(&near + &slack))?;
+    root_within(q, &candidate, tolerance).then_some(candidate)
+}
+
+/// Whether `p` is within `tolerance` of the plane through `origin` with normal `normal`.
+fn plane_within(p: &Vec3, origin: &Vec3, normal: &Vec3, tolerance: &Rational) -> bool {
+    let d = dot(&sub(p, origin), normal);
+    if tolerance.sign() != Sign::Positive {
+        d.is_zero()
+    } else {
+        &d * &d <= tolerance * tolerance * dot(normal, normal)
+    }
+}
+
+/// Whether `p` lies in the closed half-space `(p - origin) . direction >= 0`
+/// or within `tolerance` outside it.
+fn side_within(p: &Vec3, origin: &Vec3, direction: &Vec3, tolerance: &Rational) -> bool {
+    let d = dot(&sub(p, origin), direction);
+    if d.sign() != Sign::Negative || tolerance.sign() != Sign::Positive {
+        return d.sign() != Sign::Negative;
+    }
+    &d * &d <= tolerance * tolerance * dot(direction, direction)
+}
+
+/// A short decimal rational for the angle of a rational slope.
+fn angle_of_slope(slope: &Rational) -> Rational {
+    let angle = ball(slope).atan();
+    Rational::parse(&angle.mid().to_decimal_bounds(15).0).unwrap_or_else(|_| Rational::zero())
 }
 
 fn positive(b: &Ball) -> bool {
@@ -210,6 +280,73 @@ fn arc_on_side(
         return true;
     }
     // Otherwise the arc must not pass its lowest point, in direction -f.
+    let away: Vec3 = f.each_ref().map(|x| -x.clone());
+    !arc_passes(n, &sub(s, c), &sub(e, c), &away)
+}
+
+fn within(a: &Vec3, b: &Vec3, tolerance: &Rational) -> bool {
+    if tolerance.sign() != Sign::Positive {
+        return a == b;
+    }
+    let d = sub(a, b);
+    dot(&d, &d) <= tolerance * tolerance
+}
+
+fn parallel_dirs(a: &Vec3, b: &Vec3, tolerance: &Rational) -> bool {
+    let cr = cross(a, b);
+    if tolerance.sign() != Sign::Positive {
+        return is_zero(&cr);
+    }
+    let limit = tolerance * tolerance;
+    dot(&cr, &cr) <= limit * (dot(a, a) * dot(b, b))
+}
+
+fn perpendicular_dirs(a: &Vec3, b: &Vec3, tolerance: &Rational) -> bool {
+    let d = dot(a, b);
+    if tolerance.sign() != Sign::Positive {
+        return d.is_zero();
+    }
+    let limit = tolerance * tolerance;
+    &d * &d <= limit * (dot(a, a) * dot(b, b))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn arc_on_side_within(
+    origin: &Vec3,
+    f: &Vec3,
+    c: &Vec3,
+    s: &Vec3,
+    e: &Vec3,
+    n: &Vec3,
+    radius: &Rational,
+    tolerance: &Rational,
+) -> bool {
+    let beta = |p: &Vec3| dot(&sub(p, origin), f);
+    let f2 = dot(f, f);
+    let relaxed = |v: &Rational| {
+        if v.sign() != Sign::Negative {
+            return true;
+        }
+        if tolerance.sign() != Sign::Positive {
+            return false;
+        }
+        let limit = tolerance * tolerance;
+        (v * v) <= (&limit * &f2)
+    };
+    if !relaxed(&beta(s)) || !relaxed(&beta(e)) {
+        return false;
+    }
+    let centre = beta(c);
+    if centre.sign() != Sign::Negative {
+        let margin = if tolerance.sign() == Sign::Positive {
+            radius - tolerance
+        } else {
+            radius.clone()
+        };
+        if margin.sign() != Sign::Positive || &centre * &centre >= &(&margin * &margin) * &f2 {
+            return true;
+        }
+    }
     let away: Vec3 = f.each_ref().map(|x| -x.clone());
     !arc_passes(n, &sub(s, c), &sub(e, c), &away)
 }
@@ -327,18 +464,29 @@ impl RawRevolution {
     }
 
     /// Strict reading: the written data must agree exactly.
+    #[cfg(test)]
     pub fn strict(&self, dec: &Decider) -> Result<ReadSurface, ImportRefusal> {
+        self.strict_within(dec, &Rational::zero())
+    }
+
+    /// Strict reading with a length tolerance from the file.
+    pub fn strict_within(
+        &self,
+        dec: &Decider,
+        tolerance: &Rational,
+    ) -> Result<ReadSurface, ImportRefusal> {
         if self.terminate <= self.start {
             return Err(self.refused("whose terminate angle is not above its start angle"));
         }
-        if let Some(why) = self.disagreement() {
+        if let Some(why) = self.disagreement(tolerance) {
             return Err(self.refused(why));
         }
-        self.surface(dec)
+        self.surface_within(dec, tolerance)
     }
 
-    /// How a generatrix arc's own data disagree, if they do.
-    fn disagreement(&self) -> Option<String> {
+    /// How a generatrix arc's own data disagree, if they do beyond the file's
+    /// resolution.
+    fn disagreement(&self, tolerance: &Rational) -> Option<String> {
         let Generatrix::Arc {
             entity,
             centre,
@@ -357,6 +505,13 @@ impl RawRevolution {
             return None;
         }
         let (lo, hi) = root_difference(&rs, &re);
+        // A tangential rounding of coordinates changes the squared radius only
+        // by about the square of a coordinate's last place; a radial one is
+        // larger and the arc still disagrees.
+        let tangent_rounding = Rational::from_ratio(1, 1_000_000_000_000_000_000).unwrap();
+        if tolerance.sign() == Sign::Positive && hi <= tangent_rounding {
+            return None;
+        }
         Some(format!(
             "whose generatrix D{entity} is a circular arc whose ends are not equidistant from its centre: their distances differ by {} to {} mm",
             lo.to_decimal_bounds(3).0,
@@ -366,7 +521,7 @@ impl RawRevolution {
 
     /// The half-plane bounded by the axis that holds the generatrix, refused
     /// when the generatrix leaves it.
-    fn frame(&self) -> Result<Frame, ImportRefusal> {
+    fn frame_within(&self, tolerance: &Rational) -> Result<Frame, ImportRefusal> {
         if is_zero(&self.axis) {
             return Err(ImportRefusal::Malformed {
                 detail: format!("D{} has an axis line of zero length", self.entity),
@@ -398,9 +553,8 @@ impl RawRevolution {
         };
         frame.reference = reference;
         let plane = cross(&frame.axis, &frame.reference);
-        let in_plane = |p: &Vec3| dot(&sub(p, &frame.origin), &plane).is_zero();
-        let on_side =
-            |p: &Vec3| dot(&sub(p, &frame.origin), &frame.reference).sign() != Sign::Negative;
+        let in_plane = |p: &Vec3| plane_within(p, &frame.origin, &plane, tolerance);
+        let on_side = |p: &Vec3| side_within(p, &frame.origin, &frame.reference, tolerance);
         let inside = match &self.generatrix {
             Generatrix::Line { start, end, .. } => {
                 in_plane(start) && in_plane(end) && on_side(start) && on_side(end)
@@ -442,12 +596,20 @@ impl RawRevolution {
 
     /// The exact surface of a generatrix whose data agree.
     pub fn surface(&self, dec: &Decider) -> Result<ReadSurface, ImportRefusal> {
-        let frame = self.frame()?;
-        let (surface, agrees) = self.specialized(&frame, dec)?;
+        self.surface_within(dec, &Rational::zero())
+    }
+
+    fn surface_within(
+        &self,
+        dec: &Decider,
+        tolerance: &Rational,
+    ) -> Result<ReadSurface, ImportRefusal> {
+        let frame = self.frame_within(tolerance)?;
+        let (surface, agrees) = self.specialized_within(&frame, dec, tolerance)?;
         Ok(ReadSurface {
             surface,
             agrees,
-            sweep: self.sweep(&frame)?,
+            sweep: self.sweep_within(&frame, tolerance)?,
         })
     }
 
@@ -458,7 +620,12 @@ impl RawRevolution {
         cross(tangent, &cross(&self.axis, &sub(p, &self.origin)))
     }
 
-    fn specialized(&self, frame: &Frame, dec: &Decider) -> Result<(Surface, bool), ImportRefusal> {
+    fn specialized_within(
+        &self,
+        frame: &Frame,
+        dec: &Decider,
+        tolerance: &Rational,
+    ) -> Result<(Surface, bool), ImportRefusal> {
         let place = |origin: Vec3| Placement {
             origin,
             axis: self.axis.clone(),
@@ -480,19 +647,75 @@ impl RawRevolution {
                 } else {
                     end
                 };
-                let normal = self.iges_normal(p, &tangent);
-                if dot(&tangent, &self.axis).is_zero() {
-                    let agrees = dot(&normal, &self.axis).sign() == Sign::Positive;
+                let axis = &self.axis;
+                let axis2 = dot(axis, axis);
+                let tangent2 = dot(&tangent, &tangent);
+                let axial = dot(&tangent, axis);
+                let axial_sq = &(&axial * &axial) / &axis2;
+                let perp_sq = &tangent2 - &axial_sq;
+                let (axial_small, perp_small) = if tolerance.sign() == Sign::Positive {
+                    let limit = tolerance * tolerance;
+                    (axial_sq <= limit, perp_sq <= limit)
+                } else {
+                    (axial.is_zero(), perp_sq.is_zero())
+                };
+                if axial_small && !perp_small {
+                    let normal = self.iges_normal(start, &tangent);
+                    let agrees = dot(&normal, axis).sign() == Sign::Positive;
                     return Ok((Surface::Plane(place(foot(start))), agrees));
                 }
-                if radial2(start) == radial2(end)
-                    && let Some(radius) = rational_sqrt(&radial2(start))
+                if perp_small
+                    && !axial_small
+                    && let Some(radius) = radius_within(&radial2(start), tolerance)
+                    && root_within(&radial2(start), &radius, tolerance)
+                    && root_within(&radial2(end), &radius, tolerance)
                 {
+                    let normal = self.iges_normal(p, &tangent);
                     let agrees = dot(&normal, &frame.radial(p)).sign() == Sign::Positive;
                     return Ok((
                         Surface::Cylinder(place(self.origin.clone()), radius),
                         agrees,
                     ));
+                }
+                if let (Some(r_start), Some(r_end)) = (
+                    radius_within(&radial2(start), tolerance),
+                    radius_within(&radial2(end), tolerance),
+                ) {
+                    let t = |q: &Vec3| &dot(&sub(q, &self.origin), axis) / &axis2;
+                    let (t_start, t_end) = (t(start), t(end));
+                    let dt = &t_end - &t_start;
+                    let dr = &r_end - &r_start;
+                    if dt.sign() != Sign::Zero && dr.sign() != Sign::Zero {
+                        let length = rational_sqrt(&axis2);
+                        let slope = match &length {
+                            Some(len) => &dr / &(&dt * len),
+                            None => &dr / &dt,
+                        };
+                        let (axis_dir, positive_slope) = if slope.sign() == Sign::Negative {
+                            (
+                                std::array::from_fn(|i| -axis[i].clone()),
+                                Rational::zero() - slope,
+                            )
+                        } else {
+                            (axis.clone(), slope)
+                        };
+                        let mut placed = place(foot(start));
+                        placed.axis = axis_dir;
+                        let normal = self.iges_normal(start, &tangent);
+                        let agrees = dot(&normal, &frame.radial(start)).sign() == Sign::Positive;
+                        return Ok((
+                            Surface::Cone(
+                                placed,
+                                r_start,
+                                SemiAngle {
+                                    value: angle_of_slope(&positive_slope),
+                                    degrees: false,
+                                    slope: Some(positive_slope),
+                                },
+                            ),
+                            agrees,
+                        ));
+                    }
                 }
             }
             Generatrix::Arc {
@@ -503,7 +726,18 @@ impl RawRevolution {
                 ..
             } => {
                 let r2 = dot(&sub(start, centre), &sub(start, centre));
-                if let Some(radius) = rational_sqrt(&r2) {
+                let r2_end = dot(&sub(end, centre), &sub(end, centre));
+                let radius = if let Some(exact) = rational_sqrt(&r2) {
+                    Some(exact)
+                } else if tolerance.sign() == Sign::Positive {
+                    radius_within(&r2, tolerance)
+                } else {
+                    None
+                };
+                if let Some(radius) = radius
+                    && root_within(&r2, &radius, tolerance)
+                    && root_within(&r2_end, &radius, tolerance)
+                {
                     // A regular point of the turn and the arc's tangent there.
                     let p = [
                         start.clone(),
@@ -516,10 +750,17 @@ impl RawRevolution {
                     let iges = self.iges_normal(&p, &cross(normal, &sub(&p, centre)));
                     let agrees = dot(&iges, &sub(&p, centre)).sign() == Sign::Positive;
                     let major2 = radial2(centre);
-                    if major2.is_zero() {
-                        return Ok((Surface::Sphere(place(centre.clone()), radius), agrees));
+                    let centered = if major2.is_zero() {
+                        true
+                    } else if tolerance.sign() == Sign::Positive {
+                        root(&major2).hi() <= *tolerance
+                    } else {
+                        false
+                    };
+                    if centered {
+                        return Ok((Surface::Sphere(place(foot(centre)), radius), agrees));
                     }
-                    if let Some(major) = rational_sqrt(&major2)
+                    if let Some(major) = radius_within(&major2, tolerance)
                         && major > radius
                     {
                         return Ok((Surface::Torus(place(foot(centre)), major, radius), agrees));
@@ -575,11 +816,16 @@ impl RawRevolution {
         }
     }
 
-    fn sweep(&self, frame: &Frame) -> Result<Option<Sweep>, ImportRefusal> {
+    fn sweep_within(
+        &self,
+        frame: &Frame,
+        tolerance: &Rational,
+    ) -> Result<Option<Sweep>, ImportRefusal> {
         let width = ball(&(&self.terminate - &self.start));
         let turn = &Ball::pi(BITS) * &ball(&Rational::from_i64(2));
         let short = &turn - &width;
-        let full = negative(&short);
+        let full =
+            negative(&short) || (tolerance.sign() == Sign::Positive && short.hi() <= *tolerance);
         if !full && !positive(&short) {
             return Err(self.refused("whose sweep could not be compared with a full turn"));
         }
@@ -594,6 +840,7 @@ impl RawRevolution {
             full,
             generatrix: self.generatrix.clone(),
             reach: self.reach(frame),
+            tolerance: tolerance.clone(),
         }))
     }
 }
@@ -691,7 +938,13 @@ impl Sweep {
     }
 
     fn on_axis(&self, p: &Vec3) -> bool {
-        is_zero(&cross(&sub(p, &self.origin), &self.axis))
+        let offset = cross(&sub(p, &self.origin), &self.axis);
+        if self.tolerance.sign() == Sign::Positive {
+            let limit = &self.tolerance * &self.tolerance;
+            dot(&offset, &offset) <= limit * dot(&self.axis, &self.axis)
+        } else {
+            is_zero(&offset)
+        }
     }
 
     /// An off-axis point and its angle, for a curve in a plane through the axis.
@@ -701,10 +954,25 @@ impl Sweep {
         let normal = cross(&self.axis, &sub(first, &self.origin));
         let side = reject(&sub(first, &self.origin), &self.axis);
         let fits = points.iter().all(|p| {
-            let v = sub(p, &self.origin);
-            dot(&v, &normal).is_zero() && dot(&v, &side).sign() != Sign::Negative
+            plane_within(p, &self.origin, &normal, &self.tolerance)
+                && side_within(p, &self.origin, &side, &self.tolerance)
         });
-        fits.then(|| self.angle(first).map(Extent::At)).flatten()
+        if !fits {
+            return None;
+        }
+        if self.tolerance.sign() == Sign::Positive {
+            let seam = cross(&self.axis, &self.reference);
+            let seam2 = dot(&seam, &seam);
+            let offset = sub(first, &self.origin);
+            let across = dot(&offset, &seam);
+            if seam2.sign() == Sign::Positive
+                && dot(&offset, &self.reference).sign() != Sign::Negative
+                && (&across * &across) <= (&self.tolerance * &self.tolerance) * seam2
+            {
+                return Some(Extent::At(ball(&Rational::zero())));
+            }
+        }
+        self.angle(first).map(Extent::At)
     }
 
     fn extent(&self, curve: &Curve, start: &Vec3, end: &Vec3) -> Result<Extent, &'static str> {
@@ -718,8 +986,8 @@ impl Sweep {
             Curve::Circle(place, radius) => {
                 let c = &place.origin;
                 let n = &place.axis;
-                if self.on_axis(c) && is_zero(&cross(n, &self.axis)) {
-                    if start == end {
+                if self.on_axis(c) && parallel_dirs(n, &self.axis, &self.tolerance) {
+                    if within(start, end, &self.tolerance) {
                         return Ok(Extent::Full);
                     }
                     let (a, b) = (
@@ -738,8 +1006,9 @@ impl Sweep {
                     return Ok(Extent::Span(from, span));
                 }
                 // A meridian arc lies in a plane through the axis, on one side.
-                let r2 = radius * radius;
-                if dot(n, &self.axis).is_zero() && dot(&sub(c, &self.origin), n).is_zero() {
+                if perpendicular_dirs(n, &self.axis, &self.tolerance)
+                    && plane_within(c, &self.origin, n, &self.tolerance)
+                {
                     let a = sub(start, c);
                     let quarter = add(c, &scale(&cross(n, &a), &unit_scale(n)));
                     let candidates = [start.clone(), end.clone(), quarter];
@@ -748,7 +1017,16 @@ impl Sweep {
                         .find(|p| !self.on_axis(p))
                         .ok_or("an arc on the axis")?;
                     let side = reject(&sub(off, &self.origin), &self.axis);
-                    if arc_on_side(&self.origin, &side, c, start, end, n, &r2) {
+                    if arc_on_side_within(
+                        &self.origin,
+                        &side,
+                        c,
+                        start,
+                        end,
+                        n,
+                        radius,
+                        &self.tolerance,
+                    ) {
                         return self.angle(off).map(Extent::At).ok_or("an arc on the axis");
                     }
                 }
@@ -895,8 +1173,22 @@ impl Sweep {
         face: &str,
         loops: &[Vec<(Piece, bool)>],
     ) -> Result<Vec<bool>, ImportRefusal> {
-        self.decide_sides(loops)
-            .map_err(|why| self.refusal(face, &why))
+        match self.decide_sides(loops) {
+            Ok(reversed) => Ok(reversed),
+            Err(why) => {
+                let ends = self
+                    .generatrix_ends()
+                    .map_err(|why| self.refusal(face, &why))?;
+                if self.full && self.on_axis(&ends.0) && self.on_axis(&ends.1) {
+                    // A full turn between two poles is a closed surface with
+                    // no band ends; its ordinary closed trims keep the IGES
+                    // left-of-loop side.
+                    Ok(vec![false; loops.len()])
+                } else {
+                    Err(self.refusal(face, &why))
+                }
+            }
+        }
     }
 
     fn decide_sides(&self, loops: &[Vec<(Piece, bool)>]) -> Result<Vec<bool>, String> {
@@ -1104,7 +1396,17 @@ impl Sweep {
         let (a, b) = self.generatrix_ends()?;
         let through = |q: &Vec3| {
             let d = sub(q, centre);
-            dot(&d, &self.axis).is_zero() && dot(&d, &d) == radius * radius
+            let coplanar = if self.tolerance.sign() == Sign::Positive {
+                plane_within(q, centre, &self.axis, &self.tolerance)
+            } else {
+                dot(&d, &self.axis).is_zero()
+            };
+            coplanar
+                && if self.tolerance.sign() == Sign::Positive {
+                    root_within(&dot(&d, &d), radius, &self.tolerance)
+                } else {
+                    dot(&d, &d) == radius * radius
+                }
         };
         match (through(&a), through(&b)) {
             (true, false) => Ok(Place::Start),
@@ -1177,6 +1479,8 @@ impl Sweep {
                 a = &a + &turn;
             } else if positive(&(&a - &turn)) || (&a - &turn).is_exact_zero() {
                 a = &a - &turn;
+            } else if self.full && a.is_exact_zero() {
+                return Ok(a);
             } else if self.full && !(positive(&a) && negative(&(&a - &turn))) {
                 break;
             } else {
@@ -1196,6 +1500,15 @@ impl Sweep {
             .map(|(piece, along)| self.placed(piece, *along))
             .collect::<Result<Vec<_>, _>>()?;
         let (a, b) = self.generatrix_ends()?;
+        // A full turn round a closed generatrix, or a seam loop through the
+        // poles with no parallel, bounds the whole closed surface. Its loop
+        // edges are seams, so its written direction decides nothing.
+        if self.full
+            && (within(&a, &b, &self.tolerance)
+                || placed.iter().all(|p| matches!(p, Placed::Meridian(_))))
+        {
+            return Ok(Shape::Closed { ccw: true });
+        }
         let mut total = zero.clone();
         let mut area = zero.clone();
         for (k, ((piece, along), here)) in ring.iter().zip(&placed).enumerate() {
@@ -1221,9 +1534,9 @@ impl Sweep {
                     ));
                 };
                 let (lo, hi) = self.end_positions()?;
-                let x = if *end == a {
+                let x = if within(end, &a, &self.tolerance) {
                     lo
-                } else if *end == b {
+                } else if within(end, &b, &self.tolerance) {
                     hi
                 } else {
                     return Err(format!(
@@ -1249,17 +1562,26 @@ impl Sweep {
                 Err("a trim loop whose side in the surface's parameters is not decided".into())
             }
             Some(w) if self.full => {
-                // One whole parallel, possibly in several arcs.
-                let mut circles = placed.iter().map(|p| match p {
+                // One whole parallel, possibly in several arcs, with any seam
+                // meridians through a pole beside it.
+                let mut circles = placed.iter().filter_map(|p| match p {
                     Placed::Parallel { centre, radius, .. } => Some((centre, radius)),
                     Placed::Meridian(_) => None,
                 });
-                let first = circles.next().flatten();
-                let Some((centre, radius)) =
-                    first.filter(|first| circles.all(|c| c == Some(*first)))
-                else {
+                let Some((centre, radius)) = circles.next() else {
                     return Err("a trim loop round the axis that is not one parallel".into());
                 };
+                if !circles.all(|c| c == (centre, radius)) {
+                    return Err("a trim loop round the axis that is not one parallel".into());
+                }
+                if !placed.iter().all(|p| match p {
+                    Placed::Parallel { .. } => true,
+                    Placed::Meridian(angle) => {
+                        self.unrolled(angle).is_ok_and(|a| a.is_exact_zero())
+                    }
+                }) {
+                    return Err("a trim loop round the axis that is not one parallel".into());
+                }
                 Ok(Shape::Round {
                     place: self.place(centre, radius, &ring[0].0.start)?,
                     with_turn: w > 0,
@@ -1347,7 +1669,7 @@ impl RawRevolution {
         }
         let mut repaired = self.clone();
         let mut moves = Vec::new();
-        if let Some(why) = self.disagreement() {
+        if let Some(why) = self.disagreement(&Rational::zero()) {
             let chosen = self.candidate(limit)?;
             let Generatrix::Arc { entity, normal, .. } = &self.generatrix else {
                 unreachable!("only an arc disagrees with itself");
@@ -1679,11 +2001,11 @@ mod tests {
             Surface::BSpline(s) if s.closed[0] == Some(true)
                 && s.source_format == crate::SourceFormat::Iges
         ));
-        // An oblique line is a cone, read as the same exact revolution.
+        // An oblique line is a cone with its exact rational slope.
         let cone = turned(line(["1", "0", "0"], ["2", "0", "3"]), "1")
             .strict(&dec)
             .unwrap();
-        assert!(matches!(&cone.surface, Surface::BSpline(_)));
+        assert!(matches!(&cone.surface, Surface::Cone(_, r, _) if *r == q("1")));
     }
 
     #[test]

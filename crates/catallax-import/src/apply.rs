@@ -77,13 +77,13 @@ pub fn apply_solid(
 
 fn apply_file(
     model: &mut Model,
-    file: StepFile,
+    mut file: StepFile,
     sha: String,
     name: &str,
     step: Option<&StepId>,
 ) -> Result<Imported, ImportRefusal> {
     let mut bodies = Vec::new();
-    let mut face_tolerances = Vec::new();
+    let mut face_tolerances = std::mem::take(&mut file.face_tolerances);
     let mut built_model = model.clone();
     for solid in &file.solids {
         let built = crate::build::build_solid_measured(&mut built_model, solid, step)?;

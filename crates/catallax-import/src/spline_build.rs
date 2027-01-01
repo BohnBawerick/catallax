@@ -4,7 +4,10 @@ use catallax_numbers::{
     Ball, Decider, Outcome, Rational, Real, RealPoly, Refusal, StrictSign, ZeroProof,
     current_operation_work,
 };
-use catallax_shapes::{BSplineCurve, Curve, Line, RPoint3, RVector3, RationalPatch, Surface};
+use catallax_shapes::{
+    BSplineCurve, Curve, Line, RPoint3, RVector3, RationalAtlas, RationalPatch, SplineSupport,
+    Surface,
+};
 
 use crate::{Face, ImportRefusal, OrientedEdge, SourceFormat, StepSplineSurface};
 
@@ -48,16 +51,37 @@ pub(crate) fn surface(
     dec: &mut Decider,
 ) -> Result<Surface, ImportRefusal> {
     let carrier = &source.geometry;
+    let periodic = [
+        source.closed[0] == Some(true),
+        source.closed[1] == Some(true),
+    ];
+    // A STEP revolution with an open meridian already has an approximate
+    // opening path; only a fully periodic closed spline, or a trimmed IGES
+    // revolution, needs the atlas as its exact support.
+    let atlas_fallback =
+        periodic == [true, true] || source.source_format == crate::SourceFormat::Iges;
     let result = (|| {
         dec.charge_work(patch_work(carrier))?;
         let trimmed = rectangular_trim(face, source, dec)?
             .map(|domain| carrier.extracted(domain.each_ref().map(|axis| axis.each_ref()), dec))
             .transpose()?;
-        RationalPatch::new(trimmed.as_ref().unwrap_or(carrier).to_surface(dec)?, dec)
+        let carrier = trimmed.as_ref().unwrap_or(carrier).to_surface(dec)?;
+        match RationalPatch::new(carrier.clone(), dec) {
+            Ok(patch) => Ok(Surface::BSpline(patch.into())),
+            Err(error) if atlas_fallback => {
+                let mut atlases =
+                    RationalAtlas::partition_with_polynomial_bounds(carrier, periodic, dec)?;
+                if atlases.len() == 1 {
+                    let atlas = atlases.pop().expect("one atlas");
+                    Ok(Surface::BSpline(SplineSupport::RationalAtlas(atlas)))
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
     })();
-    let support =
-        result.map_err(|error| refused(&face.name, "ADVANCED_FACE", "support admission", error))?;
-    Ok(Surface::BSpline(support.into()))
+    result.map_err(|error| refused(&face.name, "ADVANCED_FACE", "support admission", error))
 }
 
 // A nonplanar bilinear carrier has unique coordinates in the basis

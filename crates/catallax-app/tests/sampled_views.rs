@@ -67,6 +67,29 @@ fn every_kind_of_part_within_a_tolerance_is_shown_and_drawn_whole() {
         let shown = shown.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(shown.omitted.is_empty(), "{name}: {:?}", shown.omitted);
         shown.closed().unwrap_or_else(|e| panic!("{name}: {e}"));
+        // Its weights are answered, and say that they are measured and not proved.
+        let (weights, work) = with_operation_budget(20_000_000, || {
+            let dec = &mut Decider::default();
+            catallax_measure::mass_properties(model, body, &Default::default(), dec)
+        });
+        let weights = weights.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(work.used < 1_000_000, "{name}: {work:?}");
+        if model.largest_tolerance(body).is_some() {
+            let code = catallax_measure::MEASURED_MARK;
+            assert!(weights.marks.iter().any(|mark| mark.code == code), "{name}");
+        }
+        let drawn: f64 = (shown.triangles.iter())
+            .map(|t| {
+                let [a, b, c] = t.vertices.map(|i| shown.positions[i]);
+                let n = cross(b, c);
+                (a[0] * n[0] + a[1] * n[1] + a[2] * n[2]) / 6.0
+            })
+            .sum();
+        let volume = weights.value.volume.lo.to_f64_nearest();
+        assert!(
+            (drawn / volume - 1.0).abs() < 0.01,
+            "{name}: {drawn} {volume}"
+        );
         let z = |x: i64| Rational::from_i64(x);
         let (view, _) = with_operation_budget(20_000_000, || {
             let toward = RVector3::new(z(1), z(-2), z(3));

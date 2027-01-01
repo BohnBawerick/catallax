@@ -69,7 +69,7 @@ fn cut(axis: usize, at: &str, keep_lower: bool) -> NumericalEdit {
 }
 fn step(body: &FittedBody) -> Vec<u8> {
     let within = &body.options.tolerance_mm;
-    write_fitted(&body.model, body.body, within, &mut Decider::default())
+    write_fitted(&body.model, body.body, "", within, &mut Decider::default())
         .unwrap()
         .bytes
 }

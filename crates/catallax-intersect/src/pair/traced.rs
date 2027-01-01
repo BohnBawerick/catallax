@@ -11,21 +11,33 @@ pub(super) mod fitted;
 pub(crate) mod numerical;
 pub(super) mod sphere;
 
-pub(super) fn plan(a: &Surface, b: &Surface, dec: &mut Decider) -> Result<Plan, Refusal> {
+pub(super) fn plan(
+    a: &Surface,
+    b: &Surface,
+    reach: Reach,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
     for (analytic, spline, swap) in [(a, b, false), (b, a, true)] {
         if let Surface::BSpline(SplineSupport::RollingEnvelope(envelope)) = spline
             && let Some(cutter) = SectionSurface::of(analytic)
         {
+            if reach != Reach::Certified {
+                return Err(no_closed_form());
+            }
             return fitted::section(&cutter, envelope, swap, dec);
         }
     }
     match (a, b) {
-        (Surface::Cylinder(c), Surface::Torus(t)) => cylinder_torus(c, t, s(1), dec),
-        (Surface::Torus(t), Surface::Cylinder(c)) => cylinder_torus(c, t, s(-1), dec),
-        (Surface::Cone(c), Surface::Cylinder(y)) => cone_cylinder(c, y, s(1), dec),
-        (Surface::Cylinder(y), Surface::Cone(c)) => cone_cylinder(c, y, s(-1), dec),
-        (Surface::Cone(c), Surface::Sphere(sphere)) => sphere::cone_sphere(c, sphere, s(1), dec),
-        (Surface::Sphere(sphere), Surface::Cone(c)) => sphere::cone_sphere(c, sphere, s(-1), dec),
+        (Surface::Cylinder(c), Surface::Torus(t)) => cylinder_torus(c, t, s(1), reach, dec),
+        (Surface::Torus(t), Surface::Cylinder(c)) => cylinder_torus(c, t, s(-1), reach, dec),
+        (Surface::Cone(c), Surface::Cylinder(y)) => cone_cylinder(c, y, s(1), reach, dec),
+        (Surface::Cylinder(y), Surface::Cone(c)) => cone_cylinder(c, y, s(-1), reach, dec),
+        (Surface::Cone(c), Surface::Sphere(sphere)) => {
+            sphere::cone_sphere(c, sphere, s(1), reach, dec)
+        }
+        (Surface::Sphere(sphere), Surface::Cone(c)) => {
+            sphere::cone_sphere(c, sphere, s(-1), reach, dec)
+        }
         (Surface::Plane(p), Surface::Torus(t)) => super::conics::plane_torus(p, t, s(1), true, dec),
         (Surface::Torus(t), Surface::Plane(p)) => {
             super::conics::plane_torus(p, t, s(-1), true, dec)
@@ -37,6 +49,13 @@ pub(super) fn plan(a: &Surface, b: &Surface, dec: &mut Decider) -> Result<Plan, 
         }
         _ => Err(refused_pair()),
     }
+}
+
+fn no_closed_form() -> Refusal {
+    Refusal::new(
+        "intersect.traced-pair-required",
+        "the surfaces meet in a curve that has no closed form",
+    )
 }
 
 fn refused(detail: impl Into<String>) -> Refusal {
@@ -260,6 +279,7 @@ pub(super) fn cylinder_torus(
     cylinder: &Cylinder,
     torus: &Torus,
     sigma: Real,
+    reach: Reach,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
     let mut stage = "bounded native window";
@@ -335,6 +355,7 @@ pub(super) fn cylinder_torus(
                 },
             ],
             &sigma,
+            reach,
             &mut stage,
             dec,
         )
@@ -356,9 +377,13 @@ struct NativeWindow {
 fn complete_pair(
     [first, second]: [NativeWindow; 2],
     sigma: &Real,
+    reach: Reach,
     stage: &mut &'static str,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
+    if reach != Reach::Certified {
+        return Err(no_closed_form());
+    }
     let swap = match sign(sigma, dec)? {
         Sign::Negative => true,
         Sign::Positive => false,
@@ -459,6 +484,7 @@ pub(super) fn cone_cylinder(
     cone: &Cone,
     cylinder: &Cylinder,
     sigma: Real,
+    reach: Reach,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
     // A cone parallel to the cylinder but off its axis, such as a countersink
@@ -576,6 +602,7 @@ pub(super) fn cone_cylinder(
                 },
             ],
             &sigma,
+            reach,
             &mut stage,
             dec,
         )
@@ -629,15 +656,36 @@ mod tests {
         for (pair, refusal) in [
             (
                 "cylinder/torus",
-                cylinder_torus(&cylinder, &torus, Real::one(), &mut starved()).unwrap_err(),
+                cylinder_torus(
+                    &cylinder,
+                    &torus,
+                    Real::one(),
+                    Reach::Certified,
+                    &mut starved(),
+                )
+                .unwrap_err(),
             ),
             (
                 "cone/cylinder",
-                cone_cylinder(&cone, &cylinder, Real::one(), &mut starved()).unwrap_err(),
+                cone_cylinder(
+                    &cone,
+                    &cylinder,
+                    Real::one(),
+                    Reach::Certified,
+                    &mut starved(),
+                )
+                .unwrap_err(),
             ),
             (
                 "cone/sphere",
-                sphere::cone_sphere(&cone, &sphere, Real::one(), &mut starved()).unwrap_err(),
+                sphere::cone_sphere(
+                    &cone,
+                    &sphere,
+                    Real::one(),
+                    Reach::Certified,
+                    &mut starved(),
+                )
+                .unwrap_err(),
             ),
         ] {
             assert_eq!(refusal.code, expected.code, "{pair}");
@@ -659,8 +707,14 @@ mod tests {
             radius_sq: s(144),
             ref_dir: Vector3::new(s(1), s(0), s(0)),
         };
-        let refusal =
-            cone_cylinder(&cone, &cylinder, Real::one(), &mut Decider::default()).unwrap_err();
+        let refusal = cone_cylinder(
+            &cone,
+            &cylinder,
+            Real::one(),
+            Reach::Certified,
+            &mut Decider::default(),
+        )
+        .unwrap_err();
         assert_eq!(refusal.code, "intersect.trace-native-apex");
     }
 }

@@ -3,7 +3,9 @@
 use super::{Carrier, Path, Way};
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, along, cross, dot, length, scaled, sub, unit};
-use catallax_shapes::binary64::{Conic, Frame, Jet, Knot, Net, Round, Strand, Tube, Uv, climb};
+use catallax_shapes::binary64::{
+    Conic, Frame, Jet, Knot, Net, Round, Strand, SurfaceForm, Tube, Uv, climb,
+};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
@@ -66,6 +68,76 @@ impl Carrier for RoundSkin {
     fn foot(&self, p: V, near: Option<Uv>) -> Uv {
         let near = near.map_or(0.0, |uv| uv[0]);
         self.round.foot(self.frame.local(p), 0.0, near)
+    }
+}
+
+/// A surface by its form in binary64: an extruded or turned curve, or one beside another.
+pub(super) struct FormSkin {
+    form: SurfaceForm,
+    ways: [Way; 2],
+    region: [[f64; 2]; 2],
+}
+
+impl FormSkin {
+    /// A side no wider than this is one point.
+    const POINT_MM: f64 = 1e-7;
+
+    pub(super) fn new(form: SurfaceForm) -> Self {
+        let (periods, ends, region) = (form.periods(), form.limits(), form.limited());
+        let mut points = form.poles(Self::POINT_MM).into_iter();
+        let ways = std::array::from_fn(|i| {
+            let closes = periods[i].is_some();
+            let whole = ends[i].is_some_and(|ends| ends.iter().all(|end| end.is_finite()));
+            let limits = (closes || whole).then_some(region[i]);
+            let within = |t: &f64| region[i][0] < *t && *t < region[i][1];
+            let breaks = limits.map_or_else(Vec::new, |range| form.breaks(i, range));
+            Way {
+                limits,
+                closes,
+                points: (points.next().unwrap_or_default().iter())
+                    .map(|pole| pole.at)
+                    .collect(),
+                breaks: breaks.into_iter().filter(within).collect(),
+            }
+        });
+        Self { form, ways, region }
+    }
+
+    /// A place on the turn that the limits say.
+    fn held(&self, mut uv: Uv) -> Uv {
+        for (value, way) in uv.iter_mut().zip(&self.ways) {
+            if let (true, Some([low, high])) = (way.closes, way.limits) {
+                *value -= ((*value - low) / (high - low)).floor() * (high - low);
+            }
+        }
+        uv
+    }
+
+    fn search(&self, p: V, near: Option<Uv>) -> Uv {
+        let found = self.form.nearest(self.region, p, near, || true);
+        let uv = found.map(|found| found.at.uv).or(near);
+        self.held(uv.unwrap_or_else(|| self.region.map(|[low, high]| 0.5 * (low + high))))
+    }
+}
+
+impl Carrier for FormSkin {
+    fn ways(&self) -> [Way; 2] {
+        self.ways.clone()
+    }
+    fn jet(&self, uv: Uv) -> Jet {
+        self.form.jet(uv)
+    }
+    fn foot(&self, p: V, near: Option<Uv>) -> Uv {
+        let Some(near) = near else {
+            return self.search(p, None);
+        };
+        match self.form.foot_from(near, p, || true) {
+            Some(climb) if climb.settled => self.held(climb.uv),
+            _ => self.search(p, Some(near)),
+        }
+    }
+    fn nearest(&self, p: V, near: Uv) -> Uv {
+        self.search(p, Some(near))
     }
 }
 

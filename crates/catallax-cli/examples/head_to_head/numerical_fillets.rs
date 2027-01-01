@@ -119,6 +119,7 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
         write_fitted(
             model,
             body,
+            "",
             evaluation.tolerance_mm(),
             &mut Decider::default(),
         )

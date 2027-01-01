@@ -473,7 +473,7 @@
   "catallax-features trihedral_corner::fully_rounded_block_closes_eight_corners_in_both_evaluators": 3.0,
   "catallax-features trimmed_fillet_clearance::trimmed_four_contact_cone_stays_clear_of_the_base_when_its_ball_does_not": 11.6,
   "catallax-features trimmed_planar_offsets::a_spatial_reentrant_vertex_uses_a_spherical_distance_envelope": 2.7,
-  "catallax-features trimmed_planar_offsets::consumed_cavities_regularise_to_empty_instead_of_self_intersecting": 2.1,
+  "catallax-features trimmed_planar_offsets::consumed_cavities_are_refused_instead_of_returning_empty": 2.1,
   "catallax-features turned_walls::a_cone_moved_to_its_axis_keeps_what_is_not_past_it": 21.8,
   "catallax-features turned_walls::a_curve_that_ends_on_its_axis_is_moved_there_too": 242.7,
   "catallax-features turned_walls::a_part_with_sloped_sides_is_hollowed_and_moved": 7.0,

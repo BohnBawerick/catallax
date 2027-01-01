@@ -151,10 +151,13 @@ fn closed_two_open_caps_and_consumed_cavities_keep_the_distance_definition() {
 
     source["steps"][2]["open"] = json!([]);
     source["steps"][2]["thickness"] = json!("6");
-    let mut consumed = build(&source);
-    location(&mut consumed, ["10", "10", "6"], true);
-    location(&mut consumed, ["20", "15", "6"], false);
-    volume(&consumed, q("14400"), q("-108"));
+    let recipe = parse(&source);
+    let Err(BuildError::Geometry { refusal, .. }) = evaluate(&recipe, &mut Decider::default())
+    else {
+        panic!("a wall that leaves no cavity must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
 }
 
 #[test]

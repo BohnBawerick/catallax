@@ -48,7 +48,7 @@ fn the_ten_mm_cube_keeps_its_terminal_roll_over_at_and_above_ten() {
 }
 
 #[test]
-fn opposing_shell_walls_consuming_the_cavity_still_succeed() {
+fn opposing_shell_walls_consuming_the_cavity_refuse() {
     let mut value = case("r12-cube-at-contact");
     value["steps"].as_array_mut().unwrap().truncate(1);
     value["steps"].as_array_mut().unwrap().push(json!({
@@ -56,21 +56,15 @@ fn opposing_shell_walls_consuming_the_cavity_still_succeed() {
     }));
     value["result"] = json!("shell");
     let recipe = Recipe::parse(&value.to_string()).unwrap();
-    let built = evaluate(&recipe, &mut decider()).unwrap();
-    assert_eq!(
-        built.result,
-        built.bodies[&catallax_recipe::StepId::new("b").unwrap()]
+    let BuildError::Geometry { refusal, .. } = evaluate(&recipe, &mut decider()).unwrap_err()
+    else {
+        panic!("a wall thicker than the cavity must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(
+        refusal.detail.contains("nothing is left inside") && refusal.detail.contains("5 mm"),
+        "{refusal:?}"
     );
-    let mass = catallax_measure::mass_properties(
-        &built.model,
-        built.result,
-        &Default::default(),
-        &mut decider(),
-    )
-    .unwrap()
-    .value;
-    assert_eq!(mass.volume.lo, Rational::from_i64(1000));
-    assert_eq!(mass.volume.hi, Rational::from_i64(1000));
 }
 
 #[test]

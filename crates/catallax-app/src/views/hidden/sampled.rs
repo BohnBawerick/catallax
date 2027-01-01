@@ -691,8 +691,9 @@ fn crossings(runs: &[Run], onto: &dyn Fn(V) -> [f64; 2], size: f64) -> Vec<Vec<V
     cuts
 }
 
-/// One class for each stretch between crossings: the greater share of it. A stretch that
-/// is much of both kinds, where a crossing was not seen, keeps its long parts.
+/// Takes the sampling's own flicker away. Between two crossings a line has one class,
+/// unless a part of it that is long enough to be seen has the other: something whose line
+/// is not drawn, or another part of an assembly, may begin to hide it there.
 fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
     let mut start = 0;
     while start < pieces.len() {
@@ -701,30 +702,47 @@ fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
             end += 1;
         }
         let stretch = &mut pieces[start..end];
-        let long = |hidden: bool| {
-            let own = stretch.iter().filter(|p| p.2 == hidden);
-            own.map(|p| far(p.0, p.1)).sum::<f64>()
-        };
-        let [seen, hidden] = [long(false), long(true)];
-        if seen.min(hidden) < 0.3 * (seen + hidden) {
+        let long = |own: &[(V, V, bool, bool)]| own.iter().map(|p| far(p.0, p.1)).sum::<f64>();
+        // The runs of one class, by where they end.
+        let mut ends: Vec<usize> = (1..stretch.len())
+            .filter(|&k| stretch[k].2 != stretch[k - 1].2)
+            .collect();
+        ends.push(stretch.len());
+        let mut from = 0;
+        let runs: Vec<(usize, usize, f64)> = ends
+            .into_iter()
+            .map(|to| {
+                let run = (from, to, long(&stretch[from..to]));
+                from = to;
+                run
+            })
+            .collect();
+        if runs.iter().all(|run| run.2 < 3.0 * step) {
+            let hidden: f64 = runs
+                .iter()
+                .filter(|run| stretch[run.0].2)
+                .map(|run| run.2)
+                .sum();
+            let most = 2.0 * hidden > long(stretch);
             for piece in stretch.iter_mut() {
-                piece.2 = hidden > seen;
+                piece.2 = most;
             }
         } else {
-            let mut from = 0;
-            while from < stretch.len() {
-                let mut to = from + 1;
-                while to < stretch.len() && stretch[to].2 == stretch[from].2 {
-                    to += 1;
-                }
-                let length: f64 = stretch[from..to].iter().map(|p| far(p.0, p.1)).sum();
-                if length < 3.0 * step {
-                    let other = !stretch[from].2;
+            // Each short run takes the class of the long one before it, or of the
+            // first long one.
+            let mut class = runs
+                .iter()
+                .find(|run| run.2 >= 3.0 * step)
+                .map(|run| stretch[run.0].2)
+                .unwrap_or_default();
+            for (from, to, length) in runs {
+                if length >= 3.0 * step {
+                    class = stretch[from].2;
+                } else {
                     for piece in &mut stretch[from..to] {
-                        piece.2 = other;
+                        piece.2 = class;
                     }
                 }
-                from = to;
             }
         }
         start = end;

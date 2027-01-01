@@ -19,8 +19,8 @@
 //! user asks for the exact body.
 
 use catallax_numbers::{
-    Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    beside_the_allowance, operation_budget_active, optional_work, optional_work_leaving,
+    Decider, Rational, Refusal, beside_the_allowance, cap_attempt, capped_attempt,
+    current_operation_work, operation_budget_active, optional_work, optional_work_leaving,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -992,19 +992,27 @@ fn made_plain(
         return Ok(None);
     };
     let radians = matches!(file.angles, AngleUnit::Radians);
-    let Some(plain) = file
-        .parsed
-        .with_plain_shapes(body, &declared.mm_per_unit, radians, dec)?
-    else {
-        return Ok(None);
-    };
-    let options = declared.options.clone();
-    let again = reading::prepare_parsed(plain, options, &Pose::identity(), dec)?;
-    match build_exact(&again, None, 0, outcome, step, None, dec) {
-        Ok(exact) => Ok(Some(exact)),
-        Err(unproved) if super::native::control(&unproved.error) => Err(unproved.error),
-        Err(_) => Ok(None),
-    }
+    // What is not read or not built so leaves the refusal the body has. A cancel or
+    // an empty allowance is the request's.
+    let built = (|| {
+        let plain = file
+            .parsed
+            .with_plain_shapes(body, &declared.mm_per_unit, radians, dec)?;
+        let Some(plain) = plain else {
+            return Ok(None);
+        };
+        let options = declared.options.clone();
+        let again = reading::prepare_parsed(plain, options, &Pose::identity(), dec)?;
+        let built = build_exact(&again, None, 0, outcome, step, None, dec);
+        built.map(Some).map_err(|unproved| unproved.error)
+    })();
+    built.or_else(|error| {
+        if super::native::control(&error) {
+            Err(error)
+        } else {
+            Ok(None)
+        }
+    })
 }
 
 /// Builds one body exactly, for no more than `share` where there is one. `part` is what

@@ -324,11 +324,16 @@ fn leave_out_broken(
     for shell in &mut body.shells {
         shell.faces.retain(|face| {
             let edges = face.loops.iter().flat_map(|ring| &ring.edges);
-            let on = edges.map(|step| step.edge).find(|edge| broken.contains(edge));
+            let on = edges
+                .map(|step| step.edge)
+                .find(|edge| broken.contains(edge));
             if let Some(edge) = on {
                 unread.push(LeftOutFace {
                     face: face.name.clone(),
-                    why: format!("{}: its curve ends away from the one corner", body.edges[edge].name),
+                    why: format!(
+                        "{}: its curve ends away from the one corner",
+                        body.edges[edge].name
+                    ),
                 });
             }
             on.is_none()
@@ -391,7 +396,11 @@ fn closes(
     if curve.period().is_some() {
         return Ok(true);
     }
-    let point = body.vertices[edge.vertices[0]].source.point.each_ref().map(Rational::to_f64_nearest);
+    let point = body.vertices[edge.vertices[0]]
+        .source
+        .point
+        .each_ref()
+        .map(Rational::to_f64_nearest);
     let mut meter = super::plain::Meter::default();
     let end = curve.project(point, &mut meter);
     let range = curve.finite_range([end, end], edge.curve_same_sense, true, &mut meter);

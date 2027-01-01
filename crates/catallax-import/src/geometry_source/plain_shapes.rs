@@ -164,9 +164,8 @@ impl Knots {
             .windows(2)
             .filter(|w| w[1] > w[0])
             .flat_map(|w| {
-                (0..PER_SPAN).map(move |k| {
-                    w[0] + (w[1] - w[0]) * (k as f64 + 0.5) / PER_SPAN as f64
-                })
+                (0..PER_SPAN)
+                    .map(move |k| w[0] + (w[1] - w[0]) * (k as f64 + 0.5) / PER_SPAN as f64)
             })
             .collect()
     }
@@ -181,7 +180,11 @@ impl Knots {
             for j in (r..=p).rev() {
                 let i = span - p + j;
                 let wide = self.at[i + p + 1 - r] - self.at[i];
-                let a = if wide > 0.0 { (t - self.at[i]) / wide } else { 0.0 };
+                let a = if wide > 0.0 {
+                    (t - self.at[i]) / wide
+                } else {
+                    0.0
+                };
                 d[j] = std::array::from_fn(|k| (1.0 - a) * d[j - 1][k] + a * d[j][k]);
             }
         }
@@ -195,11 +198,31 @@ fn plain(h: [f64; 4]) -> V {
 
 /// What a surface is, by its samples.
 enum Shape {
-    Plane { origin: V, axis: V },
-    Sphere { centre: V, radius: f64 },
-    Cylinder { origin: V, axis: V, radius: f64 },
-    Cone { origin: V, axis: V, radius: f64, angle: f64 },
-    Torus { centre: V, axis: V, major: f64, minor: f64 },
+    Plane {
+        origin: V,
+        axis: V,
+    },
+    Sphere {
+        centre: V,
+        radius: f64,
+    },
+    Cylinder {
+        origin: V,
+        axis: V,
+        radius: f64,
+    },
+    Cone {
+        origin: V,
+        axis: V,
+        radius: f64,
+        angle: f64,
+    },
+    Torus {
+        centre: V,
+        axis: V,
+        major: f64,
+        minor: f64,
+    },
 }
 
 impl Shape {
@@ -211,12 +234,21 @@ impl Shape {
                 let out = sub(p, centre);
                 (norm(out) - radius, unit(out))
             }
-            Self::Cylinder { origin, axis, radius } => {
+            Self::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => {
                 let from = sub(p, origin);
                 let out = sub(from, scale(axis, dot(from, axis)));
                 (norm(out) - radius, unit(out))
             }
-            Self::Cone { origin, axis, radius, angle } => {
+            Self::Cone {
+                origin,
+                axis,
+                radius,
+                angle,
+            } => {
                 let from = sub(p, origin);
                 let height = dot(from, axis);
                 let out = sub(from, scale(axis, height));
@@ -225,7 +257,12 @@ impl Shape {
                 let way = unit(out).map(|out| sub(scale(out, c), scale(axis, s)));
                 (off, way)
             }
-            Self::Torus { centre, axis, major, minor } => {
+            Self::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => {
                 let from = sub(p, centre);
                 let Some(out) = unit(sub(from, scale(axis, dot(from, axis)))) else {
                     return (f64::INFINITY, None);
@@ -243,9 +280,18 @@ impl Shape {
     /// The first plain surface that has every place, with its normals.
     fn of(places: &[(V, V)], within: f64) -> Option<Self> {
         let count = places.len() as f64;
-        let middle = scale(places.iter().fold([0.0; 3], |sum, (p, _)| add(sum, *p)), 1.0 / count);
-        let mean = scale(places.iter().fold([0.0; 3], |sum, (_, n)| add(sum, *n)), 1.0 / count);
-        let flat = unit(mean).map(|axis| Self::Plane { origin: middle, axis });
+        let middle = scale(
+            places.iter().fold([0.0; 3], |sum, (p, _)| add(sum, *p)),
+            1.0 / count,
+        );
+        let mean = scale(
+            places.iter().fold([0.0; 3], |sum, (_, n)| add(sum, *n)),
+            1.0 / count,
+        );
+        let flat = unit(mean).map(|axis| Self::Plane {
+            origin: middle,
+            axis,
+        });
         if let Some(flat) = flat.filter(|s| s.holds(places, within)) {
             return Some(flat);
         }
@@ -263,7 +309,11 @@ impl Shape {
         }
         if let Some(x) = solve(m, b) {
             let centre = add(middle, x);
-            let radius = places.iter().map(|(p, _)| norm(sub(*p, centre))).sum::<f64>() / count;
+            let radius = places
+                .iter()
+                .map(|(p, _)| norm(sub(*p, centre)))
+                .sum::<f64>()
+                / count;
             let ball = Self::Sphere { centre, radius };
             if ball.holds(places, within) {
                 return Some(ball);
@@ -301,8 +351,16 @@ impl Shape {
         if let (Some(x), Some(axis)) = (solve(m, b), unit(axis)) {
             let tip = add(middle, x);
             // The axis goes from the tip toward the surface, which widens that way.
-            let height = places.iter().map(|(p, _)| dot(sub(*p, tip), axis)).sum::<f64>() / count;
-            let axis = if height < 0.0 { scale(axis, -1.0) } else { axis };
+            let height = places
+                .iter()
+                .map(|(p, _)| dot(sub(*p, tip), axis))
+                .sum::<f64>()
+                / count;
+            let axis = if height < 0.0 {
+                scale(axis, -1.0)
+            } else {
+                axis
+            };
             let height = height.abs();
             let across = places
                 .iter()
@@ -336,7 +394,11 @@ impl Shape {
             .collect();
         let (centre, radius) = circle_through(&flat)?;
         let origin = add(middle, add(scale(x, centre[0]), scale(y, centre[1])));
-        let round = Self::Cylinder { origin, axis, radius };
+        let round = Self::Cylinder {
+            origin,
+            axis,
+            radius,
+        };
         round.holds(places, within).then_some(round)
     }
 
@@ -446,7 +508,12 @@ impl ParsedStep {
             .map(|(i, id)| {
                 let p = self.coordinates64(*id, dec)?;
                 let w = weights.map_or(1.0, |w| w[i].to_f64_nearest());
-                Ok([p[0] * unit_mm * w, p[1] * unit_mm * w, p[2] * unit_mm * w, w])
+                Ok([
+                    p[0] * unit_mm * w,
+                    p[1] * unit_mm * w,
+                    p[2] * unit_mm * w,
+                    w,
+                ])
             })
             .collect()
     }
@@ -523,16 +590,31 @@ impl ParsedStep {
             }
             Shape::Sphere { centre, radius } => {
                 let place = out.placement(centre, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], unit_mm);
-                entity("SPHERICAL_SURFACE", vec![label(), place, number(radius / unit_mm)])
+                entity(
+                    "SPHERICAL_SURFACE",
+                    vec![label(), place, number(radius / unit_mm)],
+                )
             }
-            Shape::Cylinder { origin, axis, radius } => {
+            Shape::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => {
                 let Some([x, _]) = frame(axis) else {
                     return Ok(None);
                 };
                 let place = out.placement(origin, axis, x, unit_mm);
-                entity("CYLINDRICAL_SURFACE", vec![label(), place, number(radius / unit_mm)])
+                entity(
+                    "CYLINDRICAL_SURFACE",
+                    vec![label(), place, number(radius / unit_mm)],
+                )
             }
-            Shape::Cone { origin, axis, radius, angle } => {
+            Shape::Cone {
+                origin,
+                axis,
+                radius,
+                angle,
+            } => {
                 let Some([x, _]) = frame(axis).filter(|_| radians) else {
                     return Ok(None);
                 };
@@ -540,12 +622,22 @@ impl ParsedStep {
                 let args = vec![label(), place, number(radius / unit_mm), number(angle)];
                 entity("CONICAL_SURFACE", args)
             }
-            Shape::Torus { centre, axis, major, minor } => {
+            Shape::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => {
                 let Some([x, _]) = frame(axis) else {
                     return Ok(None);
                 };
                 let place = out.placement(centre, axis, x, unit_mm);
-                let args = vec![label(), place, number(major / unit_mm), number(minor / unit_mm)];
+                let args = vec![
+                    label(),
+                    place,
+                    number(major / unit_mm),
+                    number(minor / unit_mm),
+                ];
                 entity("TOROIDAL_SURFACE", args)
             }
         };
@@ -598,11 +690,15 @@ impl ParsedStep {
             let from = out.triple("CARTESIAN_POINT", start, unit_mm);
             let way = out.triple("DIRECTION", way, 1.0);
             let step = out.add("VECTOR", vec![label(), way, number(1.0)]);
-            out.graph.insert(id, entity("LINE", vec![label(), from, step]));
+            out.graph
+                .insert(id, entity("LINE", vec![label(), from, step]));
             return Ok(true);
         }
         let count = places.len() as f64;
-        let middle = scale(places.iter().fold([0.0; 3], |sum, p| add(sum, *p)), 1.0 / count);
+        let middle = scale(
+            places.iter().fold([0.0; 3], |sum, p| add(sum, *p)),
+            1.0 / count,
+        );
         let mut m = [[0.0; 3]; 3];
         for p in &places {
             let from = sub(*p, middle);
@@ -710,7 +806,12 @@ impl ParsedStep {
                 args.get(1).map(|curve| (*id, curve.clone()))
             })
             .collect();
-        let alone = |id: u64| kept_with.iter().find(|(own, _)| *own == id).map(|(_, c)| c.clone());
+        let alone = |id: u64| {
+            kept_with
+                .iter()
+                .find(|(own, _)| *own == id)
+                .map(|(_, c)| c.clone())
+        };
         for e in out.graph.values_mut() {
             for (kind, args) in &mut e.parts {
                 if kind == "EDGE_CURVE"

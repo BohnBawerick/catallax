@@ -622,8 +622,8 @@ impl OpenedStep {
         }
     }
     /// One body as the one solid model holds it, by the file's own geometry, with the
-    /// tolerances found when the file was opened. It is the same for an exact body, which
-    /// [`Self::exact`] gives as it was proved. Opening the file writes it. One that the
+    /// tolerances found when the file was opened, to be shown. It is the same whether the body
+    /// is exact: that is not asked here. Opening the file writes it. One that the
     /// opening had no work left for is written for the request that first asks, which pays
     /// for it.
     ///
@@ -651,15 +651,37 @@ impl OpenedStep {
         Ok(body.solid.get_or_init(|| Arc::new(made)))
     }
 
-    /// [`Self::solid`] for an edit, which needs each edge's copy on its faces and the gap
+    /// A body that is exact as its file writes it, without the gaps that the reader measured:
+    /// it has none, and its weight is stated as closely as its numbers allow. `None` for any
+    /// other body.
+    fn exact_as_written(&self, index: usize, dec: &mut Decider) -> Result<Option<Filled>, Error> {
+        let (body, declared) = (&self.bodies[index], &self.source().bodies[index]);
+        if body.read.otherwise(declared) || body.proved().is_none() {
+            return Ok(None);
+        }
+        let stated = self.file.stated();
+        let asked = Asked {
+            stated: stated.as_ref(),
+            ..OPENED
+        };
+        let draft = declared.draft(&self.source().options, dec)?;
+        self.file.fill(&draft, asked, dec).map(Some)
+    }
+
+    /// [`Self::solid`] for an edit or a weight, which needs each edge's copy on its faces and the gap
     /// between the two. The copies take most of the time and the room.
     pub fn followed(&self, index: usize, dec: &mut Decider) -> Result<&Filled, Error> {
         let kept = &self.bodies[index].followed;
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
-        let solid = self.solid(index, dec)?;
-        let made = solid.followed(self.file.stated().as_ref(), dec)?;
+        let stated = self.file.stated();
+        let as_written = self.exact_as_written(index, dec)?;
+        let solid = match &as_written {
+            Some(solid) => solid,
+            None => self.solid(index, dec)?,
+        };
+        let made = solid.followed(stated.as_ref(), dec)?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
@@ -770,6 +792,10 @@ fn open_prepared(
     opened.read_work_used = read_work_used;
     opened.native_admission_work_used = reading_work;
     opened.write_work_used = current_operation_work().used.saturating_sub(before);
+    // One that was not read for want of work is left as surfaces, and not proved instead.
+    if current_operation_work().exhausted {
+        opened = opened.unproved();
+    }
     // Whether there is a solid at all, of a body that the reader could make nothing of, is no
     // question that can wait.
     if let Some(index) = reading.failures.keys().next() {
@@ -946,7 +972,6 @@ mod tests {
         let opened = open(text, n::DEFAULT_WORK);
         let body = &opened.bodies()[0];
         opened.solid(0, &mut Decider::default()).unwrap();
-        opened.followed(0, &mut Decider::default()).unwrap();
         assert_eq!(opened.kind(0), Some(BodyKind::Solid));
         assert!(!body.is_loose() && body.changes().is_empty());
         assert!(body.refusal().is_none() && body.first_blocker().is_none());

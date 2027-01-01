@@ -36,7 +36,6 @@ pub(crate) enum TopoOp {
     VertexKey(VertexId, String),
     EdgeKey(EdgeId, String),
     FaceKey(FaceId, String),
-    UseEnds(CoedgeId, crate::UseEnds),
     Check(BodyId, crate::BodyCheck),
     Shell(Shell),
     Lump(Lump),
@@ -464,9 +463,6 @@ impl Model {
                 TopoOp::VertexKey(vertex, key) => self.set_vertex_key(remap.vertex(*vertex), key),
                 TopoOp::EdgeKey(edge, key) => self.set_edge_key(remap.edge(*edge), key),
                 TopoOp::FaceKey(face, key) => self.set_face_key(remap.face(*face), key),
-                TopoOp::UseEnds(coedge, ends) => {
-                    self.set_use_ends(remap.coedge(*coedge), ends.clone());
-                }
                 TopoOp::Check(body, check) => {
                     self.record_check(remap.body(*body), *check);
                 }

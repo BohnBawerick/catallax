@@ -233,23 +233,6 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             None => trace.clone(),
         })
     }
-    /// Where the copy of a use starts and ends, as [`Self::trace`] has its path.
-    fn ends(&self, id: CoedgeId, surface: SurfaceId) -> Option<UseEnds> {
-        let edge = self.model.coedge(id).edge;
-        if self.replaced.surfaces.contains(&surface)
-            || self.replaced.edges.contains(&edge)
-            || self.replaced.curves.contains(&self.model.edge(edge).curve)
-        {
-            return None;
-        }
-        let ends = self.model.use_ends(id)?.clone();
-        Some(match &self.mover {
-            Some(mover) => {
-                crate::trace::moved_ends(ends, self.model.geom().surface(surface), mover.map())
-            }
-            None => ends,
-        })
-    }
     fn loop_(&mut self, id: LoopId, surface: SurfaceId) -> LoopId {
         let lp = self.model.loop_(id).clone();
         let lp = match lp {
@@ -270,13 +253,9 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
                                 coedge.sense
                             };
                             let trace = self.trace(id, surface);
-                            let ends = self.ends(id, surface);
                             let mapped = self.model.add_coedge(Coedge { edge, sense });
                             if let Some(trace) = trace {
                                 self.model.store_trace(mapped, trace);
-                            }
-                            if let Some(ends) = ends {
-                                self.model.set_use_ends(mapped, ends);
                             }
                             mapped
                         })

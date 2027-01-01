@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use catallax_numbers::{MarkLog, Rational, Refusal};
+use catallax_numbers::{Ball, Decider, MarkLog, Rational, Refusal};
 use catallax_recipe::Origin;
 use catallax_shapes::{BSplineCurve, Curve, Point3, PointDef, Surface};
 
@@ -19,8 +19,20 @@ use crate::{
     Shell, Trace, TracePath, Vertex, VertexId,
 };
 
-/// The two places in the parameters of a face where a use of an edge starts and ends.
+/// The two places in the parameters of a face where a use of an edge starts and ends,
+/// the way its boundary runs.
 pub type UseEnds = [[Rational; 2]; 2];
+
+/// An edge's copy on a face.
+#[derive(Clone, Debug)]
+pub enum UseCopy {
+    /// The foot of the edge itself, on a plane.
+    Foot,
+    /// Straight and at an even pace from one place to the other.
+    Straight(UseEnds),
+    /// The first two coordinates of a curve at the edge's own parameter.
+    Curve(BSplineCurve),
+}
 
 /// One use of an edge in a boundary that is given to [`BodyEdit`].
 #[derive(Clone, Debug)]
@@ -29,32 +41,20 @@ pub struct EdgeUse {
     pub edge: usize,
     /// The way the boundary runs along the edge.
     pub sense: Sense,
-    /// Where the use starts and ends on the face, the way the boundary runs.
-    pub ends: UseEnds,
-    /// The edge's copy on the face, at the edge's own parameter. Without one the
-    /// copy is the straight way between the ends, or on a plane the edge's foot.
-    pub copy: Option<BSplineCurve>,
+    /// The edge's copy on the face.
+    pub copy: UseCopy,
     /// Which of the two copies was made from the other.
     pub tag: CopyTag,
 }
 
 impl EdgeUse {
     /// A use whose copy is not said to be made from the edge.
-    pub fn new(edge: usize, sense: Sense, ends: UseEnds) -> Self {
+    pub fn new(edge: usize, sense: Sense, copy: UseCopy) -> Self {
         Self {
             edge,
             sense,
-            ends,
-            copy: None,
+            copy,
             tag: CopyTag::Independent,
-        }
-    }
-
-    /// The same use with a copy of its own.
-    pub fn along(self, copy: BSplineCurve) -> Self {
-        Self {
-            copy: Some(copy),
-            ..self
         }
     }
 }
@@ -233,12 +233,11 @@ impl BodyEdit {
         loops: &[Vec<EdgeUse>],
         origins: Vec<Origin>,
     ) -> Result<FaceId, Refusal> {
-        let flat = matches!(self.model.geom().surface(surface), Surface::Plane(_));
         let mut rows = Vec::with_capacity(loops.len());
         for row in loops {
             let mut coedges = Vec::with_capacity(row.len());
             for own in row {
-                coedges.push(self.new_coedge(own, flat)?);
+                coedges.push(self.new_coedge(own)?);
             }
             rows.push(self.model.add_loop(Loop::Coedges(coedges)));
         }
@@ -251,29 +250,28 @@ impl BodyEdit {
         Ok(self.model.add_named_face(face, origins))
     }
 
-    fn new_coedge(&mut self, own: &EdgeUse, flat: bool) -> Result<CoedgeId, Refusal> {
+    fn new_coedge(&mut self, own: &EdgeUse) -> Result<CoedgeId, Refusal> {
         let edge = *(self.edges.get(own.edge))
             .ok_or_else(|| missing("a boundary names an edge that is not there"))?;
         let sense = own.sense;
-        // Stored from the low end of the edge's range to the high one.
-        let [a, b] = own.ends.clone();
-        let ends = if sense == self.model.edge(edge).sense {
-            [a, b]
-        } else {
-            [b, a]
-        };
         let path = match &own.copy {
-            Some(copy) => Some(TracePath::Curve(copy.clone())),
-            None => (!flat).then(|| TracePath::Straight(Arc::new(ends.clone()))),
+            UseCopy::Foot => None,
+            UseCopy::Curve(copy) => Some(TracePath::Curve(copy.clone())),
+            // Stored from the low end of the edge's range to the high one.
+            UseCopy::Straight([a, b]) => Some(TracePath::Straight(Arc::new(
+                if sense == self.model.edge(edge).sense {
+                    [a.clone(), b.clone()]
+                } else {
+                    [b.clone(), a.clone()]
+                },
+            ))),
         };
         let coedge = Coedge { edge, sense };
         let tag = own.tag.clone();
-        let id = match path {
+        Ok(match path {
             Some(path) => self.model.add_traced_coedge(coedge, Trace { path, tag }),
             None => self.model.add_coedge(coedge),
-        };
-        self.model.set_use_ends(id, ends);
-        Ok(id)
+        })
     }
 
     /// The vertices at the two ends of an edge.
@@ -300,37 +298,75 @@ impl BodyEdit {
         let loops = self.model.face(self.faces[face]).loops.iter();
         loops
             .map(|own| match self.model.loop_(*own) {
-                Loop::Coedges(coedges) => coedges.iter().map(|own| self.edge_use(*own)).collect(),
+                Loop::Coedges(coedges) => {
+                    Ok(coedges.iter().map(|own| self.edge_use(*own)).collect())
+                }
                 Loop::Vertex(_) => Err(missing("a face has a point for a boundary")),
             })
             .collect()
     }
 
-    fn edge_use(&self, id: CoedgeId) -> Result<EdgeUse, Refusal> {
+    fn edge_use(&self, id: CoedgeId) -> EdgeUse {
         let own = self.model.coedge(id);
-        let (ends, trace) = (self.model.use_ends(id), self.model.trace(id));
-        let ends = match (ends, trace.map(|trace| &trace.path)) {
-            (Some(ends), _) => ends,
-            (None, Some(TracePath::Straight(ends))) => ends,
-            _ => return Err(missing("a use does not say where it starts and ends")),
-        };
+        let trace = self.model.trace(id);
         // The direction is that of the edge the coedge was added with.
         let along = own.sense == self.model.edge(own.edge).sense;
-        let [a, b] = ends.clone();
-        Ok(EdgeUse {
+        EdgeUse {
             edge: self.edge_at[&own.edge],
             sense: own.sense,
-            ends: if along { [a, b] } else { [b, a] },
             copy: match trace.map(|trace| &trace.path) {
-                Some(TracePath::Curve(copy)) => Some(copy.clone()),
-                _ => None,
+                None => UseCopy::Foot,
+                Some(TracePath::Curve(copy)) => UseCopy::Curve(copy.clone()),
+                Some(TracePath::Straight(ends)) => {
+                    let [a, b] = ends.as_ref().clone();
+                    UseCopy::Straight(if along { [a, b] } else { [b, a] })
+                }
             },
             tag: trace.map_or(CopyTag::Independent, |trace| trace.tag.clone()),
-        })
+        }
     }
 
-    /// Gives one end of an edge another vertex and parameter. The faces of the edge
-    /// keep the ends they have for it until [`Self::set_uses`] changes them.
+    /// Where a use starts and ends in the parameters of a surface. The ends of a curve
+    /// are read off it at the ends of its edge, and those of a foot off the edge's two
+    /// vertices.
+    pub fn use_ends(
+        &self,
+        surface: &Surface,
+        own: &EdgeUse,
+        dec: &Decider,
+    ) -> Result<UseEnds, Refusal> {
+        const BITS: u32 = 128;
+        let order = match own.sense {
+            Sense::Same => [0, 1],
+            Sense::Reversed => [1, 0],
+        };
+        let place = |end: usize| -> Result<[Rational; 2], Refusal> {
+            match &own.copy {
+                UseCopy::Straight(ends) => Ok(ends[end].clone()),
+                UseCopy::Curve(copy) => {
+                    let [u, v, _] =
+                        copy.sample(self.parameters(own.edge)[order[end]], BITS, dec)?;
+                    Ok([u.mid(), v.mid()])
+                }
+                UseCopy::Foot => {
+                    let vertex = self.vertices[self.edge_ends(own.edge)[order[end]]];
+                    let at = self.model.geom().position(self.model.vertex(vertex).point);
+                    let at = [
+                        dec.enclose_at(&at.x, BITS)?,
+                        dec.enclose_at(&at.y, BITS)?,
+                        dec.enclose_at(&at.z, BITS)?,
+                    ];
+                    let uv = surface.parameters_of(&at, dec)?;
+                    let uv = uv.ok_or_else(|| missing("a corner has no place on its face"))?;
+                    Ok(uv.each_ref().map(Ball::mid))
+                }
+            }
+        };
+        Ok([place(0)?, place(1)?])
+    }
+
+    /// Gives one end of an edge another vertex and parameter. A straight copy of it keeps
+    /// the ends it has until [`Self::set_uses`] changes them.
     pub fn move_end(
         &mut self,
         edge: usize,
@@ -478,21 +514,6 @@ impl Model {
             self.set_face_key(to, &key);
         }
     }
-
-    /// Stores where a use starts and ends in the parameters of its face, from the low
-    /// end of its edge's range to the high one.
-    pub(crate) fn set_use_ends(&mut self, coedge: CoedgeId, ends: UseEnds) {
-        self.note(|| crate::model::TopoOp::UseEnds(coedge, ends.clone()));
-        self.coedge(coedge);
-        self.use_ends.insert(coedge, Arc::new(ends));
-    }
-
-    /// Where a use starts and ends in the parameters of its face, from the low end of
-    /// its edge's range to the high one, where its maker said it.
-    pub fn use_ends(&self, coedge: CoedgeId) -> Option<&UseEnds> {
-        self.coedge(coedge);
-        self.use_ends.get(&coedge).map(Arc::as_ref)
-    }
 }
 
 #[cfg(test)]
@@ -526,11 +547,7 @@ mod tests {
             let edge = edit
                 .add_edge(&format!("e{k}"), Curve::Line(line), ends, [q(0), q(1)])
                 .unwrap();
-            row.push(EdgeUse::new(
-                edge,
-                Sense::Same,
-                [[q(x), q(y)], [q(a), q(b)]],
-            ));
+            row.push(EdgeUse::new(edge, Sense::Same, UseCopy::Foot));
         }
         let plane = Plane {
             origin: Point3::origin(),
@@ -556,6 +573,7 @@ mod tests {
         let corner = edit.add_vertex("cut", [q(2), q(0), q(0)]);
         let half = Rational::from_ratio(1, 2).unwrap();
         edit.move_end(0, 1, corner, half.clone()).unwrap();
+        edit.move_end(1, 0, corner, q(-1)).unwrap();
         assert_eq!(edit.edge_ends(0), [0, 4]);
         assert_eq!(edit.parameters(0), [&q(0), &half]);
         // The boundary still names the edge by its place.
@@ -578,13 +596,21 @@ mod tests {
     #[test]
     fn what_is_given_is_read_back() {
         let edit = square();
-        let given = edit.uses(0).unwrap();
+        let surface = edit
+            .model()
+            .geom()
+            .surface(edit.model().face(edit.faces()[0]).surface);
+        let (given, surface) = (edit.uses(0).unwrap(), surface.clone());
         let (model, body) = edit
             .finish(BodyKind::Surface, &vec![vec![vec![0]]])
             .unwrap();
-        let read = BodyEdit::of(&model, body).unwrap().uses(0).unwrap();
-        for (a, b) in given[0].iter().zip(&read[0]) {
-            assert_eq!((a.edge, a.sense, &a.ends), (b.edge, b.sense, &b.ends));
+        let read = BodyEdit::of(&model, body).unwrap();
+        for (a, b) in given[0].iter().zip(&read.uses(0).unwrap()[0]) {
+            assert_eq!((a.edge, a.sense), (b.edge, b.sense));
         }
+        // The first side runs from the first corner to the second.
+        let first = &given[0][0];
+        let ends = read.use_ends(&surface, first, &Decider::default()).unwrap();
+        assert_eq!(ends, [[q(0), q(0)], [q(4), q(0)]]);
     }
 }

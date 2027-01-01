@@ -45,10 +45,19 @@ impl Part {
             &mut file,
         )
         .unwrap();
-        let file = String::from_utf8(file)
-            .unwrap()
-            .replacen("(20.,20.,0.)", "(20.003,20.,0.)", 1)
-            .into_bytes();
+        let mut text = String::from_utf8(file).unwrap();
+        // The corner of the plate, or the rim of the cone or the tube.
+        for (corner, moved) in [
+            ("(20.,20.,0.)", "(20.003,20.,0.)"),
+            ("(5.,0.,0.)", "(5.003,0.,0.)"),
+            ("(10.,0.,0.)", "(10.003,0.,0.)"),
+        ] {
+            if text.contains(corner) {
+                text = text.replacen(corner, moved, 1);
+                break;
+            }
+        }
+        let file = text.into_bytes();
         let sha = sha256_hex(&file);
         let step = StepId::new("part").unwrap();
         let opened = Arc::new(open_step(&file, &sha, &step, Default::default(), dec).unwrap());
@@ -78,9 +87,9 @@ impl Part {
         })
     }
 
-    /// The face of the whole band of a cylinder.
+    /// The one curved face.
     fn band(&self) -> Value {
-        self.face(|solid, name| matches!(solid.round_face(name), Ok(Some(_))))
+        self.face(|solid, name| solid.flat_face(name).unwrap().is_none())
     }
 
     /// The volume after the steps, which is saved and opened again to the same.
@@ -187,7 +196,7 @@ fn a_straight_edge_between_a_curved_face_and_a_flat_one_is_rounded() {
     });
     let curved: Vec<&Value> = names
         .iter()
-        .filter(|name| solid.round_face(&read(name)).is_err())
+        .filter(|name| solid.flat_face(&read(name)).unwrap().is_none())
         .collect();
     let pairs = tops.flat_map(|top| {
         curved
@@ -327,5 +336,88 @@ fn a_changing_radius_rides_the_rolling_strip() {
             (got - off).abs() < 0.001,
             "{start} to {end}: {got} for {off}"
         );
+    }
+}
+
+/// A sketch unrolls onto a tilted tube and onto a cone. The figures are the area of the
+/// outline times the height, corrected for how the surface bends: onto a cylinder of
+/// radius r by (r +- h/2) / r, onto the cone by the same with its radius at each place.
+#[test]
+fn a_sketch_wraps_onto_a_tilted_tube_and_onto_a_cone() {
+    let tube = |radius: &str| {
+        json!({"op": "cylinder", "radius": radius, "height": "40",
+            "pose": {"rotation": ["2", "1", "0", "0"], "translation": ["0", "0", "0"]}})
+    };
+    let mut outer = tube("10");
+    outer["id"] = json!("plate");
+    let mut inner = tube("4");
+    inner["id"] = json!("tool");
+    let tube = Part::new(&[outer, inner, body(json!({}), "subtract")[2].clone()]);
+    let cone = Part::new(&[json!({"id": "plate", "op": "cone", "base_radius": "5",
+        "top_radius": "35", "height": "40", "pose": pose(["0", "0", "0"])})]);
+    let curved = |part: &Part, outer: bool| {
+        let step = StepId::new("part").unwrap();
+        let dec = &mut Decider::default();
+        let solid = EditSolid::of_opened(&part.opened, &step, None, dec).unwrap();
+        let mut found: Vec<Value> = solid
+            .origins()
+            .flatten()
+            .map(|origin| serde_json::to_value(origin).unwrap())
+            .filter(|name| {
+                let pattern = serde_json::from_value(name.clone()).unwrap();
+                solid.flat_face(&pattern).unwrap().is_none()
+            })
+            .collect();
+        found.dedup();
+        // The outer face of the tube is written before the bore.
+        if outer {
+            found.remove(0)
+        } else {
+            found.pop().unwrap()
+        }
+    };
+    let sketch = |rotation: [&str; 4], at: [&str; 3], x: [i32; 2], y: [i32; 2]| {
+        let line = |id: &str, x: i32, y: i32| json!({"kind": "line", "id": id, "to": [x.to_string(), y.to_string()]});
+        json!({"id": "sketch", "op": "sketch",
+            "plane": {"rotation": rotation, "translation": at},
+            "loops": [[line("a", x[1], y[0]), line("b", x[1], y[1]), line("c", x[0], y[1]),
+                line("d", x[0], y[0])]]})
+    };
+    let beside = sketch(
+        ["1", "0", "1", "0"],
+        ["12", "0", "0"],
+        [-14, -10],
+        [-18, -14],
+    );
+    let tangent = sketch(["1", "0", "2", "0"], ["30", "0", "10"], [2, 6], [-3, 3]);
+    for (what, part, face, sketch, up, down) in [
+        ("tube", &tube, curved(&tube, true), &beside, 16.8, 15.2),
+        ("bore", &tube, curved(&tube, false), &beside, 14.0, 18.0),
+        (
+            "cone",
+            &cone,
+            curved(&cone, true),
+            &tangent,
+            24.585232,
+            23.414768,
+        ),
+    ] {
+        let before = part.volume(&[]).unwrap();
+        for (mode, height, more) in [
+            ("emboss", Some("1"), up),
+            ("deboss", Some("1"), -down),
+            ("scribe", None, 0.0),
+        ] {
+            let mut wrap = json!({"id": "wrap", "op": "wrap", "profile": "sketch",
+                "body": "part", "face": face, "mode": mode});
+            if let Some(height) = height {
+                wrap["height"] = json!(height);
+            }
+            let got = part.volume(&[sketch.clone(), wrap]).unwrap() - before;
+            assert!(
+                (got - more).abs() < 0.001,
+                "{what} {mode}: {got} for {more}"
+            );
+        }
     }
 }

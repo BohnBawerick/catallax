@@ -303,7 +303,7 @@ fn a_sketch_wraps_onto_the_bore_of_an_opened_plate() {
         .map(|origin| serde_json::to_value(origin).unwrap())
         .find(|name| {
             let pattern: OriginPattern = serde_json::from_value(name.clone()).unwrap();
-            matches!(solid.round_face(&pattern), Ok(Some(_)))
+            solid.flat_face(&pattern).unwrap().is_none()
         })
         .unwrap();
     // The plane x = 5, its sketch axes along y and z.
@@ -413,19 +413,9 @@ fn round_an_arc(loops: Value, [flat_side, arc]: [&str; 2], corner: [&str; 2], cu
     let pattern = |name: &Value| serde_json::from_value::<OriginPattern>(name.clone()).unwrap();
     let curved = names
         .iter()
-        .find(|name| {
-            matches!(solid.round_face(&pattern(name)), Ok(None)) && {
-                solid.flat_face(&pattern(name)).unwrap().is_none()
-            }
-        })
-        .cloned();
-    let curved = curved.unwrap_or_else(|| {
-        names
-            .iter()
-            .find(|name| solid.flat_face(&pattern(name)).unwrap().is_none())
-            .unwrap()
-            .clone()
-    });
+        .find(|name| solid.flat_face(&pattern(name)).unwrap().is_none())
+        .unwrap()
+        .clone();
     let flat = |way: [f64; 3]| {
         names
             .iter()

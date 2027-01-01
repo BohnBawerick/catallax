@@ -63,6 +63,7 @@ mod swept;
 mod taken;
 mod thicken;
 mod turned;
+mod unroll;
 mod upto;
 mod wedge;
 mod weigh;
@@ -77,6 +78,7 @@ pub use halve::{Halved, halve};
 pub use level::{TOO_THICK, too_thick};
 pub use split::EditSheet;
 pub use start::HoleStart;
+pub use unroll::{Outline, Piece, Sketch};
 
 use super::gaps::{EdgeGap, Gap};
 use solid::{Solid, refuse};
@@ -162,20 +164,6 @@ fn flat(surface: &geom::Surface) -> Option<PointAndWay> {
     };
     let level = controls.is_none_or(|rows| rows.iter().flatten().all(|c| off(c) < 1e-7));
     level.then_some((point, out))
-}
-
-/// The whole band of a cylinder.
-pub struct Band {
-    /// A point of the axis.
-    pub origin: [f64; 3],
-    /// The way of the axis, of length one.
-    pub axis: [f64; 3],
-    /// The radius.
-    pub radius: f64,
-    /// Where it starts and ends, along the axis from the point.
-    pub levels: [f64; 2],
-    /// Whether the material is inside: a boss, and not a bore.
-    pub outward: bool,
 }
 
 /// A point and a direction there.
@@ -552,87 +540,6 @@ impl EditSolid {
             },
             dec,
         )
-    }
-
-    /// The whole band of a cylinder that one face is: two full circles round its axis and
-    /// nothing else but seams. `None` where the face the pattern names is no cylinder.
-    pub fn round_face(&self, pattern: &OriginPattern) -> Result<Option<Band>, Refusal> {
-        let mut given = self.solid.clone();
-        level::joined(&mut given);
-        let mut named = given.faces.iter().filter(|face| {
-            let origins = face.origins.iter();
-            origins.into_iter().any(|origin| pattern.matches(origin))
-        });
-        let (Some(face), None) = (named.next(), named.next()) else {
-            return Err(refuse(
-                "wrap.face",
-                "the wrap's face pattern must match exactly one face of the body",
-            ));
-        };
-        let geom::Surface::Cylinder { f, r, .. } = &*face.surface else {
-            return Ok(None);
-        };
-        let band = || {
-            refuse(
-                "wrap.face-shape",
-                "a wrap onto a cylinder needs a whole band of it, bounded by two circles round \
-                 its axis",
-            )
-        };
-        let level = |p: [f64; 3]| geom::dot(geom::sub(p, f.o), f.z);
-        let uses: Vec<usize> = face.loops.iter().flatten().map(|u| u.edge).collect();
-        // Each level with the length of circle there.
-        let mut levels: Vec<(f64, f64)> = Vec::new();
-        for &e in &uses {
-            let edge = &given.edges[e];
-            // A seam is used twice and runs along the axis.
-            if uses.iter().filter(|&&other| other == e).count() == 2 {
-                continue;
-            }
-            let [low, high] = edge.range;
-            let heights = [0.0, 0.3, 0.7, 1.0].map(|s| {
-                let p = edge.curve.point(low + s * (high - low));
-                level(p)
-            });
-            if heights.iter().any(|h| (h - heights[0]).abs() > 1e-6) {
-                return Err(band());
-            }
-            // The angle it turns round the axis, summed over short steps.
-            let around = |s: f64| {
-                let p = geom::sub(edge.curve.point(low + s * (high - low)), f.o);
-                geom::dot(p, f.y).atan2(geom::dot(p, f.x))
-            };
-            let long: f64 = (0..16)
-                .map(|i| {
-                    let turn = around(f64::from(i + 1) / 16.0) - around(f64::from(i) / 16.0);
-                    let full = std::f64::consts::TAU;
-                    (turn + 0.5 * full).rem_euclid(full) - 0.5 * full
-                })
-                .sum::<f64>()
-                .abs();
-            match levels.iter_mut().find(|l| (l.0 - heights[0]).abs() < 1e-6) {
-                Some(found) => found.1 += long,
-                None => levels.push((heights[0], long)),
-            }
-        }
-        levels.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let round = std::f64::consts::TAU;
-        let [(low, one), (high, two)] = levels[..] else {
-            return Err(band());
-        };
-        if (one - round).abs() > 1e-4 * round || (two - round).abs() > 1e-4 * round {
-            return Err(band());
-        }
-        let middle = geom::add(f.o, geom::add(geom::mul(f.x, *r), geom::mul(f.z, low)));
-        let normal = face.surface.foot(middle, None).normal;
-        let outward = (geom::dot(normal, f.x) > 0.0) == face.same;
-        Ok(Some(Band {
-            origin: f.o,
-            axis: f.z,
-            radius: *r,
-            levels: [low, high],
-            outward,
-        }))
     }
 
     /// A point of each flat face, and the way out of the body there.

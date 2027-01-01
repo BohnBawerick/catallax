@@ -270,6 +270,39 @@ impl Shape {
     }
 }
 
+/// A segment of a profile as a point at a share of the way along it, with the
+/// segment's names.
+pub(crate) type Share = (
+    Box<dyn Fn(f64) -> [f64; 2]>,
+    Vec<catallax_recipe::ElementId>,
+);
+
+/// The loops of a profile, each with whether it bounds a hole, as the points of
+/// its segments in the sketch's own plane.
+pub(crate) fn outlines(profile: &Profile) -> Vec<(bool, Vec<Share>)> {
+    let columns = match &profile.ellipse_frame {
+        Some(e) => {
+            let x = e.forward(&[Rational::one(), Rational::zero()]);
+            let y = e.forward(&[Rational::zero(), Rational::one()]);
+            [p2(&x), p2(&y)]
+        }
+        None => [[1.0, 0.0], [0.0, 1.0]],
+    };
+    let share = |segment: &Arc| -> Share {
+        let shape = Shape::of(segment);
+        let at = move |s: f64| {
+            let p = shape.at(s).0;
+            [0, 1].map(|k| columns[0][k] * p[0] + columns[1][k] * p[1])
+        };
+        (Box::new(at), segment.ids.clone())
+    };
+    profile
+        .loops
+        .iter()
+        .map(|l| (l.depth % 2 == 1, l.segments.iter().map(share).collect()))
+        .collect()
+}
+
 /// The exact frame of a cylinder face: origin, unit axis, unit seam
 /// direction, the third axis, and the radius.
 struct Frame {

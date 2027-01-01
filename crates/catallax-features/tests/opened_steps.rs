@@ -2,6 +2,7 @@
 //! and one whose numbers are rounded. Each result is held to a volume known beforehand.
 mod edits;
 
+use catallax_features::model_body::ModelBody;
 use catallax_features::{
     EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
 };
@@ -83,8 +84,8 @@ fn text(x: f64) -> String {
     format!("{}/1000", (x * 1000.0).round() as i64)
 }
 
-/// The volume of what `steps` make of a part, or the code of the refusal.
-fn volume(part: &Part, steps: &[Value]) -> Result<f64, String> {
+/// What `steps` make of a part, or why not.
+fn made(part: &Part, steps: &[Value]) -> Result<Arc<ModelBody>, String> {
     let mut all = vec![json!({"id": "part", "op": "import_step",
         "file": {"name": "part.step", "sha256": part.sha256},
         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}})];
@@ -97,16 +98,17 @@ fn volume(part: &Part, steps: &[Value]) -> Result<f64, String> {
     let (built, _) = with_operation_budget(100_000_000, || {
         evaluate_outcome_with_opened(&recipe, None, &files, &opened, dec)
     });
+    let EvaluationOutcome::Model(body) = built.map_err(|error| format!("{error:?}"))?;
+    Ok(body)
+}
+
+/// The volume of what `steps` make of a part, or why not.
+fn volume(part: &Part, steps: &[Value]) -> Result<f64, String> {
+    let made = made(part, steps)?;
     let dec = &mut Decider::default();
-    let weight = match built.map_err(|error| format!("{error:?}"))? {
-        EvaluationOutcome::Model(made) if made.opened().is_some() => {
-            weigh_opened(made.opened().unwrap(), 0, WITHIN, dec)
-                .unwrap()
-                .0
-        }
-        EvaluationOutcome::Model(made) => {
-            weigh_body(made.model(), made.body(), WITHIN, dec).unwrap()
-        }
+    let weight = match made.opened() {
+        Some(opened) => weigh_opened(opened, 0, WITHIN, dec).unwrap().0,
+        None => weigh_body(made.model(), made.body(), WITHIN, dec).unwrap(),
     };
     Ok(weight.volume.value)
 }
@@ -241,4 +243,158 @@ fn a_prism_stands_on_a_face_of_an_opened_part() {
         stood += 1;
     }
     assert!(stood >= 3, "{stood}");
+}
+
+/// The name of the highest flat face of an opened part, where it has one.
+fn top(part: &Part) -> Option<String> {
+    let held = part.opened.solid(0, &mut Decider::default()).unwrap();
+    let level = |face: &catallax_topology::FaceId| {
+        let surface = held.model.face(*face).surface;
+        let Surface::Plane(plane) = held.model.geom().surface(surface) else {
+            return None;
+        };
+        let [x, y, z] = [&plane.normal.x, &plane.normal.y, &plane.origin.z]
+            .map(|v| v.rational_f64().unwrap_or(f64::NAN));
+        (x == 0.0 && y == 0.0).then_some(z)
+    };
+    (held.faces.iter())
+        .filter_map(|(name, face)| level(face).map(|z| (name, z)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(name, _)| name.clone())
+}
+
+/// A square sketch of side 2 about a point of the ground plane.
+fn square(x: &str, y: &str) -> Value {
+    let at = |a: i64, b: i64| {
+        let of = |whole: &str, more: i64| format!("{}", whole.parse::<i64>().unwrap() + more);
+        [of(x, a), of(y, b)]
+    };
+    json!({"id": "profile", "op": "sketch",
+        "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+        "loops": [[
+            {"kind": "line", "id": "a", "to": at(1, -1)},
+            {"kind": "line", "id": "b", "to": at(1, 1)},
+            {"kind": "line", "id": "c", "to": at(-1, 1)},
+            {"kind": "line", "id": "d", "to": at(-1, -1)}]]})
+}
+
+/// The volume and the number of faces of what `steps` make of a part.
+fn shape(part: &Part, steps: &[Value]) -> (f64, usize) {
+    let made = made(part, steps).unwrap_or_else(|why| panic!("{}: {why}", part.name));
+    let dec = &mut Decider::default();
+    let weight = weigh_body(made.model(), made.body(), WITHIN, dec).unwrap();
+    (
+        weight.volume.value,
+        made.model().faces_of_body(made.body()).len(),
+    )
+}
+
+/// A sketch wrapped onto the flat top of an opened part is raised, sunk or scribed.
+#[test]
+fn a_sketch_wraps_onto_a_flat_face_of_an_opened_part() {
+    for part in [part("turned block", turned_block())] {
+        let name = top(&part).expect("a flat top");
+        let face = json!({"step": "part", "role": {"imported": {"key": name}}});
+        let before = shape(
+            &part,
+            &[json!({"id": "x", "op": "mirror", "body": "part",
+            "keep_original": false,
+            "plane": {"point": ["0", "0", "0"], "normal": ["1", "0", "0"]}})],
+        );
+        for (mode, height, change, faces) in [
+            ("emboss", Some("2"), 8.0, 5),
+            ("deboss", Some("1"), -4.0, 5),
+            ("scribe", None, 0.0, 1),
+        ] {
+            let mut wrap = json!({"id": "x", "op": "wrap", "profile": "profile", "body": "part",
+                "face": face, "mode": mode});
+            if let Some(height) = height {
+                wrap["height"] = json!(height);
+            }
+            let found = shape(&part, &[square("0", "0"), wrap]);
+            let what = format!("{} {mode}: {found:?} after {before:?}", part.name);
+            assert!((found.0 - before.0 - change).abs() < 1e-4, "{what}");
+            assert_eq!(found.1, before.1 + faces, "{what}");
+        }
+    }
+}
+
+/// A rod of radius 20 and length 40, turned about its axis so that its file holds
+/// rounded numbers.
+fn turned_rod() -> Vec<u8> {
+    let recipe = json!({"format": "catallax-recipe/6", "name": "rod", "result": "rod",
+        "steps": [{"id": "rod", "op": "cylinder", "radius": "20", "height": "40",
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}]});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let (sin, cos) = 0.3f64.sin_cos();
+    let rows = [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]];
+    let built = catallax_features::evaluate(&recipe, dec).unwrap();
+    EditSolid::of_model(&built.model, built.result, dec)
+        .unwrap()
+        .placed(rows, [0.0; 3], &Clone::clone)
+        .publish(dec)
+        .unwrap()
+        .bytes
+}
+
+/// A rectangle 10 round the axis and 6 along it, raised by 1 off the wall of a rod that
+/// is exact only within a tolerance: its wrapped area times the height times 1 + 1/40.
+#[test]
+#[ignore = "the held wall is one loop with a seam, and the wrap asks for two rims"]
+fn a_sketch_wraps_onto_the_wall_of_an_opened_rod() {
+    let part = part("turned rod", turned_rod());
+    let held = part.opened.solid(0, &mut Decider::default()).unwrap();
+    let (name, _) = (held.faces.iter())
+        .find(|(_, face)| {
+            let surface = held.model.face(*face).surface;
+            matches!(held.model.geom().surface(surface), Surface::Cylinder(_))
+        })
+        .expect("a wall");
+    let half = "7071067811865476/10000000000000000";
+    let steps = [
+        json!({"id": "profile", "op": "sketch",
+            "plane": {"rotation": [half, "0", half, "0"], "translation": ["20", "0", "20"]},
+            "loops": [[
+                {"kind": "line", "id": "a", "to": ["3", "-5"]},
+                {"kind": "line", "id": "b", "to": ["3", "5"]},
+                {"kind": "line", "id": "c", "to": ["-3", "5"]},
+                {"kind": "line", "id": "d", "to": ["-3", "-5"]}]]}),
+        json!({"id": "x", "op": "wrap", "profile": "profile", "body": "part",
+            "face": {"step": "part", "role": {"imported": {"key": name}}},
+            "mode": "emboss", "height": "1"}),
+    ];
+    let (volume, _) = shape(&part, &steps);
+    let truth = std::f64::consts::PI * 400.0 * 40.0 + 61.5;
+    assert!((volume - truth).abs() < 0.61, "{volume} for {truth}");
+}
+
+/// An imprint cuts the faces of an opened part and leaves its volume.
+#[test]
+fn an_imprint_cuts_the_faces_of_an_opened_part() {
+    let part = part("turned block", turned_block());
+    let before = shape(
+        &part,
+        &[json!({"id": "x", "op": "mirror", "body": "part",
+        "keep_original": false, "plane": {"point": ["0", "0", "0"], "normal": ["1", "0", "0"]}})],
+    );
+    // A block that stands through the top face, and a line over it carried down.
+    let by_body = [
+        square("0", "0"),
+        json!({"id": "tool", "op": "extrude", "profile": "profile", "distance": "9"}),
+        json!({"id": "x", "op": "imprint", "target": "part", "tool": "tool"}),
+    ];
+    let by_path = [
+        json!({"id": "line", "op": "path", "start": ["-11", "1/2", "9"],
+            "segments": [{"kind": "line", "id": "l", "to": ["11", "1/2", "9"]}]}),
+        json!({"id": "x", "op": "imprint", "target": "part", "path": "line",
+            "direction": ["0", "0", "1"]}),
+    ];
+    for (what, steps) in [("body", &by_body[..]), ("path", &by_path[..])] {
+        let found = shape(&part, steps);
+        assert!(
+            (found.0 - before.0).abs() < 1e-4 && found.1 > before.1,
+            "{what}: {found:?} after {before:?}"
+        );
+    }
 }

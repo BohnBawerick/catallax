@@ -86,6 +86,36 @@ fn rows(map: &Isometry, dec: &mut Decider) -> Result<([[f64; 3]; 3], [f64; 3]), 
     Ok((rows, shift))
 }
 
+/// A point of a plane face and its outward normal, for a wrap of `profile` onto it. A
+/// face read from numbers of a file is parallel to the sketch only within rounding, and is
+/// taken as parallel there.
+fn flat(
+    plane: &catallax_shapes::Plane,
+    sense: catallax_topology::Sense,
+    profile: &crate::Profile,
+) -> Result<(catallax_shapes::RPoint3, catallax_shapes::RVector3), Refusal> {
+    let refused = |detail: &str| Refusal::new("wrap.sketch-plane", detail);
+    let (Some(origin), Some(normal)) = (plane.origin.as_rational(), plane.normal.as_rational())
+    else {
+        return Err(refused("the face's plane is not rational"));
+    };
+    let up = catallax_shapes::RVector3::new(Rational::zero(), Rational::zero(), Rational::one());
+    let sketch = crate::profile::rational_vector(&profile.pose, &up);
+    let read = |v: &catallax_shapes::RVector3| [&v.x, &v.y, &v.z].map(Rational::to_f64_nearest);
+    let (a, b) = (read(&sketch), read(&normal));
+    let dot: f64 = (0..3).map(|i| a[i] * b[i]).sum();
+    let long = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let along = dot / (long(a) * long(b));
+    if !(along.abs() >= 1.0 - 1e-12) {
+        return Err(refused(
+            "a wrap onto a plane needs a sketch plane parallel to it",
+        ));
+    }
+    let same = (along > 0.0) == (sense == catallax_topology::Sense::Same);
+    let sign = Rational::from_i64(if same { 1 } else { -1 });
+    Ok((origin, sketch.scaled(&sign)))
+}
+
 /// A length that every point of a body is within of the origin.
 fn reach(solid: &EditSolid, dec: &mut Decider) -> Result<Rational, Refusal> {
     let far = solid
@@ -279,6 +309,8 @@ impl numerical_fillet::Context {
             | Operation::ExtrudeTo { .. }
             | Operation::ExtrudeNext { .. }
             | Operation::ExtrudeOnFace { .. }
+            | Operation::Wrap { .. }
+            | Operation::Imprint { .. }
             | Operation::Twist { .. }
             | Operation::Bend { .. }
             | Operation::Fill { .. }
@@ -622,6 +654,114 @@ impl numerical_fillet::Context {
                     role: Role::End,
                 };
                 source.sweep_up_to(limit, &sweep, along, &[end], dec)?
+            }
+            // On a plane the sketch's prism is joined, cut or imprinted by the edit cut.
+            // On a cylinder the walls are built in the body's own model.
+            Operation::Wrap {
+                profile,
+                body,
+                face,
+                mode,
+                height,
+            } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                let (mut own, id) = source.to_model(dec)?;
+                let target = crate::wrap::target(&own, id, face)?;
+                let height = height.as_ref().map(|h| h.value().clone());
+                let profile = &inputs.profiles[profile];
+                let surface = own.geom().surface(own.face(target).surface).clone();
+                let sense = own.face(target).sense;
+                match surface {
+                    catallax_shapes::Surface::Plane(plane) => {
+                        let (origin, outward) = flat(&plane, sense, profile)?;
+                        let mut tools = Model::default();
+                        let (tool, op) = crate::wrap::standing(
+                            &mut tools,
+                            profile,
+                            &origin,
+                            &outward,
+                            *mode,
+                            height.as_ref(),
+                            &step.id,
+                            dec,
+                        )?;
+                        let tool = EditSolid::of_model(&tools, tool, dec)?;
+                        match op {
+                            Some(catallax_boolean::BoolOp::Unite) => {
+                                source.boolean(&tool, edit::BooleanKind::Unite, dec)?
+                            }
+                            Some(_) => source.boolean(&tool, edit::BooleanKind::Subtract, dec)?,
+                            None => source.imprint(&EditSheet::of_solid(&tool), &[], dec)?,
+                        }
+                    }
+                    catallax_shapes::Surface::Cylinder(_) => {
+                        let within =
+                            catallax_topology::numerical::NumericalOptions::default().tolerance_mm;
+                        let (made, _) = crate::wrap::cylinder(
+                            &mut own,
+                            profile,
+                            id,
+                            target,
+                            *mode,
+                            height.as_ref(),
+                            &step.id,
+                            &within,
+                            dec,
+                        )?;
+                        EditSolid::of_refitted(&own, made, dec)?.named(&self.name)
+                    }
+                    _ => {
+                        return Err(Refusal::new(
+                            "wrap.face",
+                            "a wrap needs a plane or cylinder face",
+                        ));
+                    }
+                }
+            }
+            Operation::Imprint {
+                target,
+                tool,
+                path,
+                direction,
+                faces,
+            } => {
+                let source = self.solid_of(target, bodies, model, dec)?;
+                let sheet = match (tool, path, direction) {
+                    (Some(tool), None, _) => {
+                        let tool = self.solid_of(tool, bodies, model, dec)?;
+                        EditSheet::of_solid(&tool)
+                    }
+                    (None, Some(path), Some(direction)) => {
+                        let path = inputs.paths.get(path).ok_or_else(|| {
+                            Refusal::new(
+                                "features.imprint-path",
+                                "the path is one only the numerical sweep evaluator builds",
+                            )
+                        })?;
+                        // The sheet is a tool and no part of the model.
+                        let mut own = Model::default();
+                        let sheet = crate::surface_tools::swept_sheet(
+                            &mut own,
+                            path,
+                            &step::vector(direction),
+                            &reach(&source, dec)?,
+                            &[],
+                            dec,
+                        )?
+                        .ok_or_else(|| {
+                            Refusal::new("features.imprint-path", "an empty path marks no cut")
+                        })?;
+                        EditSheet::of_model(&own, sheet, dec)?
+                    }
+                    _ => {
+                        return Err(Refusal::new(
+                            "features.imprint-path",
+                            "an imprint of a path on a body with a stated tolerance needs a \
+                             direction to carry the path along",
+                        ));
+                    }
+                };
+                source.imprint(&sheet, faces, dec)?
             }
             // The prism is exact; its sketch plane is the support's face as it stands.
             Operation::ExtrudeOnFace {

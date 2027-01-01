@@ -485,6 +485,34 @@ impl EditSolid {
         Ok([judged.pairs, judged.spots, judged.lines])
     }
 
+    /// The body with its faces cut along where the faces of `tool` meet them: the same
+    /// solid with more faces. Only the faces that `faces` names are cut, where it names
+    /// any.
+    pub fn imprint(
+        &self,
+        tool: &EditSheet,
+        faces: &[FaceRef],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let chosen = if faces.is_empty() {
+            Default::default()
+        } else {
+            level::chosen(&solid::Read::new(&self.solid, dec)?, faces)?
+        };
+        let cut = boolean::imprint(&self.solid, tool.solid(), &chosen, dec)?;
+        if cut.faces.len() == self.solid.faces.len() {
+            return Err(refuse(
+                "tolerant.section",
+                "the imprint crosses no face of the body",
+            ));
+        }
+        Ok(Self {
+            solid: cut,
+            kept: None,
+            copies: None,
+        })
+    }
+
     /// Rounds or bevels the edges a selection names, and the edges that run on
     /// from them without a corner. `ordered` says that the two setbacks of a
     /// bevel differ, so each edge must match its reference one way only.

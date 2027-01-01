@@ -32,6 +32,18 @@ pub struct EditSheet {
 }
 
 impl EditSheet {
+    pub(super) fn solid(&self) -> &Solid {
+        &self.solid
+    }
+
+    /// The faces of a solid as a tool that need not close.
+    #[must_use]
+    pub fn of_solid(body: &EditSolid) -> Self {
+        Self {
+            solid: body.solid.clone(),
+        }
+    }
+
     /// The faces of an exact body, such as the sheet that a path sweeps.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         let origin = |face| model.face_origins(face).to_vec();

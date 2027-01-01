@@ -1365,6 +1365,43 @@ pub(crate) fn boolean(
     Ok(all)
 }
 
+/// The target with its faces cut where the faces of the tool cross them or lie on them,
+/// every piece kept and nothing of the tool. The tool need not close. Only the faces in
+/// `chosen` are cut, by their place, where it names any.
+pub(super) fn imprint(
+    target: &Solid,
+    tool: &Solid,
+    chosen: &BTreeSet<usize>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let mut all = Solid::default();
+    let mut before = 0;
+    for lump in super::write::parts(target, dec)? {
+        // The places of the faces of one lump are the next ones of the whole.
+        let first = before;
+        before += lump.faces.len();
+        let mut near = Vec::new();
+        let none = (&[][..], &[][..]);
+        let Some(cuts) = cuts(&lump, tool, None, none, false, &mut near, dec)? else {
+            all.append(&lump);
+            continue;
+        };
+        let mut out = cuts.edges();
+        for (face, across) in cuts.inner[0].iter().enumerate() {
+            let take = chosen.is_empty() || chosen.contains(&(first + face));
+            let across: Vec<usize> = across.iter().copied().filter(|_| take).collect();
+            for region in cuts.regions(0, face, &across, dec)? {
+                out.faces.push(cuts.face(&region));
+            }
+        }
+        finish(&mut out, &[&lump], dec)?;
+        all.append(&out);
+    }
+    all.name.clone_from(&target.name);
+    all.touches.clone_from(&target.touches);
+    Ok(all)
+}
+
 /// Sets where a finished body touches itself: of the places where it may, a
 /// few points for each contact, and of those it had before, the ones at which
 /// separate sheets of its boundary still meet. A step may take a contact away

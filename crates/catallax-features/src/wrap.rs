@@ -87,35 +87,19 @@ pub(crate) fn target(
     }
 }
 
-/// The exact wrap onto a plane face: the sketch moved along the face's
-/// normal onto it.
+/// The sketch moved along a plane's normal onto it and extruded, with what the wrap does
+/// with that prism: `None` imprints it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn planar(
+pub(crate) fn standing(
     model: &mut Model,
     profile: &Profile,
-    body: BodyId,
-    face: FaceId,
+    origin: &RPoint3,
+    outward: &RVector3,
     mode: WrapMode,
     height: Option<&Rational>,
     step: &StepId,
     dec: &mut Decider,
-) -> Result<BodyId, Refusal> {
-    let definition = model.face(face).clone();
-    let Surface::Plane(plane) = model.geom().surface(definition.surface).clone() else {
-        unreachable!("a planar wrap's face is a plane");
-    };
-    let (Some(origin), Some(normal)) = (plane.origin.as_rational(), plane.normal.as_rational())
-    else {
-        return Err(refused(
-            "wrap.face",
-            "a wrap onto a plane needs a rational origin and normal",
-        ));
-    };
-    let outward = if definition.sense == Sense::Same {
-        normal
-    } else {
-        normal.scaled(&q(-1))
-    };
+) -> Result<(BodyId, Option<BoolOp>), Refusal> {
     let sketch_normal = crate::profile::rational_vector(
         &profile.pose,
         &RVector3::new(Rational::zero(), Rational::zero(), Rational::one()),
@@ -161,6 +145,39 @@ pub(crate) fn planar(
         }
     };
     let tool = crate::extrude::extrude_with_decider(model, &moved, step, &distance, None, dec)?;
+    Ok((tool, op))
+}
+
+/// The exact wrap onto a plane face: the sketch moved along the face's
+/// normal onto it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn planar(
+    model: &mut Model,
+    profile: &Profile,
+    body: BodyId,
+    face: FaceId,
+    mode: WrapMode,
+    height: Option<&Rational>,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<BodyId, Refusal> {
+    let definition = model.face(face).clone();
+    let Surface::Plane(plane) = model.geom().surface(definition.surface).clone() else {
+        unreachable!("a planar wrap's face is a plane");
+    };
+    let (Some(origin), Some(normal)) = (plane.origin.as_rational(), plane.normal.as_rational())
+    else {
+        return Err(refused(
+            "wrap.face",
+            "a wrap onto a plane needs a rational origin and normal",
+        ));
+    };
+    let outward = if definition.sense == Sense::Same {
+        normal
+    } else {
+        normal.scaled(&q(-1))
+    };
+    let (tool, op) = standing(model, profile, &origin, &outward, mode, height, step, dec)?;
     let answer = match op {
         Some(op) => boolean(model, body, tool, op, dec),
         None => catallax_boolean::imprint_body(model, body, tool, dec),

@@ -275,9 +275,16 @@ def run_case(spec, outdir, home, timeout=180):
         if measure or kind == "weight":
             cmds.append({"command": "inspect.measure", "params": {}})
         fmt = p.get("format", "step")
+        timing = bool(spec.get("_timing"))
+        if timing and kind == "save":
+            cmd_fmt = "step" if fmt == "step" else "iges"
+            path = out / ("part.step" if cmd_fmt == "step" else "part.igs")
+            cmds.append({"command": "file.export",
+                         "params": {"path": str(path), "format": cmd_fmt}})
+        exported = bool(spec.get("_export_step"))
         res = run_script(cmds, outdir=out, home=home, timeout=timeout,
-                         export_step=(export_step and (kind != "save" or fmt == "step")),
-                         export_igs=(export_step and (kind == "export_files" or (kind == "save" and fmt == "iges"))),
+                         export_step=(exported and (kind != "save" or fmt == "step") and not timing),
+                         export_igs=(exported and (kind == "export_files" or (kind == "save" and fmt == "iges")) and not timing),
                          script_name="build.json")
         if kind == "save" and res["status"] == "answered":
             # The save job names its one format explicitly.
@@ -514,6 +521,7 @@ def run_case(spec, outdir, home, timeout=180):
              "params": {"sketch": "SheetSketch", "curves": ["l1"], "distance": h, "body_name": "Sheet"}},
             {"command": "surface.thicken",
              "params": {"bodies": ["Sheet"], "thickness": t, "body_name": "Slab"}},
+            {"command": "solid.remove", "params": {"bodies": ["Sheet"]}},
         ]
         if measure:
             cmds.append({"command": "inspect.measure", "params": {"bodies": ["Slab"]}})
@@ -603,8 +611,7 @@ def run_case(spec, outdir, home, timeout=180):
         return res
 
     if kind == "sweep_arc":
-        R = p["arc_radius"]; r = p["radius"]; ang = p["angle_deg"]
-        # Path arc in XY plane from (R,0) counter-clockwise.
+        R = p["arc_radius"]; w = p["width"]; h = p["height"]; ang = p["angle_deg"]
         cmds += [
             {"command": "sketch.create", "params": {"plane": "XY", "name": "Path"}},
             {"command": "sketch.arc.center_point",
@@ -613,7 +620,8 @@ def run_case(spec, outdir, home, timeout=180):
             {"command": "sketch.create",
              "params": {"plane": {"origin": [R, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]},
                         "name": "Profile"}},
-            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": r}},
+            {"command": "sketch.rectangle.center",
+             "params": {"center": [0, 0], "corner": [w / 2.0, h / 2.0]}},
             {"command": "sketch.finish", "params": {}},
             {"command": "solid.sweep",
              "params": {"sketch": "Profile", "path_sketch": "Path", "path": ["a1"]}},
@@ -733,20 +741,26 @@ def run_case(spec, outdir, home, timeout=180):
                 res["step"] = str(out / "part.step")
         return res
 
-    if kind == "freeform_revolve":
-        cmds += [
-            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
-            {"command": "sketch.line", "params": {"points": [[5, -5], [7, -5]]}},
-            {"command": "sketch.spline.control_point",
-             "params": {"points": [[7, -5], [8, 0], [7, 5]], "degree": 2}},
-            {"command": "sketch.line", "params": {"points": [[7, 5], [5, 5], [5, -5]]}},
-            {"command": "sketch.finish", "params": {}},
-            {"command": "solid.revolve", "params": {"sketch": "Profile", "axis": "Y"}},
-        ]
+    if kind == "freeform_bezier_loft":
+        sc = p["scale"]; h = p["height"]
+        names = []
+        for idx, (scale, z) in enumerate(((1.0, 0.0), (sc, h))):
+            name = f"Arch{idx+1}"
+            cmds += [
+                {"command": "sketch.create", "params": {"plane": sketch_plane(z), "name": name}},
+                {"command": "sketch.line", "params": {"points": [[0, 0], [20 * scale, 0]]}},
+                {"command": "sketch.spline.control_point",
+                 "params": {"points": [[20 * scale, 0], [20 * scale, 10 * scale],
+                                       [0, 10 * scale], [0, 0]], "degree": 3}},
+                {"command": "sketch.finish", "params": {}},
+            ]
+            names.append(name)
+        cmds.append({"command": "solid.loft",
+                     "params": {"sections": [{"sketch": n} for n in names]}})
         if measure:
             cmds.append({"command": "inspect.measure", "params": {}})
         res = run_script(cmds, outdir=out, home=home, timeout=timeout,
-                         export_step=export_step, script_name="revolve.json")
+                         export_step=export_step, script_name="bezier_loft.json")
         if res["status"] == "answered":
             vol = measured_volume(res.get("results", []))
             if vol is not None:
@@ -847,15 +861,22 @@ def run_case(spec, outdir, home, timeout=180):
                 y = -10 + 10 * j
                 cmds.append({"command": "solid.hole",
                              "params": {"position": [x, y, 10], "diameter": 4,
-                                        "depth": "through", "body": "Body1"}})
+                                        "body": "Body1"}})
         if measure:
             cmds.append({"command": "inspect.measure", "params": {}})
+        if spec.get("_timing"):
+            cmds.append({"command": "parameters.change",
+                         "params": {"name": "W", "expression": f"{p['edited_width']} mm"}})
         res = run_script(cmds, outdir=out, home=home, timeout=timeout,
                          export_step=export_step, script_name="edit20.json")
         if res["status"] == "answered":
             vol = measured_volume(res.get("results", []))
             if vol is not None:
                 res["volume"] = vol
+            timings = res.get("timings", [])
+            if spec.get("_timing") and timings:
+                res["edit_ms"] = timings[-1].get("ms")
+                res["ms"] = res["edit_ms"]
         return res
 
     raise ValueError(f"unknown kind {kind}")

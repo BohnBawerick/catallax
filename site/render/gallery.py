@@ -269,7 +269,7 @@ def render_grid(cases):
   <header class="read__head">
 {heading(['Every case,', '<em>browsable</em>.'])}
   </header>
-  <p class="ev__lede">{len(cases)} fillet cases from the Catallax test corpus, with each kernel's result at <var>δ</var> = {tol(DEFAULT_TOLERANCE)} mm from the <a href="compare.html">recorded comparison</a>.</p>
+  <p class="ev__lede">{len(cases)} fillet cases from the Catallax test corpus, with each kernel's result at <var>δ</var> = {tol(DEFAULT_TOLERANCE)} mm from the <a href="compare-2026-11.html">recorded comparison</a>.</p>
   <section aria-labelledby="cases">
     <h2 class="sr" id="cases">Cases</h2>
     <div class="filters js-only" role="search">
@@ -333,7 +333,7 @@ def render_case(cases, i):
     <h2 class="ev__h" id="side">Three kernels, one recipe</h2>
     <ul class="kernels">{kernels}
     </ul>
-    <p class="mono ev__tags">At <var>δ</var> = {tol(DEFAULT_TOLERANCE)} mm, Catallax {escape(c["results"]["tag"])}. <a href="../compare.html">How results are scored</a></p>{volume_note}
+    <p class="mono ev__tags">At <var>δ</var> = {tol(DEFAULT_TOLERANCE)} mm, Catallax {escape(c["results"]["tag"])}. <a href="../compare-2026-11.html">How results are scored</a></p>{volume_note}
   </section>
   <section aria-labelledby="recipe">
     <h2 class="ev__h" id="recipe">Recipe</h2>

@@ -301,6 +301,14 @@ def write_step(shape, path):
         raise RuntimeError(f"STEP write failed: {status}")
 
 
+_WRITE_STEP = True
+
+
+def maybe_write_step(shape, path):
+    if _WRITE_STEP:
+        write_step(shape, path)
+
+
 def write_iges(shape, path):
     writer = IGESControl_Writer()
     writer.AddShape(shape)
@@ -416,6 +424,8 @@ def shape_volume_and_bbox(shape):
 
 def run_case(spec, outdir):
     """Execute one capability/timing case spec. Returns (result, seconds)."""
+    global _WRITE_STEP
+    _WRITE_STEP = bool(spec.get("_export_step", True))
     kind = spec["kind"]
     p = spec.get("params", {})
     out = Path(outdir)
@@ -430,7 +440,7 @@ def run_case(spec, outdir):
         open_ms = (time.perf_counter() - t0) * 1000.0
         result["open_ms"] = open_ms
         result.update(shape_volume_and_bbox(shape))
-        write_step(shape, out / "opened.step")
+        maybe_write_step(shape, out / "opened.step")
         result["step"] = str(out / "opened.step")
         result["ms"] = (time.perf_counter() - started) * 1000.0
         return result, result["ms"]
@@ -446,34 +456,31 @@ def run_case(spec, outdir):
         return result, open_ms
 
     if kind in ("export_files", "weight", "save"):
-        solid = p.get("solid")
-        if kind == "save":
-            solid = p["solid"]
+        solid = p["solid"]
         shape = build_primitive(solid)
         if kind == "weight":
             result["volume"] = volume(shape)
             result["error_bound"] = None
             result["valid"] = is_valid(shape)
             result["solids"] = solid_count(shape)
-            write_step(shape, out / "part.step")
-            result["step"] = str(out / "part.step")
-        elif kind == "export_files" or (kind == "save" and p.get("format") == "step"):
-            shape = build_primitive(solid)
-            if kind == "save":
-                if p.get("format") == "step":
-                    write_step(shape, out / "part.step")
-                    result["step"] = str(out / "part.step")
-                else:
-                    write_iges(shape, out / "part.igs")
-                    result["igs"] = str(out / "part.igs")
-            else:
-                write_step(shape, out / "part.step")
-                write_iges(shape, out / "part.igs")
+            maybe_write_step(shape, out / "part.step")
+            if _WRITE_STEP:
                 result["step"] = str(out / "part.step")
+        elif kind == "save":
+            fmt = p.get("format", "step")
+            if fmt == "step":
+                maybe_write_step(shape, out / "part.step")
+                if _WRITE_STEP:
+                    result["step"] = str(out / "part.step")
+            else:
+                write_iges(shape, out / "part.igs")
                 result["igs"] = str(out / "part.igs")
             result.update(shape_volume_and_bbox(shape))
         else:
-            shape = build_primitive(solid)
+            maybe_write_step(shape, out / "part.step")
+            write_iges(shape, out / "part.igs")
+            result["step"] = str(out / "part.step")
+            result["igs"] = str(out / "part.igs")
             result.update(shape_volume_and_bbox(shape))
         result["ms"] = (time.perf_counter() - started) * 1000.0
         return result, result["ms"]
@@ -503,7 +510,7 @@ def run_case(spec, outdir):
             shape = boolean(shape, tool, "cut")
         else:
             raise ValueError(p["op"])
-        write_step(shape, out / "part.step")
+        maybe_write_step(shape, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(shape))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -537,7 +544,7 @@ def run_case(spec, outdir):
         if not maker.IsDone():
             raise RuntimeError("move face not done")
         made = maker.Shape()
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -547,7 +554,7 @@ def run_case(spec, outdir):
         shape = build_primitive(p["base"])
         tool = build_primitive(p["tool"])
         shape = boolean(shape, tool, "cut")
-        write_step(shape, out / "part.step")
+        maybe_write_step(shape, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(shape))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -555,7 +562,7 @@ def run_case(spec, outdir):
 
     if kind == "boolean_union":
         shape = boolean(build_primitive(p["a"]), build_primitive(p["b"]), "union")
-        write_step(shape, out / "part.step")
+        maybe_write_step(shape, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(shape))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -576,7 +583,7 @@ def run_case(spec, outdir):
             tool = build_primitive({"type": "cylinder", "radius": hole["diameter"] / 2.0,
                                     "height": h, "base": base, "axis": direction})
             shape = boolean(shape, tool, "cut")
-        write_step(shape, out / "part.step")
+        maybe_write_step(shape, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(shape))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -611,7 +618,7 @@ def run_case(spec, outdir):
                     kwargs = {k: v for k, v in spec_e.items() if k != "kind"}
                     edges += find_edges_by_axes(shape, kind_name, **kwargs)
             shape = fillet(shape, edges, p["mode"] if "mode" in p else "constant", step["radius"])
-        write_step(shape, out / "part.step")
+        maybe_write_step(shape, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(shape))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -656,7 +663,7 @@ def run_case(spec, outdir):
             solids = walk(made, "solid")
             if solids:
                 made = solids[0]
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -665,7 +672,7 @@ def run_case(spec, outdir):
     if kind == "thicken":
         face = mesh_face_box(p["width"], p["height"], "xy")
         made = BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, float(p["thickness"]))).Shape()
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -685,7 +692,7 @@ def run_case(spec, outdir):
             r = float(p["radius"])
             r2 = r - h * math.tan(math.radians(deg))
             made = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), r, r2, h).Shape()
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -699,7 +706,7 @@ def run_case(spec, outdir):
             elif sec["type"] == "rect":
                 wires.append(make_rect_wire(sec["size"][0], sec["size"][1], sec["z"]))
         made = loft_wires(wires)
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -709,18 +716,15 @@ def run_case(spec, outdir):
         w, d = [float(v) for v in p["size"]]
         face = BRepBuilderAPI_MakeFace(make_rect_wire(w, d, 0.0)).Face()
         made = BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, float(p["length"]))).Shape()
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
         return result, result["ms"]
 
     if kind == "sweep_arc":
-        r = float(p["profile"].get("radius", 1.0)) if isinstance(p.get("profile"), dict) else 1.0
-        r = float(p.get("radius", 1.0))
-        R = float(p["arc_radius"])
+        R = float(p["arc_radius"]); w = float(p["width"]); h = float(p["height"])
         ang = math.radians(float(p["angle_deg"]))
-        # Arc path in XY plane from angle 0 to ang, centre origin.
         path_pts = []
         steps = 64
         for i in range(steps + 1):
@@ -729,10 +733,13 @@ def run_case(spec, outdir):
         curve = smooth_interp(path_pts)
         edge = BRepBuilderAPI_MakeEdge(curve).Edge()
         spine = BRepBuilderAPI_MakeWire(edge).Wire()
-        start = (R, 0, 0)
-        tangent = (0, 1, 0)
-        circ = gp_Circ(gp_Ax2(gp_Pnt(*start), gp_Dir(*tangent)), r)
-        prof = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
+        pg = BRepBuilderAPI_MakePolygon()
+        pg.Add(gp_Pnt(R - w / 2, 0, -h / 2))
+        pg.Add(gp_Pnt(R + w / 2, 0, -h / 2))
+        pg.Add(gp_Pnt(R + w / 2, 0, h / 2))
+        pg.Add(gp_Pnt(R - w / 2, 0, h / 2))
+        pg.Close()
+        prof = pg.Wire()
         maker = BRepOffsetAPI_MakePipeShell(spine)
         maker.SetMode(False)
         maker.Add(prof, False, False)
@@ -741,7 +748,7 @@ def run_case(spec, outdir):
             raise RuntimeError("sweep not done")
         maker.MakeSolid()
         made = maker.Shape()
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -761,7 +768,7 @@ def run_case(spec, outdir):
             pts.append((R * math.cos(t), R * math.sin(t), k * t))
         tangent = (0.0, R * total, k * total)
         made = pipe_along(pts, r, pts[0], tangent)
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -769,7 +776,7 @@ def run_case(spec, outdir):
 
     if kind == "helix_rib":
         made = helical_rib_solid(p["radius"], p["width"], p["height"], int(p["turns"]), p["pitch"])
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -787,7 +794,7 @@ def run_case(spec, outdir):
         wire = BRepBuilderAPI_MakeWire(bottom, bez).Wire()
         face = BRepBuilderAPI_MakeFace(wire).Face()
         made = BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, float(p["height"]))).Shape()
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -796,27 +803,27 @@ def run_case(spec, outdir):
     if kind == "freeform_ellipse_loft":
         wires = [make_ellipse_wire(sec["semi_a"], sec["semi_b"], sec["z"]) for sec in p["sections"]]
         made = loft_wires(wires)
-        write_step(made, out / "part.step")
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
         return result, result["ms"]
 
-    if kind == "freeform_revolve":
-        # Closed profile: (5,-5)->(7,-5), quadratic Bezier through (8,0) to
-        # (7,5), then (5,5)->(5,-5), revolved about the y axis.
-        arr = TColgp_Array1OfPnt(1, 3)
-        arr.SetValue(1, gp_Pnt(7, -5, 0))
-        arr.SetValue(2, gp_Pnt(8, 0, 0))
-        arr.SetValue(3, gp_Pnt(7, 5, 0))
-        bez = BRepBuilderAPI_MakeEdge(Geom_BezierCurve(arr)).Edge()
-        l1 = BRepBuilderAPI_MakeEdge(gp_Pnt(5, -5, 0), gp_Pnt(7, -5, 0)).Edge()
-        l2 = BRepBuilderAPI_MakeEdge(gp_Pnt(7, 5, 0), gp_Pnt(5, 5, 0)).Edge()
-        l3 = BRepBuilderAPI_MakeEdge(gp_Pnt(5, 5, 0), gp_Pnt(5, -5, 0)).Edge()
-        wire = BRepBuilderAPI_MakeWire(l1, bez, l2, l3).Wire()
-        face = BRepBuilderAPI_MakeFace(wire).Face()
-        made = BRepPrimAPI_MakeRevol(face, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), 2 * PI, True).Shape()
-        write_step(made, out / "part.step")
+    if kind == "freeform_bezier_loft":
+        sc = float(p["scale"]); h = float(p["height"])
+        wires = []
+        for scale, z in ((1.0, 0.0), (sc, h)):
+            bottom = BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, z),
+                                             gp_Pnt(20 * scale, 0, z)).Edge()
+            arr = TColgp_Array1OfPnt(1, 4)
+            arr.SetValue(1, gp_Pnt(20 * scale, 0, z))
+            arr.SetValue(2, gp_Pnt(20 * scale, 10 * scale, z))
+            arr.SetValue(3, gp_Pnt(0, 10 * scale, z))
+            arr.SetValue(4, gp_Pnt(0, 0, z))
+            bez = BRepBuilderAPI_MakeEdge(Geom_BezierCurve(arr)).Edge()
+            wires.append(BRepBuilderAPI_MakeWire(bottom, bez).Wire())
+        made = loft_wires(wires)
+        maybe_write_step(made, out / "part.step")
         result["step"] = str(out / "part.step")
         result.update(shape_volume_and_bbox(made))
         result["ms"] = (time.perf_counter() - started) * 1000.0
@@ -841,6 +848,26 @@ def run_case(spec, outdir):
         result["ms"] = (time.perf_counter() - started) * 1000.0
         result["valid"] = is_valid(shape)
         return result, result["ms"]
+
+    if kind == "edit20":
+        def edited_shape(width):
+            shape = build_primitive({"type": "box", "size": [width, 40, 10],
+                                     "translation": [-width / 2.0, -20, 0]})
+            for i in range(6):
+                for j in range(3):
+                    x = -25 + 10 * i
+                    y = -10 + 10 * j
+                    tool = build_primitive({"type": "cylinder", "radius": 2,
+                                            "height": 12, "base": [x, y, -1]})
+                    shape = boolean(shape, tool, "cut")
+            return shape
+        started_edit = time.perf_counter()
+        made = edited_shape(p["edited_width"])
+        edit_ms = (time.perf_counter() - started_edit) * 1000.0
+        result["edit_ms"] = edit_ms
+        result["ms"] = edit_ms
+        result["volume"] = volume(made)
+        return result, edit_ms
 
     if kind in ("twist", "bend"):
         result["status"] = "not_expressible"

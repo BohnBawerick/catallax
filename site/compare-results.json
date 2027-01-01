@@ -1,0 +1,2624 @@
+{
+ "format": "catallax-kernel-site-comparison/1",
+ "measured_on": "1 January 2027",
+ "labels": {
+  "catallax": "0.9.0",
+  "catallax_revision": "53ae4fbd922f6ff593c346d1193067b035f7671b",
+  "catallax_note": "pre-release main build; Cargo version 0.8.0; held for release-tag rerun",
+  "occt": "8.0.1.2.0",
+  "solidcraft": "v0.79.0",
+  "soliddraft": "v0.11.2"
+ },
+ "machine": {
+  "description": "Oracle Cloud worker, 36 OCPU (72 threads)",
+  "cpu": "AMD EPYC 9J14 96-Core Processor",
+  "cpus": 72,
+  "core": 8,
+  "loadavg_start": [
+   1.24072265625,
+   9.92236328125,
+   13.51953125
+  ],
+  "loadavg_end": [
+   1.0,
+   1.34228515625,
+   4.400390625
+  ]
+ },
+ "lines": [
+  {
+   "id": "open",
+   "title": "Open STEP and IGES",
+   "cases": [
+    {
+     "id": "open-step-nir002",
+     "title": "Open a public STEP part (nir-002)",
+     "kind": "open_file",
+     "method": "tools/guard/list open truth (OpenCASCADE on the same public file)",
+     "expected": 165.8732647,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "open-step-nir089",
+     "title": "Open a public STEP part (nir-089)",
+     "kind": "open_file",
+     "method": "tools/guard/list open truth (OpenCASCADE on the same public file)",
+     "expected": 175.6498487,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "open-step-fin002",
+     "title": "Open a public STEP part (fin-002)",
+     "kind": "open_file",
+     "method": "tools/guard/list open truth (OpenCASCADE on the same public file)",
+     "expected": 8454.607862,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "open-iges-box",
+     "title": "Open an IGES box",
+     "kind": "open_file",
+     "method": "box 2 x 3 x 5 mm",
+     "expected": 30.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "open-iges-cylinder",
+     "title": "Open an IGES cylinder",
+     "kind": "open_file",
+     "method": "cylinder radius 3, height 7 mm",
+     "expected": 197.92033717615698,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 5,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "save",
+   "title": "Save STEP and IGES another program reads",
+   "cases": [
+    {
+     "id": "export-box",
+     "title": "Save a box",
+     "kind": "export_files",
+     "method": "box 20 x 10 x 5",
+     "expected": 1000.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "export-cylinder",
+     "title": "Save a cylinder",
+     "kind": "export_files",
+     "method": "cylinder r5 h10",
+     "expected": 785.3981633974482,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "IGES volume differs",
+       "reason": "IGES volume differs",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "export-sphere",
+     "title": "Save a sphere",
+     "kind": "export_files",
+     "method": "sphere r4",
+     "expected": 268.082573106329,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "export-cone",
+     "title": "Save a cone frustum",
+     "kind": "export_files",
+     "method": "frustum r6 to r2 h9",
+     "expected": 490.0884539600077,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": false,
+       "outcome": "no IGES written",
+       "reason": "no IGES exported",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "export-torus",
+     "title": "Save a torus",
+     "kind": "export_files",
+     "method": "torus R6 r2",
+     "expected": 473.7410112522892,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 4,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 4,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "opened",
+   "title": "Edit an opened part, including loose corners and moved faces",
+   "cases": [
+    {
+     "id": "loose-rod-hole",
+     "title": "Open a rod with loose corners and drill it",
+     "kind": "loose_edit",
+     "method": "nominal rod r10 h20 less a r2 through hole; loose corner is 0.003 mm",
+     "expected": 6031.857894892403,
+     "tol_rel": 0.005,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "loose-plate-hole",
+     "title": "Open a plate with loose corners and cut it",
+     "kind": "loose_edit",
+     "method": "plate-loose-corners test expectation, volume 22,554.867 +/- 5 mm3",
+     "expected": 22554.867,
+     "tol_rel": 0.0,
+     "tol_abs": 5.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "move-face-box-a",
+     "title": "Move the top face of a box 1.5 mm",
+     "kind": "move_face",
+     "method": "box 60 x 40 x (10 + 1.5)",
+     "expected": 27600.0,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "move-face-box-b",
+     "title": "Move the top face of another box 1.5 mm",
+     "kind": "move_face",
+     "method": "box 60 x 40 x (10 + 1.5)",
+     "expected": 27600.0,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "loose-cone-cut",
+     "title": "Open a loose cone and cut it",
+     "kind": "loose_edit",
+     "method": "tolerant_parts.rs loose-cone cut expectation (782.17 +/- 1 mm3)",
+     "expected": 782.17,
+     "tol_rel": 0.0,
+     "tol_abs": 1.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "loose input refused",
+       "reason": "failed",
+       "detail": "eature): the operation failed: SMLib boolean: SMLib's check refuses the result (the first operand already fails it): 6 failed tests:\nSmBrep::Test #59 Tolerance: Edge tolerance relative to brep tolerance (offset= 0.015, t"
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 4,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "booleans",
+   "title": "Cut, unite and drill holes",
+   "cases": [
+    {
+     "id": "cut-box-cylinder",
+     "title": "Cut a cylinder from a box",
+     "kind": "boolean_cut",
+     "method": "box 40x30x20 less cylinder r5 through",
+     "expected": 22429.203673205102,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "unite-boxes",
+     "title": "Unite two overlapping boxes",
+     "kind": "boolean_union",
+     "method": "two 20 mm cubes overlapping in a 10 mm cube",
+     "expected": 15000.0,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "hole-through",
+     "title": "Drill a through hole in a plate",
+     "kind": "hole",
+     "method": "plate 30x30x5 less r4 through hole",
+     "expected": 4248.6725877128165,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "hole-blind",
+     "title": "Drill a blind hole in a block",
+     "kind": "hole",
+     "method": "block 20x20x20 less r4 x 10 blind hole",
+     "expected": 7497.345175425633,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "hole-two",
+     "title": "Drill two holes in a plate",
+     "kind": "hole",
+     "method": "plate 20x20x10 less two r2 through holes",
+     "expected": 3748.6725877128165,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 5,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "rounds",
+   "title": "Round edges: one radius, changing radius, smooth",
+   "cases": [
+    {
+     "id": "round-const-edge",
+     "title": "Round one box edge, radius 1 mm",
+     "kind": "fillet",
+     "method": "20x20x10 box less a 20 mm r1 edge strip",
+     "expected": 3995.707963267949,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "round-const-rim",
+     "title": "Round the rim of a cylinder, radius 1 mm",
+     "kind": "fillet",
+     "method": "cylinder r5 h10 less the Pappus rim band",
+     "expected": 778.957433419712,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "round-var-linear",
+     "title": "Round an edge with radius 1 to 2 mm",
+     "kind": "fillet",
+     "method": "integral of r(x)^2(1-pi/4) over 20 mm",
+     "expected": 3989.9852476252145,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "round-var-zero",
+     "title": "Round an edge from radius 0 to 2 mm",
+     "kind": "fillet",
+     "method": "integral of r(x)^2(1-pi/4) over 20 mm",
+     "expected": 3994.277284357265,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "round-g2-edge",
+     "title": "Round one box edge with a smooth G2 section",
+     "kind": "fillet",
+     "method": "quintic G2 section area from RECIPE.md 4.5.3",
+     "expected": 3997.2934034098803,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "OpenCASCADE's fillet has circular sections; no G2 edge blend command"
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "volume differs",
+       "reason": "outside volume differs",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 4,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 4,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "corners",
+   "title": "Rounds where edges meet",
+   "cases": [
+    {
+     "id": "corners-box-all",
+     "title": "Round all twelve edges of a box",
+     "kind": "fillet",
+     "method": "Steiner formula for a 20x20x10 box rounded r1",
+     "expected": 3958.4188669627374,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "corners-top-loop",
+     "title": "Round the four top edges of a box",
+     "kind": "fillet",
+     "method": "20x20x10 box with its top loop rounded r1: 4000 - 220/3 + 18*pi",
+     "expected": 3983.215334431283,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "corners-l-concave",
+     "title": "Round the inside corner of an L block",
+     "kind": "fillet",
+     "method": "L block volume 2500 plus 20*(1-pi/4)",
+     "expected": 2504.292036732051,
+     "tol_rel": 0.0001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "corners-unequal-mitres",
+     "title": "Round a top loop at 1 mm and sides at 2 mm",
+     "kind": "fillet",
+     "method": "parts/fillets/cases.jsonl unequal-mitres reference volume",
+     "expected": 3950.542495560933,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "fillet failed",
+       "reason": "failed",
+       "detail": "RuntimeError: fillet not done"
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "corners-narrow-mitres",
+     "title": "Round a top loop at 1 mm and sides at 0.5 mm",
+     "kind": "fillet",
+     "method": "parts/fillets/cases.jsonl narrow-mitres reference volume",
+     "expected": 3981.1447820606804,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 4,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 5,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "hollow",
+   "title": "Hollow and thicken",
+   "cases": [
+    {
+     "id": "shell-box-top",
+     "title": "Hollow a box through its top, wall 1 mm",
+     "kind": "shell",
+     "method": "40x30x20 box less 38x28x19 cavity",
+     "expected": 3784.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "shell-box-side",
+     "title": "Hollow a box through one side, wall 1 mm",
+     "kind": "shell",
+     "method": "40x30x20 box less 39x28x18 cavity",
+     "expected": 4344.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "shell-cylinder-top",
+     "title": "Hollow a cylinder through its top, wall 1 mm",
+     "kind": "shell",
+     "method": "cylinder r5 h10 less r4 x 9 cavity",
+     "expected": 333.008821280518,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "thicken-plate",
+     "title": "Thicken a 20 x 15 mm face by 3 mm",
+     "kind": "thicken",
+     "method": "20 x 15 x 3 mm",
+     "expected": 900.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "thicken-plate-2",
+     "title": "Thicken a 30 x 10 mm face by 1.5 mm",
+     "kind": "thicken",
+     "method": "30 x 10 x 1.5 mm",
+     "expected": 450.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 5,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "draft",
+   "title": "Draft an extrusion",
+   "cases": [
+    {
+     "id": "draft-rect-5-in",
+     "title": "Draft a 20 x 10 mm profile inward 5 degrees",
+     "kind": "taper",
+     "method": "frustum of 20x10 to contracted top",
+     "expected": 1747.739697749631,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "draft-rect-10-in",
+     "title": "Draft a 20 x 10 mm profile inward 10 degrees",
+     "kind": "taper",
+     "method": "frustum of 20x10 to contracted top",
+     "expected": 1512.4739967089563,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "draft-rect-5-out",
+     "title": "Draft a 20 x 10 mm profile outward 5 degrees",
+     "kind": "taper",
+     "method": "frustum of 20x10 to expanded top",
+     "expected": 2272.671678905175,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "draft-circle-5-in",
+     "title": "Draft a r5 circle inward 5 degrees",
+     "kind": "taper",
+     "method": "cone frustum from r5 inward 5 degrees",
+     "expected": 655.9868209632815,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "draft-circle-10-in",
+     "title": "Draft a r5 circle inward 10 degrees",
+     "kind": "taper",
+     "method": "cone frustum from r5 inward 10 degrees",
+     "expected": 540.9830226100098,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 5,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "deform",
+   "title": "Bend and twist",
+   "cases": [
+    {
+     "id": "twist-bar-45",
+     "title": "Twist a 10 x 10 x 100 bar 45 degrees",
+     "kind": "twist",
+     "method": "twist preserves volume; bounding box sampled from the map",
+     "expected": 10000.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "OpenCASCADE has no bend or twist command; use a fitted deformation"
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "SolidCraft has no bend or twist command; Morph is a different operation"
+      }
+     }
+    },
+    {
+     "id": "twist-bar-90",
+     "title": "Twist a 10 x 10 x 100 bar 90 degrees",
+     "kind": "twist",
+     "method": "twist preserves volume; bounding box sampled from the map",
+     "expected": 10000.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "OpenCASCADE has no bend or twist command; use a fitted deformation"
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "SolidCraft has no bend or twist command; Morph is a different operation"
+      }
+     }
+    },
+    {
+     "id": "bend-plate-20",
+     "title": "Bend a plate about its neutral plane, R20",
+     "kind": "bend",
+     "method": "plate 30x2x20 centred on the neutral plane keeps volume",
+     "expected": 1200.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "OpenCASCADE has no bend or twist command; use a fitted deformation"
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "SolidCraft has no bend or twist command; Morph is a different operation"
+      }
+     }
+    },
+    {
+     "id": "bend-plate-40",
+     "title": "Bend a plate off its neutral plane, R40",
+     "kind": "bend",
+     "method": "volume scales by u/R; plate y 19..21 scales to 20/40",
+     "expected": 600.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "OpenCASCADE has no bend or twist command; use a fitted deformation"
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "not expressible",
+       "reason": "not_expressible",
+       "detail": "SolidCraft has no bend or twist command; Morph is a different operation"
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 4,
+     "total": 4
+    },
+    "occt": {
+     "passed": 0,
+     "total": 4
+    },
+    "solidcraft": {
+     "passed": 0,
+     "total": 4
+    }
+   }
+  },
+  {
+   "id": "loft",
+   "title": "Lofts, sweeps, springs and threads",
+   "cases": [
+    {
+     "id": "loft-circles",
+     "title": "Loft two circles from r5 to r3 over 10 mm",
+     "kind": "loft",
+     "method": "cone frustum r5 to r3 h10",
+     "expected": 513.1268000863329,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "loft-rects",
+     "title": "Loft a 20 square to a 10 square over 10 mm",
+     "kind": "loft",
+     "method": "prismatoid 20^2 to 10^2 over 10",
+     "expected": 2333.3333333333335,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "sweep-line",
+     "title": "Sweep a 4 x 2 rectangle 10 mm along a line",
+     "kind": "sweep_line",
+     "method": "profile area 8 times path length 10",
+     "expected": 80.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "sweep-arc",
+     "title": "Sweep a 2 x 2 bar along a quarter arc R10",
+     "kind": "sweep_arc",
+     "method": "rectangular section area 4 times arc length R*pi/2",
+     "expected": 62.83185307179586,
+     "tol_rel": 0.01,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "spring-helix",
+     "title": "Sweep a r1 wire along a 2-turn helix R17 pitch 3",
+     "kind": "spring",
+     "method": "wire area pi r^2 times helix length 2*hypot(2*pi*R,pitch)",
+     "expected": 671.3977529748416,
+     "tol_rel": 0.01,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "thread-rib",
+     "title": "Sweep a 2 x 3 rib along a 2-turn helix R10 pitch 5",
+     "kind": "helix_rib",
+     "method": "Pappus for a screw sweep: 2*pi*N*A*r_centroid",
+     "expected": 829.3804605477054,
+     "tol_rel": 0.01,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 6,
+     "total": 6
+    },
+    "occt": {
+     "passed": 6,
+     "total": 6
+    },
+    "solidcraft": {
+     "passed": 6,
+     "total": 6
+    }
+   }
+  },
+  {
+   "id": "freeform",
+   "title": "Freeform spline and ellipse shapes",
+   "cases": [
+    {
+     "id": "freeform-bezier-arch",
+     "title": "Extrude a cubic Bezier arch 10 mm",
+     "kind": "freeform_extrude",
+     "method": "Bezier arch area 120 x 10 mm",
+     "expected": 1200.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "freeform-bezier-arch-tall",
+     "title": "Extrude a taller cubic Bezier arch 8 mm",
+     "kind": "freeform_extrude",
+     "method": "Bezier arch area 180 x 8 mm",
+     "expected": 1440.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "freeform-quadratic-bezier",
+     "title": "Extrude a quadratic Bezier arch 8 mm",
+     "kind": "freeform_extrude",
+     "method": "quadratic Bezier arch area 80 x 8 mm",
+     "expected": 640.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "freeform-ellipse-loft",
+     "title": "Loft an ellipse from 20x10 to 10x5 over 10 mm",
+     "kind": "freeform_ellipse_loft",
+     "method": "homothetic ellipse sections: pi*(10*5 + 5*2.5 + sqrt(1250)) * 10/3",
+     "expected": 916.2978572970231,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes*",
+       "reason": "second program reads formula volume; OpenCASCADE reader differs",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "freeform-bezier-loft",
+     "title": "Loft a Bezier arch from 20 mm to a half-scale copy",
+     "kind": "freeform_bezier_loft",
+     "method": "homothetic Bezier arch sections: h/3*(A1+A2+sqrt(A1*A2))",
+     "expected": 700.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "outside volume matches",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 5,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "views",
+   "title": "Sections and drawings with hidden lines",
+   "cases": [
+    {
+     "id": "section-box",
+     "title": "Section a box with a plane",
+     "kind": "section",
+     "method": "20 x 10 rectangle perimeter",
+     "expected": 60.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "section-cylinder-axis",
+     "title": "Section a cylinder along its axis",
+     "kind": "section",
+     "method": "10 x 10 axial rectangle perimeter",
+     "expected": 40.0,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "section-cylinder-cross",
+     "title": "Section a cylinder across its axis",
+     "kind": "section",
+     "method": "circle r5 circumference",
+     "expected": 31.41592653589793,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "section length matches",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "drawing-box-iso",
+     "title": "Draw a 20 x 10 x 6 box in isometric with hidden lines",
+     "kind": "drawing",
+     "method": "nine visible box edges projected isometrically",
+     "expected": 88.18163074019441,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "visible and hidden lengths match",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "visible and hidden lengths match",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "visible and hidden lengths match",
+       "detail": ""
+      }
+     }
+    },
+    {
+     "id": "drawing-box2-iso",
+     "title": "Draw a 30 x 20 x 10 box in isometric with hidden lines",
+     "kind": "drawing",
+     "method": "nine visible box edges projected isometrically",
+     "expected": 146.9693845669907,
+     "tol_rel": 0.001,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "visible and hidden lengths match",
+       "detail": ""
+      },
+      "occt": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "visible and hidden lengths match",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "visible and hidden lengths match",
+       "detail": ""
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 5,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 5,
+     "total": 5
+    }
+   }
+  },
+  {
+   "id": "weight",
+   "title": "Weight with a stated error",
+   "cases": [
+    {
+     "id": "weight-box",
+     "title": "Weigh a box with a stated error",
+     "kind": "weight",
+     "method": "box 20x10x5",
+     "expected": 1000.0,
+     "tol_rel": 1e-06,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "formula inside stated interval",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": "inspect.measure returns a value with no error bound"
+      }
+     }
+    },
+    {
+     "id": "weight-cylinder",
+     "title": "Weigh a cylinder with a stated error",
+     "kind": "weight",
+     "method": "cylinder r5 h10",
+     "expected": 785.3981633974482,
+     "tol_rel": 1e-06,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "formula inside stated interval",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": "inspect.measure returns a value with no error bound"
+      }
+     }
+    },
+    {
+     "id": "weight-sphere",
+     "title": "Weigh a sphere with a stated error",
+     "kind": "weight",
+     "method": "sphere r4",
+     "expected": 268.082573106329,
+     "tol_rel": 1e-06,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "formula inside stated interval",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": "inspect.measure returns a value with no error bound"
+      }
+     }
+    },
+    {
+     "id": "weight-cone",
+     "title": "Weigh a cone with a stated error",
+     "kind": "weight",
+     "method": "cone frustum r6 r2 h9",
+     "expected": 490.0884539600077,
+     "tol_rel": 1e-06,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "formula inside stated interval",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": "inspect.measure returns a value with no error bound"
+      }
+     }
+    },
+    {
+     "id": "weight-torus",
+     "title": "Weigh a torus with a stated error",
+     "kind": "weight",
+     "method": "torus R6 r2",
+     "expected": 473.7410112522892,
+     "tol_rel": 1e-06,
+     "tol_abs": 0.0,
+     "kernels": {
+      "catallax": {
+       "pass": true,
+       "outcome": "yes",
+       "reason": "formula inside stated interval",
+       "detail": ""
+      },
+      "occt": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": ""
+      },
+      "solidcraft": {
+       "pass": false,
+       "outcome": "no stated error bound",
+       "reason": "no stated error bound",
+       "detail": "inspect.measure returns a value with no error bound"
+      }
+     }
+    }
+   ],
+   "counts": {
+    "catallax": {
+     "passed": 5,
+     "total": 5
+    },
+    "occt": {
+     "passed": 0,
+     "total": 5
+    },
+    "solidcraft": {
+     "passed": 0,
+     "total": 5
+    }
+   }
+  }
+ ],
+ "totals": {
+  "catallax": {
+   "passed": 64,
+   "total": 65
+  },
+  "occt": {
+   "passed": 54,
+   "total": 65
+  },
+  "solidcraft": {
+   "passed": 53,
+   "total": 65
+  }
+ },
+ "timing": {
+  "repeats": 3,
+  "jobs": [
+   {
+    "id": "job-drill",
+    "title": "Drill a hole",
+    "kernels": {
+     "catallax": {
+      "median_ms": 4.52056,
+      "samples_ms": [
+       4.52039,
+       4.590144,
+       4.52056
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 5.933639000431867,
+      "samples_ms": [
+       5.933639000431867,
+       5.925876001128927,
+       5.952026000159094
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 18.043,
+      "samples_ms": [
+       17.969,
+       18.043,
+       18.09
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-cut",
+    "title": "Cut a cylinder",
+    "kernels": {
+     "catallax": {
+      "median_ms": 5.441755000000001,
+      "samples_ms": [
+       5.441755000000001,
+       5.5241880000000005,
+       5.40599
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 5.79281499813078,
+      "samples_ms": [
+       5.802690997370519,
+       5.79281499813078,
+       5.765293000877136
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 18.821,
+      "samples_ms": [
+       18.841,
+       18.821,
+       18.768
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-round",
+    "title": "Round an edge",
+    "kernels": {
+     "catallax": {
+      "median_ms": 1.7734230000000002,
+      "samples_ms": [
+       1.807685,
+       1.7734230000000002,
+       1.769317
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 2.866976999939652,
+      "samples_ms": [
+       2.832095000485424,
+       2.8738979999616276,
+       2.866976999939652
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 16.648,
+      "samples_ms": [
+       16.733,
+       16.613,
+       16.648
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-hollow",
+    "title": "Hollow a box",
+    "kernels": {
+     "catallax": {
+      "median_ms": 6.353273000000001,
+      "samples_ms": [
+       6.353273000000001,
+       6.337138,
+       6.363538
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 5.612662000203272,
+      "samples_ms": [
+       5.620765001367545,
+       5.612662000203272,
+       5.606181999610271
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 19.161,
+      "samples_ms": [
+       19.161,
+       19.127,
+       19.289
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-save-step",
+    "title": "Save STEP",
+    "kernels": {
+     "catallax": {
+      "median_ms": 1.874376,
+      "samples_ms": [
+       1.874376,
+       1.8603640000000001,
+       1.8928730000000002
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 4.337661997851683,
+      "samples_ms": [
+       4.305694998038234,
+       4.369842001324287,
+       4.337661997851683
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 14.214,
+      "samples_ms": [
+       13.402,
+       14.214,
+       14.537
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-save-iges",
+    "title": "Save IGES",
+    "kernels": {
+     "catallax": {
+      "median_ms": 1.383492,
+      "samples_ms": [
+       1.371916,
+       1.383492,
+       1.4540600000000001
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 3.0238350009312853,
+      "samples_ms": [
+       3.030555002624169,
+       3.0238350009312853,
+       3.003263002028689
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 14.599,
+      "samples_ms": [
+       14.599,
+       14.629,
+       13.988
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-plate-holes",
+    "title": "Plate with four holes",
+    "kernels": {
+     "catallax": {
+      "median_ms": 9.798105999999999,
+      "samples_ms": [
+       9.743132,
+       9.798105999999999,
+       9.974841999999999
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 19.546644998627016,
+      "samples_ms": [
+       19.475506000162568,
+       19.546644998627016,
+       19.570099997508805
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 47.463,
+      "samples_ms": [
+       47.463,
+       47.449,
+       47.617
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-draft",
+    "title": "Draft an extrusion",
+    "kernels": {
+     "catallax": {
+      "median_ms": 2.137844,
+      "samples_ms": [
+       2.158105,
+       2.114069,
+       2.137844
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 3.1562639996991493,
+      "samples_ms": [
+       3.175654997903621,
+       3.1517979987256695,
+       3.1562639996991493
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 14.124,
+      "samples_ms": [
+       14.12,
+       14.124,
+       14.489
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-loft",
+    "title": "Loft two circles",
+    "kernels": {
+     "catallax": {
+      "median_ms": 33.925118,
+      "samples_ms": [
+       34.015564999999995,
+       33.785298,
+       33.925118
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 1.9067139983235393,
+      "samples_ms": [
+       1.9067139983235393,
+       1.9024979992536828,
+       1.9180529998266138
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 16.025,
+      "samples_ms": [
+       16.153,
+       16.025,
+       15.954
+      ],
+      "failures": []
+     }
+    }
+   },
+   {
+    "id": "job-edit20",
+    "title": "Change one dimension early in a 20-step part",
+    "kernels": {
+     "catallax": {
+      "median_ms": 118.431603,
+      "samples_ms": [
+       118.431603,
+       118.730885,
+       118.108543
+      ],
+      "failures": []
+     },
+     "occt": {
+      "median_ms": 114.25717600286589,
+      "samples_ms": [
+       114.0508239986957,
+       114.27655400257208,
+       114.25717600286589
+      ],
+      "failures": []
+     },
+     "solidcraft": {
+      "median_ms": 235.769,
+      "samples_ms": [
+       235.769,
+       234.688,
+       235.817
+      ],
+      "failures": []
+     }
+    }
+   }
+  ]
+ },
+ "opening": {
+  "files": 300,
+  "limit_s": 30.0,
+  "kernels": {
+   "catallax": {
+    "opened": 299,
+    "timeouts": 0,
+    "failed": 1,
+    "median_s": 0.037092377,
+    "p90_s": 0.42155697199999953,
+    "max_s": 2.810695858
+   },
+   "occt": {
+    "opened": 297,
+    "timeouts": 3,
+    "failed": 0,
+    "median_s": 0.02931248700042488,
+    "p90_s": 0.45946943539966023,
+    "max_s": 13.508490673997585
+   },
+   "solidcraft": {
+    "opened": 296,
+    "timeouts": 2,
+    "failed": 2,
+    "median_s": 0.005259,
+    "p90_s": 0.030608500000000004,
+    "max_s": 0.458391
+   }
+  }
+ },
+ "soliddraft": {
+  "version": "v0.11.2",
+  "steps": [
+   {
+    "name": "new part",
+    "median_ms": 36.92954600046505,
+    "samples_ms": [
+     25.56771599847707,
+     36.92954600046505,
+     37.58264499992947
+    ]
+   },
+   {
+    "name": "sketch and extrude a plate",
+    "median_ms": 576.6380650020437,
+    "samples_ms": [
+     566.6027929983102,
+     579.0405090010609,
+     576.6380650020437
+    ]
+   },
+   {
+    "name": "round an edge",
+    "median_ms": 556.5991080002277,
+    "samples_ms": [
+     546.9876069983002,
+     558.0468040025153,
+     556.5991080002277
+    ]
+   },
+   {
+    "name": "drill a hole",
+    "median_ms": 124.93702700157883,
+    "samples_ms": [
+     125.02005399801419,
+     124.93702700157883,
+     124.60805799855734
+    ]
+   },
+   {
+    "name": "check the part",
+    "median_ms": 42.077669997524936,
+    "samples_ms": [
+     42.077669997524936,
+     42.34229000212508,
+     41.20509899803437
+    ]
+   },
+   {
+    "name": "save STEP",
+    "median_ms": 65.19249099801527,
+    "samples_ms": [
+     64.96582999898237,
+     65.19249099801527,
+     65.39775100100087
+    ]
+   },
+   {
+    "name": "reopen and measure",
+    "median_ms": 289.29490099835675,
+    "samples_ms": [
+     287.8631549938291,
+     289.29490099835675,
+     290.6750379988807
+    ]
+   }
+  ]
+ },
+ "raw_data": "docs/evidence/v0.9.0-comparison.json",
+ "method_doc": "docs/evidence/v0.9.0-comparison.md"
+}

@@ -160,3 +160,20 @@ math { color: var(--bone); font-family: "STIX Two Math", "Cambria Math", "Latin 
   .bar__brand, .bar__link { flex: none; }
 }
 .ev var { font-family: var(--font-serif); font-style: italic; font-size: 1.12em; text-transform: none; letter-spacing: 0; }
+
+/* Kernel comparison: timing bars, case details and the archived links. */
+.num-bar { display: grid; gap: 4px; min-width: 6.5em; }
+.num-bar b { font: 500 var(--text-small) var(--font-mono); color: var(--bone); font-variant-numeric: tabular-nums; }
+.num-bar i { display: block; height: 5px; width: calc(var(--v) * 100%); max-width: 100%; background: var(--oxide); }
+.timing td.k-occt .num-bar i { background: var(--signal); }
+.timing td.k-solidcraft .num-bar i { background: var(--datum); }
+.ev__table td small { display: block; color: var(--slate); font-size: var(--text-label); line-height: 1.45; }
+.ev details { border-top: 1px solid var(--steel); padding: 14px 0; }
+.ev details summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 10px; color: var(--bone); font-weight: 560; letter-spacing: -0.01em; }
+.ev details summary::before { content: "+"; color: var(--slate); font-family: var(--font-mono); }
+.ev details[open] summary::before { content: "−"; }
+.ev details .table-wrap { margin-top: 10px; }
+.ev details td.yes::before, .ev details td.no::before { content: ""; margin: 0; }
+.ev details td.yes { color: var(--bone); }
+.ev details td.no { color: var(--slate); }
+.ev__table td a { white-space: nowrap; }

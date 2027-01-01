@@ -141,9 +141,11 @@ def build_recipe(case, root):
         for i, hole in enumerate(p["holes"]):
             ats.append({"id": f"h{i}", "point": [q(v) for v in hole["position"]],
                         "direction": [q(v) for v in hole.get("direction", [0, 0, -1])]})
+        depth = p["holes"][0]["depth"]
+        depth_value = "through" if depth == "through" else {"blind": q(depth)}
         hole = {"id": "h", "op": "hole", "target": "b", "at": ats,
                 "diameter": q(p["holes"][0]["diameter"]),
-                "depth": "through" if p["holes"][0]["depth"] == "through" else q(p["holes"][0]["depth"]),
+                "depth": depth_value,
                 "tip": "flat"}
         return recipe("hole", [base, hole], "h")
     if kind == "fillet":
@@ -246,9 +248,15 @@ def build_recipe(case, root):
                  "orientation": "fixed"}
         return recipe("sweep_line", [sk, path, sweep], "body", 4)
     if kind == "sweep_arc":
-        R = p["arc_radius"]; r = p["radius"]
-        plane_pose = pose((R, 0, 0), ["1", "1", "0", "0"])
-        sk = sketch_circle("p", r, plane_pose=plane_pose)
+        R = p["arc_radius"]; w = p["width"]; h = p["height"]
+        sk = {"id": "p", "op": "sketch",
+              "plane": {"rotation": ["1", "1", "0", "0"], "translation": ["0", "0", "0"]},
+              "loops": [[
+                  {"kind": "line", "id": "a", "to": [q(R - w / 2), q(-h / 2)]},
+                  {"kind": "line", "id": "b", "to": [q(R + w / 2), q(-h / 2)]},
+                  {"kind": "line", "id": "c", "to": [q(R + w / 2), q(h / 2)]},
+                  {"kind": "line", "id": "d", "to": [q(R - w / 2), q(h / 2)]},
+              ]]}
         path = {"id": "path", "op": "path", "start": [q(R), "0", "0"],
                 "segments": [{"kind": "arc", "id": "arc", "centre": ["0", "0", "0"],
                               "to": ["0", q(R), "0"], "axis": ["0", "0", "1"]}]}
@@ -314,18 +322,24 @@ def build_recipe(case, root):
             sections.append({"profile": name, "start": ["e1"]})
         steps.append({"id": "l", "op": "loft", "sections": sections, "shape": "ruled"})
         return recipe("ellipse_loft", steps, "l", 4)
-    if kind == "freeform_revolve":
-        sk = {"id": "profile", "op": "sketch", "plane": pose(),
-              "loops": [[
-                  {"kind": "line", "id": "bottom", "to": ["7", "-5"]},
-                  {"kind": "bezier", "id": "bulge", "controls": [["8", "0"]], "to": ["7", "5"]},
-                  {"kind": "line", "id": "top", "to": ["5", "5"]},
-                  {"kind": "line", "id": "inner", "to": ["5", "-5"]},
-              ]]}
-        rev = {"id": "body", "op": "revolve", "profile": "profile",
-               "axis": {"point": ["0", "0", "0"], "direction": ["0", "1", "0"]},
-               "angle": "360"}
-        return recipe("rev", [sk, rev], "body", 4)
+    if kind == "freeform_bezier_loft":
+        s = p["scale"]; z = p["height"]; height = 10.0
+        def arch_sketch(name, scale, zz):
+            return {"id": name, "op": "sketch", "plane": pose((0, 0, zz)),
+                    "loops": [[
+                        {"kind": "line", "id": "bottom", "to": [q(20 * scale), "0"]},
+                        {"kind": "bezier", "id": "arch",
+                         "controls": [[q(20 * scale), q(10 * scale)],
+                                      ["0", q(10 * scale)]],
+                         "to": ["0", "0"]},
+                    ]]}
+        sections = [
+            {"profile": "s0", "start": ["bottom"]},
+            {"profile": "s1", "start": ["bottom"]},
+        ]
+        loft = {"id": "l", "op": "loft", "sections": sections, "shape": "ruled"}
+        return recipe("bezier_loft", [arch_sketch("s0", 1.0, 0.0),
+                                      arch_sketch("s1", s, z), loft], "l", 4)
     if kind == "twist":
         # 10 x 10 x 100 bar centred in x/y, z 0..100.
         b = block([10, 10, 100], "bar", (-5, -5, 0))
@@ -374,8 +388,10 @@ def parse_json_lines(text):
     return out
 
 
-def run_subprocess(cmd, timeout=180, input_text=None, env=None):
+def run_subprocess(cmd, timeout=180, input_text=None, env=None, prefix=None):
     started = time.perf_counter()
+    if prefix:
+        cmd = list(prefix) + list(cmd)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
                               input=input_text, env=env)
@@ -399,7 +415,7 @@ def run_verify_recipe(case, recipe_obj, outdir, tools):
         "max_work": 100000000,
     }
     res = run_subprocess([tools["catallax_verify"], "stream"], timeout=tools.get("timeout", 180),
-                         input_text=json.dumps(request) + "\n")
+                         input_text=json.dumps(request) + "\n", prefix=tools.get("prefix"))
     if res["status"] != "ok":
         return res
     lines = parse_json_lines(res["stdout"])
@@ -437,7 +453,7 @@ def run_catallax(case, outdir, tools):
     if kind == "open_file":
         src = resolve_path(p["source"], root)
         target = out / "open"
-        res = run_subprocess([tools["site_probe"], "open", src, str(target)], timeout=timeout)
+        res = run_subprocess([tools["site_probe"], "open", src, str(target)], timeout=timeout, prefix=tools.get("prefix"))
         if res["status"] != "ok":
             return res
         lines = parse_json_lines(res["stdout"])
@@ -445,6 +461,10 @@ def run_catallax(case, outdir, tools):
             return {"status": "failed", "error": "site_probe open printed no JSON"}
         record = lines[-1]
         record["ms"] = res["ms"]
+        if record.get("outcome") == "opened":
+            record["status"] = "answered"
+        else:
+            record["status"] = "refused"
         if "step" in record:
             record["step"] = str(target / record["step"])
         return record
@@ -475,7 +495,7 @@ def run_catallax(case, outdir, tools):
             step_name = "move"
         job_path = out / "job.json"
         job_path.write_text(json.dumps(job))
-        res = run_subprocess([tools["guard_probe"], str(job_path)], timeout=timeout)
+        res = run_subprocess([tools["guard_probe"], str(job_path)], timeout=timeout, prefix=tools.get("prefix"))
         if res["status"] != "ok":
             return res
         answers = {item.get("step"): item.get("answer", {}) for item in parse_json_lines(res["stdout"])}
@@ -500,7 +520,7 @@ def run_catallax(case, outdir, tools):
         recipe_obj = build_recipe(case, root)
         req = out / "request.json"
         req.write_text(json.dumps({"recipe": recipe_obj}))
-        res = run_subprocess([tools["site_probe"], "build", str(req), str(out)], timeout=timeout)
+        res = run_subprocess([tools["site_probe"], "build", str(req), str(out)], timeout=timeout, prefix=tools.get("prefix"))
         if res["status"] != "ok":
             return res
         lines = parse_json_lines(res["stdout"])
@@ -530,7 +550,7 @@ def run_catallax(case, outdir, tools):
             request["views"] = [{"direction": p["direction"]}]
         req = out / "views.json"
         req.write_text(json.dumps(request))
-        res = run_subprocess([tools["site_probe"], "views", str(req), str(out)], timeout=timeout)
+        res = run_subprocess([tools["site_probe"], "views", str(req), str(out)], timeout=timeout, prefix=tools.get("prefix"))
         if res["status"] != "ok":
             return res
         lines = parse_json_lines(res["stdout"])
@@ -554,7 +574,7 @@ def run_catallax(case, outdir, tools):
         recipe_obj = build_recipe(case, root)
         req = out / "request.json"
         req.write_text(json.dumps({"recipe": recipe_obj}))
-        res = run_subprocess([tools["site_probe"], "build", str(req), str(out)], timeout=timeout)
+        res = run_subprocess([tools["site_probe"], "build", str(req), str(out)], timeout=timeout, prefix=tools.get("prefix"))
         if res["status"] != "ok":
             return res
         lines = parse_json_lines(res["stdout"])

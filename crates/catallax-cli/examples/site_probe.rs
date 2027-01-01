@@ -8,10 +8,9 @@
 //!   site_probe views REQUEST.json OUT_DIR
 
 use catallax_app::queries::{SectionPlane, section_curves};
-use catallax_app::views::{
-    DrawingCurve, Visibility, hidden_line_view, stroke_drawing,
-};
+use catallax_app::views::{DrawingCurve, Visibility, hidden_line_view, stroke_drawing};
 use catallax_features::evaluate;
+use catallax_iges::{IgesOptions, write_iges};
 use catallax_import::tolerant::edit::weigh_opened;
 use catallax_import::tolerant::opened::open_step;
 use catallax_import::{build_file, read_iges, sha256_hex};
@@ -20,7 +19,6 @@ use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{RPoint3, RVector3};
 use catallax_step::{StepOptions, write_step};
-use catallax_iges::{IgesOptions, write_iges};
 use catallax_topology::Model;
 use serde_json::{Value, json};
 use std::env;
@@ -42,20 +40,12 @@ fn rational_of(value: &Value) -> Rational {
 
 fn point(value: &Value) -> RPoint3 {
     let a = value.as_array().expect("point");
-    RPoint3::new(
-        rational_of(&a[0]),
-        rational_of(&a[1]),
-        rational_of(&a[2]),
-    )
+    RPoint3::new(rational_of(&a[0]), rational_of(&a[1]), rational_of(&a[2]))
 }
 
 fn vector(value: &Value) -> RVector3 {
     let a = value.as_array().expect("vector");
-    RVector3::new(
-        rational_of(&a[0]),
-        rational_of(&a[1]),
-        rational_of(&a[2]),
-    )
+    RVector3::new(rational_of(&a[0]), rational_of(&a[1]), rational_of(&a[2]))
 }
 
 fn f64_text(value: &Rational) -> f64 {
@@ -69,7 +59,11 @@ fn curve_length(curve: &DrawingCurve, direction: Option<&[f64; 3]>) -> Result<f6
             if let Some(dir) = direction {
                 let norm = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
                 let dot = (v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2]) / norm;
-                v = [v[0] - dot * dir[0], v[1] - dot * dir[1], v[2] - dot * dir[2]];
+                v = [
+                    v[0] - dot * dir[0],
+                    v[1] - dot * dir[1],
+                    v[2] - dot * dir[2],
+                ];
             }
             Ok((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
         }
@@ -117,17 +111,22 @@ fn open_command(args: &[String]) -> Result<Value, String> {
     }
     if ext == "igs" || ext == "iges" {
         let started = Instant::now();
-        let (built, _) = with_operation_budget(u64::MAX, || -> Result<(Model, catallax_topology::BodyId), String> {
-            let parsed = read_iges(&bytes).map_err(|e| format!("{e:?}"))?;
-            let mut model = Model::new();
-            let bodies = build_file(&mut model, &parsed, None).map_err(|e| format!("{e:?}"))?;
-            let body = *bodies.first().ok_or("no solid")?;
-            Ok((model, body))
-        });
+        let (built, _) = with_operation_budget(
+            u64::MAX,
+            || -> Result<(Model, catallax_topology::BodyId), String> {
+                let parsed = read_iges(&bytes).map_err(|e| format!("{e:?}"))?;
+                let mut model = Model::new();
+                let bodies = build_file(&mut model, &parsed, None).map_err(|e| format!("{e:?}"))?;
+                let body = *bodies.first().ok_or("no solid")?;
+                Ok((model, body))
+            },
+        );
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         let (model, body) = built?;
         if timing_only {
-            return Ok(json!({"kind": "iges", "input": file, "open_ms": open_ms, "outcome": "opened"}));
+            return Ok(
+                json!({"kind": "iges", "input": file, "open_ms": open_ms, "outcome": "opened"}),
+            );
         }
         let measured = measure_exact(&model, body)?;
         let mut step_bytes = Vec::new();
@@ -225,9 +224,8 @@ fn build_command(args: &[String]) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
     let recipe = parse_recipe(&request["recipe"])?;
     let started = Instant::now();
-    let (built, work) = with_operation_budget(u64::MAX, || {
-        evaluate(&recipe, &mut Decider::default())
-    });
+    let (built, work) =
+        with_operation_budget(u64::MAX, || evaluate(&recipe, &mut Decider::default()));
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut record = json!({
         "outcome": "built",
@@ -326,9 +324,7 @@ fn views_command(args: &[String]) -> Result<Value, String> {
         serde_json::from_slice(&fs::read(request_file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     let recipe = parse_recipe(&request["recipe"])?;
-    let (built, _) = with_operation_budget(u64::MAX, || {
-        evaluate(&recipe, &mut Decider::default())
-    });
+    let (built, _) = with_operation_budget(u64::MAX, || evaluate(&recipe, &mut Decider::default()));
     let built = match built {
         Ok(built) => built,
         Err(error) => {

@@ -200,3 +200,21 @@ fn a_changing_radius_takes_off_what_it_does_on_a_clean_block() {
     let why = built(&[smooth]).unwrap_err();
     assert!(why.contains("fillet.tolerant-g2"), "{why}");
 }
+
+#[test]
+fn a_path_imprints_the_top_of_an_opened_plate() {
+    let plate = 6.0 * (320.0 - 9.0 * PI);
+    // A line across the plate beside the bore, on the top face.
+    let path = json!({"id": "line", "op": "path", "start": ["6", "-9", "6"],
+        "segments": [{"kind": "line", "id": "across", "to": ["6", "9", "6"]}]});
+    for direction in [Some(["0", "0", "1"]), None] {
+        let mut mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+        if let Some(direction) = direction {
+            mark["direction"] = json!(direction);
+        }
+        near("imprint", built(&[path.clone(), mark.clone()]), plate);
+        let mut then = vec![path.clone(), mark];
+        then.extend(corner_off("mark"));
+        near("then", built(&then), plate - 24.0);
+    }
+}

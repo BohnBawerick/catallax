@@ -523,6 +523,29 @@ impl EditSolid {
         })
     }
 
+    /// The body with its faces cut where a sheet crosses them.
+    pub fn imprint_sheet(&self, sheet: &EditSheet, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.imprint(
+            &Self {
+                solid: sheet.solid().clone(),
+                kept: None,
+                copies: None,
+            },
+            dec,
+        )
+    }
+
+    /// A point of each flat face, and the way out of the body there.
+    pub fn flat_faces(&self) -> impl Iterator<Item = PointAndWay> + '_ {
+        self.solid.faces.iter().filter_map(|face| {
+            let geom::Surface::Plane(f) = &*face.surface else {
+                return None;
+            };
+            let out = face.surface.foot(f.o, None).normal;
+            Some((f.o, if face.same { out } else { out.map(|x| -x) }))
+        })
+    }
+
     /// A point of the one flat face that a pattern names, and the way out of the body
     /// there. `None` where that face is not flat.
     pub fn flat_face(&self, pattern: &OriginPattern) -> Result<Option<PointAndWay>, Refusal> {

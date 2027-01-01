@@ -453,19 +453,53 @@ impl numerical_fillet::Context {
             Operation::Imprint {
                 target,
                 tool,
+                path,
+                direction,
                 faces,
-                ..
             } => {
-                let Some(tool) = tool.as_ref().filter(|_| faces.is_empty()) else {
-                    return Err(Refusal::new(
-                        "imprint.tool",
-                        "Coming soon: a part that is not exact is marked by another body, not yet \
-                         by a path or on chosen faces only",
+                let soon =
+                    |what: &str| Refusal::new("imprint.tool", format!("Coming soon: {what}"));
+                if !faces.is_empty() {
+                    return Err(soon(
+                        "marking only chosen faces of a part that is not exact",
                     ));
-                };
+                }
                 let target = self.solid_of(target, bodies, model, dec)?;
-                let tool = self.solid_of(tool, bodies, model, dec)?;
-                target.imprint(&tool, dec)?
+                match (tool, path) {
+                    (Some(tool), None) => {
+                        let tool = self.solid_of(tool, bodies, model, dec)?;
+                        target.imprint(&tool, dec)?
+                    }
+                    (None, Some(path)) => {
+                        let path = inputs.paths.get(path).ok_or_else(|| {
+                            soon("marking a part that is not exact by this kind of path")
+                        })?;
+                        let way = match direction {
+                            Some(direction) => step::vector(direction),
+                            None => opened_steps::face_under(&target, path, dec)?,
+                        };
+                        // The sheet is a tool and no part of the model.
+                        let mut own = Model::default();
+                        let sheet = crate::surface_tools::swept_sheet(
+                            &mut own,
+                            path,
+                            &way,
+                            &reach(&target, dec)?,
+                            &[],
+                            dec,
+                        )?
+                        .ok_or_else(|| {
+                            Refusal::new("imprint.no-contact", "an empty path marks nothing")
+                        })?;
+                        target.imprint_sheet(&EditSheet::of_model(&own, sheet, dec)?, dec)?
+                    }
+                    _ => {
+                        return Err(Refusal::new(
+                            "imprint.tool",
+                            "an imprint takes a body or a path, one of the two",
+                        ));
+                    }
+                }
             }
             Operation::FilletVariable { body, edges } => {
                 // A radius that is the same everywhere is an ordinary round.

@@ -22,6 +22,7 @@ use catallax_measure::{Accuracy, volume_area_centroid};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{RPoint3, RVector3};
+use catallax_step::{StepOptions, write_step};
 use catallax_topology::Model;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

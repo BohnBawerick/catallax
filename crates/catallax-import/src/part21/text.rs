@@ -109,15 +109,22 @@ impl Number {
     /// The number itself, or nothing where the text is not one.
     pub fn rational(&self) -> Option<Rational> {
         let text = self.text();
-        if !text.contains('.') {
-            return Rational::parse(&text).ok();
-        }
         // STEP writes `1.` and `1.E3`, without the digit after the point.
-        let mut text = text.replace(".E", ".0E").replace(".e", ".0e");
-        if text.ends_with('.') {
-            text.push('0');
-        }
-        Rational::parse(&text).ok()
+        let bare = text
+            .find('.')
+            .filter(|at| !text.as_bytes().get(at + 1).is_some_and(u8::is_ascii_digit));
+        let Some(at) = bare else {
+            return Rational::parse(&text).ok();
+        };
+        let (before, after) = text.split_at(at + 1);
+        let mut whole = [0; HELD + 1];
+        let Some(room) = whole.get_mut(..=text.len()) else {
+            return Rational::parse(&format!("{before}0{after}")).ok();
+        };
+        room[..at + 1].copy_from_slice(before.as_bytes());
+        room[at + 1] = b'0';
+        room[at + 2..].copy_from_slice(after.as_bytes());
+        Rational::parse(std::str::from_utf8(room).ok()?).ok()
     }
     /// How many characters it is written with.
     pub fn len(&self) -> usize {

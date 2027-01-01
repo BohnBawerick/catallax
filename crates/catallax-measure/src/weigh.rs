@@ -185,6 +185,22 @@ pub struct Weight {
     pub faces: Vec<FaceWeight>,
 }
 
+impl Weight {
+    /// The weight of the same solid moved by so many millimetres along each axis. Only the
+    /// centres say where a solid stands.
+    pub fn move_by(&mut self, by: [f64; 3]) {
+        let faces = self.faces.iter_mut().map(|face| &mut face.centroid);
+        for centre in faces.chain([&mut self.centroid]) {
+            for (c, by) in centre.iter_mut().zip(by) {
+                if by != 0.0 {
+                    c.value += by;
+                    c.error += f64::EPSILON * by.abs();
+                }
+            }
+        }
+    }
+}
+
 /// The share of its area that a boundary may leave open at most, whatever its tolerances
 /// and the corners its edges miss would explain. Past that it has a hole, and what it holds
 /// is anybody's guess.

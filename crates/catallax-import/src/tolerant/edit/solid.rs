@@ -11,6 +11,7 @@ use super::chart::{Chart, Side, Visits};
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
+use crate::geometry_source::FAR_MM;
 use crate::tolerant::gaps::Gap;
 
 #[derive(Clone, Copy, Debug)]
@@ -1531,6 +1532,51 @@ impl Solid {
                 ..face.clone()
             }
         }));
+    }
+
+    /// Where a solid that stands far from the origin is read and weighed from: a whole
+    /// number of millimetres near its middle, so that taking it off loses nothing.
+    /// `None` for a solid near the origin, which is left where it is.
+    pub fn home(&self) -> Option<V> {
+        let mut ends = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        let mut take = |p: V| {
+            for i in 0..3 {
+                ends[0][i] = ends[0][i].min(p[i]);
+                ends[1][i] = ends[1][i].max(p[i]);
+            }
+        };
+        for edge in &self.edges {
+            take(edge.curve.point(edge.range[0]));
+            take(edge.curve.point(edge.range[1]));
+        }
+        for face in self.faces.iter().filter(|face| face.loops.is_empty()) {
+            if let Some((frame, _)) = face.surface.formula() {
+                take(frame.o);
+            }
+        }
+        let middle: V = std::array::from_fn(|i| (0.5 * (ends[0][i] + ends[1][i])).round());
+        let far = middle.iter().any(|x| x.abs() > FAR_MM);
+        (far && middle.iter().all(|x| x.is_finite())).then_some(middle)
+    }
+
+    /// The solid as it is read and weighed: brought home where it stands far off, and
+    /// the place it was brought from.
+    pub fn at_home(&self) -> (std::borrow::Cow<'_, Self>, V) {
+        let Some(home) = self.home() else {
+            return (std::borrow::Cow::Borrowed(self), [0.0; 3]);
+        };
+        (
+            std::borrow::Cow::Owned(self.shifted(home.map(|x| -x))),
+            home,
+        )
+    }
+
+    /// The solid moved by so many millimetres along each axis.
+    pub fn shifted(&self, by: V) -> Self {
+        self.placed(&super::geom::Map {
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            shift: by,
+        })
     }
 
     /// The placed image of a solid.

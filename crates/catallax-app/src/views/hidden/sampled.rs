@@ -26,8 +26,12 @@ pub const VIEW_SAMPLED_MARK: &str = "app.view-sampled";
 const CHORD: f64 = 1e-3;
 /// How many pieces the body's size is cut into where visibility is asked.
 const STEPS: f64 = 200.0;
-/// The lean of a normal towards the viewer under which the surface is edge-on there.
-const EDGE_ON: f64 = 0.02;
+/// The lean of a normal towards the viewer under which the surface is edge-on there. A
+/// wider band would swallow the silhouette of a face that is seen nearly end on.
+const EDGE_ON: f64 = 1e-4;
+/// The lean under which a smooth edge is the outline seen from that side: it is judged by
+/// the surfaces' own normals, over the whole edge.
+const OUTLINE: f64 = 0.02;
 /// A contour shorter than this share of the body's size is noise of the mesh.
 const NOISE: f64 = 5e-3;
 
@@ -418,7 +422,7 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
         let known = known.get(&edge.edge);
         // A smooth edge where the surface is edge-on all along is the outline seen from there.
         let outline =
-            known.is_some_and(|k| k.normals.iter().all(|(_, n)| dot(*n, d).abs() < EDGE_ON));
+            known.is_some_and(|k| k.normals.iter().all(|(_, n)| dot(*n, d).abs() < OUTLINE));
         let mut run: Option<Run> = None;
         for pair in edge.vertices.windows(2) {
             let [a, b] = [pair[0], pair[1]];

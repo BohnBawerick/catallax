@@ -913,7 +913,7 @@ const ROOM: f64 = 1.2;
 #[derive(Clone, Debug)]
 pub struct EdgeFaces {
     /// Whether they have one tangent plane all along it: their normals are nowhere more
-    /// than about a degree and a half apart. A seam of one face is smooth.
+    /// than about a third of a degree apart. A seam of one face is smooth.
     pub smooth: bool,
     /// Where it was looked at, each place with the way out of the body there.
     pub normals: Vec<([f64; 3], [f64; 3])>,
@@ -969,7 +969,7 @@ pub fn edge_faces(
 /// How many places of an edge are looked at.
 const PLACES: usize = 9;
 /// The cosine of the angle that two normals of a smooth edge stay within.
-const SMOOTH: f64 = 0.99965;
+const SMOOTH: f64 = 0.999_986;
 
 /// What one body of an opened file weighs, over its own faces
 /// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.

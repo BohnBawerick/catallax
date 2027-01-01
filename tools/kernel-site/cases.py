@@ -608,14 +608,14 @@ CASES += [
           "direction": [1, 1, 1],
           "expected_visible": 3 * (20 + 10 + 6) * ISO,
           "expected_hidden": (20 + 10 + 6) * ISO},
-         3 * (20 + 10 + 6) * ISO, method="nine visible box edges projected isometrically",
+         3 * (20 + 10 + 6) * ISO, method="visible outline matches the filled mesh outline within 2 px on an 800 px sheet, with no gap; hidden lines present",
          tol_rel=1e-3),
     case("drawing-box2-iso", L12, "Draw a 30 x 20 x 10 box in isometric with hidden lines", "drawing",
          {"base": {"type": "box", "size": [30, 20, 10]},
           "direction": [1, 1, 1],
           "expected_visible": 3 * (30 + 20 + 10) * ISO,
           "expected_hidden": (30 + 20 + 10) * ISO},
-         3 * (30 + 20 + 10) * ISO, method="nine visible box edges projected isometrically",
+         3 * (30 + 20 + 10) * ISO, method="visible outline matches the filled mesh outline within 2 px on an 800 px sheet, with no gap; hidden lines present",
          tol_rel=1e-3),
 ]
 
@@ -656,7 +656,7 @@ _PUBLIC_TITLE = {
     "move_face": "Move a flat face of public part {id} out by 1 mm",
     "drill": "Drill a 4 mm through hole in public part {id}",
     "slot": "Cut a 10 x 4 mm slot through public part {id}",
-    "mirror_unite": "Mirror public part {id} at its end face and unite",
+    "mirror_unite": "Mirror public part {id} about a flat face and unite",
     "round_edge": "Round one straight edge of public part {id} at r1",
     "round_rim": "Round a circular rim of public part {id} at r1",
     "hollow": "Hollow public part {id} inward 1 mm through a flat face",
@@ -669,12 +669,12 @@ _PUBLIC_METHOD = {
     "move_face": "base volume + planar face area x 1 mm",
     "drill": "base volume - pi x 2^2 x through thickness",
     "slot": "base volume - 10 x 4 x through thickness",
-    "mirror_unite": "2 x base volume; mirrored copy touches the end face",
+    "mirror_unite": "2 x base volume; mirror plane is a flat face of the part (one solid or two touching bodies)",
     "round_edge": "base volume - edge length x 1^2 x (1 - pi/4)",
     "round_rim": "base volume - 2 x pi x ((R - 1) x 1^2 x (1 - pi/4) + 1/6)",
     "hollow": "valid single solid; volume reduced; outer bounds unchanged; second program reads STEP",
     "section": "OpenCASCADE section perimeter of the public input at the fixed plane, measured before the run",
-    "drawing": "OpenCASCADE hidden-line lengths of the public input from the fixed iso view, measured before the run",
+    "drawing": "visible outline matches the filled mesh outline within 2 px on an 800 px sheet, with no gap; hidden lines present",
 }
 for _op, _items in _PICKS.items():
     _line = _PUBLIC_LINE[_op]
@@ -687,8 +687,8 @@ for _op, _items in _PICKS.items():
             _expected = _item["expected_length"]
             _tol = 0.02
         elif _op == "drawing":
-            _expected = _item["expected_visible"]
-            _tol = 0.05
+            _expected = 0.0
+            _tol = 0.0
         elif _op in ("open", "save"):
             _expected = _item["base_volume"]
             _tol = 1e-4

@@ -672,10 +672,43 @@ def run_public_catallax(case, outdir, tools):
             record["visible"] = view.get("visible")
             record["hidden"] = view.get("hidden")
             record["uncertain"] = view.get("uncertain")
+            record["strokes"] = view.get("strokes") or []
         return record
+    return run_public_build(case, outdir, tools)
+
+
+def run_public_build(case, outdir, tools):
+    """Build a public operation from the tolerant opened file, as the app does."""
+    p = case["params"]
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    timeout = tools.get("timeout", 180)
     recipe_obj = build_recipe(case, tools["root"])
     text, sha = read_public_text(p)
-    return run_verify_recipe(case, recipe_obj, outdir, tools, files_text=text, file_sha=sha)
+    request = {
+        "recipe": recipe_obj,
+        "files": {sha: text},
+        "measure": False,
+        "step": True,
+        "iges": False,
+    }
+    req = out / "build.json"
+    req.write_text(json.dumps(request))
+    res = run_subprocess([tools["site_probe"], "build", str(req), str(out)],
+                         timeout=timeout, prefix=tools.get("prefix"))
+    if res["status"] != "ok":
+        return res
+    lines = parse_json_lines(res["stdout"])
+    if not lines:
+        return {"status": "failed", "error": "site_probe build printed no JSON"}
+    record = lines[-1]
+    record["ms"] = res["ms"]
+    if record.get("outcome") == "built" and record.get("step"):
+        record["status"] = "answered"
+        record["step"] = str(out / record["step"])
+    else:
+        record["status"] = "refused" if record.get("outcome") == "refused" else "failed"
+    return record
 
 
 def import_recipe(p):
@@ -814,6 +847,7 @@ def run_catallax(case, outdir, tools):
             record["visible"] = view.get("visible")
             record["hidden"] = view.get("hidden")
             record["uncertain"] = view.get("uncertain")
+            record["strokes"] = view.get("strokes") or []
         return record
     if kind == "export_files":
         recipe_obj = build_recipe(case, root)

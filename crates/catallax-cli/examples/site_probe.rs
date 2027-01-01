@@ -7,9 +7,13 @@
 //!   site_probe build REQUEST.json OUT_DIR
 //!   site_probe views REQUEST.json OUT_DIR
 
+use catallax_app::body_step;
 use catallax_app::queries::{SectionPlane, section_curves};
 use catallax_app::views::{DrawingCurve, Visibility, hidden_line_view, stroke_drawing};
-use catallax_features::{ImportFiles, evaluate_with_files};
+use catallax_features::{
+    EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
+    model_body::ModelBody,
+};
 use catallax_iges::{IgesOptions, write_iges};
 use catallax_import::tolerant::edit::weigh_opened;
 use catallax_import::tolerant::opened::open_step;
@@ -18,13 +22,13 @@ use catallax_measure::{Accuracy, volume_area_centroid};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{RPoint3, RVector3};
-use catallax_step::{StepOptions, write_step};
 use catallax_topology::Model;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 fn rational(text: &str) -> Rational {
@@ -229,6 +233,81 @@ fn request_files(request: &Value) -> ImportFiles<'_> {
     files
 }
 
+fn open_request_files(files: &ImportFiles<'_>) -> Result<OpenedFiles, String> {
+    let mut opened = OpenedFiles::new();
+    for (sha, bytes) in files.iter() {
+        let step = StepId::new("part").map_err(|e| format!("{e:?}"))?;
+        let (answer, _) = with_operation_budget(u64::MAX, || {
+            open_step(
+                bytes,
+                sha,
+                &step,
+                Default::default(),
+                &mut Decider::default(),
+            )
+        });
+        opened.insert(
+            sha.clone(),
+            Arc::new(answer.map_err(|error| format!("{error:?}"))?),
+        );
+    }
+    Ok(opened)
+}
+
+fn drawing_curve_json(curve: &DrawingCurve) -> Value {
+    match curve {
+        DrawingCurve::Line { a, b } => json!({"kind": "line", "a": a, "b": b}),
+        DrawingCurve::Arc {
+            center,
+            normal,
+            x_axis,
+            radius,
+            start_deg,
+            end_deg,
+        } => json!({
+            "kind": "arc", "center": center, "normal": normal, "x_axis": x_axis,
+            "radius": radius, "start_deg": start_deg, "end_deg": end_deg,
+        }),
+        DrawingCurve::Circle {
+            center,
+            normal,
+            radius,
+        } => json!({"kind": "circle", "center": center, "normal": normal, "radius": radius}),
+        DrawingCurve::Nurbs {
+            degree,
+            knots,
+            points,
+            weights,
+        } => json!({
+            "kind": "nurbs", "degree": degree, "knots": knots,
+            "points": points, "weights": weights,
+        }),
+    }
+}
+
+fn measure_body(body: &ModelBody) -> Result<Value, String> {
+    if let (Some(model), Some(body)) = (body.model(), body.body()) {
+        return measure_exact(model, body);
+    }
+    if let Some(opened) = body.opened() {
+        let mut volume = 0.0;
+        let mut error = 0.0;
+        for index in 0..opened.bodies().len() {
+            let (weight, _) = with_operation_budget(u64::MAX, || {
+                weigh_opened(opened, index, 1e-9, &mut Decider::default())
+            });
+            let (weight, _) = weight.map_err(|error| format!("{error:?}"))?;
+            volume += weight.volume.value;
+            error += weight.volume.error.abs();
+        }
+        return Ok(json!({
+            "volume": volume,
+            "volume_error": error,
+        }));
+    }
+    Err("no model in body".into())
+}
+
 fn build_command(args: &[String]) -> Result<Value, String> {
     let request_file = args.first().ok_or("build needs REQUEST.json")?;
     let out = args.get(1).ok_or("build needs OUT_DIR")?;
@@ -237,9 +316,15 @@ fn build_command(args: &[String]) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
     let recipe = parse_recipe(&request["recipe"])?;
     let files = request_files(&request);
+    let opened = match open_request_files(&files) {
+        Ok(opened) => opened,
+        Err(error) => {
+            return Ok(json!({"outcome": "refused", "error": error}));
+        }
+    };
     let started = Instant::now();
     let (built, work) = with_operation_budget(u64::MAX, || {
-        evaluate_with_files(&recipe, &files, &mut Decider::default())
+        evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
     });
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut record = json!({
@@ -255,6 +340,7 @@ fn build_command(args: &[String]) -> Result<Value, String> {
             return Ok(record);
         }
     };
+    let EvaluationOutcome::Model(body) = built;
     let out_path = Path::new(out);
     fs::create_dir_all(out_path).map_err(|e| e.to_string())?;
     let want_measure = request["measure"].as_bool().unwrap_or(true);
@@ -262,7 +348,7 @@ fn build_command(args: &[String]) -> Result<Value, String> {
     let want_iges = request["iges"].as_bool().unwrap_or(true);
     if want_measure {
         let measure_start = Instant::now();
-        match measure_exact(&built.model, built.result) {
+        match measure_body(&body) {
             Ok(measured) => {
                 for (k, v) in measured.as_object().unwrap() {
                     record[k] = v.clone();
@@ -276,16 +362,8 @@ fn build_command(args: &[String]) -> Result<Value, String> {
     }
     if want_step {
         let step_start = Instant::now();
-        let mut step_bytes = Vec::new();
-        let mut dec = Decider::default();
-        match write_step(
-            &built.model,
-            &[built.result],
-            &StepOptions::default(),
-            &mut dec,
-            &mut step_bytes,
-        ) {
-            Ok(_) => {
+        match body_step(&body, &mut Decider::default()) {
+            Ok(step_bytes) => {
                 fs::write(out_path.join("part.step"), &step_bytes).map_err(|e| e.to_string())?;
                 record["step"] = json!("part.step");
             }
@@ -297,22 +375,26 @@ fn build_command(args: &[String]) -> Result<Value, String> {
     }
     if want_iges {
         let iges_start = Instant::now();
-        let mut dec = Decider::default();
-        let mut iges_bytes = Vec::new();
-        match write_iges(
-            &built.model,
-            &[built.result],
-            &IgesOptions::default(),
-            &mut dec,
-            &mut iges_bytes,
-        ) {
-            Ok(_) => {
-                fs::write(out_path.join("part.igs"), &iges_bytes).map_err(|e| e.to_string())?;
-                record["iges"] = json!("part.igs");
+        if let (Some(model), Some(result)) = (body.model(), body.body()) {
+            let mut dec = Decider::default();
+            let mut iges_bytes = Vec::new();
+            match write_iges(
+                model,
+                &[result],
+                &IgesOptions::default(),
+                &mut dec,
+                &mut iges_bytes,
+            ) {
+                Ok(_) => {
+                    fs::write(out_path.join("part.igs"), &iges_bytes).map_err(|e| e.to_string())?;
+                    record["iges"] = json!("part.igs");
+                }
+                Err(error) => {
+                    record["iges_error"] = json!(format!("{error:?}"));
+                }
             }
-            Err(error) => {
-                record["iges_error"] = json!(format!("{error:?}"));
-            }
+        } else {
+            record["iges_error"] = json!("a file-held body cannot be written as IGES");
         }
         record["iges_ms"] = json!(iges_start.elapsed().as_secs_f64() * 1000.0);
     }
@@ -320,7 +402,13 @@ fn build_command(args: &[String]) -> Result<Value, String> {
         let edited_recipe = parse_recipe(edited)?;
         let edit_start = Instant::now();
         let (edit_built, edit_work) = with_operation_budget(u64::MAX, || {
-            evaluate_with_files(&edited_recipe, &files, &mut Decider::default())
+            evaluate_outcome_with_opened(
+                &edited_recipe,
+                None,
+                &files,
+                &opened,
+                &mut Decider::default(),
+            )
         });
         record["edit_build_ms"] = json!(edit_start.elapsed().as_secs_f64() * 1000.0);
         record["edit_work"] = json!(edit_work.used);
@@ -340,14 +428,31 @@ fn views_command(args: &[String]) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
     let recipe = parse_recipe(&request["recipe"])?;
     let files = request_files(&request);
+    let opened = match open_request_files(&files) {
+        Ok(opened) => opened,
+        Err(error) => {
+            return Ok(json!({"outcome": "refused", "error": error}));
+        }
+    };
     let (built, _) = with_operation_budget(u64::MAX, || {
-        evaluate_with_files(&recipe, &files, &mut Decider::default())
+        evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
     });
     let built = match built {
         Ok(built) => built,
         Err(error) => {
             return Ok(json!({"outcome": "refused", "error": format!("{error:?}")}));
         }
+    };
+    let EvaluationOutcome::Model(body) = built;
+    let solids = match body.solids(&mut Decider::default()) {
+        Ok(solids) => solids,
+        Err(error) => {
+            return Ok(json!({"outcome": "refused", "error": format!("{error:?}")}));
+        }
+    };
+    let (model, body_id) = match solids.first() {
+        Some(&(model, body_id)) => (model, body_id),
+        None => return Ok(json!({"outcome": "refused", "error": "no solid"})),
     };
     let mut sections = Vec::new();
     if let Some(list) = request["sections"].as_array() {
@@ -357,7 +462,7 @@ fn views_command(args: &[String]) -> Result<Value, String> {
                 normal: vector(&plane_json["normal"]),
             };
             let result = with_operation_budget(u64::MAX, || {
-                section_curves(&built.model, built.result, &plane, &mut Decider::default())
+                section_curves(model, body_id, &plane, &mut Decider::default())
             })
             .0;
             match result {
@@ -405,7 +510,7 @@ fn views_command(args: &[String]) -> Result<Value, String> {
             ];
             let result = with_operation_budget(u64::MAX, || {
                 let mut dec = Decider::default();
-                hidden_line_view(&built.model, built.result, &direction, &mut dec)
+                hidden_line_view(model, body_id, &direction, &mut dec)
             })
             .0;
             match result {
@@ -414,43 +519,58 @@ fn views_command(args: &[String]) -> Result<Value, String> {
                     let (mut visible, mut hidden, mut uncertain) = (0.0, 0.0, 0.0);
                     let (mut visible_n, mut hidden_n, mut uncertain_n) = (0usize, 0usize, 0usize);
                     let mut error = None;
+                    let mut strokes = Vec::with_capacity(view.strokes.len());
                     for stroke in &view.strokes {
-                        if stroke.smooth {
-                            continue;
-                        }
-                        let drawn = stroke_drawing(view, stroke, &mut Decider::default());
-                        let length = match drawn {
-                            Ok(drawn) => match curve_length(&drawn.value.curve, Some(&dirf)) {
-                                Ok(length) => length,
-                                Err(reason) => {
-                                    error = Some(reason);
+                        let visibility = match stroke.visibility {
+                            Visibility::Visible => "visible",
+                            Visibility::Hidden => "hidden",
+                            Visibility::Uncertain => "uncertain",
+                        };
+                        match stroke_drawing(view, stroke, &mut Decider::default()) {
+                            Ok(drawn) => {
+                                strokes.push(json!({
+                                    "visibility": visibility, "smooth": stroke.smooth,
+                                    "seam": stroke.seam, "curve": drawing_curve_json(&drawn.value.curve),
+                                }));
+                                if stroke.smooth {
                                     continue;
                                 }
-                            },
+                                let length = match curve_length(&drawn.value.curve, Some(&dirf)) {
+                                    Ok(length) => length,
+                                    Err(reason) => {
+                                        error = Some(reason);
+                                        continue;
+                                    }
+                                };
+                                match stroke.visibility {
+                                    Visibility::Visible => {
+                                        visible += length;
+                                        visible_n += 1;
+                                    }
+                                    Visibility::Hidden => {
+                                        hidden += length;
+                                        hidden_n += 1;
+                                    }
+                                    Visibility::Uncertain => {
+                                        uncertain += length;
+                                        uncertain_n += 1;
+                                    }
+                                }
+                            }
                             Err(refusal) => {
-                                error = Some(format!("{refusal:?}"));
-                                continue;
-                            }
-                        };
-                        match stroke.visibility {
-                            Visibility::Visible => {
-                                visible += length;
-                                visible_n += 1;
-                            }
-                            Visibility::Hidden => {
-                                hidden += length;
-                                hidden_n += 1;
-                            }
-                            Visibility::Uncertain => {
-                                uncertain += length;
-                                uncertain_n += 1;
+                                let reason = format!("{refusal:?}");
+                                error = Some(reason.clone());
+                                strokes.push(json!({
+                                    "visibility": visibility, "smooth": stroke.smooth,
+                                    "seam": stroke.seam, "error": reason,
+                                }));
                             }
                         }
                     }
                     views.push(json!({
                         "visible": visible, "hidden": hidden, "uncertain": uncertain,
                         "visible_strokes": visible_n, "hidden_strokes": hidden_n,
-                        "uncertain_strokes": uncertain_n,
+                        "uncertain_strokes": uncertain_n, "strokes": strokes,
                         "unsupported": view.unsupported.len(), "error": error,
                     }));
                 }

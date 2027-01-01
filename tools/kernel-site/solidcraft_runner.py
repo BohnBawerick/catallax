@@ -171,7 +171,7 @@ def run_open_preview(src, outdir, home, timeout):
 
 
 def parse_dxf_view(path, cx, cy, radius=None):
-    """Sum visible and hidden line lengths of one DXF view near (cx, cy)."""
+    """Read visible and hidden line lengths and strokes of one DXF view."""
     raw = Path(path).read_text().splitlines()
     pairs = []
     i = 0
@@ -196,6 +196,7 @@ def parse_dxf_view(path, cx, cy, radius=None):
         entities.append(cur)
     vis = 0.0
     hid = 0.0
+    strokes = []
     for entity in entities:
         layer = None
         pts = []
@@ -237,9 +238,11 @@ def parse_dxf_view(path, cx, cy, radius=None):
         length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
         if layer in ("VISIBLE", "THIN", "OUTLINE"):
             vis += length
+            strokes.append({"visibility": "visible", "points": [list(p) for p in pts]})
         elif layer in ("HIDDEN", "DASHED"):
             hid += length
-    return vis, hid
+            strokes.append({"visibility": "hidden", "points": [list(p) for p in pts]})
+    return vis, hid, strokes
 
 
 def run_public(spec, out, home, timeout, export_step, measure):
@@ -337,9 +340,10 @@ def run_public(spec, out, home, timeout, export_step, measure):
         ]
         res = run_script(cmds, outdir=out, home=home, timeout=timeout, script_name="public_drawing.json")
         if res["status"] == "answered" and dxf_path.exists():
-            vis, hid = parse_dxf_view(dxf_path, 0.0, 0.0, None)
+            vis, hid, strokes = parse_dxf_view(dxf_path, 0.0, 0.0, None)
             res["visible"] = vis
             res["hidden"] = hid
+            res["strokes"] = strokes
         return res
     else:
         return {"status": "failed", "error": "unknown public op " + op}
@@ -1014,9 +1018,10 @@ def run_case(spec, outdir, home, timeout=180):
         res = run_script(cmds, outdir=out, home=home, timeout=timeout,
                          script_name="drawing.json")
         if res["status"] == "answered" and dxf_path.exists():
-            vis, hid = parse_dxf_view(dxf_path, 100.0, 100.0, 60.0)
+            vis, hid, strokes = parse_dxf_view(dxf_path, 100.0, 100.0, 60.0)
             res["visible"] = vis
             res["hidden"] = hid
+            res["strokes"] = strokes
         return res
 
     if kind == "weight":

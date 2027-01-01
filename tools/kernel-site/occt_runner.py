@@ -350,8 +350,8 @@ def section_length(shape, origin, normal):
     return linear_length(out), len(walk(out, "edge"))
 
 
-def hidden_line_lengths(shape, direction):
-    """Projected visible and hidden line lengths from OCCT's HLR."""
+def hidden_line_shapes(shape, direction):
+    """Visible and hidden compounds of OCCT's HLR in projector coordinates."""
     hlr = HLRBRep_Algo()
     hlr.Add(shape)
     # The projector looks along -Z of its axis; place +Z along the view
@@ -360,7 +360,39 @@ def hidden_line_lengths(shape, direction):
     hlr.Projector(proj)
     hlr.Update()
     hlr.Hide()
-    shapes = HLRBRep_HLRToShape(hlr)
+    return HLRBRep_HLRToShape(hlr)
+
+
+def hidden_line_strokes(shape, direction):
+    """Visible and hidden HLR edges as projected 2D polylines."""
+    shapes = hidden_line_shapes(shape, direction)
+    out = []
+    groups = (
+        ("visible", (shapes.VCompound(), shapes.OutLineVCompound(), shapes.Rg1LineVCompound())),
+        ("hidden", (shapes.HCompound(), shapes.OutLineHCompound(), shapes.Rg1LineHCompound())),
+    )
+    for visibility, compounds in groups:
+        for comp in compounds:
+            if comp is None or comp.IsNull():
+                continue
+            for edge in walk(comp, "edge"):
+                c = BRepAdaptor_Curve(edge)
+                t0, t1 = c.FirstParameter(), c.LastParameter()
+                if not (math.isfinite(t0) and math.isfinite(t1)) or abs(t1 - t0) < 1e-12:
+                    continue
+                n = 2 if c.GetType() == GeomAbs_Line else 64
+                pts = []
+                for i in range(n + 1):
+                    p = c.Value(t0 + (t1 - t0) * i / n)
+                    pts.append([p.X(), p.Y()])
+                if len(pts) >= 2:
+                    out.append({"visibility": visibility, "points": pts})
+    return out
+
+
+def hidden_line_lengths(shape, direction):
+    """Projected visible and hidden line lengths from OCCT's HLR."""
+    shapes = hidden_line_shapes(shape, direction)
     vis = 0.0
     hid = 0.0
     for comp in (shapes.VCompound(), shapes.OutLineVCompound(), shapes.Rg1LineVCompound()):
@@ -577,6 +609,7 @@ def public_occt(case, outdir):
         result["status"] = "answered"
         result["visible"] = vis
         result["hidden"] = hid
+        result["strokes"] = hidden_line_strokes(shape, p["direction"])
         result["ms"] = (time.perf_counter() - started) * 1000.0
         return result, result["ms"]
     raise ValueError("unknown public op " + op)
@@ -1087,6 +1120,7 @@ def run_case(spec, outdir):
         vis, hid = hidden_line_lengths(shape, p["direction"])
         result["visible"] = vis
         result["hidden"] = hid
+        result["strokes"] = hidden_line_strokes(shape, p["direction"])
         result["ms"] = (time.perf_counter() - started) * 1000.0
         result["valid"] = is_valid(shape)
         return result, result["ms"]

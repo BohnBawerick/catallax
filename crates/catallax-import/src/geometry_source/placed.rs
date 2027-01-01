@@ -131,8 +131,8 @@ pub(crate) fn reaches_far(ends: [[f64; 3]; 2], mm_per_unit: f64) -> bool {
 
 impl ParsedStep {
     /// The corner that a `VERTEX_POINT` is at, in the file's lengths.
-    fn corner(&self, id: EntityId) -> Option<[f64; 3]> {
-        let Some(Param::Ref(point)) = self.graph.get(&id)?.part("VERTEX_POINT")?.last() else {
+    fn corner(&self, entity: &Entity) -> Option<[f64; 3]> {
+        let Some(Param::Ref(point)) = entity.part("VERTEX_POINT")?.last() else {
             return None;
         };
         let at = triple(self.graph.get(point)?, POINT, *point)?;
@@ -152,17 +152,20 @@ impl ParsedStep {
         if let Some(body) = body {
             let (mut seen, mut left) = (BTreeSet::from([body]), vec![body]);
             while let Some(id) = left.pop() {
-                if let Some(at) = self.corner(id) {
+                let Some(entity) = self.graph.get(&id) else {
+                    continue;
+                };
+                if let Some(at) = self.corner(entity) {
                     take(at);
-                } else if let Some(entity) = self.graph.get(&id) {
+                } else {
                     let on = all_references(entity).into_iter();
                     left.extend(on.filter(|id| seen.insert(*id)));
                 }
             }
         } else {
             self.graph
-                .keys()
-                .filter_map(|id| self.corner(*id))
+                .values()
+                .filter_map(|entity| self.corner(entity))
                 .for_each(take);
         }
         (ends[0][0] <= ends[1][0]).then_some(ends)

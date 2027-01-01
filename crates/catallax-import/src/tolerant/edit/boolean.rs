@@ -714,11 +714,19 @@ fn zones(solid: &Solid) -> Vec<Vertex> {
             }
         }
     }
+    let mut bounds = Bounds::EMPTY;
+    for v in &solid.vertices {
+        bounds.take(v.p);
+    }
+    let widest = widest_corner(bounds.size());
     for (i, v) in out.iter_mut().enumerate().filter(|(_, v)| v.tol > JOIN) {
         let surfaces = faces[i].iter().map(|face| &*solid.faces[*face].surface);
-        // Not half way to the next corner: that one is another place.
+        // Not half way to the next corner: that one is another place. And no
+        // farther than one corner may stand for: surfaces that touch come
+        // together anywhere along their contact.
         if let Some(p) = common_point(surfaces.collect(), v.p)
             && dist(p, v.p) < 0.5 * beside[i]
+            && dist(p, v.p) <= v.tol + widest
         {
             v.tol = v.tol.max(dist(p, v.p));
         }
@@ -3802,4 +3810,58 @@ fn classify(
         }
     }
     Ok(classes)
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::*;
+
+    /// A cylinder, the plane that touches it along a line and a plane tilted a little
+    /// against that line meet exactly only some way along it. A corner that is within
+    /// its tolerance of all three already stays as wide as it was.
+    #[test]
+    fn a_corner_on_faces_that_touch_is_not_carried_along_the_contact() {
+        let frame = |o: V, z: V| Frame::new(o, z, None).expect("a direction");
+        let surfaces = [
+            Surface::Cylinder {
+                f: frame([0.0; 3], [1.0, 0.0, 0.0]),
+                r: 1.0,
+            },
+            Surface::Plane(frame([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])),
+            Surface::Plane(frame([0.0, 0.0, 1.0 - 0.000_84], [-0.004_6, 0.0, 1.0])),
+        ];
+        let vertex = |p, tol| Vertex { p, tol };
+        let solid = Solid {
+            vertices: vec![vertex([0.0, 0.0, 1.0], 0.006_5), vertex([0.0, 0.0, 3.0], 0.0)],
+            edges: vec![Edge {
+                curve: Arc::new(Curve::Line {
+                    o: [0.0, 0.0, 1.0],
+                    d: [0.0, 0.0, 1.0],
+                }),
+                range: [0.0, 2.0],
+                ends: [0, 1],
+                tol: 0.0,
+            }],
+            faces: surfaces
+                .into_iter()
+                .map(|surface| Face {
+                    surface: Arc::new(surface),
+                    same: true,
+                    loops: vec![vec![Use {
+                        edge: 0,
+                        forward: true,
+                    }]],
+                    points: Vec::new(),
+                    origins: Vec::new(),
+                    tol: 0.0,
+                    moved: 0.0,
+                    body: 0,
+                })
+                .collect(),
+            ..Solid::default()
+        };
+        let together = common_point(solid.faces.iter().map(|f| &*f.surface).collect(), solid.vertices[0].p);
+        assert!(together.is_some_and(|p| (p[0] - 0.1826).abs() < 1e-3), "{together:?}");
+        assert!(zones(&solid)[0].tol < 0.012);
+    }
 }

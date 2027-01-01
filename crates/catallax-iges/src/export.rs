@@ -2,7 +2,7 @@ use crate::{
     IgesAppearance, IgesError, IgesOptions, IgesReport, exact as ex,
     format::{Graph, Heading, Value, lengths, text},
 };
-use catallax_numbers::{Decider, Integer, Outcome, Rational, Real, Refusal, sin_cos_degrees};
+use catallax_numbers::{Ball, Decider, Integer, Outcome, Rational, Real, Refusal, Sign};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, ChartedSurface, Circle, Curve, Point3, SplineSupport, Surface,
     SurfaceId, Vector3, restricted_controls,
@@ -12,6 +12,8 @@ use catallax_topology::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "fit.rs"]
+mod fit;
 #[path = "measured.rs"]
 mod measured;
 #[path = "round.rs"]
@@ -52,10 +54,17 @@ struct Exporter<'a> {
     turning: Rational,
     /// The farthest a surface's own origin lies from the file's.
     reach: Rational,
+    /// The largest change of a written cone's slope from its exact one.
+    surface_error: Rational,
+    /// Tolerance for each traced curve fit.
+    fit_tolerance: Rational,
     added: usize,
     seams: usize,
     faces: usize,
     styles: &'a BTreeMap<FaceId, FaceStyle>,
+    /// Edges with a tolerance whose bodies carry no paths on their faces. They
+    /// are written as exact edges are, with their curves alone.
+    pathless: BTreeSet<EdgeId>,
 }
 
 pub(crate) fn prepare(
@@ -66,6 +75,7 @@ pub(crate) fn prepare(
     dec: &mut Decider,
 ) -> Result<(String, IgesReport), IgesError> {
     let mut seen = BTreeSet::new();
+    let mut pathless = BTreeSet::new();
     for body in bodies {
         if !seen.insert(*body) {
             return Err(IgesError::InvalidTopology("duplicate body".into()));
@@ -73,9 +83,15 @@ pub(crate) fn prepare(
         if !model.body(*body).marks.is_empty() {
             return Err(IgesError::UncertifiedModel);
         }
+        // A body opened from a file within tolerances carries no paths until
+        // one is asked of it. It is written as STEP writes it, without them,
+        // and the file states its widest tolerance.
         let faults = model.check(*body);
-        if !faults.is_empty() {
+        if faults.iter().any(|f| f.code != "topology.missing-trace") {
             return Err(IgesError::InvalidTopology(format!("{faults:?}")));
+        }
+        if !faults.is_empty() {
+            pathless.extend(model.edges_of_body(*body));
         }
         // Validate kinds before attempting numeric conversion.
         for f in model.faces_of_body(*body) {
@@ -88,7 +104,9 @@ pub(crate) fn prepare(
                     | Surface::Sphere(_)
                     | Surface::Torus(_)
                     | Surface::BSpline(
-                        SplineSupport::RationalPatch(_) | SplineSupport::BezierExtrusion(_)
+                        SplineSupport::RationalPatch(_)
+                            | SplineSupport::BezierExtrusion(_)
+                            | SplineSupport::RationalAtlas(_)
                     )
                     | Surface::Charted(ChartedSurface::Spline(_))
             ) {
@@ -101,8 +119,15 @@ pub(crate) fn prepare(
         }
         let unwritten = |edge: EdgeId| {
             let curve = model.geom().curve(model.edge(edge).curve);
-            (!matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::BSpline(_)))
-                .then(|| IgesError::UnsupportedCurve(curve.kind()))
+            (!matches!(
+                curve,
+                Curve::Line(_)
+                    | Curve::Circle(_)
+                    | Curve::BSpline(_)
+                    | Curve::Ellipse(_)
+                    | Curve::Intersection(_)
+            ))
+            .then(|| IgesError::UnsupportedCurve(curve.kind()))
         };
         for f in model.faces_of_body(*body) {
             for lp in &model.face(f).loops {
@@ -145,10 +170,13 @@ pub(crate) fn prepare(
         rounding: Rational::zero(),
         turning: Rational::zero(),
         reach: Rational::zero(),
+        surface_error: Rational::zero(),
+        fit_tolerance: options.tolerance.clone().mul_pow2(-2),
         added: 0,
         seams: 0,
         faces: 0,
         styles: &appearance.faces,
+        pathless,
     };
     let mut solids = 0;
     let mut surface_shells = 0;
@@ -222,7 +250,9 @@ pub(crate) fn prepare(
     // A length's last rounding moves the file, not the definition it was scaled
     // from, and moves an entity as far as any other rounding does.
     let written = &(&Rational::from_i64(ROUNDINGS) * &written) / &scale;
-    let trim_deviation = &(&(&e.trim_error + &e.parameter_error) + &e.rounded()) + &written;
+    let surface_error = &e.surface_error * &(&e.bound + &e.reach);
+    let trim_deviation =
+        &(&(&(&e.trim_error + &e.parameter_error) + &e.rounded()) + &written) + &surface_error;
     let deviation = &(&(&scale - &Rational::one()).abs() * &e.bound) + &(&scale * &trim_deviation);
     if known.is_none() && deviation > options.tolerance {
         return Err(IgesError::ToleranceExceeded {
@@ -279,6 +309,44 @@ fn real(decimal: &str) -> String {
     };
     let point = if digits.contains('.') { "" } else { ".0" };
     format!("{digits}{point}{power}")
+}
+
+/// A finite-decimal cone semi-angle in degrees, close to `atan(slope)`, and
+/// an upper bound on the slope's difference from the exact `slope`.
+fn cone_angle(slope: &Real, dec: &mut Decider) -> Result<(Rational, Rational), IgesError> {
+    const BITS: u32 = 192;
+    let pi = Ball::pi_checked(BITS, dec)?;
+    let angle = dec.enclose_at(slope, BITS)?.atan_checked(dec)?;
+    let degrees = angle
+        * Ball::from_rational(&Rational::from_i64(180), BITS)
+        * Ball::from_rational(&Rational::from_i64(1), BITS);
+    let degrees = degrees
+        .checked_div(&pi)
+        .ok_or(IgesError::UnrepresentableDefinition("cone angle radians"))?;
+    let (lower, upper) = degrees.mid().to_decimal_bounds(25);
+    let exact = dec.enclose_at(slope, BITS)?;
+    let mut best: Option<(Rational, Rational)> = None;
+    for text in [&lower, &upper] {
+        let q = Rational::parse(text)
+            .map_err(|_| IgesError::UnrepresentableDefinition("cone angle decimal"))?;
+        if q.sign() != Sign::Positive || q >= Rational::from_i64(90) {
+            continue;
+        }
+        let radians = Ball::from_rational(&q, BITS)
+            * pi.clone()
+            * Ball::from_rational(&Rational::from_ratio(1, 180).expect("nonzero"), BITS);
+        let Some(tan) = radians.sin().checked_div(&radians.cos()) else {
+            continue;
+        };
+        let delta = &tan - &exact;
+        let error = delta.lo().abs().max(delta.hi().abs());
+        if best.as_ref().is_none_or(|(_, previous)| error < *previous) {
+            best = Some((q, error));
+        }
+    }
+    best.ok_or(IgesError::UnrepresentableDefinition(
+        "cone semi-angle rounds outside (0, 90) degrees",
+    ))
 }
 
 /// Names the face a definition cannot be written for, in the detail of a
@@ -394,6 +462,17 @@ impl Exporter<'_> {
         self.trim_error = self.trim_error.clone().max(residual);
         true
     }
+    /// Admits a residual that a file's binary64 numbers leave, as when a part
+    /// read from one is saved, and adds it to the bound.
+    fn read_from(&mut self, residual: Rational) -> bool {
+        let residual = residual.abs();
+        let binary = Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero denominator");
+        if residual > &binary * &(&(&self.bound + &self.reach) + &Rational::one()) {
+            return self.settles(residual);
+        }
+        self.trim_error = self.trim_error.clone().max(residual);
+        true
+    }
     fn include(&mut self, p: &[Rational; 3]) {
         self.bound = self.bound.clone().max(ex::bound(p));
     }
@@ -491,34 +570,9 @@ impl Exporter<'_> {
                 ) {
                     Rational::from_i64(45)
                 } else {
-                    if s.slope.as_rational().is_some() {
-                        return Err(IgesError::UnrepresentableDefinition(
-                            "rational cone slope other than one is not covered",
-                        ));
-                    }
-                    // A candidate degree angle is accepted only after an exact
-                    // trigonometric identity proof. No atan enclosure is a proof.
-                    let angle = self.dec.enclose_at(&s.slope, 128)?.atan_checked(self.dec)?;
-                    let degrees = (angle
-                        * catallax_numbers::Ball::from_rational(&Rational::from_i64(180), 128))
-                    .checked_div(&catallax_numbers::Ball::pi_checked(128, self.dec)?)
-                    .unwrap();
-                    let (a, b) = degrees.mid().to_decimal_bounds(3);
-                    let mut found = None;
-                    for t in [a, b] {
-                        let q = Rational::parse(&t).unwrap();
-                        let [sin, cos] = sin_cos_degrees(&q, self.dec)?;
-                        if matches!(
-                            self.dec.compare(&sin, &(&s.slope * &cos)),
-                            Outcome::ProvenCoincident(_)
-                        ) {
-                            found = Some(q);
-                            break;
-                        }
-                    }
-                    found.ok_or(IgesError::UnrepresentableDefinition(
-                        "cone semi-angle has no proved finite-decimal degree encoding",
-                    ))?
+                    let (angle, error) = cone_angle(&s.slope, self.dec)?;
+                    self.surface_error = self.surface_error.clone().max(error);
+                    angle
                 };
                 {
                     let x = self.direction(&s.ref_dir)?;
@@ -578,19 +632,29 @@ impl Exporter<'_> {
                         "a rational patch narrower than its carrier",
                     ));
                 }
-                self.spline_surface(g)?
+                self.spline_surface(g, [false, false])?
             }
             Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => {
-                self.spline_surface(wall.carrier())?
+                self.spline_surface(wall.carrier(), [false, false])?
             }
-            Surface::Charted(ChartedSurface::Spline(patch)) => self.spline_surface(&patch)?,
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if atlas.covers_source() => {
+                let closed = [atlas.periodic_u(), atlas.periodic_v()];
+                self.spline_surface(atlas.source(), closed)?
+            }
+            Surface::Charted(ChartedSurface::Spline(patch)) => {
+                self.spline_surface(&patch, [false, false])?
+            }
             s => return Err(IgesError::UnsupportedSurface(s.kind())),
         };
         self.surfaces.insert(id, entity);
         Ok(entity)
     }
     /// A whole B-spline surface, with its own knots, weights and controls.
-    fn spline_surface(&mut self, g: &BSplineSurface) -> Result<usize, IgesError> {
+    fn spline_surface(
+        &mut self,
+        g: &BSplineSurface,
+        closed: [bool; 2],
+    ) -> Result<usize, IgesError> {
         let [nu, nv] = g.control_count();
         let [du, dv] = g.degrees();
         let weights = g
@@ -604,8 +668,8 @@ impl Exporter<'_> {
             text(nv - 1),
             text(du),
             text(dv),
-            text(0),
-            text(0),
+            text(usize::from(closed[0])),
+            text(usize::from(closed[1])),
             text(usize::from(polynomial)),
             text(0),
             text(0),
@@ -728,9 +792,31 @@ impl Exporter<'_> {
         }
         let edge = self.model.edge(id).clone();
         let curve = self.model.geom().curve(edge.curve).clone();
-        let measured = edge.tolerance.is_some();
+        let measured = edge.tolerance.is_some() && !self.pathless.contains(&id);
+        let fitted = if matches!(curve, Curve::Ellipse(_) | Curve::Intersection(_)) && !measured {
+            let (from, to) = if edge.sense == Sense::Same {
+                (edge.start, edge.end)
+            } else {
+                (edge.end, edge.start)
+            };
+            let from = from.map(|v| self.model.vertex(v).point);
+            let to = to.map(|v| self.model.vertex(v).point);
+            let trace =
+                catallax_intersect::trace(self.model.geom(), edge.curve, from, to, self.dec)
+                    .map_err(IgesError::from)?
+                    .value;
+            Some(fit::fit_trace(&trace, &self.fit_tolerance, self.dec)?)
+        } else {
+            None
+        };
         let (a, b) = match (edge.start, edge.end) {
             (Some(a), Some(b)) => (self.vertex(a)?, self.vertex(b)?),
+            (None, None) if fitted.is_some() => {
+                let p = fitted.as_ref().expect("fitted curve").points[0].clone();
+                let i = self.add_vertex(p);
+                self.added += 1;
+                (i, i)
+            }
             (None, None) if measured => {
                 let p = self.measured_start(id)?;
                 let i = self.add_vertex(p);
@@ -752,32 +838,63 @@ impl Exporter<'_> {
             }
             _ => return Err(IgesError::InvalidTopology("one-ended edge".into())),
         };
-        let (curve, same) = match curve {
-            _ if measured => (self.measured_curve(id, a == b)?, edge.sense == Sense::Same),
-            Curve::Line(_) => {
-                if a == b {
-                    return Err(IgesError::UnrepresentableDefinition("collapsed line"));
+        let fitted = fitted.map(|mut fitted| {
+            let mut error = fitted.error.clone();
+            if edge.start.is_some() {
+                let (start, end) = if edge.sense == Sense::Same {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                for (control, vertex) in [(0, start), (fitted.points.len() - 1, end)] {
+                    let wanted = self.points[vertex - 1].clone();
+                    for i in 0..3 {
+                        error = error + (&fitted.points[control][i] - &wanted[i]).abs();
+                    }
+                    fitted.points[control] = wanted;
                 }
-                let mut values = lengths(self.points[a - 1].clone());
-                values.extend(lengths(self.points[b - 1].clone()));
-                (self.graph.add(110, 0, values), true)
+            } else {
+                let first = fitted.points[0].clone();
+                let last = fitted.points.len() - 1;
+                for i in 0..3 {
+                    error = error + (&fitted.points[last][i] - &first[i]).abs();
+                }
+                fitted.points[last] = first;
             }
-            Curve::Circle(c) => (
-                self.circle(&c, a, b, edge.sense == Sense::Same)?,
-                edge.sense == Sense::Same,
-            ),
-            Curve::BSpline(c) if self.trims(&c, &edge, a, b)? => {
-                let ends = [edge.start, edge.end].map(|v| v.expect("a trimmed edge has ends"));
-                (self.trimmed_span(&c, ends, [a, b])?, true)
-            }
-            Curve::BSpline(c) => {
-                let whole = c.domain().map(Rational::clone);
-                (
-                    self.spline_curve(&c, &whole, false)?,
+            fitted.error = error;
+            fitted
+        });
+        let (curve, same) = if let Some(fitted) = fitted {
+            self.trim_error = self.trim_error.clone().max(fitted.error.clone());
+            (self.fit_curve(&fitted, a == b)?, edge.sense == Sense::Same)
+        } else {
+            match curve {
+                _ if measured => (self.measured_curve(id, a == b)?, edge.sense == Sense::Same),
+                Curve::Line(_) => {
+                    if a == b {
+                        return Err(IgesError::UnrepresentableDefinition("collapsed line"));
+                    }
+                    let mut values = lengths(self.points[a - 1].clone());
+                    values.extend(lengths(self.points[b - 1].clone()));
+                    (self.graph.add(110, 0, values), true)
+                }
+                Curve::Circle(c) => (
+                    self.circle(&c, a, b, edge.sense == Sense::Same)?,
                     edge.sense == Sense::Same,
-                )
+                ),
+                Curve::BSpline(c) if self.trims(&c, &edge, a, b)? => {
+                    let ends = [edge.start, edge.end].map(|v| v.expect("a trimmed edge has ends"));
+                    (self.trimmed_span(&c, ends, [a, b])?, true)
+                }
+                Curve::BSpline(c) => {
+                    let whole = c.domain().map(Rational::clone);
+                    (
+                        self.spline_curve(&c, &whole, false)?,
+                        edge.sense == Sense::Same,
+                    )
+                }
+                c => return Err(IgesError::UnsupportedCurve(c.kind())),
             }
-            c => return Err(IgesError::UnsupportedCurve(c.kind())),
         };
         // IGES EdgeList follows the geometric curve, not the Catallax edge sense.
         let (start, end) = if same { (a, b) } else { (b, a) };
@@ -791,6 +908,38 @@ impl Exporter<'_> {
         ]);
         self.edges.insert(id, (index, same));
         Ok((index, same))
+    }
+    /// A fitted traced curve as one degree-seven B-spline.
+    fn fit_curve(&mut self, fit: &fit::Fit, closed: bool) -> Result<usize, IgesError> {
+        let count = fit.points.len();
+        let mut values = vec![
+            text(count - 1),
+            text(fit.degree),
+            text(0),
+            text(usize::from(closed)),
+            text(1),
+            text(0),
+        ];
+        for knot in &fit.knots {
+            values.push(text(ex::decimal(knot)?));
+        }
+        let one = ex::decimal(&Rational::one())?;
+        for _ in 0..count {
+            values.push(text(one.clone()));
+        }
+        for point in &fit.points {
+            self.include(point);
+            values.extend(lengths(point.clone()));
+        }
+        let end = fit
+            .knots
+            .last()
+            .cloned()
+            .unwrap_or_else(|| Rational::from_i64((count - 1) as i64));
+        values.push(text(ex::decimal(&Rational::zero())?));
+        values.push(text(ex::decimal(&end)?));
+        values.extend([text(0), text(0), text(0)]);
+        Ok(self.graph.add(126, 0, values))
     }
     /// A B-spline curve with its own knots, weights and controls, over a part of it.
     fn spline_curve(
@@ -872,7 +1021,7 @@ impl Exporter<'_> {
         let mut x = ex::sub(&self.points[start - 1], &center).map(|v| &v / &radius);
         let off = &(&ex::dot(&x, &x) - &Rational::one()) * &radius;
         let tilt = &ex::dot(&x, &z) * &radius;
-        if !self.settles(off) || !self.settles(tilt) {
+        if !self.read_from(off) || !self.read_from(tilt) {
             return Err(IgesError::UnrepresentableDefinition(
                 "arc start is not on its circle",
             ));
@@ -1006,6 +1155,7 @@ impl Exporter<'_> {
         let f = self.model.face(id).clone();
         let measured = self.is_measured(&f);
         if !measured
+            && f.loops.is_empty()
             && matches!(
                 self.model.geom().surface(f.surface),
                 Surface::Sphere(_) | Surface::Torus(_)

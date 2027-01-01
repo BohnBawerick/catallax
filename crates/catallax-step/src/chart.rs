@@ -547,6 +547,19 @@ fn meridian_with(
     ))
 }
 
+/// Whether every edge of a face is a whole circle with no vertex.
+fn whole_circles(geometry: &Geometry, model: &Model, face: FaceId) -> bool {
+    model.face(face).loops.iter().all(|lp| {
+        let catallax_topology::Loop::Coedges(coedges) = model.loop_(*lp) else {
+            return false;
+        };
+        coedges.iter().all(|coedge| {
+            let edge = model.edge(model.coedge(*coedge).edge);
+            edge.start.is_none() && matches!(geometry.store.curve(edge.curve), Curve::Circle(_))
+        })
+    })
+}
+
 /// The written toroidal chart puts its v seam on the outer equator. Accept a
 /// torus face only when that whole circle is outside the face: no boundary arc
 /// meets it, and the meridian's crossings alternate from entering to exiting
@@ -571,6 +584,11 @@ pub(crate) fn torus_seam_outside(
     // through the face instead.
     let probe;
     let meridian = if meridian.crossings.is_empty() {
+        // Where whole tube circles alone bound the face, no meridian crosses
+        // a boundary, and the equator runs into the face from them.
+        if whole_circles(geometry, model, face) {
+            return Ok(false);
+        }
         probe = meridian_with(geometry, model, face, false, false, dec)?;
         &probe
     } else {

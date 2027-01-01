@@ -79,7 +79,7 @@ pub use iges_repair::{
     IGES_REPAIR_FORMAT, IgesRepairOperation, IgesRepairPolicy, IgesRepairRecord, OpenedIges,
     apply_iges_repair, import_iges_repaired, open_iges, reopen_iges,
 };
-pub use iges_step::iges_solids_as_step;
+pub use iges_step::{iges_bodies_as_step, iges_solids_as_step};
 pub use intersect::check_self_intersection;
 pub use pmi::{
     GraphicCallout, GraphicPlane, PmiEdit, SkippedPmi, StepPmi, patch_step_pmi, read_step_pmi,

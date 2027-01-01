@@ -651,6 +651,32 @@ pub fn open_step(
     open_step_placed(bytes, expected_sha256, step, options, &pose, dec)
 }
 
+/// Opens every body of an IGES file the way [`open_step`] opens a STEP file:
+/// its solids and surface models are written as STEP text and opened within
+/// the measured tolerances, and the IGES file's own resolution is the stated
+/// accuracy. The bytes must hash to `expected_sha256`. The returned opening
+/// belongs to the written STEP text, and its body order is the IGES file's
+/// solids followed by its surface models.
+pub fn open_iges(
+    bytes: &[u8],
+    expected_sha256: &str,
+    step: &StepId,
+    options: ToleranceOptions,
+    dec: &mut Decider,
+) -> Result<OpenedStep, Error> {
+    let actual = crate::sha256_hex(bytes);
+    if actual != expected_sha256 {
+        return Err(ImportRefusal::HashMismatch {
+            expected: expected_sha256.into(),
+            actual,
+        }
+        .into());
+    }
+    let written = crate::iges_bodies_as_step(bytes)?;
+    let sha = crate::sha256_hex(&written);
+    open_step(&written, &sha, step, options, dec)
+}
+
 /// [`open_step`] with the file moved by `pose`, in millimetres, before any
 /// body is read. Every view, measurement, edit and export of the result then
 /// has the placed body. The identity gives exactly what [`open_step`] gives.

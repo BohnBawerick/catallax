@@ -133,6 +133,11 @@ pub(super) fn hits(
     };
     let support = support.clone();
     let spline = spline(&conic, dec)?;
+    if let SplineSupport::RationalAtlas(atlas) = &support
+        && atlas.proves_apart_from_curve(&spline, dec)?
+    {
+        return Ok(Some(Answer::exact(CurveSurface::Disjoint)));
+    }
     let answer = match &support {
         SplineSupport::RationalPatch(patch) => patch.spline_hits(&spline, dec)?,
         SplineSupport::RationalAtlas(atlas) => atlas.spline_hits(&spline, dec)?,

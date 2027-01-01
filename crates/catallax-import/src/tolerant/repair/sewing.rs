@@ -10,6 +10,9 @@ pub(super) struct Match {
     pub(super) gaps: [Rational; 2],
     pub(super) check: &'static str,
     pub(super) maximum_sample_mm: Option<Rational>,
+    /// Sewn together, the two would leave their face nothing. They still count as a
+    /// match of each other, so no other edge takes either.
+    pub(super) leaves_nothing: bool,
 }
 
 fn correspondence(
@@ -53,6 +56,7 @@ fn correspondence(
         }
         if distances.len() == 2 {
             alternatives.push(Match {
+                leaves_nothing: false,
                 other: b,
                 reversed,
                 gaps: [distances[0].clone(), distances[1].clone()],
@@ -180,6 +184,7 @@ pub(super) fn sew_with(
             if let Some(found) = correspondence(body, a, b, dec)? {
                 choices[a].push(found.clone());
                 choices[b].push(Match {
+                    leaves_nothing: found.leaves_nothing,
                     other: a,
                     reversed: found.reversed,
                     gaps: found.gaps,
@@ -198,7 +203,7 @@ pub(super) fn sew_with(
         }
         let found = &choices[a][0];
         let b = found.other;
-        if a >= b || choices[b].len() != 1 || choices[b][0].other != a {
+        if a >= b || choices[b].len() != 1 || choices[b][0].other != a || found.leaves_nothing {
             continue;
         }
         let left = body.edges[a].clone();

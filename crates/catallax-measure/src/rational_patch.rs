@@ -3,8 +3,8 @@
 use crate::integrate::{Builder, Expr, NativeArea, Program, Stop, Work};
 use crate::surface::Property;
 use catallax_numbers::{Ball, Decider, Integer, Rational, Real, RealPoly, Refusal};
-use catallax_shapes::{RPoint3, RationalAtlas, RationalPatch};
-use catallax_topology::{FaceId, Model, RationalPatchFace, Sense};
+use catallax_shapes::{Curve, Point3, RPoint3, RationalAtlas, RationalPatch, Vector3};
+use catallax_topology::{FaceId, Loop, Model, RationalPatchFace, Sense};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -951,6 +951,119 @@ pub(crate) fn prepare(
     }))
 }
 
+/// Whether a face on an atlas is its whole source domain. Loop-free faces are;
+/// so are revolved atlases whose two boundary loops are closed circles about
+/// the revolution axis at the two source height ends, with no interior trim.
+pub(crate) fn atlas_is_whole_face(
+    model: &Model,
+    face: FaceId,
+    atlas: &RationalAtlas,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    if !atlas.covers_source() {
+        return Ok(false);
+    }
+    let definition = model.face(face);
+    if definition.loops.is_empty() {
+        return Ok(true);
+    }
+    if definition.loops.len() != 2 {
+        return Ok(false);
+    }
+    let Some(chart) = atlas.revolution() else {
+        return Ok(false);
+    };
+    if !atlas.periodic_u() || atlas.periodic_v() {
+        return Ok(false);
+    }
+    dec.charge_work(8)?;
+    let rational_point = |p: &Point3| -> Option<[Rational; 3]> {
+        Some([
+            p.x.rational_ref()?.clone(),
+            p.y.rational_ref()?.clone(),
+            p.z.rational_ref()?.clone(),
+        ])
+    };
+    let rational_vector = |v: &Vector3| -> Option<[Rational; 3]> {
+        Some([
+            v.x.rational_ref()?.clone(),
+            v.y.rational_ref()?.clone(),
+            v.z.rational_ref()?.clone(),
+        ])
+    };
+    let (Some(origin), Some(axis)) = (rational_point(&chart.origin), rational_vector(&chart.axis))
+    else {
+        return Ok(false);
+    };
+    let dot = |a: &[Rational; 3], b: &[Rational; 3]| {
+        &(&a[0] * &b[0]) + &(&(&a[1] * &b[1]) + &(&a[2] * &b[2]))
+    };
+    let sub = |a: &[Rational; 3], b: &[Rational; 3]| std::array::from_fn(|i| &a[i] - &b[i]);
+    let axis_sq = dot(&axis, &axis);
+    if axis_sq.is_zero() {
+        return Ok(false);
+    }
+    let controls = atlas.source().controls();
+    let [_, nv] = atlas.source().control_count();
+    let height_of = |p: &[Rational; 3]| dot(&sub(p, &origin), &axis) / axis_sq.clone();
+    let Some(low_point) = rational_point(&controls[0]) else {
+        return Ok(false);
+    };
+    let Some(high_point) = rational_point(&controls[nv - 1]) else {
+        return Ok(false);
+    };
+    let ends = [height_of(&low_point), height_of(&high_point)];
+    let mut matched = [false, false];
+    for loop_id in &definition.loops {
+        let Loop::Coedges(coedges) = model.loop_(*loop_id) else {
+            return Ok(false);
+        };
+        let [coedge] = coedges.as_slice() else {
+            return Ok(false);
+        };
+        let edge = model.edge(model.coedge(*coedge).edge);
+        if edge.start.is_some() || edge.end.is_some() {
+            return Ok(false);
+        }
+        let Curve::Circle(circle) = model.geom().curve(edge.curve) else {
+            return Ok(false);
+        };
+        let (Some(center), Some(normal)) = (
+            rational_point(&circle.center),
+            rational_vector(&circle.normal),
+        ) else {
+            return Ok(false);
+        };
+        let cross = [
+            &normal[1] * &axis[2] - &normal[2] * &axis[1],
+            &normal[2] * &axis[0] - &normal[0] * &axis[2],
+            &normal[0] * &axis[1] - &normal[1] * &axis[0],
+        ];
+        if cross.iter().any(|value| !value.is_zero()) {
+            return Ok(false);
+        }
+        let height = height_of(&center);
+        let radial = sub(
+            &center,
+            &std::array::from_fn::<_, 3, _>(|i| &origin[i] + &(&axis[i] * &height)),
+        );
+        if radial.iter().any(|value| !value.is_zero()) {
+            return Ok(false);
+        }
+        let mut found = false;
+        for (index, end) in ends.iter().enumerate() {
+            if !matched[index] && height == *end {
+                matched[index] = true;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+    }
+    Ok(matched.iter().all(|&hit| hit))
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_atlas(
     model: &Model,

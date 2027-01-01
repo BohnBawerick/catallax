@@ -349,6 +349,70 @@ impl<'a> Query<'a> {
                 }
             }
         }
+        if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+            self.model.geom().surface(self.model.face(id).surface)
+            && crate::rational_patch::atlas_is_whole_face(self.model, id, atlas, dec)?
+        {
+            let scale = accuracy.relative.clone().max(accuracy.absolute.clone());
+            let mut width = if scale.is_zero() {
+                Rational::one().mul_pow2(-i64::from(dec.policy().max_precision_bits))
+            } else {
+                scale.mul_pow2(-2)
+            };
+            loop {
+                dec.check_deadline()?;
+                let mut extrema: Option<Extrema> = None;
+                for chart in atlas.charts() {
+                    let ranges = chart.patch().ranges(&width, dec)?;
+                    let here = Extrema {
+                        min: ranges.each_ref().map(|ends| Enclosure {
+                            lo: ends[0][0].clone(),
+                            hi: ends[0][1].clone(),
+                        }),
+                        max: ranges.each_ref().map(|ends| Enclosure {
+                            lo: ends[1][0].clone(),
+                            hi: ends[1][1].clone(),
+                        }),
+                    };
+                    match &mut extrema {
+                        None => extrema = Some(here),
+                        Some(total) => {
+                            for axis in 0..3 {
+                                if here.min[axis].lo < total.min[axis].lo {
+                                    total.min[axis].lo = here.min[axis].lo.clone();
+                                }
+                                if here.min[axis].hi < total.min[axis].hi {
+                                    total.min[axis].hi = here.min[axis].hi.clone();
+                                }
+                                if here.max[axis].lo > total.max[axis].lo {
+                                    total.max[axis].lo = here.max[axis].lo.clone();
+                                }
+                                if here.max[axis].hi > total.max[axis].hi {
+                                    total.max[axis].hi = here.max[axis].hi.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                let extrema = extrema.expect("an atlas has a chart");
+                if extrema.reached(accuracy) {
+                    self.spline_faces.insert(id, extrema.clone());
+                    return Ok(extrema);
+                }
+                let needed = extrema
+                    .min
+                    .iter()
+                    .chain(&extrema.max)
+                    .filter(|value| !accuracy.reached(value))
+                    .map(|value| accuracy.allowed_width(value))
+                    .min()
+                    .expect("unreached coordinate");
+                width = width.mul_pow2(-1);
+                if needed > Rational::zero() {
+                    width = width.min(needed.mul_pow2(-2));
+                }
+            }
+        }
         if let Surface::BSpline(SplineSupport::RollingSaddle(saddle)) =
             self.model.geom().surface(self.model.face(id).surface)
         {
@@ -542,6 +606,21 @@ impl<'a> Query<'a> {
                     "a variable band has no finite boundary",
                 )
             });
+        }
+        // A cone face bounded by one whole circle is the cap up to its apex, and
+        // nothing of the boundary names that point.
+        if let Surface::Cone(cone) = surface
+            && let [lp] = self.model.face(id).loops.as_slice()
+            && let Loop::Coedges(coedges) = self.model.loop_(*lp)
+            && let [coedge] = coedges.as_slice()
+            && let edge = self.model.edge(self.model.coedge(*coedge).edge)
+            && edge.start.is_none()
+            && matches!(
+                self.model.geom().curve(edge.curve),
+                catallax_shapes::Curve::Circle(_)
+            )
+        {
+            merge(&mut total, self.budget.point(&cone.apex, dec)?);
         }
         for candidate in interior_candidates(surface, dec)? {
             let scratch = self.scratch.get_or_insert_with(|| self.model.clone());

@@ -18,6 +18,7 @@ use std::{
 use catallax_numbers::{Decider, Refusal};
 
 use super::{
+    chart::SAME_MM,
     imported::{Node, SurfaceSamples},
     region::{Limits, POLE_CHORDS, distance, failure, optional, pole_stations},
 };
@@ -1221,6 +1222,17 @@ impl<C: SurfaceSamples> Turning<'_, C> {
             };
             if near(0) && near(1) {
                 ring[end].uv = place;
+            } else if ring[0].mesh == ring[end].mesh {
+                // A side too short for an edge of its own has its two ends in one
+                // corner, each within its reach. The boundary is closed along it,
+                // across the chart.
+                let reach = corners
+                    .get(&ring[0].mesh)
+                    .map_or(0.0, |corner| corner.apart);
+                let from = self.carrier.position(last, dec)?;
+                if distance(from, self.carrier.position(first, dec)?) <= 2.0 * reach + SAME_MM {
+                    ring.push(ring[0]);
+                }
             }
         }
         Ok(closed)
@@ -1785,6 +1797,44 @@ pub(super) fn mean_height(rim: &[Node], frame: &Frame) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A patch that narrows to a side 5 µm long, which the file gives as one
+    /// corner midway across it. Each side's search ends on its own side.
+    #[test]
+    fn a_boundary_is_closed_across_a_side_that_is_one_corner() {
+        struct Tip;
+        impl SurfaceSamples for Tip {
+            fn position(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                Ok([u * (1.0 - 0.995 * v) + 0.4975 * v, v, 0.0])
+            }
+            fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                Ok([0.0, 0.0, 1.0])
+            }
+        }
+        let closure = Closure::of(([None; 2], [Some([0.0, 1.0]); 2]), 1e-7, [0.5; 2]);
+        let surface = Turning {
+            carrier: &Tip,
+            closure: &closure,
+        };
+        let node = |u, v, mesh| Node { uv: [u, v], mesh };
+        let ring = vec![
+            node(1.0, 1.0, 0),
+            node(1.0, 0.0, 1),
+            node(0.0, 0.0, 2),
+            node(0.0, 1.0, 0),
+        ];
+        let corner = Corner {
+            slack: 0.0025,
+            long: 1.0,
+            apart: 0.0025,
+        };
+        let corners = Corners::from([(0, corner)]);
+        let closed = surface
+            .close(&[ring], &corners, &mut Decider::default())
+            .unwrap();
+        let [first, last] = [closed[0][0], closed[0][closed[0].len() - 1]];
+        assert_eq!((closed[0].len(), last.uv), (5, first.uv));
+    }
 
     /// Turns there and back, for rims along either axis and slantwise.
     #[test]

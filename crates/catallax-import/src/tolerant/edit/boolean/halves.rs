@@ -107,7 +107,8 @@ fn halves_of_lump(
             "the sheet does not go through a piece of the body, so the piece is on neither side",
         )
     };
-    let mut cuts = cuts(body, sheet, None, (&[], &[]), false, near, dec)?.ok_or_else(beside)?;
+    let how = (false, Corners::Met);
+    let mut cuts = cuts(body, sheet, None, (&[], &[]), how, near, dec)?.ok_or_else(beside)?;
     cuts.open = true;
     let mut new: Vec<Region> = Vec::new();
     for (face, across) in cuts.inner[1].iter().enumerate() {

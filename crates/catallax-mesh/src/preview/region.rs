@@ -918,11 +918,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
             // The two ends of a turn are one place.
             lines.dedup();
             lines.retain(|line| ends[0] < *line && *line < ends[1]);
-            let corners = carrier.corners(axis);
-            let near = libm::ldexp(high[axis] - low[axis], -30);
-            let turns = |end: &f64| corners.iter().any(|at| (at - end).abs() <= near);
-            let sharp = [low[axis], high[axis]].into_iter().filter(turns);
-            let sharp: Vec<f64> = sharp.map(line).collect();
+            let sharp: Vec<f64> = carrier.turning_ends(axis).map(line).collect();
             even.creases[axis] = lines;
             even.sharp[axis] = sharp;
         }

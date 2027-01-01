@@ -171,17 +171,96 @@ impl ParsedStep {
         (ends[0][0] <= ends[1][0]).then_some(ends)
     }
 
-    /// The file with `off` millimetres taken off every place it writes, exactly.
-    pub(crate) fn brought(
+    /// What holds what in the file, read once for those who read its bodies one by one.
+    pub(crate) fn holders(&self) -> Holders {
+        let mut holders = Holders::default();
+        for (&id, entity) in self.graph.iter() {
+            for (kind, args) in &entity.parts {
+                if kind.ends_with("REPRESENTATION")
+                    && let Some(Param::List(items)) = args.get(1)
+                {
+                    for item in items {
+                        if let Param::Ref(item) = item {
+                            holders.of.entry(*item).or_default().push(id);
+                        }
+                    }
+                }
+            }
+            if entity.part("GEOMETRIC_REPRESENTATION_CONTEXT").is_some() {
+                holders.contexts.push(id);
+            }
+        }
+        holders
+    }
+
+    /// `body` alone, with all that says what it is, and `off` millimetres taken off every
+    /// place of it, exactly. It holds the entities that the body reaches, the
+    /// representations that hold it with no other item, and their units: as much as one
+    /// who reads this body reads, so that a file of many far bodies is read once for each.
+    pub(crate) fn body_brought(
         &self,
+        body: EntityId,
         off: [i64; 3],
+        holders: &Holders,
         mm_per_unit: &Rational,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let mut pose = Pose::identity();
-        pose.translation = catallax_recipe::Vector3(off.map(|x| catallax_recipe::Number::from(-x)));
-        self.placed(&pose, mm_per_unit, dec)
+        let mut own = Graph::new();
+        let mut left = vec![body];
+        left.extend(holders.contexts.iter().copied());
+        for &id in holders.of.get(&body).into_iter().flatten() {
+            let mut representation = self.graph[&id].clone();
+            for (kind, args) in &mut representation.parts {
+                if kind.ends_with("REPRESENTATION")
+                    && let Some(Param::List(items)) = args.get_mut(1)
+                {
+                    items.retain(|item| *item == Param::Ref(body));
+                }
+            }
+            left.extend(all_references(&representation));
+            own.insert(id, representation);
+        }
+        while let Some(id) = left.pop() {
+            if let Some(entity) = self.graph.get(&id)
+                && let std::collections::btree_map::Entry::Vacant(slot) = own.entry(id)
+            {
+                dec.charge_work(1)?;
+                left.extend(all_references(entity));
+                slot.insert(entity.clone());
+            }
+        }
+        let own = Self {
+            graph: Arc::new(own),
+            source: Arc::clone(&self.source),
+        };
+        let motion = Motion {
+            rows: std::array::from_fn(unit),
+            shift: off.map(|x| {
+                Rational::from_i64(-x)
+                    .checked_div(mm_per_unit)
+                    .expect("a length unit is positive")
+            }),
+            scale: Rational::one(),
+            angle: Rational::one(),
+        };
+        let mut placing = Placing::of(&own);
+        let frames = Frames::under(&own, vec![body], dec)?;
+        placing.keep_own_frames(&frames, dec)?;
+        for &id in &frames.space {
+            placing.put([id, id], &motion, &frames, dec)?;
+        }
+        Ok(Self {
+            graph: Arc::new(placing.graph),
+            source: Arc::clone(&own.source),
+        })
     }
+}
+
+/// The representations that hold each item of a file, and its geometric contexts.
+#[derive(Debug, Default)]
+pub(crate) struct Holders {
+    of: BTreeMap<EntityId, Vec<EntityId>>,
+    contexts: Vec<EntityId>,
 }
 
 /// The numbers of a point or a direction, with zeros for those left out, as the

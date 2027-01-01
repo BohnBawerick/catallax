@@ -968,7 +968,7 @@ pub fn weigh_opened(
 ) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
     // A body far from the origin is weighed where its numbers hold it.
     if let Some((off, near)) = opened.home(index, dec)? {
-        let (mut weight, names) = weigh_opened(&near, index, within, dec)?;
+        let (mut weight, names) = weigh_opened(&near, 0, within, dec)?;
         weight.move_by(off);
         return Ok((weight, names));
     }
@@ -1158,11 +1158,6 @@ fn opened_body_named(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    // A body far from the origin is read near it, and then put where it stands.
-    if let Some((off, near)) = opened.home(index, dec)? {
-        let (solid, sources) = opened_body_named(&near, index, origin, dec)?;
-        return Ok((solid.shifted(off), sources));
-    }
     if opened.kind(index) != Some(BodyKind::Solid) {
         return Err(refuse(
             "tolerant.open",

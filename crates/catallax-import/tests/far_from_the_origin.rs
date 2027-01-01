@@ -18,10 +18,11 @@ fn weighs(file: &[u8], volume: f64, centre: [f64; 3]) {
     let step = StepId::new("part").unwrap();
     let opened = open_step(file, &sha256_hex(file), &step, Default::default(), dec).unwrap();
     let (weight, _) = weigh_opened(&opened, 0, 1e-6, dec).unwrap();
-    // An edit reads the body too.
-    let edited = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
-    let edited = edited.weigh(1e-6, dec).unwrap();
-    for weight in [weight, edited] {
+    // An edit reads the body where it stands: it may refuse to weigh it, and gives no
+    // other number.
+    let edited = EditSolid::of_opened(&opened, &step, None, dec);
+    let edited = edited.and_then(|solid| solid.weigh(1e-6, dec)).ok();
+    for weight in std::iter::once(weight).chain(edited) {
         let found = weight.volume;
         assert!(
             (found.value - volume).abs() <= found.error + 1e-6 * volume,
@@ -48,4 +49,23 @@ fn a_barrel_of_splines_far_off_weighs_what_it_does_at_home() {
 fn an_egg_turned_from_an_ellipse_far_off_weighs_what_it_does_at_home() {
     let file = include_bytes!("fixtures/far/turned-egg.step");
     weighs(file, 161.946_452, [0.0, 0.0, -1.904_717_5]);
+}
+
+/// An egg at the origin beside a drilled plate 70 km away. Each body is read where its own
+/// numbers hold it: the middle of the two is near neither.
+#[test]
+fn a_part_far_off_says_nothing_of_the_part_beside_it() {
+    let file = include_bytes!("fixtures/far/egg-beside-a-far-plate.step");
+    let dec = &mut Decider::default();
+    let step = StepId::new("part").unwrap();
+    let opened = open_step(file, &sha256_hex(file), &step, Default::default(), dec).unwrap();
+    for (index, volume) in [213.347_65, 8_839.734_6].into_iter().enumerate() {
+        let (weight, _) = weigh_opened(&opened, index, 1e-6, dec).unwrap();
+        let found = weight.volume;
+        assert!(
+            (found.value - volume).abs() <= found.error + 1e-6 * volume,
+            "{found:?} for {volume}"
+        );
+        assert!(opened.unsure_side(index).is_none());
+    }
 }

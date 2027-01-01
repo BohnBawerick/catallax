@@ -10,13 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{
-    Rational, cap_attempt, capped_attempt, current_operation_work, uncharged_memo,
-};
+use catallax_numbers::{Rational, cap_attempt, capped_attempt, current_operation_work};
 use catallax_topology::numerical as n;
-use std::sync::Arc;
 
-use super::placed::{reaches_far, way_home};
+use super::placed::{Holders, reaches_far, way_home};
 use super::*;
 use crate::tolerant::{self, edit};
 
@@ -241,46 +238,8 @@ impl ParsedStep {
         Ok(looked)
     }
 
-    /// [`Self::sided`] for one solid or all of them, within some work. The sides of a file
-    /// that stands far from the origin are read on a copy of it brought home, where its
-    /// numbers hold it, and its own marks are put right by what is found there.
+    /// [`Self::sided`] for one solid or all of them, within some work.
     fn look(
-        self,
-        only: Option<EntityId>,
-        work: u64,
-        dec: &mut Decider,
-    ) -> Result<(Self, bool), ImportRefusal> {
-        let Some((off, scale)) = self.stands_far(dec) else {
-            return self.look_here(only, work, dec);
-        };
-        let near = (self.brought(off, &scale, dec)).map_err(|_| ImportRefusal::ResourceLimit)?;
-        let before = Arc::clone(&near.graph);
-        let (looked, clean) = near.look_here(only, work, dec)?;
-        let mut here = self;
-        // Only the flags of faces and bounds are written, and they hold no place.
-        let changed = (looked.graph.iter()).filter(|(id, entity)| before.get(id) != Some(*entity));
-        let changed: Vec<_> = changed.map(|(id, entity)| (*id, entity.clone())).collect();
-        if !changed.is_empty() {
-            Arc::make_mut(&mut here.graph).extend(changed);
-        }
-        Arc::make_mut(&mut here.source).marks = looked.source.marks.clone();
-        Ok((here, clean))
-    }
-
-    /// What to take off the file to bring it home, and its length in millimetres, where its
-    /// middle is far from the origin.
-    fn stands_far(&self, dec: &mut Decider) -> Option<([i64; 3], Rational)> {
-        let ends = self.corner_box(None)?;
-        // No length of a file is longer than a metre.
-        if !reaches_far(ends, 1000.0) {
-            return None;
-        }
-        let scale = uncharged_memo(|| crate::recognize::source_length_scale(&self.graph, dec));
-        let scale = scale.ok()?;
-        Some((way_home(ends, &scale)?, scale))
-    }
-
-    fn look_here(
         self,
         only: Option<EntityId>,
         work: u64,
@@ -292,6 +251,11 @@ impl ParsedStep {
         let first = capped_attempt(|| {
             cap_attempt(work);
             Ok(self.native_inventory(dec).map(|(scale, declarations, _)| {
+                let unit = scale.to_f64_nearest();
+                let far = self
+                    .corner_box(None)
+                    .filter(|ends| reaches_far(*ends, unit));
+                let far = far.map(|_| self.holders());
                 // The declared solids come first, so a sheet takes nothing from them.
                 let bodies = declarations
                     .into_iter()
@@ -299,11 +263,12 @@ impl ParsedStep {
                     .map(|model| (model.entity, model.kind == ModelDeclarationKind::Solid));
                 let (asked, others): (Vec<_>, Vec<_>) =
                     bodies.partition(|(id, _)| only.is_none_or(|own| own == *id));
-                let own = asked.first().map(|body| self.sides_of(*body, &scale, dec));
-                (scale, asked, others, own)
+                let own = asked.first();
+                let own = own.map(|body| self.sides_at_home(*body, &scale, far.as_ref(), dec));
+                (scale, far, asked, others, own)
             }))
         });
-        let (scale, asked, others, mut first) = match first {
+        let (scale, far, asked, others, mut first) = match first {
             Ok(Ok(first)) => first,
             Ok(Err(ImportRefusal::ResourceLimit)) => return Err(ImportRefusal::ResourceLimit),
             // Whoever reads it finds the same and says so.
@@ -327,7 +292,7 @@ impl ParsedStep {
                     || {
                         capped_attempt(|| {
                             cap_attempt(work.saturating_sub(spent));
-                            Ok(self.sides_of((id, solid), &scale, dec))
+                            Ok(self.sides_at_home((id, solid), &scale, far.as_ref(), dec))
                         })
                     },
                     Ok,
@@ -422,6 +387,26 @@ impl ParsedStep {
     /// A body as its file has it, with what its faces say of their marks. `None` where it
     /// cannot be read so, and an error only where the work or the time is spent. Nothing
     /// is said of a surface model that does not close: it may be a sheet.
+    /// [`Self::sides_of`] read where the body's numbers hold it: a body that stands far from
+    /// the origin, in a file that does, is read on a copy of its own brought home.
+    fn sides_at_home(
+        &self,
+        body: (EntityId, bool),
+        scale: &Rational,
+        far: Option<&Holders>,
+        dec: &mut Decider,
+    ) -> Result<Option<Looked>, tolerant::Error> {
+        let off = far.and_then(|holders| {
+            let ends = self.corner_box(Some(body.0))?;
+            Some((way_home(ends, scale)?, holders))
+        });
+        let Some((off, holders)) = off else {
+            return self.sides_of(body, scale, dec);
+        };
+        let near = self.body_brought(body.0, off, holders, scale, dec)?;
+        near.sides_of(body, scale, dec)
+    }
+
     fn sides_of(
         &self,
         (id, solid): (EntityId, bool),

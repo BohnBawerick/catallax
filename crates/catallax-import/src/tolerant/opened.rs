@@ -32,7 +32,7 @@ use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::reading::{self, FileSource, Found, Part, Reading, Stage};
 use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
-use crate::geometry_source::{ParsedStep, UnsureSide, face_name, reaches_far, way_home};
+use crate::geometry_source::{Holders, ParsedStep, UnsureSide, face_name, reaches_far, way_home};
 use crate::{ImportRefusal, StepFile};
 
 mod selected_step;
@@ -208,13 +208,13 @@ pub struct OpenedStep {
 /// What was taken off a far body, in millimetres, and its file as it opens there.
 type Home = ([f64; 3], Arc<OpenedStep>);
 
-/// The file as it opens with a far body brought near the origin.
+/// Each far body brought near the origin, in a file of its own.
 #[derive(Debug, Default)]
 struct Homes {
-    /// Whether any corner of the file is far off at all.
-    far: OnceLock<bool>,
-    /// The file moved, by what was taken off it in millimetres.
-    near: Mutex<BTreeMap<[i64; 3], Arc<OpenedStep>>>,
+    /// What holds what in the file, where anything of it is far off at all.
+    far: OnceLock<Option<Holders>>,
+    /// Each far body, by its place in this file.
+    near: Mutex<BTreeMap<usize, Arc<OpenedStep>>>,
 }
 
 /// What was worked out of one body, each with the work that it took. Whoever asks again
@@ -325,38 +325,42 @@ impl OpenedStep {
             homes: Arc::default(),
         }
     }
-    /// The file brought home for a body that stands so far off that binary64 cannot hold
-    /// what is asked of it ([`crate::geometry_source::FAR_MM`]): what was taken off it, in millimetres, and the
-    /// file as it opens there. The same file moved on its own numbers by a whole number of
-    /// millimetres, so that its bodies are those of this one and all that is read of them
-    /// there is read as near the origin. `None` for a body that stands near it.
+    /// A body that stands so far off that binary64 cannot hold what is asked of it
+    /// ([`crate::geometry_source::FAR_MM`]), brought home: what was taken off it, in
+    /// millimetres, and a file of that body alone as it opens there. Moved on its own
+    /// numbers by a whole number of millimetres, it is the same body, and all that is read
+    /// of it there is read as near the origin. `None` for a body that stands near it.
     ///
-    /// Opening it is the work that opening this file was, and is not charged again: the
-    /// deadline still stops it.
+    /// Opening it is work that opening this file did once for the body, and is not charged
+    /// again: the deadline still stops it.
     pub(super) fn home(&self, index: usize, dec: &mut Decider) -> Result<Option<Home>, Refusal> {
         let (parsed, scale) = (&self.file.parsed, self.source().mm_per_unit());
-        let far = self.homes.far.get_or_init(|| {
+        let holders = self.homes.far.get_or_init(|| {
             let ends = parsed.corner_box(None);
-            ends.is_some_and(|ends| reaches_far(ends, scale.to_f64_nearest()))
+            let far = ends.is_some_and(|ends| reaches_far(ends, scale.to_f64_nearest()));
+            far.then(|| parsed.holders())
         });
-        if !*far {
+        let Some(holders) = holders else {
             return Ok(None);
-        }
+        };
         let body = self.source().bodies.get(index).and_then(entity_of);
-        let ends = body.and_then(|body| parsed.corner_box(Some(body)));
-        let Some(off) = ends.and_then(|ends| way_home(ends, scale)) else {
+        let off = body.and_then(|body| {
+            let ends = parsed.corner_box(Some(body))?;
+            Some((body, way_home(ends, scale)?))
+        });
+        let Some((body, off)) = off else {
             return Ok(None);
         };
         let taken = off.map(|x| x as f64);
         let near = |homes: &Homes| {
             let near = homes.near.lock().unwrap_or_else(PoisonError::into_inner);
-            near.get(&off).cloned()
+            near.get(&index).cloned()
         };
         if let Some(near) = near(&self.homes) {
             return Ok(Some((taken, near)));
         }
         let moved = uncharged_memo(|| {
-            let moved = ParsedStep::clone(parsed).brought(off, scale, dec)?;
+            let moved = parsed.body_brought(body, off, holders, scale, dec)?;
             let options = self.file.declared.options.clone();
             let file = reading::prepare_parsed(moved, options, &Pose::identity(), dec)?;
             open_prepared(&self.step, file, 0, dec)
@@ -367,7 +371,7 @@ impl OpenedStep {
             .near
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let near = all.entry(off).or_insert_with(|| Arc::new(moved));
+        let near = all.entry(index).or_insert_with(|| Arc::new(moved));
         Ok(Some((taken, Arc::clone(near))))
     }
 

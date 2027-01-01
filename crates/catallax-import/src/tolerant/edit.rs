@@ -1095,6 +1095,12 @@ pub fn weigh_opened(
     within: f64,
     dec: &mut Decider,
 ) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
+    // A body far from the origin is weighed where its numbers hold it.
+    if let Some((off, near)) = opened.home(index, dec)? {
+        let (mut weight, names) = weigh_opened(&near, 0, within, dec)?;
+        weight.move_by(off);
+        return Ok((weight, names));
+    }
     if let Some(side) = opened.unsure_side(index) {
         return Err(refuse("measure.side-not-sure", why(side)));
     }
@@ -1202,6 +1208,7 @@ fn sides_as_drawn(
     let found =
         super::filled::fill(parsed, mm_per_unit, angles, body, asked, dec).and_then(|own| {
             let solid = taken::unsided(&own.model, own.body, dec)?;
+            let solid = solid.at_home().0;
             let sides = sides::settle(&solid, dec)?;
             Ok(match other_halves(&own, &solid, &sides, dec)? {
                 Some(other) => other,

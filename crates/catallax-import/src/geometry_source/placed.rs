@@ -102,6 +102,167 @@ pub(super) fn written(kind: &str, value: &Vec3) -> Entity {
     }
 }
 
+/// A body whose middle is farther than this from the origin, in millimetres along an axis,
+/// is read and weighed from a copy of its file that is brought home. Binary64 holds a
+/// hundred metres to a hundred-billionth of a millimetre and three hundred kilometres only
+/// to a ten-millionth, which is as large as the tolerances some files state.
+pub(crate) const FAR_MM: f64 = 1e5;
+
+/// What is taken off a far body is a whole number of these, in millimetres, so that bodies
+/// that stand together are brought home together.
+const HOME_MM: i64 = 1024;
+
+/// What is taken off a file, in millimetres, to bring home what lies in a box of its
+/// lengths. `None` where the middle of the box is within [`FAR_MM`] of the origin.
+pub(crate) fn way_home(ends: [[f64; 3]; 2], mm_per_unit: &Rational) -> Option<[i64; 3]> {
+    let unit = mm_per_unit.to_f64_nearest();
+    let middle: [f64; 3] = std::array::from_fn(|i| 0.5 * (ends[0][i] + ends[1][i]) * unit);
+    let far = middle.iter().any(|x| x.abs() > FAR_MM);
+    // The numbers of a file are no farther off than the ends of this.
+    let whole = |x: f64| (x / HOME_MM as f64).round().clamp(-1e15, 1e15) as i64 * HOME_MM;
+    (far && middle.iter().all(|x| x.is_finite())).then(|| middle.map(whole))
+}
+
+/// Whether anything in a box of a file's lengths can be farther than [`FAR_MM`] from the
+/// origin, where a length of the file is so many millimetres.
+pub(crate) fn reaches_far(ends: [[f64; 3]; 2], mm_per_unit: f64) -> bool {
+    (ends.iter().flatten()).any(|x| x.abs() * mm_per_unit > FAR_MM)
+}
+
+impl ParsedStep {
+    /// The corner that a `VERTEX_POINT` is at, in the file's lengths.
+    fn corner(&self, entity: &Entity) -> Option<[f64; 3]> {
+        let Some(Param::Ref(point)) = entity.part("VERTEX_POINT")?.last() else {
+            return None;
+        };
+        let at = triple(self.graph.get(point)?, POINT, *point)?;
+        Some(at.map(|x| x.to_f64_nearest()))
+    }
+
+    /// The box about the corners that `body` reaches, or about all of the file's, in the
+    /// file's lengths. `None` where there are none.
+    pub(crate) fn corner_box(&self, body: Option<EntityId>) -> Option<[[f64; 3]; 2]> {
+        let mut ends = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        let mut take = |at: [f64; 3]| {
+            for i in 0..3 {
+                ends[0][i] = ends[0][i].min(at[i]);
+                ends[1][i] = ends[1][i].max(at[i]);
+            }
+        };
+        if let Some(body) = body {
+            let (mut seen, mut left) = (BTreeSet::from([body]), vec![body]);
+            while let Some(id) = left.pop() {
+                let Some(entity) = self.graph.get(&id) else {
+                    continue;
+                };
+                if let Some(at) = self.corner(entity) {
+                    take(at);
+                } else {
+                    let on = all_references(entity).into_iter();
+                    left.extend(on.filter(|id| seen.insert(*id)));
+                }
+            }
+        } else {
+            self.graph
+                .values()
+                .filter_map(|entity| self.corner(entity))
+                .for_each(take);
+        }
+        (ends[0][0] <= ends[1][0]).then_some(ends)
+    }
+
+    /// What holds what in the file, read once for those who read its bodies one by one.
+    pub(crate) fn holders(&self) -> Holders {
+        let mut holders = Holders::default();
+        for (&id, entity) in self.graph.iter() {
+            for (kind, args) in &entity.parts {
+                if kind.ends_with("REPRESENTATION")
+                    && let Some(Param::List(items)) = args.get(1)
+                {
+                    for item in items {
+                        if let Param::Ref(item) = item {
+                            holders.of.entry(*item).or_default().push(id);
+                        }
+                    }
+                }
+            }
+            if entity.part("GEOMETRIC_REPRESENTATION_CONTEXT").is_some() {
+                holders.contexts.push(id);
+            }
+        }
+        holders
+    }
+
+    /// `body` alone, with all that says what it is, and `off` millimetres taken off every
+    /// place of it, exactly. It holds the entities that the body reaches, the
+    /// representations that hold it with no other item, and their units: as much as one
+    /// who reads this body reads, so that a file of many far bodies is read once for each.
+    pub(crate) fn body_brought(
+        &self,
+        body: EntityId,
+        off: [i64; 3],
+        holders: &Holders,
+        mm_per_unit: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let mut own = Graph::new();
+        let mut left = vec![body];
+        left.extend(holders.contexts.iter().copied());
+        for &id in holders.of.get(&body).into_iter().flatten() {
+            let mut representation = self.graph[&id].clone();
+            for (kind, args) in &mut representation.parts {
+                if kind.ends_with("REPRESENTATION")
+                    && let Some(Param::List(items)) = args.get_mut(1)
+                {
+                    items.retain(|item| *item == Param::Ref(body));
+                }
+            }
+            left.extend(all_references(&representation));
+            own.insert(id, representation);
+        }
+        while let Some(id) = left.pop() {
+            if let Some(entity) = self.graph.get(&id)
+                && let std::collections::btree_map::Entry::Vacant(slot) = own.entry(id)
+            {
+                dec.charge_work(1)?;
+                left.extend(all_references(entity));
+                slot.insert(entity.clone());
+            }
+        }
+        let own = Self {
+            graph: Arc::new(own),
+            source: Arc::clone(&self.source),
+        };
+        let motion = Motion {
+            rows: std::array::from_fn(unit),
+            shift: off.map(|x| {
+                Rational::from_i64(-x)
+                    .checked_div(mm_per_unit)
+                    .expect("a length unit is positive")
+            }),
+            scale: Rational::one(),
+            angle: Rational::one(),
+        };
+        let mut placing = Placing::of(&own);
+        let frames = Frames::under(&own, vec![body], dec)?;
+        placing.keep_own_frames(&frames, dec)?;
+        for &id in &frames.space {
+            placing.put([id, id], &motion, &frames, dec)?;
+        }
+        Ok(Self {
+            graph: Arc::new(placing.graph),
+            source: Arc::clone(&own.source),
+        })
+    }
+}
+
+/// The representations that hold each item of a file, and its geometric contexts.
+#[derive(Debug, Default)]
+pub(crate) struct Holders {
+    of: BTreeMap<EntityId, Vec<EntityId>>,
+    contexts: Vec<EntityId>,
+}
+
 /// The numbers of a point or a direction, with zeros for those left out, as the
 /// readers fill them.
 fn triple(entity: &Entity, kind: &str, id: EntityId) -> Option<Vec3> {

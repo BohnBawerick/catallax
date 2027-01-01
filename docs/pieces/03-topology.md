@@ -168,6 +168,7 @@ It reads the entities, their tolerances and the fact book only, and makes no num
 | `topology.no-inside` | A shell whose volume is not more than the sum over its faces of area times the largest tolerance on the face and its edges. |
 | `topology.inside-out` | An outer shell whose faces look into the material, or a void's that look out of it. |
 | `topology.out-of-turn` | A face where a line enters the solid that it is in already, or leaves it when it is outside. |
+| `topology.ill-bounded` | A face of a sheet whose boundaries cross, run the wrong way round, or leave a hole outside the face. |
 
 Along any line a bounded solid is entered and left in turn, first in and at last out, and the face at each crossing looks back along the line or on along it accordingly. The check draws two lines through places of every face and asks that of all of the body and of the lump of the face alone. A face turned over, a face read as the rest of its closed surface, a hollow outside its solid or counted as a piece, and two pieces in each other each break that turn somewhere. A line that comes nearer to an edge than the tolerances there, that grazes a face, or that meets two faces in one place says nothing, and up to sixteen are drawn for each face. A crossing out of turn counts when a line beside it says the same. A face through which no line said anything is listed as not read.
 
@@ -300,7 +301,7 @@ Refusals: `topology.non-positive-size`, `topology.cone-is-cylinder`, `topology.t
 
 Refusal of `Tolerance::new`: `topology.tolerance-not-positive`.
 
-Faults: `topology.body-kind`, `topology.empty-part`, `topology.shared-entity`, `topology.loop-not-closed`, `topology.edge-ends`, `topology.edge-use`, `topology.unbounded-face`, `topology.vertex-loop`, `topology.disconnected-shell`, `topology.euler`, `topology.missing-incidence`, `topology.tolerance-order`, `topology.missing-range`, `topology.missing-trace`; from `check_tolerances` also `topology.zones-touch`, `topology.no-inside`, `topology.inside-out`.
+Faults: `topology.body-kind`, `topology.empty-part`, `topology.shared-entity`, `topology.loop-not-closed`, `topology.edge-ends`, `topology.edge-use`, `topology.unbounded-face`, `topology.vertex-loop`, `topology.disconnected-shell`, `topology.euler`, `topology.missing-incidence`, `topology.tolerance-order`, `topology.missing-range`, `topology.missing-trace`; from `check_tolerances` also `topology.zones-touch`, `topology.no-inside`, `topology.inside-out`, `topology.ill-bounded`.
 
 ## Exact public interface
 

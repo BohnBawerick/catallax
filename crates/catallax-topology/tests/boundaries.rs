@@ -133,7 +133,7 @@ fn plate(boundaries: &[&[Place]], solid: bool) -> Result<(), Refusal> {
     measured_body(&mut model, body, &cap, &cap, &mut Decider::default()).map(drop)
 }
 
-const OUTER: [Place; 4] = [[0, 0], [10, 0], [10, 10], [0, 10]];
+const OUTER: [Place; 4] = [[0, 0], [12, 0], [12, 12], [0, 12]];
 
 /// A hole runs the other way round than the outer boundary.
 fn hole(x: i64, y: i64) -> [Place; 4] {
@@ -145,7 +145,7 @@ fn a_plate_with_holes_passes() {
     for solid in [true, false] {
         plate(&[&OUTER], solid).unwrap();
         plate(&[&OUTER, &hole(3, 3)], solid).unwrap();
-        plate(&[&OUTER, &hole(1, 1), &hole(5, 5)], solid).unwrap();
+        plate(&[&OUTER, &hole(1, 1), &hole(6, 6)], solid).unwrap();
     }
 }
 
@@ -157,7 +157,7 @@ fn a_boundary_that_bounds_no_face_is_refused() {
     };
     let crossed = [[3, 3], [7, 7], [7, 3], [3, 7]];
     let outer_turned = turned(OUTER);
-    let across = hole(8, 3);
+    let across = hole(10, 3);
     let outside = hole(20, 3);
     let other_way = turned(hole(3, 3));
     let cases: [(&str, Vec<&[Place]>); 7] = [

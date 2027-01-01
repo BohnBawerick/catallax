@@ -169,6 +169,18 @@ impl Model {
             read.fit(&mut out.faults, dec)?;
             let parts = read.parts(dec)?;
             read.zones(&parts, faces_apart, &mut out.faults, dec)?;
+            if self.body(body).kind == BodyKind::Surface {
+                // Lines through a solid see what its boundaries leave out. A sheet
+                // has only the boundaries themselves.
+                for (face, own) in &read.faces {
+                    if let Some(why) = own.region.ill_bounded() {
+                        out.faults.push(TopologyFault {
+                            code: "topology.ill-bounded",
+                            detail: format!("face {face:?}: {why}"),
+                        });
+                    }
+                }
+            }
             if self.body(body).kind == BodyKind::Solid {
                 // What the sums of a volume lose, as a share of the size cubed.
                 // A form's faces are proved apart and the right way out, so

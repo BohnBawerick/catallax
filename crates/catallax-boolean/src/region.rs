@@ -631,7 +631,7 @@ fn clear_of_sections(
     if planes.is_empty() {
         return Ok(choices.collect());
     }
-    let mut read = |value: &Real| -> Result<f64, Refusal> {
+    let read = |value: &Real| -> Result<f64, Refusal> {
         Ok(dec.enclose_at(value, 64)?.mid().to_f64_nearest())
     };
     let [major, minor] = [read(&torus.major)?, read(&torus.minor)?];

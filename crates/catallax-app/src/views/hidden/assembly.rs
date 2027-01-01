@@ -1286,10 +1286,10 @@ pub fn assembly_view(
             .count();
         let partial = shown.iter().any(|i| i.refused.is_some())
             || seen.iter().any(|s| !s.part.unsupported.is_empty());
-        // As for one part: lines that nobody could decide are not shown where the meshes
-        // give every face.
+        // A part with outlines that the exact view cannot find is drawn from its mesh, as
+        // one part alone is. Lines left over where an allowance ran out stay undecided.
         let whole = shown.iter().all(|i| i.refused.is_none());
-        if (uncertain > 0 || partial) && whole {
+        if whole && seen.iter().any(|s| !s.part.unsupported.is_empty()) {
             match super::sampled::assembly(definitions, instances, direction, dec) {
                 Ok(answer) if answer.value.views.iter().all(|v| v.unsupported.is_empty()) => {
                     return Ok(answer);

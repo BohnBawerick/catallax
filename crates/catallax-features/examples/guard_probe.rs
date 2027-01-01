@@ -16,7 +16,7 @@ use catallax_measure::weigh::{WITHIN, weigh_body};
 use catallax_mesh::preview::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, current_operation_work, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
-use catallax_topology::{BodyId, Model, numerical::Admission};
+use catallax_topology::{BodyId, Model};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -36,8 +36,8 @@ struct Body<'a> {
 
 enum Form<'a> {
     Exact(&'a Model, BodyId),
-    /// As a direct edit builds one.
-    Fitted(&'a Admission),
+    /// Within a tolerance that was asked for, in millimetres.
+    Fitted(&'a Model, BodyId, &'a Rational),
     /// Within a tolerance: the opened file it is a body of, and its place there.
     Opened(&'a OpenedStep, usize),
 }
@@ -90,11 +90,8 @@ fn draw(form: &Form<'_>, chord: &Rational) -> Result<Drawn, String> {
     };
     let dec = &mut Decider::default();
     with_operation_budget(LOOK, || match form {
-        Form::Exact(model, body) => catallax_mesh::preview_body(model, *body, &options, dec)
-            .map(|m| drawn(m, |f| format!("{f:?}"))),
-        Form::Fitted(body) => {
-            let (model, body) = body.solid();
-            catallax_mesh::preview_body(model, body, &options, dec)
+        Form::Exact(model, body) | Form::Fitted(model, body, _) => {
+            catallax_mesh::preview_body(model, *body, &options, dec)
                 .map(|m| drawn(m, |f| format!("{f:?}")))
         }
         Form::Opened(opened, index) => {
@@ -222,7 +219,7 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
                 all.exact = false;
                 let dec = &mut Decider::default();
                 let stored = match form {
-                    Form::Fitted(body) => body.options().tolerance_mm.to_f64_nearest(),
+                    Form::Fitted(.., within) => within.to_f64_nearest(),
                     Form::Opened(opened, index) => {
                         let solid = with_operation_budget(LOOK, || opened.solid(*index, dec)).0;
                         solid
@@ -236,10 +233,7 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
                     Form::Opened(opened, index) => {
                         weigh_opened(opened, *index, WITHIN, dec).map(|(weight, _)| weight)
                     }
-                    Form::Fitted(body) => {
-                        let (model, body) = body.solid();
-                        weigh_body(model, body, WITHIN, dec)
-                    }
+                    Form::Fitted(model, body, _) => weigh_body(model, *body, WITHIN, dec),
                     Form::Exact(..) => unreachable!("it is above"),
                 })
                 .0
@@ -293,7 +287,7 @@ fn saved(bodies: &[Body<'_>]) -> Result<Vec<Vec<u8>>, String> {
                         .map(|_| out)
                         .map_err(|e| e.code.to_owned())
                 }
-                Form::Fitted(body) => write_fitted(body, None, dec)
+                Form::Fitted(model, body, within) => write_fitted(model, *body, within, dec)
                     .map(|f| f.bytes)
                     .map_err(|e| e.code.to_owned()),
                 Form::Opened(opened, index) => write_opened(opened, *index, dec)
@@ -453,15 +447,6 @@ impl Part {
                     keep,
                 )
             }
-            Ok(EvaluationOutcome::Model(done)) if done.admission().is_some() => result(
-                &[Body {
-                    form: Form::Fitted(done.admission().unwrap()),
-                    solid: true,
-                }],
-                None,
-                &self.chord,
-                keep,
-            ),
             Ok(EvaluationOutcome::Model(done)) => match done.opened() {
                 Some(opened) => result(
                     &bodies(opened),
@@ -471,9 +456,10 @@ impl Part {
                 ),
                 None => result(
                     &[Body {
-                        form: Form::Exact(
+                        form: Form::Fitted(
                             done.model().expect("no file holds it"),
                             done.body().expect("no file holds it"),
+                            done.tolerance_mm(),
                         ),
                         solid: true,
                     }],
@@ -513,7 +499,10 @@ impl Part {
                 &[Body {
                     form: match done.stated() {
                         Some(stated) => form(&stated.opened, 0),
-                        None => Form::Fitted(done.admission().expect("an edited body").body()),
+                        None => {
+                            let sewn = done.admission().expect("an edited body").body();
+                            Form::Fitted(&sewn.model, sewn.body, &sewn.options.tolerance_mm)
+                        }
                     },
                     solid: true,
                 }],

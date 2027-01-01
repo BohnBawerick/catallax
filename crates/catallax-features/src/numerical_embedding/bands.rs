@@ -534,11 +534,13 @@ pub(super) type SeamLines = [(usize, Sense, BSplineCurve); 2];
 
 /// Returns the seam's u/v lines, by use sense, for the band's native trims.
 pub(super) fn close_spline_band(
-    face: &mut NumericalFace,
-    edges: &mut Vec<NumericalEdge>,
+    key: &str,
+    surface: &Surface,
+    loops: &mut Vec<Vec<EdgeUse>>,
+    edit: &mut BodyEdit,
     dec: &mut Decider,
 ) -> Result<Option<SeamLines>, Refusal> {
-    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &face.surface else {
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface else {
         return Ok(None);
     };
     let Some(axis) = [atlas.periodic_u(), atlas.periodic_v()]
@@ -547,28 +549,27 @@ pub(super) fn close_spline_band(
     else {
         return Ok(None);
     };
-    let closed = |trim: &NumericalTrim| {
-        let edge = &edges[trim.edge];
-        edge.vertices[0] == edge.vertices[1]
+    let closed = |trim: &EdgeUse| {
+        let [start, end] = edit.edge_ends(trim.edge);
+        start == end
     };
     let ([a], [b]) = (
-        face.loops.first().map_or(&[][..], Vec::as_slice),
-        face.loops.get(1).map_or(&[][..], Vec::as_slice),
+        loops.first().map_or(&[][..], Vec::as_slice),
+        loops.get(1).map_or(&[][..], Vec::as_slice),
     ) else {
         return Ok(None);
     };
-    if face.loops.len() != 2 || !closed(a) || !closed(b) {
+    if loops.len() != 2 || !closed(a) || !closed(b) {
         return Ok(None);
     }
     let (mut a, mut b) = (a.clone(), b.clone());
     // The rings' uses leave the seam on opposite sides and wind opposite
     // ways: `a` ends where the seam's forward use starts.
-    if a.uv[1][axis] != b.uv[0][axis] {
+    if ends(&a)[1][axis] != ends(&b)[0][axis] {
         std::mem::swap(&mut a, &mut b);
     }
-    if a.uv[1][axis] != b.uv[0][axis]
-        || b.uv[1][axis] != a.uv[0][axis]
-        || a.uv[0][axis] == a.uv[1][axis]
+    let [[a_start, a_end], [b_start, b_end]] = [ends(&a).clone(), ends(&b).clone()];
+    if a_end[axis] != b_start[axis] || b_end[axis] != a_start[axis] || a_start[axis] == a_end[axis]
     {
         return Err(fit_failure(
             "a closed band's rings do not wind opposite ways from its seam",
@@ -577,52 +578,42 @@ pub(super) fn close_spline_band(
     let other = 1 - axis;
     let boundary = [SplineBoundary::UMin, SplineBoundary::VMin][axis];
     let row = BSplineCurve::boundary(atlas.source(), boundary);
-    let [from, to] = [edges[a.edge].vertices[0], edges[b.edge].vertices[0]];
-    let (va, vb) = (a.uv[1][other].clone(), b.uv[0][other].clone());
+    let [from, to] = [a.edge, b.edge].map(|edge| edit.edge_ends(edge)[0]);
+    let (va, vb) = (a_end[other].clone(), b_start[other].clone());
     // The seam runs up its row's parameter.
     let ascending = va < vb;
-    let seam = edges.len();
-    edges.push(NumericalEdge {
-        key: format!("{}:periodic-seam", face.key),
-        curve: Curve::BSpline(row),
-        vertices: if ascending { [from, to] } else { [to, from] },
-        parameters: if ascending {
-            [va.clone(), vb.clone()]
-        } else {
-            [vb.clone(), va.clone()]
-        },
-    });
+    let (vertices, range) = if ascending {
+        ([from, to], [va, vb])
+    } else {
+        ([to, from], [vb, va])
+    };
+    let name = format!("{key}:periodic-seam");
+    let seam = edit.add_edge(&name, Curve::BSpline(row), vertices, range.clone())?;
     let use_of = |uv: [[Rational; 2]; 2]| {
         let sense = if uv[0][other] < uv[1][other] {
             Sense::Same
         } else {
             Sense::Reversed
         };
-        NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            edge: seam,
-            sense,
-            uv,
-        }
+        EdgeUse::new(seam, sense, UseCopy::Straight(uv))
     };
-    let forward = use_of([a.uv[1].clone(), b.uv[0].clone()]);
-    let backward = use_of([b.uv[1].clone(), a.uv[0].clone()]);
+    let forward = use_of([a_end, b_start]);
+    let backward = use_of([b_end, a_start]);
     if forward.sense == backward.sense {
         return Err(fit_failure("a closed band's seam uses run the same way"));
     }
-    let line = |trim: &NumericalTrim, dec: &mut Decider| -> Result<BSplineCurve, Refusal> {
-        let mut ends = trim.uv.clone();
+    let line = |trim: &EdgeUse, dec: &mut Decider| -> Result<BSplineCurve, Refusal> {
+        let mut ends = ends(trim).clone();
         if trim.sense == Sense::Reversed {
             ends.reverse();
         }
-        let parameters = &edges[seam].parameters;
         BSplineCurve::new(
             1,
             vec![
-                parameters[0].clone(),
-                parameters[0].clone(),
-                parameters[1].clone(),
-                parameters[1].clone(),
+                range[0].clone(),
+                range[0].clone(),
+                range[1].clone(),
+                range[1].clone(),
             ],
             ends.map(|[u, v]| Point3::new(u.into(), v.into(), Real::zero()))
                 .to_vec(),
@@ -634,6 +625,6 @@ pub(super) fn close_spline_band(
         (seam, forward.sense, line(&forward, dec)?),
         (seam, backward.sense, line(&backward, dec)?),
     ];
-    face.loops = vec![vec![a, forward, b, backward]];
+    *loops = vec![vec![a, forward, b, backward]];
     Ok(Some(lines))
 }

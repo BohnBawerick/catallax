@@ -1,5 +1,5 @@
 //! Replay an opt-in numerical recipe and publish approximate STEP after its checks.
-use catallax_import::tolerant::edit::write_fitted;
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_numbers::{Decider, with_operation_budget};
 use serde_json::json;
 use std::{
@@ -82,7 +82,11 @@ fn publish(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     let (result, work) = with_operation_budget(20_000_000, || {
         let mut dec = Decider::default();
         let built = catallax_features::replay_numerical(&saved, &mut dec)?;
-        let artifact = write_fitted(built.body(), None, &mut dec)?;
+        let (body, name) = (built.body(), &built.recipe().name);
+        let within = &body.options.tolerance_mm;
+        let artifact = EditSolid::of_model_within(&body.model, body.body, within, &mut dec)?
+            .named(name)
+            .publish(&mut dec)?;
         let staged = stage(output, &artifact.bytes)?;
         Ok::<_, Box<dyn Error>>((built, staged))
     });
@@ -95,9 +99,9 @@ fn publish(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     println!(
         "{}",
         json!({"status":"numerical","exact":false,"step":"approximate",
-        "tolerance_mm":built.body().evidence().tolerance_mm().to_string(),
-        "checks":built.body().evidence().checks().len(),
-        "repairs":built.body().evidence().repairs().len(),
+        "tolerance_mm":built.body().options.tolerance_mm.to_string(),
+        "largest_mm":built.body().largest_mm().to_string(),
+        "repairs":built.repairs().len(),
         "origins":built.face_origins(),"work":work.used})
     );
     Ok(())

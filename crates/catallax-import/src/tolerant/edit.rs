@@ -19,10 +19,10 @@
 //! edges lie on their faces within the stated tolerance; they do not prove
 //! that no two faces pass through each other away from their edges.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
-use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
+use catallax_recipe::{EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
 use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
@@ -34,6 +34,7 @@ mod boolean;
 mod bound;
 mod chart;
 mod check;
+mod corner;
 mod draft;
 mod draft_check;
 mod drill;
@@ -43,6 +44,7 @@ pub(super) mod geom;
 mod halve;
 mod iges;
 mod level;
+mod mark;
 mod model;
 mod outline;
 mod parts;
@@ -62,12 +64,14 @@ mod swept;
 mod taken;
 mod thicken;
 mod turned;
+mod unroll;
 mod upto;
 mod wedge;
 mod weigh;
 mod write;
 
-pub use blend::Blend;
+use blend::Extra;
+pub use blend::{Blend, Corner, RadiusAsk};
 pub use boolean::Kind as BooleanKind;
 pub use draft::Draft;
 pub use drill::DrillBand;
@@ -75,6 +79,7 @@ pub use halve::{Halved, halve};
 pub use level::{TOO_THICK, too_thick};
 pub use split::EditSheet;
 pub use start::HoleStart;
+pub use unroll::{Outline, Piece, Sketch};
 
 use super::gaps::{EdgeGap, Gap};
 use solid::{Solid, refuse};
@@ -143,6 +148,28 @@ pub(super) fn from_import(error: super::Error) -> Refusal {
     error.into()
 }
 
+/// A point of a face and its surface's normal there, where the whole surface is one
+/// plane: a plane, or a spline whose controls lie in one.
+fn flat(surface: &geom::Surface) -> Option<PointAndWay> {
+    let (point, controls) = match surface {
+        geom::Surface::Plane(f) => (f.o, None),
+        geom::Surface::Patch(patch) => (patch.controls[0][0], Some(&patch.controls)),
+        _ => return None,
+    };
+    let out = surface.foot(point, None).normal;
+    let off = |c: &[f64; 3]| {
+        (0..3)
+            .map(|i| (c[i] - point[i]) * out[i])
+            .sum::<f64>()
+            .abs()
+    };
+    let level = controls.is_none_or(|rows| rows.iter().flatten().all(|c| off(c) < 1e-7));
+    level.then_some((point, out))
+}
+
+/// A point and a direction there.
+pub type PointAndWay = ([f64; 3], [f64; 3]);
+
 impl EditSolid {
     /// Reads every solid of an opened file as one body. A face's origin is
     /// its name in the file.
@@ -186,20 +213,6 @@ impl EditSolid {
             solid,
             kept: None,
             copies,
-        })
-    }
-
-    /// Reads a body the numerical checks admitted, with its stored
-    /// tolerances.
-    pub fn of_numerical(
-        body: &n::Admission,
-        origins: &dyn Fn(&str) -> Vec<Origin>,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        Ok(Self {
-            solid: numerical(body, origins, body.evidence().tolerance_mm(), dec)?,
-            kept: None,
-            copies: None,
         })
     }
 
@@ -486,6 +499,95 @@ impl EditSolid {
         Ok([judged.pairs, judged.spots, judged.lines])
     }
 
+    /// The body with its faces cut where another's cross them: the material stays, and
+    /// faces it marks can be chosen apart afterwards.
+    pub fn imprint(&self, tool: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.imprinted_by(tool, None, dec)
+    }
+
+    fn imprinted_by(
+        &self,
+        tool: &Self,
+        only: Option<&[boolean::Marked]>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let Some(mut solid) = boolean::imprinted(&self.solid, &tool.solid, only, dec)? else {
+            return Err(refuse(
+                "imprint.no-contact",
+                "no face of the body is crossed, so there is nothing to imprint",
+            ));
+        };
+        solid.name.clone_from(&self.solid.name);
+        let (_, kept) = gate::judge(&[self.input()], BooleanKind::Unite, Some(&solid), dec)?;
+        Ok(Self {
+            solid,
+            kept: kept.map(std::sync::Arc::new),
+            copies: None,
+        })
+    }
+
+    /// The body with its faces cut where a sheet crosses them: the faces that are
+    /// named, or all where none is.
+    pub fn imprint_sheet(
+        &self,
+        sheet: &EditSheet,
+        faces: &[FaceRef],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let tool = Self {
+            solid: sheet.solid().clone(),
+            kept: None,
+            copies: None,
+        };
+        if faces.is_empty() {
+            return self.imprint(&tool, dec);
+        }
+        let chosen = level::chosen(&solid::Read::new(&self.solid, dec)?, faces)?;
+        self.imprint_only(&tool, &chosen, dec)
+    }
+
+    /// [`Self::imprint`], cutting only some of the faces.
+    fn imprint_only(
+        &self,
+        tool: &Self,
+        faces: &BTreeSet<usize>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let only: Vec<_> = faces
+            .iter()
+            .map(|&f| {
+                let face = &self.solid.faces[f];
+                (std::sync::Arc::as_ptr(&face.surface), face.origins.clone())
+            })
+            .collect();
+        self.imprinted_by(tool, Some(&only), dec)
+    }
+
+    /// A point of each flat face, and the way out of the body there.
+    pub fn flat_faces(&self) -> impl Iterator<Item = PointAndWay> + '_ {
+        self.solid.faces.iter().filter_map(|face| {
+            let (point, out) = flat(&face.surface)?;
+            Some((point, if face.same { out } else { out.map(|x| -x) }))
+        })
+    }
+
+    /// A point of the one flat face that a pattern names, and the way out of the body
+    /// there. `None` where that face is not flat.
+    pub fn flat_face(&self, pattern: &OriginPattern) -> Result<Option<PointAndWay>, Refusal> {
+        let mut named = self.solid.faces.iter().filter(|face| {
+            let origins = face.origins.iter();
+            origins.into_iter().any(|origin| pattern.matches(origin))
+        });
+        let (Some(face), None) = (named.next(), named.next()) else {
+            return Err(refuse(
+                "wrap.face",
+                "the wrap's face pattern must match exactly one face of the body",
+            ));
+        };
+        Ok(flat(&face.surface)
+            .map(|(point, out)| (point, if face.same { out } else { out.map(|x| -x) })))
+    }
+
     /// Rounds or bevels the edges a selection names, and the edges that run on
     /// from them without a corner. `ordered` says that the two setbacks of a
     /// bevel differ, so each edge must match its reference one way only.
@@ -497,8 +599,49 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        self.blend_with(selection, blend, Extra::Plain, ordered, step, dec)
+    }
+
+    /// [`Self::blend`] for a round whose corners of three are closed with
+    /// continuous curvature.
+    pub fn blend_cornered(
+        &self,
+        selection: &EdgeSelection,
+        radius: f64,
+        corner: Corner,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let blend = Blend::Round(radius);
+        self.blend_with(selection, blend, Extra::Corner(corner), false, step, dec)
+    }
+
+    /// [`Self::blend`] for a round whose radius changes along each edge.
+    pub fn blend_laws(
+        &self,
+        asks: &[RadiusAsk],
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let refs = asks.iter().map(|ask| ask.edge.clone()).collect();
+        let widest = asks.iter().flat_map(|ask| ask.radii).fold(0.0, f64::max);
+        let selection = EdgeSelection::Refs(refs);
+        let blend = Blend::Round(widest);
+        self.blend_with(&selection, blend, Extra::Laws(asks), false, step, dec)
+    }
+
+    fn blend_with(
+        &self,
+        selection: &EdgeSelection,
+        blend: Blend,
+        extra: Extra<'_>,
+        ordered: bool,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let source = blend::whole_edges(&self.solid);
-        let (mut solid, asked) = blend::blend(&source, selection, blend, ordered, step, dec)?;
+        let (mut solid, asked) =
+            blend::blend(&source, selection, blend, extra, ordered, step, dec)?;
         solid.name.clone_from(&self.solid.name);
         let mut built = Self {
             solid,
@@ -801,33 +944,16 @@ impl EditSolid {
     }
 }
 
-/// Writes a body the numerical checks admitted, and opens it from the written bytes.
-/// The file states no more than `within`, or than the body was admitted within where none
-/// is given, unless the body's own tolerances are wider. Its solid and its product have
-/// the name of the body.
+/// Writes a body that was measured within `within` millimetres, and opens it from the
+/// written bytes. The file states no more than that, unless the body's own tolerances are
+/// wider.
 pub fn write_fitted(
-    body: &n::Admission,
-    within: Option<&Rational>,
+    model: &Model,
+    body: BodyId,
+    within: &Rational,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
-    write_fitted_as(body, "", within, dec)
-}
-
-/// [`write_fitted`] under another name than the body's own, where one is given.
-pub fn write_fitted_as(
-    body: &n::Admission,
-    name: &str,
-    within: Option<&Rational>,
-    dec: &mut Decider,
-) -> Result<Published, Refusal> {
-    let within = within.unwrap_or_else(|| body.evidence().tolerance_mm());
-    EditSolid {
-        solid: numerical(body, &|_| Vec::new(), within, dec)?,
-        kept: None,
-        copies: None,
-    }
-    .named(name)
-    .publish(dec)
+    EditSolid::of_model_within(model, body, within, dec)?.publish(dec)
 }
 
 /// Writes one body of an opened file, a solid or an open sheet, and opens it from the
@@ -1269,26 +1395,4 @@ pub fn write_iges<W: std::io::Write>(
     }
     let options = catallax_iges::IgesOptions::default();
     catallax_iges::write_iges_styled(&model, &bodies, &options, &looks, dec, out)
-}
-
-fn numerical(
-    body: &n::Admission,
-    origins: &dyn Fn(&str) -> Vec<Origin>,
-    within: &Rational,
-    dec: &mut Decider,
-) -> Result<Solid, Refusal> {
-    // The model's faces are in the order of the definition's.
-    let (model, id) = body.solid();
-    let mut faces = model.faces_of_body(id);
-    faces.sort_unstable();
-    let names: BTreeMap<_, _> = faces
-        .into_iter()
-        .zip(&body.definition().faces)
-        .map(|(face, own)| (face, own.key.as_str()))
-        .collect();
-    let origin = |face| origins(names[&face]);
-    let most = within.max(&body.tolerances().largest_mm()).to_f64_nearest();
-    let mut solid = taken::taken_within(model, id, &origin, most, dec)?;
-    solid.name = solid::Name::both(&body.definition().name);
-    Ok(solid)
 }

@@ -11,7 +11,6 @@
 mod drawing;
 
 use catallax_features::{EvaluationOutcome, model_body::ModelBody};
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::Decider;
 use catallax_recipe::{HolePart, Origin, Role};
 use edits::{build, rounded_on, rounded_pocket};
@@ -114,7 +113,7 @@ fn a_fitted_round_on_a_part_with_a_cone_is_written() {
         panic!("the rim fillet is built by the rolling ball");
     };
     let dec = &mut Decider::default();
-    let written = write_fitted(rounded.admission().unwrap(), None, dec);
+    let written = rounded.publish(dec);
     let written = written.unwrap();
     let text = std::str::from_utf8(&written.bytes).unwrap();
     assert_eq!(text.matches("CONICAL_SURFACE(").count(), 1);
@@ -129,7 +128,7 @@ fn a_fitted_round_on_a_part_with_a_cone_is_written() {
     assert_eq!(opened.bodies().len(), 1);
     let tier = opened.bodies()[0].tier();
     assert_ne!(tier, catallax_import::tolerant::opened::Tier::SurfaceBody);
-    let faces = rounded.admission().unwrap().definition().faces.len();
+    let faces = rounded.counts().unwrap().faces;
     assert_eq!(text.matches("ADVANCED_FACE(").count(), faces);
 }
 

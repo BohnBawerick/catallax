@@ -3,14 +3,14 @@
 
 use super::*;
 use crate::numerical::gap::{
-    self, EdgeCopies, FaceCopyRef, GapCurve, GapSurface, Hints, Limits, Method, PieceShape, Reason,
+    self, EdgeCopies, FaceCopyRef, GapSurface, Hints, Limits, Method, PieceShape, Reason,
 };
 
 struct APlus;
 
 pub(super) fn copies(geometry: &EdgeGeometry) -> EdgeCopies<'_> {
     EdgeCopies {
-        curve: GapCurve::Kernel(&geometry.curve),
+        curve: &geometry.curve,
         parameters: geometry.parameters.each_ref(),
         surface: match &geometry.surface {
             CaseSurface::Kernel(surface) => GapSurface::Kernel(surface),
@@ -360,7 +360,7 @@ fn a_circle_over_a_plane_is_read_at_its_stationary_points() {
     let mut dec = Decider::default();
     let found = gap::measure(
         &EdgeCopies {
-            curve: GapCurve::Kernel(&curve),
+            curve: &curve,
             parameters: parameters.each_ref(),
             surface: GapSurface::Kernel(&surface),
             face_copy: FaceCopyRef::Projected,
@@ -499,33 +499,6 @@ fn every_smaller_allowance_refuses_by_name_and_charges_its_work() {
     assert_eq!(capped(needed).0.expect("exact").work, needed);
 }
 
-/// The reading of the two ends alone runs under the allowance it is given,
-/// which in admission is what the first reading of the same edge use left.
-/// Exactly what it needs passes; one unit less, or nothing, refuses by name.
-#[test]
-fn the_ends_reading_runs_under_the_allowance_it_is_given() {
-    let case = fixed::cases()
-        .into_iter()
-        .find(|case| case.name == "14-circle-against-rational-copy")
-        .expect("case");
-    let capped = |work: u64| {
-        gap::measure_ends(
-            &copies(&case.geometry),
-            Limits { work },
-            &mut Decider::default(),
-        )
-    };
-    let needed = capped(gap::EDGE_WORK).expect("default").work;
-    assert_eq!(capped(needed).expect("exact").work, needed);
-    for work in [0, needed - 1] {
-        assert_eq!(
-            capped(work).expect_err("short").code,
-            "numerical.gap-work-cap",
-            "{work}"
-        );
-    }
-}
-
 /// A face copy that winds around a cylinder 1e29 times has that many seam
 /// crossings. They are counted before any is listed, and the edge is refused
 /// by name after a handful of work units.
@@ -588,7 +561,6 @@ fn a_hint_is_sampled() {
 fn every_constant_in_the_checker_names_its_source() {
     let files = [
         ("gap.rs", include_str!("../gap.rs")),
-        ("gap/geometric.rs", include_str!("../gap/geometric.rs")),
         ("gap/lift.rs", include_str!("../gap/lift.rs")),
         ("gap/numeric.rs", include_str!("../gap/numeric.rs")),
     ];

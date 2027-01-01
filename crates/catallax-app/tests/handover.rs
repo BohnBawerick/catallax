@@ -230,8 +230,6 @@ fn fitted_admission_tolerance_and_checks_survive() {
         write_model(&imported, &mut Decider::default()).unwrap(),
         bytes
     );
-    assert!(source.evidence().is_some());
-    assert_eq!(source.evidence(), imported.evidence());
     assert_eq!(source.tolerance_mm(), imported.tolerance_mm());
     assert_eq!(source.counts(), imported.counts());
     let (model, body) = (imported.model().unwrap(), imported.body().unwrap());

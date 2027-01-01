@@ -1,4 +1,4 @@
-//! Numerical definitions of solids of revolution from a chain of revolved
+//! Solids of revolution from a chain of revolved
 //! spline spans.
 //!
 //! Each span is a full turn of a polynomial B-spline meridian about one
@@ -10,14 +10,13 @@
 //! along the carrier row that is one point, the pole.
 
 use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_recipe::Origin;
 use catallax_shapes::{
     BSplineCurve, Curve, Point3, SplineRevolution, SplineSupport, Surface, Vector3, turn,
     turn_knots,
 };
-use catallax_topology::Sense;
-use catallax_topology::numerical::{
-    CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalTrim, NumericalVertex,
-};
+use catallax_topology::{BodyEdit, EdgeUse, Sense, UseCopy};
+use std::collections::BTreeMap;
 
 fn bad(detail: impl Into<String>) -> Refusal {
     Refusal::new("features.revolution-body", detail)
@@ -263,12 +262,13 @@ fn simple(
 /// lie on the axis, which closes the meridian there. `sense` relates every
 /// face's material normal to its carrier's: the carriers all run their
 /// meridians along the chain, so one side of the chain is material.
-pub(crate) fn definition(
-    name: String,
+pub(crate) fn laid_out(
+    name: &str,
     pieces: &[Piece],
     sense: Sense,
+    origins: &BTreeMap<String, Vec<Origin>>,
     dec: &mut Decider,
-) -> Result<NumericalDefinition, Refusal> {
+) -> Result<BodyEdit, Refusal> {
     let first = pieces
         .first()
         .ok_or_else(|| bad("a revolution body needs a span"))?;
@@ -335,28 +335,22 @@ pub(crate) fn definition(
         let j = span + usize::from(at_end);
         if closed { j % pieces.len() } else { j }
     };
-    let mut vertices = Vec::with_capacity(joints.len());
+    let mut edit = BodyEdit::new();
     let mut rings = Vec::with_capacity(joints.len());
-    let mut edges = Vec::new();
     for (j, [radius, height]) in joints.iter().enumerate() {
         dec.charge_work(1)?;
-        vertices.push(NumericalVertex {
-            key: format!("{name}:joint{j}"),
-            position: frame.at(radius, height),
-        });
+        edit.add_vertex(&format!("{name}:joint{j}"), frame.at(radius, height));
         rings.push(if radius.is_zero() {
             None
         } else {
-            edges.push(NumericalEdge {
-                key: format!("{name}:ring{j}"),
-                curve: ring(&frame, radius, height, dec)?,
-                vertices: [j, j],
-                parameters: [Rational::zero(), Rational::one()],
-            });
-            Some(edges.len() - 1)
+            Some(edit.add_edge(
+                &format!("{name}:ring{j}"),
+                ring(&frame, radius, height, dec)?,
+                [j, j],
+                [Rational::zero(), Rational::one()],
+            )?)
         });
     }
-    let mut faces = Vec::with_capacity(pieces.len());
     for (k, (piece, (degree, knots, controls))) in pieces.iter().zip(&meridians).enumerate() {
         dec.charge_work(1)?;
         let seam_controls = controls
@@ -367,22 +361,25 @@ pub(crate) fn definition(
         let seam_curve = BSplineCurve::new(*degree, knots.clone(), seam_controls, weights, dec)?;
         let domain = [knots[0].clone(), knots.last().expect("knots").clone()];
         let ends = [joint_of(k, false), joint_of(k, true)];
-        edges.push(NumericalEdge {
-            key: format!("{}:seam", piece.key),
-            curve: Curve::BSpline(seam_curve),
-            vertices: ends,
-            parameters: domain.clone(),
-        });
-        let seam = edges.len() - 1;
+        let seam = edit.add_edge(
+            &format!("{}:seam", piece.key),
+            Curve::BSpline(seam_curve),
+            ends,
+            domain.clone(),
+        )?;
         let zero = Rational::zero();
         let one = Rational::one();
-        let trim =
-            |edge: usize, sense: Sense, from: [&Rational; 2], to: [&Rational; 2]| NumericalTrim {
-                edge,
-                sense,
-                uv: [from.map(Clone::clone), to.map(Clone::clone)],
-                tag: CopyTag::Independent,
+        // The carrier of a face turned inside out has its boundary the other way round.
+        let turned = sense == Sense::Reversed;
+        let trim = |edge: usize, along: Sense, from: [&Rational; 2], to: [&Rational; 2]| {
+            let [from, to] = [from, to].map(|place| place.map(Clone::clone));
+            let (along, ends) = match (turned, along) {
+                (false, along) => (along, [from, to]),
+                (true, Sense::Same) => (Sense::Reversed, [to, from]),
+                (true, Sense::Reversed) => (Sense::Same, [to, from]),
             };
+            EdgeUse::new(edge, along, UseCopy::Straight(ends))
+        };
         // Counterclockwise in (u, v): along the seam at v = 0, up the end
         // ring, back along the seam at v = 1, down the start ring. A pole
         // has no ring; the loop closes along its row.
@@ -414,29 +411,18 @@ pub(crate) fn definition(
                 [&domain[0], &zero],
             ));
         }
-        if sense == Sense::Reversed {
+        if turned {
             boundary.reverse();
-            for trim in &mut boundary {
-                trim.uv.swap(0, 1);
-                trim.sense = match trim.sense {
-                    Sense::Same => Sense::Reversed,
-                    Sense::Reversed => Sense::Same,
-                };
-            }
         }
-        faces.push(NumericalFace {
-            key: piece.key.clone(),
-            surface: Surface::BSpline(SplineSupport::SplineRevolution(piece.surface.clone())),
+        edit.add_face(
+            &piece.key,
+            Surface::BSpline(SplineSupport::SplineRevolution(piece.surface.clone())),
             sense,
-            loops: vec![boundary],
-        });
+            &[boundary],
+            origins.get(&piece.key).cloned().unwrap_or_default(),
+        )?;
     }
-    Ok(NumericalDefinition {
-        name,
-        vertices,
-        edges,
-        faces,
-    })
+    Ok(edit)
 }
 
 #[cfg(test)]
@@ -446,7 +432,8 @@ mod tests {
     use catallax_numbers::with_operation_budget;
     use catallax_recipe::{Recipe, Role};
     use catallax_shapes::{RPoint3, RVector3};
-    use catallax_topology::numerical::{NumericalOptions, build};
+    use catallax_topology::BodyKind;
+    use catallax_topology::numerical::{FittedBody, NumericalOptions};
 
     fn q(text: &str) -> Rational {
         Rational::parse(text).unwrap()
@@ -496,28 +483,30 @@ mod tests {
         (pieces, sense.unwrap())
     }
 
+    fn measured(edit: BodyEdit) -> Result<FittedBody, Refusal> {
+        let shells = edit.one_shell();
+        let options = NumericalOptions {
+            tolerance_mm: q("1/100000"),
+            vertex_tolerance_mm: None,
+        };
+        let dec = &mut Decider::default();
+        FittedBody::measured(edit, BodyKind::Solid, &shells, options, dec)
+    }
+
     #[test]
     fn revolved_vase_admits_as_a_closed_numerical_solid() {
         let mut dec = Decider::default();
         let (pieces, sense) = vase(&mut dec);
-        let definition = definition("vase".into(), &pieces, sense, &mut dec).unwrap();
-        assert_eq!(definition.faces.len(), 7);
-        let (body, work) = with_operation_budget(200_000_000, || {
-            build(
-                definition,
-                NumericalOptions {
-                    tolerance_mm: q("1/100000"),
-                    vertex_tolerance_mm: None,
-                },
-                &mut Decider::default(),
-            )
-        });
+        let edit = laid_out("vase", &pieces, sense, &BTreeMap::new(), &mut dec).unwrap();
+        assert_eq!(edit.faces().len(), 7);
+        let (body, work) = with_operation_budget(200_000_000, || measured(edit));
         println!("admission work {}", work.used);
         let body = body.unwrap_or_else(|refusal| panic!("{refusal:?}"));
-        println!("{:?}", body.counts());
+        println!("{:?}", body.model.counts(body.body));
         let mut dec = Decider::default();
-        let (written, work) =
-            with_operation_budget(200_000_000, || write_fitted(&body, None, &mut dec));
+        let (written, work) = with_operation_budget(200_000_000, || {
+            write_fitted(&body.model, body.body, &q("1/100000"), &mut dec)
+        });
         println!("step work {}", work.used);
         let written = written.unwrap_or_else(|refusal| panic!("{refusal:?}"));
         if let Ok(path) = std::env::var("CATALLAX_REVOLVED_VASE_STEP") {
@@ -548,32 +537,32 @@ mod tests {
     fn a_loop_opens_only_along_a_pole_row() {
         let mut dec = Decider::default();
         let (pieces, sense) = vase(&mut dec);
-        let mut definition = definition("vase".into(), &pieces, sense, &mut dec).unwrap();
-        // The second wall is a band: shorten its upper ring's trim, which
+        let mut edit = laid_out("vase", &pieces, sense, &BTreeMap::new(), &mut dec).unwrap();
+        // The second wall is a band: shorten its upper ring's use, which
         // leaves its loop open along a row that is a full circle.
-        let face = &mut definition.faces[1];
-        let ring = face.loops[0]
+        let mut loops = edit.uses(1).unwrap();
+        let ring = loops[0]
             .iter_mut()
-            .find(|trim| trim.uv[0][0] == trim.uv[1][0] && trim.uv[0][0] == q("1"))
+            .find_map(|own| match &mut own.copy {
+                UseCopy::Straight([a, b]) if a[0] == b[0] && a[0] == q("1") => Some([a, b]),
+                _ => None,
+            })
             .expect("the upper ring");
         let middle = q("1/2");
-        if ring.uv[1][1] == q("1") {
-            ring.uv[1][1] = middle;
+        let [a, b] = ring;
+        if b[1] == q("1") {
+            b[1] = middle;
         } else {
-            ring.uv[0][1] = middle;
+            a[1] = middle;
         }
-        let refusal = build(
-            definition,
-            NumericalOptions {
-                tolerance_mm: q("1/100000"),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap_err();
-        assert_eq!(refusal.code, "numerical.invalid-trim");
+        edit.set_uses(1, &loops).unwrap();
+        let refusal = measured(edit).unwrap_err();
         assert!(
-            refusal.detail.contains("open parameter edge"),
+            [
+                "numbers.numerical-tolerance-exceeded",
+                "topology.open-trace"
+            ]
+            .contains(&refusal.code),
             "{refusal:?}"
         );
     }
@@ -588,7 +577,8 @@ mod tests {
             span(1, &[["4", "2"], ["4", "0"]], "b", &mut dec),
             span(1, &[["4", "0"], ["0", "2"]], "c", &mut dec),
         ];
-        let refusal = definition("crossed".into(), &pieces, Sense::Reversed, &mut dec).unwrap_err();
+        let none = BTreeMap::new();
+        let refusal = laid_out("crossed", &pieces, Sense::Reversed, &none, &mut dec).unwrap_err();
         assert_eq!(refusal.code, "features.revolution-body");
         assert!(refusal.detail.contains("not proved apart"), "{refusal:?}");
     }

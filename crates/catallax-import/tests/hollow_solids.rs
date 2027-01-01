@@ -56,16 +56,19 @@ fn moved(solid: &DirectSolid, flat: usize, distance: &str) -> Result<DirectSolid
 /// The faces of each shell, the outer one first.
 fn shells(solid: &DirectSolid) -> Vec<usize> {
     let body = solid.admission().expect("an edited solid is fitted").body();
-    let [piece] = &body.pieces()[..] else {
+    let [piece] = body.model.body(body.body).lumps[..] else {
         panic!("one piece")
     };
-    piece.iter().map(Vec::len).collect()
+    let shells = body.model.lump(piece).shells.iter();
+    shells
+        .map(|shell| body.model.shell(*shell).faces.len())
+        .collect()
 }
 
 fn saved(solid: &DirectSolid) -> Vec<u8> {
     let body = solid.admission().expect("an edited solid is fitted").body();
     let dec = &mut Decider::default();
-    let file = write_fitted(body, None, dec).unwrap();
+    let file = write_fitted(&body.model, body.body, &body.options.tolerance_mm, dec).unwrap();
     file.bytes.clone()
 }
 

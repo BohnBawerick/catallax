@@ -92,9 +92,10 @@ fn sampled_fills_box<'a>(
             }
         }
     }
-    const SIDE: usize = SUBDIVISIONS as usize + 1;
+    const PARTS: i64 = 8;
+    const SIDE: usize = PARTS as usize + 1;
     let shares: [Rational; SIDE] =
-        std::array::from_fn(|i| Rational::from_ratio(i as i64, SUBDIVISIONS).unwrap());
+        std::array::from_fn(|i| Rational::from_ratio(i as i64, PARTS).unwrap());
     let grid: [[Rational; SIDE]; 2] = std::array::from_fn(|axis| {
         let width = bounds[axis][1] - bounds[axis][0];
         std::array::from_fn(|i| bounds[axis][0] + &(&width * &shares[i]))

@@ -8,7 +8,7 @@ use catallax_mesh::{MeshOptions, mesh_body};
 use catallax_numbers::{Ball, BudgetPolicy, Decider, Outcome, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{RPoint3, SplineSupport, Surface};
-use catallax_topology::{LinearFilletBand, Sense};
+use catallax_topology::{BodyEdit, LinearFilletBand, Sense};
 use serde_json::json;
 
 fn q(s: &str) -> Rational {
@@ -617,20 +617,17 @@ fn a_linear_law_on_a_circular_edge_follows_its_contact_sections() {
         result.checkpoint().is_none() && result.opened().is_none(),
         "a fitted body"
     );
-    let faces = &result.admission().unwrap().definition().faces;
-    assert_eq!(faces.len(), 6);
-    let blends: Vec<_> = faces
-        .iter()
-        .filter(|face| {
-            result.face_origins()[&face.key]
-                .iter()
-                .any(|o| o.step.as_str() == "round" && matches!(o.role, Role::Blend { .. }))
-        })
-        .collect();
-    let [blend] = blends.as_slice() else {
+    let body = BodyEdit::of(result.model().unwrap(), result.body().unwrap()).unwrap();
+    assert_eq!(body.faces().len(), 6);
+    let made = |face: &usize| {
+        let mut origins = body.origins(*face).iter();
+        origins.any(|o| o.step.as_str() == "round" && matches!(o.role, Role::Blend { .. }))
+    };
+    let blends: Vec<_> = (0..body.faces().len()).filter(made).collect();
+    let [blend] = blends[..] else {
         panic!("one blend face, found {}", blends.len());
     };
-    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &blend.surface else {
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = body.surface(blend) else {
         panic!("the band is a fitted spline");
     };
     // At angle t from the x axis the law gives r = 1 + 2 t / pi. The ball's
@@ -676,15 +673,14 @@ fn a_linear_law_on_a_circular_edge_follows_its_contact_sections() {
     // The band's boundary: a rail on the top at the contact r from the
     // wall, a rail on the wall r below the top, and the end sections in the
     // two end planes, at radius 1 where the law starts and 2 where it ends.
-    let definition = result.admission().unwrap().definition();
     let mut kinds = Vec::new();
-    for trim in blend.loops.iter().flatten() {
-        let edge = &definition.edges[trim.edge];
+    for own in body.uses(blend).unwrap().iter().flatten() {
+        let [from, to] = body.parameters(own.edge);
         let mut seen = [true; 4];
         for i in 0..=16 {
             let share = Rational::from_ratio(i, 16).unwrap();
-            let t = &edge.parameters[0] + &(&(&edge.parameters[1] - &edge.parameters[0]) * &share);
-            let [x, y, z] = match &edge.curve {
+            let t = from + &(&(to - from) * &share);
+            let [x, y, z] = match body.curve(own.edge) {
                 catallax_shapes::Curve::BSpline(curve) => curve
                     .evaluate_box([&t, &t], 128, &dec)
                     .unwrap()
@@ -706,7 +702,10 @@ fn a_linear_law_on_a_circular_edge_follows_its_contact_sections() {
             .map(|(k, _)| k)
             .collect::<Vec<_>>()[..]
         else {
-            panic!("band edge {} is no rail or end section: {seen:?}", edge.key);
+            panic!(
+                "band edge {} is no rail or end section: {seen:?}",
+                body.edge_key(own.edge)
+            );
         };
         kinds.push(kind);
     }

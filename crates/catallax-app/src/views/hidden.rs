@@ -1722,8 +1722,6 @@ impl Run {
 /// What the pieces of a view leave to say in its marks.
 #[derive(Default)]
 struct Notes {
-    /// The work allowance ran out before every piece was decided.
-    spent: bool,
     /// A binary64 ray decided a piece.
     numeric: bool,
     /// The largest residual of a binary64 cut.
@@ -2131,7 +2129,6 @@ fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<
                     // allowance again. Unsplit later strokes merge to one run.
                     dec.check_deadline_if_set()?;
                     spent = true;
-                    notes.spent = true;
                     labels.resize(parts.len(), Label::Uncertain);
                     break;
                 }
@@ -2205,11 +2202,13 @@ pub fn hidden_line_view(
             .count();
         // No drawing of an ordinary part shows lines that nobody could decide: such a
         // part is drawn from its mesh, and stays as it is where the mesh misses a face.
-        if (!part.unsupported.is_empty() || uncertain > 0 && !notes.spent)
+        if (uncertain > 0 || !part.unsupported.is_empty())
             && model.body(body).kind == BodyKind::Solid
         {
-            match sampled::view(model, body, direction, dec) {
-                Ok(answer) if answer.value.unsupported.is_empty() => return Ok(answer),
+            // Also after a ray spent the allowance: that ray's work was given back, and
+            // the mesh costs little beside it.
+            match crate::queries::unless_spent(|| sampled::view(model, body, direction, dec)) {
+                Ok(Ok(answer)) if answer.value.unsupported.is_empty() => return Ok(answer),
                 _ => dec.check_deadline()?,
             }
         }

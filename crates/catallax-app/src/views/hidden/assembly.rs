@@ -1289,7 +1289,10 @@ pub fn assembly_view(
         // A part with outlines that the exact view cannot find is drawn from its mesh, as
         // one part alone is. Lines left over where an allowance ran out stay undecided.
         let whole = shown.iter().all(|i| i.refused.is_none());
-        if whole && seen.iter().any(|s| !s.part.unsupported.is_empty()) {
+        // Where each part has an allowance to itself, as the application calls it, a ray
+        // that spent one is no reason to leave lines undecided either.
+        let unknown = seen.iter().any(|s| !s.part.unsupported.is_empty());
+        if whole && (unknown || uncertain > 0 && allowance.is_some()) {
             match super::sampled::assembly(definitions, instances, direction, dec) {
                 Ok(answer) if answer.value.views.iter().all(|v| v.unsupported.is_empty()) => {
                     return Ok(answer);

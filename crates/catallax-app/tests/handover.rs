@@ -234,7 +234,8 @@ fn fitted_admission_tolerance_and_checks_survive() {
     assert_eq!(source.evidence(), imported.evidence());
     assert_eq!(source.tolerance_mm(), imported.tolerance_mm());
     assert_eq!(source.counts(), imported.counts());
-    assert_eq!(imported.model().check(imported.body()), Vec::new());
+    let (model, body) = (imported.model().unwrap(), imported.body().unwrap());
+    assert_eq!(model.check(body), Vec::new());
     let exported = |body: &catallax_features::model_body::ModelBody| {
         body.publish(&mut Decider::default())
             .map(|file| file.bytes)
@@ -456,7 +457,8 @@ fn a_form_and_a_bend_of_it_are_saved_and_reopened_as_they_were() {
         assert_eq!(back.counts(), source.counts());
         assert_eq!(back.tolerance_mm(), source.tolerance_mm());
         assert_eq!(back.deform_bounds(), source.deform_bounds());
-        for face in back.model().faces_of_body(back.body()) {
+        let (model, body) = (back.model().unwrap(), back.body().unwrap());
+        for face in model.faces_of_body(body) {
             assert_eq!(back.face_bound(face), source.face_bound(face));
         }
         assert_eq!(back.recipe(), source.recipe());

@@ -233,8 +233,8 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
         EvaluatedApplicationOutcome::Model(body) => {
             let preview = record_mesh(|| {
                 catallax_mesh::preview_body(
-                    body.model(),
-                    body.body(),
+                    body.model().unwrap(),
+                    body.body().unwrap(),
                     &options,
                     &mut Decider::default(),
                 )

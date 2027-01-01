@@ -105,7 +105,7 @@ fn volume(part: &Part, steps: &[Value]) -> Result<f64, String> {
                 .0
         }
         EvaluationOutcome::Model(made) => {
-            weigh_body(made.model(), made.body(), WITHIN, dec).unwrap()
+            weigh_body(made.model().unwrap(), made.body().unwrap(), WITHIN, dec).unwrap()
         }
     };
     Ok(weight.volume.value)

@@ -124,7 +124,11 @@ pub fn read(name: &str, outcome: EvaluationOutcome) -> Part {
             panic!("{name}: a body with fitted faces is not exact")
         }
         EvaluationOutcome::Model(built) => {
-            let (model, body, within) = (built.model(), built.body(), built.tolerance_mm());
+            let (model, body, within) = (
+                built.model().unwrap(),
+                built.body().unwrap(),
+                built.tolerance_mm(),
+            );
             let solid = EditSolid::of_model_within(model, body, within, dec).unwrap();
             Part {
                 step: solid.publish(dec).unwrap().bytes,

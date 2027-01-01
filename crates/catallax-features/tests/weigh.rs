@@ -36,7 +36,9 @@ fn weight(outcome: &EvaluationOutcome) -> Weight {
         EvaluationOutcome::Model(built) if built.opened().is_some() => {
             edit::weigh_opened(built.opened().unwrap(), 0, WITHIN, dec).map(|found| found.0)
         }
-        EvaluationOutcome::Model(built) => weigh_body(built.model(), built.body(), WITHIN, dec),
+        EvaluationOutcome::Model(built) => {
+            weigh_body(built.model().unwrap(), built.body().unwrap(), WITHIN, dec)
+        }
     });
     found.unwrap_or_else(|error| panic!("{error:?} {work:?}"))
 }

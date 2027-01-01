@@ -90,9 +90,9 @@ fn the_owner_pocket_rim_builds_exports_and_displays() {
         );
         // The exact attempt gave its charges back, and they stay on the record.
         assert!(work.refunded > 0, "R{radius}: {work:?}");
-        let kind = result.model().body(result.body()).kind;
+        let kind = result.model().unwrap().body(result.body().unwrap()).kind;
         assert_eq!(kind, catallax_topology::BodyKind::Solid);
-        assert_eq!(result.counts().faces, 19, "R{radius}");
+        assert_eq!(result.counts().unwrap().faces, 19, "R{radius}");
         let blends = result
             .face_origins()
             .values()
@@ -201,7 +201,7 @@ fn an_open_rim_end_is_cut_by_the_wall_it_runs_into() {
             result.checkpoint().is_none() && result.opened().is_none(),
             "a fitted body"
         );
-        assert_eq!(result.counts().faces, 18, "R{radius}");
+        assert_eq!(result.counts().unwrap().faces, 18, "R{radius}");
         let (step, export) =
             with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
         let step = step.unwrap();
@@ -235,7 +235,11 @@ fn naming_the_default_overflow_and_corner_builds_the_same_rim() {
             named.checkpoint().is_none() && named.opened().is_none(),
             "a fitted body"
         );
-        assert_eq!(named.counts().faces, plain.counts().faces, "{options}");
+        assert_eq!(
+            named.counts().unwrap().faces,
+            plain.counts().unwrap().faces,
+            "{options}"
+        );
         assert_eq!(work.used, plain_work.used, "{options}");
         assert_eq!(work.refunded, plain_work.refunded, "{options}");
     }
@@ -330,7 +334,7 @@ fn a_near_point_picks_between_two_arcs_of_one_circle() {
         "a fitted body"
     );
     // Eighteen faces of the sample part and the one strip.
-    assert_eq!(result.counts().faces, 19);
+    assert_eq!(result.counts().unwrap().faces, 19);
 }
 
 #[test]
@@ -355,9 +359,9 @@ fn a_near_point_picks_between_two_straight_edges_of_one_cylinder() {
             result.checkpoint().is_none() && result.opened().is_none(),
             "a fitted body"
         );
-        let (model, body) = (result.model(), result.body());
+        let (model, body) = (result.model().unwrap(), result.body().unwrap());
         // Eighteen faces of the sample part and the one strip.
-        assert_eq!(result.counts().faces, 19);
+        assert_eq!(result.counts().unwrap().faces, 19);
         // The part is symmetric in x, so its two sharp edges ended on four
         // vertices at (-sqrt(44), 10) and (+sqrt(44), 10). The strip replaces
         // the two of the edge that was picked and leaves the other two.

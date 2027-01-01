@@ -59,24 +59,30 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
 }
 
 fn faces(body: &ModelBody) -> Vec<FaceId> {
-    body.model().faces_of_body(body.body())
+    body.model().unwrap().faces_of_body(body.body().unwrap())
 }
 
 fn edges(body: &ModelBody) -> Vec<EdgeId> {
-    body.model().edges_of_body(body.body())
+    body.model().unwrap().edges_of_body(body.body().unwrap())
 }
 
 fn surface(body: &ModelBody, face: FaceId) -> &Surface {
-    body.model().geom().surface(body.model().face(face).surface)
+    body.model()
+        .unwrap()
+        .geom()
+        .surface(body.model().unwrap().face(face).surface)
 }
 
 fn curve(body: &ModelBody, edge: EdgeId) -> &Curve {
-    body.model().geom().curve(body.model().edge(edge).curve)
+    body.model()
+        .unwrap()
+        .geom()
+        .curve(body.model().unwrap().edge(edge).curve)
 }
 
 /// Every use of an edge on a face of the body, with the edge.
 fn uses(body: &ModelBody) -> Vec<(catallax_topology::CoedgeId, EdgeId)> {
-    let model = body.model();
+    let model = body.model().unwrap();
     let loops = faces(body)
         .into_iter()
         .flat_map(|face| model.face(face).loops.clone());
@@ -95,7 +101,7 @@ fn proved_edge_uses(body: &ModelBody) -> usize {
     uses(body)
         .into_iter()
         .filter(|(coedge, _)| {
-            let trace = body.model().trace(*coedge);
+            let trace = body.model().unwrap().trace(*coedge);
             trace.is_some_and(|trace| matches!(trace.tag, CopyTag::Derived { .. }))
         })
         .count()
@@ -103,9 +109,9 @@ fn proved_edge_uses(body: &ModelBody) -> usize {
 
 /// The widest tolerance an edge or a vertex of the body stores, in millimetres.
 fn largest_mm(body: &ModelBody) -> Rational {
-    let model: &Model = body.model();
+    let model: &Model = body.model().unwrap();
     let edges = edges(body).into_iter();
-    let vertices = model.vertices_of_body(body.body()).into_iter();
+    let vertices = model.vertices_of_body(body.body().unwrap()).into_iter();
     edges
         .filter_map(|edge| model.edge(edge).tolerance.as_ref())
         .chain(vertices.filter_map(|vertex| model.vertex(vertex).tolerance.as_ref()))
@@ -150,7 +156,12 @@ fn built(recipe: &Recipe) -> (Arc<ModelBody>, Vec<u8>, OperationWork) {
     );
     // The kernel's own gap search, which shares nothing with the proof,
     // finds no use outside its stated bound.
-    let audit = audit_traces(body.model(), body.body(), &mut Decider::default()).unwrap();
+    let audit = audit_traces(
+        body.model().unwrap(),
+        body.body().unwrap(),
+        &mut Decider::default(),
+    )
+    .unwrap();
     assert_eq!(audit.len(), proved_edge_uses(&body));
     for row in &audit {
         assert_eq!(row.rule, CopyRule::WarpRefit);
@@ -158,7 +169,7 @@ fn built(recipe: &Recipe) -> (Arc<ModelBody>, Vec<u8>, OperationWork) {
     }
     // The faces keep the stock's names: a warp makes no faces of its own.
     for face in faces(&body) {
-        let origins = body.model().face_origins(face);
+        let origins = body.model().unwrap().face_origins(face);
         assert!(
             origins
                 .iter()
@@ -187,7 +198,7 @@ fn keep(name: &str, bytes: &[u8]) {
 }
 
 fn place(body: &ModelBody, vertex: VertexId) -> [f64; 3] {
-    let model = body.model();
+    let model = body.model().unwrap();
     let point = model.geom().position(model.vertex(vertex).point);
     [&point.x, &point.y, &point.z].map(|value: &Real| {
         let exact = value.as_rational().or_else(|| value.plain_rational());
@@ -196,7 +207,7 @@ fn place(body: &ModelBody, vertex: VertexId) -> [f64; 3] {
 }
 
 fn positions(body: &ModelBody) -> Vec<[f64; 3]> {
-    let vertices = body.model().vertices_of_body(body.body());
+    let vertices = body.model().unwrap().vertices_of_body(body.body().unwrap());
     vertices.into_iter().map(|v| place(body, v)).collect()
 }
 
@@ -394,11 +405,11 @@ fn every_refitted_face_of_a_gently_bent_box_stays_within_its_enclosed_bound() {
             "toward": ["0", "1", "0"], "radius": "400"}),
     );
     let (result, _) = fitted(&recipe);
-    let model = result.model();
+    let model = result.model().unwrap();
     let dec = Decider::default();
     // Where each vertex was before the bend.
     let corners: std::collections::BTreeMap<VertexId, [f64; 3]> = model
-        .vertices_of_body(result.body())
+        .vertices_of_body(result.body().unwrap())
         .into_iter()
         .map(|vertex| (vertex, unbend(place(&result, vertex), RADIUS)))
         .collect();

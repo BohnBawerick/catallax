@@ -471,7 +471,10 @@ impl Part {
                 ),
                 None => result(
                     &[Body {
-                        form: Form::Exact(done.model(), done.body()),
+                        form: Form::Exact(
+                            done.model().expect("no file holds it"),
+                            done.body().expect("no file holds it"),
+                        ),
                         solid: true,
                     }],
                     None,

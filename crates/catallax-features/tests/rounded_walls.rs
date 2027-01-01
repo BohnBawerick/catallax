@@ -52,10 +52,12 @@ fn weight(outcome: EvaluationOutcome) -> (f64, f64) {
                 .unwrap()
                 .0
         }
-        EvaluationOutcome::Model(built) => EditSolid::of_model(built.model(), built.body(), dec)
-            .unwrap()
-            .weigh(1e-9, dec)
-            .unwrap(),
+        EvaluationOutcome::Model(built) => {
+            EditSolid::of_model(built.model().unwrap(), built.body().unwrap(), dec)
+                .unwrap()
+                .weigh(1e-9, dec)
+                .unwrap()
+        }
     };
     (weight.volume.value, weight.area.value)
 }

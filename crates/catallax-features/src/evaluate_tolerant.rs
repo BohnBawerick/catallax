@@ -14,7 +14,7 @@ use catallax_import::tolerant::{
 };
 use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
 
-use crate::model_body::{self, ModelBody};
+use crate::model_body::ModelBody;
 
 /// STEP files the caller has already opened, by the SHA-256 in the recipe.
 /// A part in here is never opened again.
@@ -30,21 +30,19 @@ pub(crate) struct TolerantEvaluation {
     tolerance_mm: Rational,
     touches: Vec<[f64; 3]>,
     step: Option<Arc<Vec<u8>>>,
-    /// The same body as one of a model.
-    model: Model,
-    body: BodyId,
 }
 
 impl TolerantEvaluation {
     /// The result as a recipe gives it out.
     pub(super) fn into_model(self) -> ModelBody {
-        let file = model_body::FileBody {
-            opened: self.opened,
-            origins: self.origins,
-            touches: self.touches,
-            step: self.step,
-        };
-        ModelBody::filed(self.recipe, self.model, self.body, self.tolerance_mm, file)
+        ModelBody::filed(
+            self.recipe,
+            self.tolerance_mm,
+            self.opened,
+            self.origins,
+            self.touches,
+            self.step,
+        )
     }
 }
 
@@ -715,7 +713,6 @@ fn written(
                 _ => None,
             })
             .collect();
-        let (model, body) = solid.to_model(dec)?;
         return Ok(TolerantEvaluation {
             recipe,
             opened: Arc::clone(opened),
@@ -724,15 +721,10 @@ fn written(
                 .unwrap_or_else(Rational::zero),
             touches: Vec::new(),
             step: None,
-            model,
-            body,
         });
     }
     let published = solid.publish(dec)?;
-    let (model, body) = solid.to_model(dec)?;
     Ok(TolerantEvaluation {
-        model,
-        body,
         recipe,
         opened: published.opened,
         origins: published.origins,

@@ -555,8 +555,8 @@ async fn check_corpus(adapter: wgpu::Adapter) {
                     Err("a body with a stated tolerance has no GPU description".to_owned())
                 }
                 EvaluationOutcome::Model(body) if body.admission().is_none() => {
-                    let model = body.model().clone();
-                    let id_body = body.body();
+                    let model = body.model().unwrap().clone();
+                    let id_body = body.body().unwrap();
                     let description = describe_body(&model, id_body, &corpus_display_options())
                         .map_err(|error| error.to_string())?;
                     let gpu =

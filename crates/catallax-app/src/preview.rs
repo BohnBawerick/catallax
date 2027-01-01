@@ -60,10 +60,15 @@ pub fn model_display_description(
     options: &DisplayOptions,
 ) -> Result<DescribedDisplay, Error> {
     guarded(|| {
+        let (Some(model), Some(body)) = (built.model(), built.body()) else {
+            return Err(Error::Display(catallax_numbers::Refusal::new(
+                "app.filed-body",
+                "a body that a file holds is displayed from that file",
+            )));
+        };
         Ok(DescribedDisplay {
-            description: describe_body(built.model(), built.body(), options)
-                .map_err(Error::Display)?,
-            names: result_names(built.model(), built.body()),
+            description: describe_body(model, body, options).map_err(Error::Display)?,
+            names: result_names(model, body),
         })
     })
 }

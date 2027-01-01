@@ -8,10 +8,11 @@ use catallax_features::{
 };
 use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_numbers::{
-    Decider, NumericalEvidence, OperationSpan, Rational, Refusal, Sign, current_operation_work,
+    Decider, NumericalRepair, OperationSpan, Rational, Refusal, Sign, current_operation_work,
 };
 use catallax_recipe::{Operation, Recipe, StepId};
-use catallax_topology::numerical::{self, NumericalOptions};
+use catallax_topology::BodyKind;
+use catallax_topology::numerical::{self, FittedBody, NumericalOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -333,7 +334,7 @@ fn publish_sweep_definition(
         tolerance_mm: swept.tolerance_mm(),
         offset: None,
         deformation: None,
-        evidence: None,
+        repairs: &[],
     };
     publish_solid(
         &solid,
@@ -359,25 +360,29 @@ fn publish_saved_recipe(
         Ok(built) => built,
         Err(error) => return Ok(refused(error.code, error.detail)),
     };
-    let body = built.into_body();
+    let body = built.body();
     if let Some(tolerance) = export_tolerance
-        && let Err(error) = check_entity_tolerance(&body, tolerance)
+        && let Err(error) = within_tolerance(&body.largest_mm(), tolerance)
     {
         return Ok(refused(error.code, error.detail));
     }
-    let tolerance = capped_tolerance(&body, export_tolerance);
-    let result = body.definition().name.clone();
-    let admitted = Admitted {
-        body,
-        recipe_work: current_operation_work().used,
+    let solid = Writable {
+        repairs: built.repairs(),
+        ..Writable::fitted(body)
     };
-    publish(
-        admitted,
-        [&result; 2],
-        &tolerance,
+    let stages = Stages {
+        sweep_fitting: Value::Null,
+        recipe_work: current_operation_work().used,
+        states_admission: true,
+    };
+    let name = built.recipe().name.as_str();
+    publish_solid(
+        &solid,
+        [name; 2],
+        export_tolerance,
+        Some(stages),
         out,
         &mut dec,
-        Publication::New,
     )
 }
 
@@ -510,8 +515,8 @@ struct Writable<'a> {
     tolerance_mm: &'a Rational,
     offset: Option<&'a OffsetBounds>,
     deformation: Option<&'a DeformBounds>,
-    /// The checks of an admission that proved the body edge by edge.
-    evidence: Option<&'a NumericalEvidence>,
+    /// The vertices that its recipe's sewing moved.
+    repairs: &'a [NumericalRepair],
 }
 
 impl<'a> Writable<'a> {
@@ -522,7 +527,18 @@ impl<'a> Writable<'a> {
             tolerance_mm: built.tolerance_mm(),
             offset: built.offset_bounds(),
             deformation: built.deform_bounds(),
-            evidence: built.evidence(),
+            repairs: &[],
+        }
+    }
+
+    fn fitted(body: &'a FittedBody) -> Self {
+        Self {
+            model: &body.model,
+            body: body.body,
+            tolerance_mm: &body.options.tolerance_mm,
+            offset: None,
+            deformation: None,
+            repairs: &[],
         }
     }
 }
@@ -600,12 +616,7 @@ fn publish_solid(
         .map_or(admitted_work, |stages| stages.recipe_work);
     let states_admission = stages.as_ref().is_none_or(|stages| stages.states_admission);
     let fitting = stages.map_or(Value::Null, |stages| stages.sweep_fitting);
-    let source = match solid.evidence {
-        Some(evidence) => json!(crate::numerical_evidence_summary(evidence)),
-        None => json!({"tolerance_mm":declared,"checks":[{
-            "kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
-            "largest_mm":largest.to_string()}],"repairs":[]}),
-    };
+    let source = crate::numerical_summary(&declared, &largest, solid.repairs);
     let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
         "category":"approximate","marks":[],"refusal":null,
         "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,
@@ -651,30 +662,18 @@ fn widest_tolerance(model: &catallax_topology::Model, body: catallax_topology::B
         .unwrap_or_else(Rational::zero)
 }
 
-/// The file of an admitted body, checked before it is given out.
+/// The file of a fitted body, checked before it is given out.
 pub(crate) fn fitted_file(
-    body: &numerical::Admission,
+    body: &FittedBody,
     name: &str,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
-    let (model, solid) = body.solid();
-    let within = body.evidence().tolerance_mm();
-    let file = EditSolid::of_model_within(model, solid, within, dec)?
+    let within = &body.options.tolerance_mm;
+    let file = EditSolid::of_model_within(&body.model, body.body, within, dec)?
         .named(name)
         .publish(dec)?;
     catallax_step::check_seams(&file.bytes)?;
     Ok(file)
-}
-
-/// The tolerance a retained or saved body exports under. That is the
-/// tolerance the body declares. The explicit wrapper's tolerance caps it and
-/// never loosens it.
-fn capped_tolerance(body: &numerical::Admission, wrapper: Option<&Rational>) -> Rational {
-    let declared = body.evidence().tolerance_mm();
-    wrapper
-        .filter(|wrapper| *wrapper < declared)
-        .unwrap_or(declared)
-        .clone()
 }
 
 /// Whether the explicit wrapper published this answer before the numerical
@@ -683,39 +682,6 @@ fn capped_tolerance(body: &numerical::Admission, wrapper: Option<&Rational>) -> 
 enum Publication {
     Legacy,
     New,
-}
-
-/// Publishes a body, given the step it is the result of and what its file calls it.
-fn publish(
-    admitted: Admitted,
-    [result, name]: [&str; 2],
-    tolerance: &Rational,
-    out: &Path,
-    dec: &mut Decider,
-    publication: Publication,
-) -> io::Result<Value> {
-    let Admitted { body, recipe_work } = admitted;
-    let (model, solid) = body.solid();
-    let solid = Writable {
-        model,
-        body: solid,
-        tolerance_mm: &body.options().tolerance_mm,
-        offset: None,
-        deformation: None,
-        evidence: Some(body.evidence()),
-    };
-    publish_solid(
-        &solid,
-        [result, name],
-        Some(tolerance),
-        Some(Stages {
-            sweep_fitting: Value::Null,
-            recipe_work,
-            states_admission: matches!(publication, Publication::New),
-        }),
-        out,
-        dec,
-    )
 }
 
 /// Whether every surface of `body` is one a STEP file has a form for: planes,
@@ -792,33 +758,25 @@ pub(crate) fn embedded_exact(
     let span = OperationSpan::begin("brep", &recipe.result, "numerical-step", dec);
     let assemble = || {
         let embed = |target: &Rational, dec: &mut Decider| {
-            catallax_features::numerical_embedding::definition_from_exact_model(
-                model,
-                body,
-                recipe.name.clone(),
-                target,
-                dec,
-            )
+            catallax_features::numerical_embedding::embedded(model, body, target, dec)
         };
-        let (mut definition, mut native_trims) = embed(&tolerance, dec)?;
-        let target = numerical::tolerance::fitted_target_for_definition(
-            &definition,
-            &native_trims,
-            &eps,
-            dec,
-        )?;
-        if target < tolerance {
-            (definition, native_trims) = embed(&target, dec)?;
+        let (mut edit, mut shells) = embed(&tolerance, dec)?;
+        // The fit is tightened near the smallest thing on the body.
+        let reach = numerical::tolerance::fitted_feature_reach_mm(&eps).to_f64_nearest();
+        let (laid, whole) = edit.clone().finish(BodyKind::Solid, &shells)?;
+        if let Some(size) = laid.least_distance_within(whole, reach, dec)?
+            && let Some(size) = Rational::from_f64_exact(size)
+        {
+            let target = numerical::tolerance::own_fitted(&eps, Some(&size)).target_mm;
+            if target < tolerance {
+                (edit, shells) = embed(&target, dec)?;
+            }
         }
-        let embedded = numerical::build_with_native_trims(
-            definition,
-            native_trims,
-            NumericalOptions {
-                tolerance_mm: cap,
-                vertex_tolerance_mm: None,
-            },
-            dec,
-        )?;
+        let options = NumericalOptions {
+            tolerance_mm: cap,
+            vertex_tolerance_mm: None,
+        };
+        let embedded = FittedBody::measured(edit, BodyKind::Solid, &shells, options, dec)?;
         let file = fitted_file(&embedded, &recipe.name, dec)?;
         Ok((embedded, file))
     };
@@ -836,25 +794,21 @@ pub(crate) fn embedded_exact(
 
 /// Gives out the file of an exact body's fitted form, and says what it is.
 pub(crate) fn publish_embedded(
-    body: &numerical::Admission,
+    body: &FittedBody,
     file: &Published,
     out: &Path,
 ) -> io::Result<Value> {
     deliver(out, &file.bytes)?;
+    let within = body.options.tolerance_mm.to_string();
     Ok(json!({
         "file":"answer.step","approximate":true,"category":"approximate","proof":"numerical",
         "seams":"required","sha256":format!("{:x}",Sha256::digest(&file.bytes)),
         "bytes":file.bytes.len(),"checks":FILE_CHECKS,
-        "tolerance_mm":body.evidence().tolerance_mm().to_string(),
+        "tolerance_mm":within,
         "complete_body_bound":"unestablished",
-        "numerical":{"source":crate::numerical_evidence_summary(body.evidence()),
+        "numerical":{"source":crate::numerical_summary(&within, &body.largest_mm(), &[]),
             "written":written_summary(file)}
     }))
-}
-
-struct Admitted {
-    body: numerical::Admission,
-    recipe_work: u64,
 }
 
 fn stand_in_refusal() -> Refusal {
@@ -990,13 +944,17 @@ fn publish_explicit_recipe(
         RecipeBuild::Numerical(response) => return response,
     };
     match admit_exact(recipe, built, tolerance, dec) {
-        Ok(admitted) => publish(
-            admitted,
+        Ok((body, recipe_work)) => publish_solid(
+            &Writable::fitted(&body),
             [recipe.result.as_str(), &recipe.name],
-            tolerance,
+            Some(tolerance),
+            Some(Stages {
+                sweep_fitting: Value::Null,
+                recipe_work,
+                states_admission: false,
+            }),
             out,
             dec,
-            Publication::Legacy,
         ),
         Err(manifest) => Ok(manifest),
     }
@@ -1007,38 +965,27 @@ fn admit_exact(
     built: catallax_features::Built,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<Admitted, Value> {
+) -> Result<(FittedBody, u64), Value> {
     if !built.stand_ins.is_empty() {
         let error = stand_in_refusal();
         return Err(refused(error.code, error.detail));
     }
     let recipe_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &recipe.result, "numerical-admission", dec);
-    let body =
-        numerical::definition_from_model(&built.model, built.result, recipe.name.clone(), dec)
-            .and_then(|definition| {
-                numerical::build(
-                    definition,
-                    NumericalOptions {
-                        tolerance_mm: tolerance.clone(),
-                        vertex_tolerance_mm: None,
-                    },
-                    dec,
-                )
-            });
-    span.finish(dec, body.as_ref().err(), None);
-    let body = match body {
-        Ok(body) => body,
-        Err(error) => return Err(refused(error.code, error.detail)),
+    let (model, body) = (&built.model, built.result);
+    let options = NumericalOptions {
+        tolerance_mm: tolerance.clone(),
+        vertex_tolerance_mm: None,
     };
-    Ok(Admitted { body, recipe_work })
-}
-
-fn check_entity_tolerance(
-    body: &numerical::Admission,
-    tolerance: &Rational,
-) -> Result<(), Refusal> {
-    within_tolerance(&body.tolerances().largest_mm(), tolerance)
+    let body = catallax_features::numerical_embedding::embedded(model, body, tolerance, dec)
+        .and_then(|(edit, shells)| {
+            FittedBody::measured(edit, BodyKind::Solid, &shells, options, dec)
+        });
+    span.finish(dec, body.as_ref().err(), None);
+    match body {
+        Ok(body) => Ok((body, recipe_work)),
+        Err(error) => Err(refused(error.code, error.detail)),
+    }
 }
 
 fn within_tolerance(largest: &Rational, tolerance: &Rational) -> Result<(), Refusal> {

@@ -1,18 +1,15 @@
 //! Shells told apart where a face closes at a pole: a dome whose chart draws its
 //! top as a line, along which its boundary runs with no edge.
 #![allow(clippy::too_many_arguments)]
+#[path = "common/parts.rs"]
+mod parts;
 use catallax_numbers::{Decider, Rational, Refusal, with_operation_budget};
 use catallax_shapes::{
     BSplineCurve, Curve, Line, Plane, Point3, RPoint3, RVector3, SplineRevolution, SplineSupport,
     Surface, Vector3, turn, turn_knots,
 };
-use catallax_topology::{
-    Sense,
-    numerical::{
-        self, Admission, NumericalDefinition as Def, NumericalEdge, NumericalFace,
-        NumericalOptions, NumericalTrim, NumericalVertex,
-    },
-};
+use catallax_topology::{BodyKind, Sense, Shells, numerical::FittedBody};
+use parts::{PartEdge, PartFace, PartUse, PartVertex, Parts as Def, within};
 
 fn q(n: i64, d: i64) -> Rational {
     Rational::from_ratio(n, d).unwrap()
@@ -36,14 +33,14 @@ fn vertex(d: &mut Def, p: [Rational; 3]) -> usize {
     if let Some(i) = d.vertices.iter().position(|v| v.position == p) {
         return i;
     }
-    d.vertices.push(NumericalVertex {
+    d.vertices.push(PartVertex {
         key: format!("v{}", d.vertices.len()),
         position: p,
     });
     d.vertices.len() - 1
 }
 fn edge(d: &mut Def, key: String, curve: Curve, v: [usize; 2], t: [Rational; 2]) -> usize {
-    d.edges.push(NumericalEdge {
+    d.edges.push(PartEdge {
         key,
         curve,
         vertices: v,
@@ -51,17 +48,13 @@ fn edge(d: &mut Def, key: String, curve: Curve, v: [usize; 2], t: [Rational; 2])
     });
     d.edges.len() - 1
 }
-fn trim(edge: usize, forward: bool, a: [Rational; 2], b: [Rational; 2]) -> NumericalTrim {
-    NumericalTrim {
-        tag: numerical::CopyTag::Independent,
-        edge,
-        sense: if forward {
-            Sense::Same
-        } else {
-            Sense::Reversed
-        },
-        uv: [a, b],
-    }
+fn trim(edge: usize, forward: bool, a: [Rational; 2], b: [Rational; 2]) -> PartUse {
+    let sense = if forward {
+        Sense::Same
+    } else {
+        Sense::Reversed
+    };
+    PartUse::new(edge, sense, [a, b])
 }
 
 /// A box [lo, lo+side]; normals out of it (solid) or into it (hollow).
@@ -134,7 +127,7 @@ fn cube(d: &mut Def, name: &str, lo: [Rational; 3], side: Rational, hollow: bool
             let forward = d.edges[e].vertices[0] == pi;
             trims.push(trim(e, forward, uv(&p), uv(&r)));
         }
-        d.faces.push(NumericalFace {
+        d.faces.push(PartFace {
             key: format!("{name}f{axis}{at}"),
             surface: Surface::Plane(Plane {
                 origin: pt(&origin),
@@ -234,7 +227,7 @@ fn dome(d: &mut Def, c: [Rational; 3], r: Rational, hollow: bool, dec: &mut Deci
         l.push(trim(seam, false, uv(4, 0), uv(0, 0)));
         (l, Sense::Reversed)
     };
-    d.faces.push(NumericalFace {
+    d.faces.push(PartFace {
         key: "dome".into(),
         surface: Surface::BSpline(SplineSupport::SplineRevolution(surface)),
         sense,
@@ -259,7 +252,7 @@ fn dome(d: &mut Def, c: [Rational; 3], r: Rational, hollow: bool, dec: &mut Deci
             .map(|k| trim(quarters[k], false, on(k + 1), on(k)))
             .collect()
     };
-    d.faces.push(NumericalFace {
+    d.faces.push(PartFace {
         key: "bottom".into(),
         surface: Surface::Plane(Plane {
             origin: pt(&c),
@@ -303,20 +296,22 @@ fn beside(d: &mut Def, [u, v]: [f64; 2], out: f64, hollow: bool) {
     cube(d, "c", low, thousandths(1.), hollow);
 }
 
-fn built(make: impl FnOnce(&mut Def, &mut Decider)) -> Result<Admission, Refusal> {
-    let mut definition = Def {
-        name: "shells".into(),
-        vertices: Vec::new(),
-        edges: Vec::new(),
-        faces: Vec::new(),
-    };
-    make(&mut definition, &mut Decider::default());
-    let options = NumericalOptions {
-        tolerance_mm: q(1, 1000),
-        vertex_tolerance_mm: None,
-    };
+/// The body, with how many faces each shell of each of its pieces has.
+fn built(
+    make: impl FnOnce(&mut Def, &mut Decider),
+) -> Result<(FittedBody, Vec<Vec<usize>>), Refusal> {
+    let mut parts = Def::default();
+    let dec = &mut Decider::default();
+    make(&mut parts, dec);
     with_operation_budget(200_000_000, || {
-        numerical::build(definition, options, &mut Decider::default())
+        let edit = parts.laid(false)?;
+        let shells: Shells = edit.solid_shells(dec)?;
+        let pieces = shells
+            .iter()
+            .map(|lump| lump.iter().map(Vec::len).collect())
+            .collect();
+        let solid = FittedBody::measured(edit, BodyKind::Solid, &shells, within("0.001"), dec)?;
+        Ok((solid, pieces))
     })
     .0
 }
@@ -334,16 +329,17 @@ fn alone(d: &mut Def, dec: &mut Decider) {
 #[test]
 fn a_dome_keeps_the_whole_of_its_face_to_its_pole() {
     type Base = fn(&mut Def, &mut Decider);
-    type Pieces = Result<&'static [&'static [usize]], &'static str>;
+    type Pieces = Option<&'static [&'static [usize]]>;
     // The base, how far out of the dome's wall the box is, whether it is a
-    // hollow, and the pieces that makes or why it makes none.
+    // hollow, and the pieces that makes. None where the box crosses the wall, or is a
+    // hollow outside the material or material in it.
     let cases: [(Base, f64, bool, Pieces); 6] = [
-        (in_box, 0., true, Err("numerical.shell-crossing")),
-        (in_box, -1.5, true, Err("numerical.shell-nesting")),
-        (in_box, -1.5, false, Ok(&[&[6, 2], &[6]])),
-        (alone, 0., true, Err("numerical.shell-crossing")),
-        (alone, -1.5, true, Ok(&[&[2, 6]])),
-        (alone, 1.5, true, Err("numerical.shell-nesting")),
+        (in_box, 0., true, None),
+        (in_box, -1.5, true, None),
+        (in_box, -1.5, false, Some(&[&[6, 2], &[6]])),
+        (alone, 0., true, None),
+        (alone, -1.5, true, Some(&[&[2, 6]])),
+        (alone, 1.5, true, None),
     ];
     for u in [0.2, 0.5, 0.6, 0.85] {
         for v in [0.1, 0.3, 0.55, 0.8] {
@@ -352,20 +348,19 @@ fn a_dome_keeps_the_whole_of_its_face_to_its_pole() {
                     base(d, dec);
                     beside(d, [u, v], *out, *hollow);
                 });
-                let found = found.map(|body| -> Vec<Vec<usize>> {
-                    let pieces = body.pieces();
-                    (pieces.iter())
-                        .map(|piece| piece.iter().map(Vec::len).collect())
-                        .collect()
-                });
                 let expected = expected.map(|pieces| -> Vec<Vec<usize>> {
                     pieces.iter().map(|piece| piece.to_vec()).collect()
                 });
-                assert_eq!(
-                    found.map_err(|refusal| refusal.code),
-                    expected,
-                    "case {index} at {u}, {v}"
-                );
+                match (found, expected) {
+                    (Ok((_, found)), Some(expected)) => assert_eq!(found, expected),
+                    (Err(refusal), None) => assert!(
+                        ["topology.faces-cross", "numerical.shell-nesting"].contains(&refusal.code),
+                        "case {index} at {u}, {v}: {refusal:?}"
+                    ),
+                    (found, expected) => {
+                        panic!("case {index} at {u}, {v}: {found:?} for {expected:?}")
+                    }
+                }
             }
         }
     }

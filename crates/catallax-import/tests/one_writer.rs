@@ -7,6 +7,8 @@ mod analytic;
 #[path = "../../catallax-topology/tests/common/cones.rs"]
 #[allow(dead_code)]
 mod cones;
+#[path = "../../catallax-topology/tests/common/parts.rs"]
+mod parts;
 #[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube;
 #[path = "../../catallax-topology/tests/common/unit_circle.rs"]
@@ -16,32 +18,32 @@ mod unit_circle;
 mod winding_bore;
 
 use catallax_import::assembly::split_step_assembly;
-use catallax_import::tolerant::edit::{
-    EditSolid, Published, write_fitted, write_fitted_as, write_opened,
-};
+use catallax_import::tolerant::edit::{EditSolid, Published, write_fitted, write_opened};
 use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalPatch, Surface, Vector3,
 };
-use catallax_topology::numerical::{self as n, Admission, NumericalDefinition};
+use catallax_topology::BodyKind;
+use catallax_topology::numerical::{FittedBody, sewn};
 use cones::periodic as fixture;
+use parts::{PartEdge, Parts, within};
 use std::f64::consts::PI;
 use tube::q;
 
-fn within(tolerance: &str) -> n::NumericalOptions {
-    n::NumericalOptions {
-        tolerance_mm: q(tolerance),
-        vertex_tolerance_mm: None,
-    }
+fn admitted(parts: Parts) -> FittedBody {
+    let dec = &mut Decider::default();
+    parts.solid(Default::default(), dec).unwrap()
 }
 
-fn admitted(definition: NumericalDefinition) -> Admission {
-    n::build(definition, Default::default(), &mut Decider::default()).unwrap()
+fn written(body: &FittedBody) -> Published {
+    named(body, "part")
 }
 
-fn written(body: &Admission) -> Published {
-    write_fitted(body, None, &mut Decider::default()).unwrap()
+fn named(body: &FittedBody, name: &str) -> Published {
+    let (dec, within) = (&mut Decider::default(), &body.options.tolerance_mm);
+    let solid = EditSolid::of_model_within(&body.model, body.body, within, dec).unwrap();
+    solid.named(name).publish(dec).unwrap()
 }
 
 /// The faces and the volume of the body in a file, read with nothing but the file.
@@ -62,7 +64,7 @@ fn read(file: &Published) -> (usize, f64, f64) {
 }
 
 #[track_caller]
-fn holds(name: &str, body: &Admission, faces: usize, volume: f64) -> Published {
+fn holds(name: &str, body: &FittedBody, faces: usize, volume: f64) -> Published {
     let file = written(body);
     let (found, value, error) = read(&file);
     assert_eq!(found, faces, "{name}: faces");
@@ -71,8 +73,8 @@ fn holds(name: &str, body: &Admission, faces: usize, volume: f64) -> Published {
         "{name}: volume {value} within {error}, not {volume}"
     );
     // The file states what the body needs, and no more than it was admitted within.
-    let largest = body.tolerances().largest_mm();
-    let limit = body.evidence().tolerance_mm().max(&largest).clone();
+    let largest = body.largest_mm();
+    let limit = body.options.tolerance_mm.clone().max(largest.clone());
     assert!(file.tolerance_mm >= largest, "{name}: states too little");
     assert!(
         file.tolerance_mm <= (&limit + &file.rounding_mm) * q("1.000000000000001"),
@@ -150,7 +152,7 @@ fn an_edge_is_written_without_the_rest_of_its_curve() {
         )
         .unwrap(),
     );
-    let body = n::build(d, within("1/10000000"), &mut dec).unwrap();
+    let body = d.solid(within("1/10000000"), &mut dec).unwrap();
     let file = holds("curve that comes back", &body, 10, 12.0);
     let text = std::str::from_utf8(&file.bytes).unwrap();
     assert!(
@@ -195,7 +197,7 @@ fn a_flat_spline_wall_is_read_again() {
 fn a_gap_that_was_admitted_is_stated() {
     let mut off = tube::tube();
     off.vertices[0].position[0] = &off.vertices[0].position[0] + &q("0.005");
-    let off = n::build(off, within("0.01"), &mut Decider::default()).unwrap();
+    let off = off.solid(within("0.01"), &mut Decider::default()).unwrap();
 
     let mut parted = tube::tube();
     let (kept, second) = (parted.edges[0].vertices[0], parted.vertices.len());
@@ -204,13 +206,11 @@ fn a_gap_that_was_admitted_is_stated() {
     vertex.position[0] = &vertex.position[0] + &q("0.005");
     parted.vertices.push(vertex);
     parted.edges[0].vertices[0] = second;
-    let sewn = n::sew(
-        &parted,
-        &[[kept, second]],
-        within("0.01"),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let (dec, pairs) = (&mut Decider::default(), [[kept, second]]);
+    let (edit, _) = sewn(&parted.laid(false).unwrap(), &pairs, &q("0.01"), dec).unwrap();
+    let shells = edit.solid_shells(dec).unwrap();
+    let solid = BodyKind::Solid;
+    let sewn = FittedBody::measured(edit, solid, &shells, within("0.01"), dec).unwrap();
     for (name, body) in [("corner off its edges", off), ("sewn corner", sewn)] {
         let file = written(&body);
         let (faces, value, error) = read(&file);
@@ -219,10 +219,7 @@ fn a_gap_that_was_admitted_is_stated() {
             (value - 12.0).abs() <= error,
             "{name}: {value} within {error}"
         );
-        assert!(
-            file.tolerance_mm >= body.tolerances().largest_mm(),
-            "{name}"
-        );
+        assert!(file.tolerance_mm >= body.largest_mm(), "{name}");
         assert!(file.tolerance_mm <= q("0.010001"), "{name}");
     }
 }
@@ -251,7 +248,7 @@ fn a_rim_that_starts_away_from_its_corner_is_read_again() {
     let turn = Ball::pi(128).mid() * q("2");
     for (start, way) in [("1/4", [0, -1]), ("3/4", [0, 1]), ("-5/4", [0, 1])] {
         let mut d = fixture::bore();
-        let rims = |edge: &&mut n::NumericalEdge| matches!(edge.curve, Curve::Circle(_));
+        let rims = |edge: &&mut PartEdge| matches!(edge.curve, Curve::Circle(_));
         let rim = d.edges.iter_mut().find(rims).unwrap();
         let Curve::Circle(circle) = &mut rim.curve else {
             unreachable!()
@@ -375,26 +372,19 @@ fn a_body_keeps_its_name_in_its_file() {
         (r"maker's C:\part", r"'maker''s C:\\part'"),
         ("支架", r"'\X2\652F\X0\\X2\67B6\X0\'"),
     ] {
-        let mut d = tube::tube();
-        d.name = name.into();
-        let file = written(&admitted(d));
+        let file = named(&admitted(tube::tube()), name);
         let own = [name, name, spelled].map(String::from);
         assert_eq!(names(&file.bytes), own);
         assert_eq!(names(&written_again(&file.bytes).bytes), own, "again");
     }
-    // The name a recipe has is the one its result is written under.
-    let body = admitted(tube::tube());
-    let named = |name| write_fitted_as(&body, name, None, &mut Decider::default()).unwrap();
-    assert_eq!(names(&named("Lid").bytes), ["Lid", "Lid", "'Lid'"]);
-    let own = "square-through-hole";
-    assert_eq!(names(&named("").bytes), [own, own, &format!("'{own}'")]);
 }
 
 /// Other programs name a part and the solid in it apart. Where one has no name, the
 /// other stands in for it.
 #[test]
 fn a_solid_and_its_product_keep_names_of_their_own() {
-    let file = String::from_utf8(written(&admitted(tube::tube())).bytes).unwrap();
+    let file = named(&admitted(tube::tube()), "square-through-hole");
+    let file = String::from_utf8(file.bytes).unwrap();
     let own = "'square-through-hole'";
     let product = format!("PRODUCT({own},{own},");
     let solid = format!("MANIFOLD_SOLID_BREP({own},");
@@ -419,7 +409,7 @@ fn writing_stops_at_the_work_limit() {
     let body = admitted(tube::tube());
     let (result, work) = with_operation_budget(1, || {
         let mut dec = Decider::default();
-        write_fitted(&body, None, &mut dec)
+        write_fitted(&body.model, body.body, &q("0.01"), &mut dec)
     });
     assert!(work.exhausted);
     assert_eq!(result.unwrap_err().code, "numbers.operation-budget");

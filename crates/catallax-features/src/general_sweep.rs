@@ -11,11 +11,8 @@ use catallax_shapes::{
     Surface, Vector3,
 };
 use catallax_topology::{
-    BodyId, Model, Sense,
-    numerical::{
-        self, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions, NumericalTrim,
-        NumericalVertex, tolerance::BodyFrame,
-    },
+    BodyEdit, BodyId, EdgeUse, Model, Sense, UseCopy,
+    numerical::{self, NumericalOptions},
 };
 use serde::{Deserialize, Serialize};
 
@@ -675,10 +672,6 @@ impl Frame {
         let y = vector(self.y)?;
         Plane::new(point(self.origin)?, x.cross(&y), x, dec)
     }
-    fn uv(&self, p: V) -> Result<[Rational; 2], Refusal> {
-        let delta = sub(p, self.origin);
-        Ok([rational(dot(delta, self.x))?, rational(dot(delta, self.y))?])
-    }
 }
 
 struct Section {
@@ -705,21 +698,9 @@ fn cubic(p: &[V; 4], t: f64) -> V {
 /// Builds an editable result without promoting fitted geometry into exact answers.
 pub fn build(recipe: &SweepRecipe, dec: &mut Decider) -> Result<Swept, Refusal> {
     guarded(|| {
-        let (definition, checks, _) = definition(recipe, dec)?;
-        let positions: Vec<_> = definition
-            .vertices
-            .iter()
-            .map(|vertex| vertex.position.clone())
-            .collect();
-        let floor = BodyFrame::of_points(&positions).floor_mm();
-        let shells = model_body::one_shell(&definition);
-        let held = model_body::build(&definition, &[], &shells, &BTreeMap::new())?.admit(
-            &definition,
-            floor,
-            options(recipe),
-            Apart::Carried,
-            dec,
-        )?;
+        let (edit, checks, _) = laid_out(recipe, dec)?;
+        let (floor, shells) = (model_body::floor_mm(&edit)?, edit.one_shell());
+        let held = model_body::admit(edit, &shells, floor, options(recipe), Apart::Carried, dec)?;
         Ok(Swept {
             recipe: recipe.clone(),
             held,
@@ -728,10 +709,12 @@ pub fn build(recipe: &SweepRecipe, dec: &mut Decider) -> Result<Swept, Refusal> 
     })
 }
 
-fn definition(
+/// The fitted walls and caps of a sweep, before anything is measured, with the role of
+/// each face.
+fn laid_out(
     recipe: &SweepRecipe,
     dec: &mut Decider,
-) -> Result<(NumericalDefinition, SweepChecks, Vec<catallax_recipe::Role>), Refusal> {
+) -> Result<(BodyEdit, SweepChecks, Vec<catallax_recipe::Role>), Refusal> {
     if recipe.name.trim().is_empty()
         || recipe.tolerance_mm.value().sign() != Sign::Positive
         || recipe.end_scale.value().sign() != Sign::Positive
@@ -1019,7 +1002,7 @@ fn definition(
         return Err(bad("the initial sweep direction lies in the profile plane"));
     }
     let positive = orientation > 0.0;
-    let mut assembly = Assembly::new(recipe.name.clone(), recipe.loops.len(), positive);
+    let mut assembly = Assembly::new(recipe.loops.len(), positive);
     let degree = if linear { 1 } else { 3 };
     for (lp, chart, coordinates, forward, segment) in charts {
         for (station, section) in sections.iter().enumerate() {
@@ -1060,7 +1043,7 @@ fn definition(
         }
     }
     assembly.caps(frame.at(0.0, dec)?, frame.at(1.0, dec)?, dec)?;
-    Ok((assembly.definition, checks, assembly.roles))
+    Ok((assembly.edit, checks, assembly.roles))
 }
 
 fn affine_row(frame: Frame, p: &[Rational; 2]) -> Result<[Rational; 3], Refusal> {
@@ -1096,22 +1079,17 @@ fn exact_controls(frames: [Frame; 4], p: V) -> Result<[Point3; 4], Refusal> {
 type VertexKey = (usize, Rational, Rational);
 type EdgeKey = (usize, usize, Rational, Rational, Rational);
 struct Assembly {
-    definition: NumericalDefinition,
+    edit: BodyEdit,
     vertices: BTreeMap<VertexKey, usize>,
     edges: BTreeMap<EdgeKey, usize>,
-    caps: Vec<[Vec<(Rational, NumericalTrim)>; 2]>,
+    caps: Vec<[Vec<(Rational, EdgeUse)>; 2]>,
     positive: bool,
     roles: Vec<catallax_recipe::Role>,
 }
 impl Assembly {
-    fn new(name: String, loops: usize, positive: bool) -> Self {
+    fn new(loops: usize, positive: bool) -> Self {
         Self {
-            definition: NumericalDefinition {
-                name,
-                vertices: Vec::new(),
-                edges: Vec::new(),
-                faces: Vec::new(),
-            },
+            edit: BodyEdit::new(),
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
             caps: (0..loops).map(|_| [Vec::new(), Vec::new()]).collect(),
@@ -1136,11 +1114,8 @@ impl Assembly {
                 .ok_or_else(|| bad("fitted control is not rational"))
         };
         let position = [coordinate(&p.x)?, coordinate(&p.y)?, coordinate(&p.z)?];
-        let id = self.definition.vertices.len();
-        self.definition.vertices.push(NumericalVertex {
-            key: format!("vertex/{lp}/{}/{v}", key.1),
-            position,
-        });
+        let name = format!("vertex/{lp}/{}/{v}", key.1);
+        let id = self.edit.add_vertex(&name, position);
         self.vertices.insert(key, id);
         Ok(id)
     }
@@ -1203,13 +1178,12 @@ impl Assembly {
             let edge = if let Some(id) = self.edges.get(&key) {
                 *id
             } else {
-                let id = self.definition.edges.len();
-                self.definition.edges.push(NumericalEdge {
-                    key: format!("edge/{lp}/{}/{}/{}/{}", key.1, key.2, key.3, key.4),
-                    curve: Curve::BSpline(patch.boundary(side)),
-                    vertices: ends.map(|i| vertices[i]),
-                    parameters: [key.3.clone(), key.4.clone()],
-                });
+                let id = self.edit.add_edge(
+                    &format!("edge/{lp}/{}/{}/{}/{}", key.1, key.2, key.3, key.4),
+                    Curve::BSpline(patch.boundary(side)),
+                    ends.map(|i| vertices[i]),
+                    [key.3.clone(), key.4.clone()],
+                )?;
                 self.edges.insert(key, id);
                 id
             };
@@ -1220,50 +1194,28 @@ impl Assembly {
             if sense == Sense::Reversed {
                 ends.reverse();
             }
-            let trim = NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge,
-                sense,
-                uv: ends.map(|i| uv[i].clone()),
-            };
+            let places = UseCopy::Straight(ends.map(|i| uv[i].clone()));
+            trims.push(EdgeUse::new(edge, sense, places));
             if (first && side == SplineBoundary::VMin) || (last && side == SplineBoundary::VMax) {
                 let cap = usize::from(side == SplineBoundary::VMax);
-                let frame = &section.frames[cap * 3];
-                let mut ends = ends;
-                ends.reverse();
-                let positions = ends.map(|i| {
-                    let at = &p[indices[i]];
-                    [
-                        at.x.as_rational().expect("fitted control").to_f64_nearest(),
-                        at.y.as_rational().expect("fitted control").to_f64_nearest(),
-                        at.z.as_rational().expect("fitted control").to_f64_nearest(),
-                    ]
-                });
-                self.caps[lp][cap].push((
-                    b[0][0].clone(),
-                    NumericalTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        edge,
-                        sense: flip(sense),
-                        uv: [frame.uv(positions[0])?, frame.uv(positions[1])?],
-                    },
-                ));
+                let own = EdgeUse::new(edge, flip(sense), UseCopy::Foot);
+                self.caps[lp][cap].push((b[0][0].clone(), own));
             }
-            trims.push(trim);
         }
         if !forward {
             trims.reverse();
         }
-        self.definition.faces.push(NumericalFace {
-            key: format!("side/{lp}/{segment}/{station}/{}", b[0][0]),
-            surface: Surface::BSpline(patch.clone().into()),
-            sense: if forward {
+        self.edit.add_face(
+            &format!("side/{lp}/{segment}/{station}/{}", b[0][0]),
+            Surface::BSpline(patch.clone().into()),
+            if forward {
                 Sense::Same
             } else {
                 Sense::Reversed
             },
-            loops: vec![trims],
-        });
+            &[trims],
+            Vec::new(),
+        )?;
         self.roles.push(catallax_recipe::Role::Side {
             segment: segment.clone(),
             path: None,
@@ -1279,18 +1231,16 @@ impl Assembly {
                 let mut remaining: Vec<_> = rows.into_iter().map(|(_, t)| t).collect();
                 let mut walk = Vec::new();
                 let first = remaining.pop().ok_or_else(|| bad("missing cap boundary"))?;
-                let finish = |t: &NumericalTrim| {
-                    self.definition.edges[t.edge].vertices[usize::from(t.sense == Sense::Same)]
-                };
+                let finish =
+                    |t: &EdgeUse| self.edit.edge_ends(t.edge)[usize::from(t.sense == Sense::Same)];
                 let mut at = finish(&first);
                 walk.push(first);
                 while !remaining.is_empty() {
                     let next = remaining
                         .iter()
                         .position(|t| {
-                            self.definition.edges[t.edge].vertices
-                                [usize::from(t.sense == Sense::Reversed)]
-                                == at
+                            let ends = self.edit.edge_ends(t.edge);
+                            ends[usize::from(t.sense == Sense::Reversed)] == at
                         })
                         .ok_or_else(|| bad("cap boundary does not form a connected walk"))?;
                     let t = remaining.remove(next);
@@ -1299,16 +1249,17 @@ impl Assembly {
                 }
                 loops.push(walk);
             }
-            self.definition.faces.push(NumericalFace {
-                key: if cap == 0 { "start" } else { "end" }.into(),
-                surface: Surface::Plane(frame.plane(dec)?),
-                sense: if (cap == 0) == self.positive {
+            self.edit.add_face(
+                if cap == 0 { "start" } else { "end" },
+                Surface::Plane(frame.plane(dec)?),
+                if (cap == 0) == self.positive {
                     Sense::Reversed
                 } else {
                     Sense::Same
                 },
-                loops,
-            });
+                &loops,
+                Vec::new(),
+            )?;
             self.roles.push(if cap == 0 {
                 catallax_recipe::Role::Start
             } else {

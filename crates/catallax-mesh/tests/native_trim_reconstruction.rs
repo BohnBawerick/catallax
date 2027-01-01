@@ -6,6 +6,8 @@
 mod bore;
 #[path = "common/drawing.rs"]
 mod drawing;
+#[path = "../../catallax-topology/tests/common/parts.rs"]
+mod parts;
 #[path = "../../catallax-topology/tests/common/analytic.rs"]
 #[allow(dead_code)]
 mod quarter;
@@ -878,16 +880,13 @@ fn tapered_plugs_are_covered_once_within_the_chord_target() {
 /// sixteen steps a turn, 0.019 mm off the bore's wall.
 #[test]
 fn a_fitted_bore_is_covered_once_within_the_chord_target() {
-    use catallax_topology::numerical::{NumericalOptions, build};
-    let body = build(
-        bore::bore(),
-        NumericalOptions::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let options = Default::default();
+    let body = bore::bore()
+        .solid(options, &mut Decider::default())
+        .unwrap();
     let view = drawing::of_model(
-        body.solid().0,
-        body.solid().1,
+        &body.model,
+        body.body,
         &PreviewOptions::default(),
         &mut Decider::default(),
     )
@@ -913,20 +912,20 @@ fn a_fitted_bore_is_covered_once_within_the_chord_target() {
 /// refused: their triangles reach the corner, and cover that much less.
 #[test]
 fn a_corner_off_its_faces_by_its_tolerance_draws_at_a_finer_chord() {
-    use catallax_topology::numerical::{NumericalOptions, admit_import};
-    let mut definition = quarter::quarter();
-    definition.vertices[0].position[2] = Rational::parse("0.015").unwrap();
+    use catallax_topology::numerical::NumericalOptions;
+    let mut parts = quarter::quarter();
+    parts.vertices[0].position[2] = Rational::parse("0.015").unwrap();
     let options = NumericalOptions {
         tolerance_mm: Rational::parse("0.01").unwrap(),
-        vertex_tolerance_mm: None,
+        vertex_tolerance_mm: Some(Rational::parse("0.02").unwrap()),
     };
     let dec = &mut Decider::default();
-    let body = admit_import(definition, Vec::new(), options, dec).unwrap();
+    let body = parts.solid(options, dec).unwrap();
     let fine = PreviewOptions {
         chord_tolerance: Rational::parse("0.001").unwrap(),
         ..PreviewOptions::default()
     };
-    let view = drawing::of_model(body.solid().0, body.solid().1, &fine, dec).unwrap();
+    let view = drawing::of_model(&body.model, body.body, &fine, dec).unwrap();
     assert_eq!(view.faces.len(), 5);
     assert_covered_once(&view, &|_, _| 0.0);
     let volume = volume(&view);

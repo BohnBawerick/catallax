@@ -6,8 +6,7 @@
 //! measures every edge use, end and loop again under the stated tolerance.
 
 use catallax_numbers::Ball;
-use catallax_shapes::{BSplineCurve, Point3};
-use catallax_topology::numerical::{CopyTag, NumericalNativeTrim};
+use catallax_shapes::Point3;
 use catallax_trace::curve_fit::approximate_within_at;
 use catallax_trace::spline::BSplineCurve as Curve64;
 use catallax_trace::vector::Vector3;
@@ -126,7 +125,7 @@ impl CylinderChart {
     }
 
     /// The u/v curve of one use of an elliptic arc, at the edge's own
-    /// parameter, and its u/v ends in traversal order.
+    /// parameter.
     ///
     /// The declared points are those of the use's two vertices in traversal
     /// order, the first already on the branch of the use before it. The
@@ -138,25 +137,20 @@ impl CylinderChart {
     pub(super) fn trim(
         &self,
         face: &crate::Face,
-        boundary: usize,
-        use_index: usize,
-        edge: &n::NumericalEdge,
-        declared: [[Rational; 2]; 2],
+        edit: &BodyEdit,
+        edge: usize,
+        declared: UseEnds,
         sense: Sense,
         options: &n::NumericalOptions,
-        native: &mut Vec<NumericalNativeTrim>,
         dec: &mut Decider,
-    ) -> Result<[[Rational; 2]; 2], ImportError> {
+    ) -> Result<Placed, ImportError> {
         use std::f64::consts::TAU;
 
-        let mut interval = edge.parameters.clone();
+        let (curve, key) = (edit.curve(edge), edit.edge_key(edge));
+        let parameters = edit.parameters(edge);
+        let mut interval = parameters.map(Clone::clone);
         interval.sort();
-        let first = if sense == Sense::Same {
-            &edge.parameters[0]
-        } else {
-            &edge.parameters[1]
-        };
-        let ascending = first == &interval[0];
+        let ascending = *parameters[usize::from(sense == Sense::Reversed)] == interval[0];
         let range = interval.each_ref().map(f64_of);
         let tolerance = f64_of(&options.tolerance_mm);
         let drop_limit = tolerance / DROP_SHARE as f64;
@@ -174,7 +168,7 @@ impl CylinderChart {
             let mut end_gap = 0.0f64;
             for step in 0..ts.len() {
                 let at = if ascending { step } else { last - step };
-                let p = edge_point(&edge.curve, ts[at], dec)?;
+                let p = edge_point(curve, ts[at], dec)?;
                 let (mut uv, gap) = self.drop(p);
                 if step == 0 || step == last {
                     // The edge's own end may drop beside its vertex's point.
@@ -184,7 +178,7 @@ impl CylinderChart {
                 } else if gap > drop_limit {
                     return Err(refused(
                         face,
-                        format!("edge {} lies {gap:e} mm from the cylinder", edge.key),
+                        format!("edge {} lies {gap:e} mm from the cylinder", key),
                     ));
                 }
                 uv[0] += TAU * ((previous - uv[0]) / TAU).round();
@@ -193,12 +187,13 @@ impl CylinderChart {
             }
             let arrived = if ascending { uvs[last] } else { uvs[0] };
             let turns = ((arrived[0] - end[0]) / TAU).round();
-            if edge.vertices[0] == edge.vertices[1] && turns != 0.0 {
+            let [from, to] = edit.edge_ends(edge);
+            if from == to && turns != 0.0 {
                 return Err(refused(
                     face,
                     format!(
                         "closed edge {} winds round the cylinder and needs a paired seam",
-                        edge.key
+                        key
                     ),
                 ));
             }
@@ -222,7 +217,7 @@ impl CylinderChart {
                         .curve
                         .evaluate_point(t)
                         .map_err(|_| unsupported("a u/v fit does not evaluate"))?;
-                    let on_edge = edge_point(&edge.curve, t, dec)?;
+                    let on_edge = edge_point(curve, t, dec)?;
                     let (dropped, _) = self.drop(on_edge);
                     worst = worst.max(distance(self.point([uv.x, uv.y]), self.point(dropped)));
                 }
@@ -230,7 +225,7 @@ impl CylinderChart {
                     chosen = Some(fit);
                     break;
                 }
-                failure = format!("edge {}: the u/v fit is {worst:e} mm off", edge.key);
+                failure = format!("edge {}: the u/v fit is {worst:e} mm off", key);
             }
             let Some(fit) = chosen else {
                 continue;
@@ -244,15 +239,12 @@ impl CylinderChart {
             } else {
                 [arrival.clone(), declared[0].clone()]
             };
-            native.push(NumericalNativeTrim {
-                face: face.name.clone(),
-                boundary,
-                use_index,
-                edge: edge.key.clone(),
-                curve: exact_uv_between(&fit.curve, &interval, ends, dec)?,
-                tag: CopyTag::FittedCylinder,
+            return Ok(Placed {
+                edge,
+                sense,
+                uv: [declared[0].clone(), arrival],
+                curve: Some(exact_uv_between(&fit.curve, &interval, ends, dec)?),
             });
-            return Ok([declared[0].clone(), arrival]);
         }
         Err(refused(face, failure))
     }

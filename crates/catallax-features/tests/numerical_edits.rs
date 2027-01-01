@@ -1,17 +1,21 @@
 //! N04 source -> sew -> dimension edit -> cut -> saved-definition replay.
 #[path = "../../catallax-topology/tests/common/tube.rs"]
 mod fixture;
+#[path = "../../catallax-topology/tests/common/parts.rs"]
+mod parts;
 use catallax_features::{
     evaluate_numerical,
     numerical::{NumericalEdit, NumericalOperation, NumericalRecipe},
 };
 use catallax_import::tolerant::edit::write_fitted;
-use catallax_numbers::{BudgetPolicy, Decider, NumericalCheck, with_operation_budget};
+use catallax_numbers::{BudgetPolicy, Decider, NumericalRepair, with_operation_budget};
 use catallax_shapes::{Curve, Surface};
-use catallax_topology::numerical::NumericalOptions;
+use catallax_topology::numerical::{FittedBody, NumericalOptions};
 use fixture::{q, tube};
+use parts::Parts;
 
-fn recipe() -> NumericalRecipe {
+/// The tube with one corner of an edge split off it, to be sewn.
+fn split() -> (Parts, [usize; 2]) {
     let mut source = tube();
     let keeper = source.edges[0].vertices[0];
     let removed = source.vertices.len();
@@ -20,9 +24,16 @@ fn recipe() -> NumericalRecipe {
     vertex.position[0] = &vertex.position[0] + &q("0.005");
     source.vertices.push(vertex);
     source.edges[0].vertices[0] = removed;
+    (source, [keeper, removed])
+}
+fn recipe() -> NumericalRecipe {
+    recipe_of(&split().0)
+}
+fn recipe_of(source: &Parts) -> NumericalRecipe {
     NumericalRecipe {
-        source,
-        sew: vec![[keeper, removed]],
+        name: "square-through-hole".into(),
+        source: source.laid(true).unwrap(),
+        sew: vec![split().1],
         options: NumericalOptions::default(),
         edits: vec![],
     }
@@ -56,29 +67,41 @@ fn cut(axis: usize, at: &str, keep_lower: bool) -> NumericalEdit {
         },
     )
 }
-fn step(body: &catallax_topology::numerical::Admission) -> Vec<u8> {
-    write_fitted(body, None, &mut Decider::default())
+fn step(body: &FittedBody) -> Vec<u8> {
+    let within = &body.options.tolerance_mm;
+    write_fitted(&body.model, body.body, within, &mut Decider::default())
         .unwrap()
         .bytes
 }
-fn volume(d: &catallax_topology::numerical::NumericalDefinition) -> catallax_numbers::Rational {
+/// The stored tolerance of every edge and vertex.
+fn stored(body: &FittedBody) -> Vec<Option<catallax_numbers::Rational>> {
+    let (model, solid) = (&body.model, body.body);
+    let edges = model.edges_of_body(solid).into_iter();
+    let vertices = model.vertices_of_body(solid).into_iter();
+    edges
+        .map(|edge| model.edge(edge).tolerance.as_ref())
+        .chain(vertices.map(|vertex| model.vertex(vertex).tolerance.as_ref()))
+        .map(|tolerance| tolerance.map(|tolerance| tolerance.mm().clone()))
+        .collect()
+}
+fn volume(body: &FittedBody) -> catallax_numbers::Rational {
     // Independent oriented polygon tetrahedra, including the negative hole loops.
+    let d = body.edit().unwrap();
     let mut six = q("0");
-    for face in &d.faces {
-        for boundary in &face.loops {
+    for face in 0..d.faces().len() {
+        for boundary in d.uses(face).unwrap() {
             let points: Vec<_> = boundary
                 .iter()
-                .map(|t| {
-                    let e = &d.edges[t.edge];
-                    &d.vertices
-                        [e.vertices[usize::from(t.sense == catallax_topology::Sense::Reversed)]]
-                    .position
+                .map(|own| {
+                    let ends = d.edge_ends(own.edge);
+                    let from = ends[usize::from(own.sense == catallax_topology::Sense::Reversed)];
+                    d.position(from).unwrap()
                 })
                 .collect();
-            let a = points[0];
+            let a = &points[0];
             for i in 1..points.len() - 1 {
-                let b = points[i];
-                let c = points[i + 1];
+                let b = &points[i];
+                let c = &points[i + 1];
                 six = six
                     + a[0].clone() * (&b[1] * &c[2] - &b[2] * &c[1])
                     + a[1].clone() * (&b[2] * &c[0] - &b[0] * &c[2])
@@ -92,22 +115,20 @@ fn volume(d: &catallax_topology::numerical::NumericalDefinition) -> catallax_num
 #[test]
 fn dimension_then_cut_replays_origins_repairs_current_checks_and_step() {
     let original = evaluate_numerical(&recipe(), &mut Decider::default()).unwrap();
-    assert_eq!(volume(original.body().definition()), q("12"));
+    assert_eq!(volume(original.body()), q("12"));
     let resized = original.edit(resize(2), &mut Decider::default()).unwrap();
-    assert_eq!(volume(resized.body().definition()), q("24"));
+    assert_eq!(volume(resized.body()), q("24"));
     let final_body = resized
         .edit(cut(2, "1.5", true), &mut Decider::default())
         .unwrap();
-    assert_eq!(volume(final_body.body().definition()), q("18"));
-    assert_eq!(final_body.body().counts(), original.body().counts());
-    assert_eq!(final_body.body().evidence().tolerance_mm(), &q("0.002"));
-    assert_eq!(
-        final_body.body().evidence().repairs(),
-        original.body().evidence().repairs()
+    assert_eq!(volume(final_body.body()), q("18"));
+    let counts = |body: &FittedBody| body.model.counts(body.body);
+    assert_eq!(counts(final_body.body()), counts(original.body()));
+    assert_eq!(final_body.body().options.tolerance_mm, q("0.002"));
+    assert_eq!(final_body.repairs(), original.repairs());
+    assert!(
+        matches!(original.repairs(), [NumericalRepair::VertexMoved { vertex, .. }] if vertex == "split-endpoint")
     );
-    assert!(original.body().evidence().checks().iter().any(
-        |c| matches!(c,NumericalCheck::Passed{name,..} if name=="sewing.explicit-vertex-pair")
-    ));
     for (key, origins) in original.face_origins() {
         assert!(origins.is_subset(&final_body.face_origins()[key]));
     }
@@ -117,12 +138,12 @@ fn dimension_then_cut_replays_origins_repairs_current_checks_and_step() {
     assert_eq!(parsed.to_json().unwrap(), saved);
     let replay = evaluate_numerical(&parsed, &mut Decider::default()).unwrap();
     assert_eq!(replay.face_origins(), final_body.face_origins());
-    assert_eq!(replay.body().evidence(), final_body.body().evidence());
+    assert_eq!(stored(replay.body()), stored(final_body.body()));
     assert_eq!(step(replay.body()), step(final_body.body()));
     let direct_replay =
         catallax_features::replay_numerical(&saved, &mut Decider::default()).unwrap();
-    assert_eq!(direct_replay.body().evidence(), replay.body().evidence());
-    assert_eq!(volume(original.body().definition()), q("12"));
+    assert_eq!(stored(direct_replay.body()), stored(replay.body()));
+    assert_eq!(volume(original.body()), q("12"));
     if let Ok(dir) = std::env::var("CATALLAX_N04_CAPTURE") {
         std::fs::write(std::path::Path::new(&dir).join("recipe.json"), saved).unwrap();
         std::fs::write(
@@ -136,7 +157,7 @@ fn dimension_then_cut_replays_origins_repairs_current_checks_and_step() {
         let (answer, work) = with_operation_budget(20_000_000, || {
             evaluate_numerical(&parsed, &mut Decider::default())
         });
-        assert_eq!(answer.unwrap().body().evidence(), replay.body().evidence());
+        assert_eq!(stored(answer.unwrap().body()), stored(replay.body()));
         assert!(!work.exhausted);
         if let Some(expected) = expected_work {
             assert_eq!(work.used, expected);
@@ -171,12 +192,12 @@ fn refused_edits_and_replay_are_atomic_and_share_the_request_limit() {
         assert_eq!(original.recipe().to_json().unwrap(), before);
         assert_eq!(step(original.body()), bytes);
     }
-    let mut raw = recipe();
-    let Surface::Plane(p) = &mut raw.source.faces[0].surface else {
+    let (mut raw, _) = split();
+    let Surface::Plane(p) = &mut raw.faces[0].surface else {
         panic!("plane")
     };
     p.origin.z = p.origin.z.clone() + q("0.003").into();
-    let noisy = evaluate_numerical(&raw, &mut Decider::default()).unwrap();
+    let noisy = evaluate_numerical(&recipe_of(&raw), &mut Decider::default()).unwrap();
     let error = noisy.edit(resize(2), &mut Decider::default()).unwrap_err();
     assert_eq!(error.code, "numbers.numerical-tolerance-exceeded");
     let mut raw = recipe();
@@ -207,12 +228,12 @@ fn refused_edits_and_replay_are_atomic_and_share_the_request_limit() {
 #[test]
 fn lower_cut_and_cyclic_coordinate_frame_preserve_the_hole_and_material() {
     // Cycle x,y,z to y,z,x, a proper rotation, then translate all source carriers.
-    let mut r = recipe();
-    for v in &mut r.source.vertices {
+    let (mut source, _) = split();
+    for v in &mut source.vertices {
         v.position.rotate_right(1);
         v.position[0] = &v.position[0] + &q("10");
     }
-    for e in &mut r.source.edges {
+    for e in &mut source.edges {
         let Curve::Line(l) = &mut e.curve else {
             panic!("line")
         };
@@ -223,7 +244,7 @@ fn lower_cut_and_cyclic_coordinate_frame_preserve_the_hole_and_material() {
         );
         (l.dir.x, l.dir.y, l.dir.z) = (l.dir.z.clone(), l.dir.x.clone(), l.dir.y.clone());
     }
-    for f in &mut r.source.faces {
+    for f in &mut source.faces {
         let Surface::Plane(p) = &mut f.surface else {
             panic!("plane")
         };
@@ -236,12 +257,14 @@ fn lower_cut_and_cyclic_coordinate_frame_preserve_the_hole_and_material() {
             (v.x, v.y, v.z) = (v.z.clone(), v.x.clone(), v.y.clone());
         }
     }
+    let mut r = recipe_of(&source);
     r.edits = vec![resize(0), cut(0, "10.5", false)];
     let body = evaluate_numerical(&r, &mut Decider::default()).unwrap();
-    assert_eq!(volume(body.body().definition()), q("18"));
+    assert_eq!(volume(body.body()), q("18"));
     assert!(body.face_origins()["f1"].contains("edit:trim/cap"));
-    assert_eq!(body.body().definition().faces[0].loops.len(), 2);
-    assert_eq!(body.body().definition().faces[1].loops.len(), 2);
+    let laid = body.body().edit().unwrap();
+    assert_eq!(laid.uses(0).unwrap().len(), 2);
+    assert_eq!(laid.uses(1).unwrap().len(), 2);
     let parsed = NumericalRecipe::parse(&r.to_json().unwrap(), &mut Decider::default()).unwrap();
     assert_eq!(
         step(
@@ -270,21 +293,19 @@ fn decoding_is_charged_before_json_parsing() {
 
 #[test]
 fn non_axial_retained_trace_refuses_literal_clip() {
-    let mut r = recipe();
-    let edge = r
-        .source
+    let (mut source, _) = split();
+    let edge = source
         .edges
         .iter_mut()
         .find(|e| {
-            r.source.vertices[e.vertices[0]].position[2]
-                != r.source.vertices[e.vertices[1]].position[2]
+            source.vertices[e.vertices[0]].position[2] != source.vertices[e.vertices[1]].position[2]
         })
         .unwrap();
     let Curve::Line(line) = &mut edge.curve else {
         panic!("line")
     };
     line.dir.x = q("0.0001").into();
-    let original = evaluate_numerical(&r, &mut Decider::default()).unwrap();
+    let original = evaluate_numerical(&recipe_of(&source), &mut Decider::default()).unwrap();
     let resized = original.edit(resize(2), &mut Decider::default()).unwrap();
     assert!(
         resized

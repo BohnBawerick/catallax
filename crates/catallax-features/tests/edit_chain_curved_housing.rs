@@ -4,11 +4,10 @@
 //! arch's extrusion: a closed curve that winds once round the loft's axis.
 
 use catallax_features::EvaluationOutcome;
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{BSplineSurface, Curve, Point3, SplineSupport, Surface};
-use catallax_topology::{Loop, Model};
+use catallax_topology::{BodyEdit, Loop, Model};
 use serde_json::Value;
 
 const HOUSING: &str = include_str!("../../../tools/checkpoint/phase2/curved-housing.json");
@@ -287,27 +286,20 @@ fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
             evaluation.opened().is_none(),
             "middle {middle}: no edge is proved"
         );
-        let definition = evaluation.admission().unwrap().definition();
+        let body = BodyEdit::of(evaluation.model().unwrap(), evaluation.body().unwrap()).unwrap();
         // The loft's side, its bottom cap, the arch's floor and the round.
-        assert_eq!(definition.faces.len(), 4, "middle {middle}");
-        assert_eq!(definition.edges.len(), 5, "middle {middle}");
-        let (artifact, step_work) = with_operation_budget(100_000_000, || {
-            write_fitted(
-                evaluation.admission().unwrap(),
-                None,
-                &mut Decider::default(),
-            )
-        });
+        assert_eq!(body.faces().len(), 4, "middle {middle}");
+        assert_eq!(body.edges().len(), 5, "middle {middle}");
+        let (artifact, step_work) =
+            with_operation_budget(100_000_000, || evaluation.publish(&mut Decider::default()));
         assert!(!step_work.exhausted, "middle {middle}: {step_work:?}");
         artifact.unwrap_or_else(|error| panic!("middle {middle}: {error}"));
         // The witness: a ball of radius 2 centred off the round, along the
         // round's own normal, touches the loft and the arch, each measured by
         // an independent inverse of that surface.
         let support = |kind: fn(&Surface) -> Option<&BSplineSurface>| {
-            definition
-                .faces
-                .iter()
-                .find_map(|face| kind(&face.surface))
+            (0..body.faces().len())
+                .find_map(|face| kind(body.surface(face)))
                 .expect("a support face")
         };
         let loft = support(|surface| match surface {
@@ -351,12 +343,10 @@ fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
                 }
             }
         }
-        let round = definition
-            .faces
-            .iter()
-            .find(|face| face.key.contains("blend"))
+        let round = (0..body.faces().len())
+            .find(|face| body.face_key(*face).contains("blend"))
             .expect("the round");
-        let Surface::BSpline(SplineSupport::RationalAtlas(strip)) = &round.surface else {
+        let Surface::BSpline(SplineSupport::RationalAtlas(strip)) = body.surface(round) else {
             panic!("middle {middle}: the round is a numerical atlas");
         };
         let strip = strip.source();

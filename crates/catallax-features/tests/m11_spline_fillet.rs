@@ -15,7 +15,8 @@ use catallax_import::sha256_hex;
 use catallax_numbers::{Decider, Rational, Refusal, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{Curve, SplineSupport, Surface};
-use catallax_topology::{EdgeId, FaceId, Loop};
+use catallax_topology::numerical::FittedBody;
+use catallax_topology::{BodyKind, EdgeId, FaceId, Loop};
 use serde_json::{Value, json};
 
 /// The M10 application allowance.
@@ -725,13 +726,18 @@ fn m11_smooth_edge_names_the_missing_cross_chart_proof() {
     catallax_numbers::set_threads(None);
 }
 
+/// A rounded body once it is measured, and the carrier of its round.
+struct Rounded {
+    body: FittedBody,
+    fillet: catallax_shapes::NumericalSplineFillet,
+}
+
 /// The smooth loft as a numerical body, with the edge between its two
 /// station-chart side faces rounded at `radius`.
-#[allow(clippy::type_complexity)]
 fn round_the_smooth_loft(
     radius: &Rational,
 ) -> (
-    Result<catallax_features::fillet::numerical::NumericalFilletBuilt, Refusal>,
+    Result<Rounded, Refusal>,
     [catallax_shapes::RationalAtlas; 2],
     Rational,
 ) {
@@ -774,29 +780,34 @@ fn round_the_smooth_loft(
         atlas.clone()
     });
     let tolerance = q("1/10000000");
-    let options = catallax_topology::numerical::NumericalOptions {
-        tolerance_mm: tolerance.clone(),
-        vertex_tolerance_mm: None,
-    };
-    let (source, native) = catallax_features::numerical_embedding::definition_from_exact_model(
+    let (source, shells) = catallax_features::numerical_embedding::embedded(
         &built.model,
         built.result,
-        recipe.name.clone(),
         &tolerance,
         &mut dec,
     )
     .unwrap();
-    let source =
-        catallax_topology::numerical::build_with_native_trims(source, native, options, &mut dec)
-            .unwrap();
     let rounded = catallax_features::fillet::numerical::build(
-        source,
+        &source,
         &format!("{edge:?}"),
         "round",
-        radius.clone(),
-        tolerance.clone(),
+        radius,
+        &tolerance,
+        &tolerance,
         &mut dec,
-    );
+    )
+    .and_then(|made| {
+        let options = catallax_topology::numerical::NumericalOptions {
+            tolerance_mm: tolerance.clone(),
+            vertex_tolerance_mm: None,
+        };
+        let shells = made.edit.shells_with_new(shells)?;
+        let kind = BodyKind::Solid;
+        Ok(Rounded {
+            body: FittedBody::measured(made.edit, kind, &shells, options, &mut dec)?,
+            fillet: made.fillet,
+        })
+    });
     (rounded, supports, tolerance)
 }
 
@@ -804,13 +815,11 @@ fn round_the_smooth_loft(
 /// `fillet::numerical::build` (decision Q8, section 4.4 of the Checkpoint 2
 /// decisions). The smooth loft's seam edge is rounded at a radius drawn from
 /// a seed. Both rails of the blend face are tagged as rows of its surface
-/// with a zero bound, admission records that bound without measuring, and
-/// the full check on each rail must find the gap inside the bound plus its
+/// with a zero bound, which is not measured, and the full check on each rail must find the gap inside the bound plus its
 /// measurement error.
 #[test]
 fn the_rails_of_a_numerical_fillet_are_rows_of_its_blend_face() {
-    use catallax_numbers::NumericalCheck;
-    use catallax_topology::numerical::{CopyRule, CopyTag, audit_derived_copies};
+    use catallax_topology::numerical::{CopyRule, audit_traces};
     let mut seed = std::env::var("CATALLAX_TAG_SEED")
         .ok()
         .and_then(|text| text.parse::<u64>().ok())
@@ -833,39 +842,16 @@ fn the_rails_of_a_numerical_fillet_are_rows_of_its_blend_face() {
         let (rounded, work) =
             with_operation_budget(100_000_000, || round_the_smooth_loft(&radius).0.unwrap());
         assert!(!work.exhausted, "{work:?}");
-        let body = rounded.body();
-        let definition = body.definition();
-        let tagged: Vec<_> = definition
-            .faces
-            .iter()
-            .filter(|face| {
-                face.loops
-                    .iter()
-                    .flatten()
-                    .any(|trim| trim.tag != CopyTag::Independent)
-            })
-            .collect();
-        assert_eq!(tagged.len(), 1);
-        let blend = tagged[0];
+        let body = &rounded.body;
+        let rows = audit_traces(&body.model, body.body, &mut Decider::default()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].face, rows[1].face);
+        let surface = body.model.face(rows[0].face).surface;
         assert!(matches!(
-            blend.surface,
+            body.model.geom().surface(surface),
             Surface::BSpline(SplineSupport::RationalAtlas(_))
         ));
-        let recorded = body
-            .evidence()
-            .checks()
-            .iter()
-            .filter(|check| {
-                matches!(check, NumericalCheck::Samples { name, samples, .. }
-                    if name.ends_with("edge-surface-derived-bound")
-                        && samples.iter().all(|sample| sample.distance_upper_mm.is_zero()))
-            })
-            .count();
-        assert_eq!(recorded, 2);
-        let rows = audit_derived_copies(body, &mut Decider::default()).unwrap();
-        assert_eq!(rows.len(), 2);
         for row in &rows {
-            assert_eq!(row.face, blend.key);
             assert_eq!(row.rule, CopyRule::BlendRow);
             assert!(row.bound_mm.is_zero());
             assert!(row.holds(), "a blend rail is off its row: {row:?}");
@@ -888,11 +874,10 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
     assert!(!work.exhausted, "{work:?}");
     println!("numerical smooth-loft fillet: {} work", work.used);
     // Independent geometry checks do not consume the modeled app request.
-    let check_geometry = |rounded: &catallax_features::fillet::numerical::NumericalFilletBuilt,
-                          radius: &Rational| {
+    let check_geometry = |rounded: &Rounded, radius: &Rational| {
         let ((), proof_work) = with_operation_budget(100_000_000, || {
             let dec = Decider::default();
-            let fillet = rounded.fillet();
+            let fillet = &rounded.fillet;
             let radial_tolerance = &(&q("2") * radius) * &tolerance;
             for node in fillet.spine().nodes() {
                 for side in 0..2 {
@@ -921,17 +906,15 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
                     assert!((&square.hi() - &(radius * radius)).abs() <= radial_tolerance);
                 }
             }
-            for edge in rounded
-                .body()
-                .definition()
-                .edges
-                .iter()
-                .filter(|edge| edge.key.starts_with("round/cap/"))
-            {
-                let Curve::BSpline(curve) = &edge.curve else {
+            let body = rounded.body.edit().unwrap();
+            for edge in 0..body.edges().len() {
+                if !body.edge_key(edge).starts_with("round/cap/") {
+                    continue;
+                }
+                let Curve::BSpline(curve) = body.curve(edge) else {
                     panic!("cap cut must retain its native spline");
                 };
-                let vertex = &rounded.body().definition().vertices[edge.vertices[0]].position;
+                let vertex = body.position(body.edge_ends(edge)[0]).unwrap();
                 let height = if vertex[2].abs() < (&vertex[2] - &q("2")).abs() {
                     q("0")
                 } else {
@@ -952,33 +935,21 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
         );
     };
     check_geometry(&rounded, &radius);
-    let names = |body: &catallax_topology::numerical::Admission| {
-        (
-            body.definition()
-                .faces
-                .iter()
-                .map(|face| face.key.clone())
-                .collect::<std::collections::BTreeSet<_>>(),
-            body.definition()
-                .edges
-                .iter()
-                .map(|edge| edge.key.clone())
-                .collect::<std::collections::BTreeSet<_>>(),
-            body.definition()
-                .vertices
-                .iter()
-                .map(|vertex| vertex.key.clone())
-                .collect::<std::collections::BTreeSet<_>>(),
-        )
+    let names = |body: &FittedBody| {
+        let body = body.edit().unwrap();
+        let faces = (0..body.faces().len()).map(|face| body.face_key(face).to_owned());
+        let edges = (0..body.edges().len()).map(|edge| body.edge_key(edge).to_owned());
+        let vertices = (0..body.vertices().len()).map(|at| body.vertex_key(at).to_owned());
+        [faces.collect(), edges.collect(), vertices.collect()]
+            .map(|names: Vec<String>| names.into_iter().collect::<std::collections::BTreeSet<_>>())
     };
     let edited_radius = q("3/20");
-    let (edited, work) = with_operation_budget(100_000_000, || {
-        rounded.edit_radius(edited_radius.clone(), &mut Decider::default())
-    });
+    let (edited, work) =
+        with_operation_budget(100_000_000, || round_the_smooth_loft(&edited_radius).0);
     match edited {
         Ok(edited) => {
             assert!(!work.exhausted, "{work:?}");
-            assert_eq!(names(rounded.body()), names(edited.body()));
+            assert_eq!(names(&rounded.body), names(&edited.body));
             println!(
                 "numerical smooth-loft radius edit keeps names: {} work",
                 work.used
@@ -996,7 +967,8 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
     }
     if let Some(path) = std::env::var_os("CATALLAX_M11_STEP_OUT") {
         let (artifact, work) = with_operation_budget(100_000_000, || {
-            write_fitted(rounded.body(), None, &mut Decider::default())
+            let (body, within) = (&rounded.body, q("1/10000000"));
+            write_fitted(&body.model, body.body, &within, &mut Decider::default())
         });
         assert!(!work.exhausted, "{work:?}");
         std::fs::write(path, &artifact.unwrap().bytes).unwrap();

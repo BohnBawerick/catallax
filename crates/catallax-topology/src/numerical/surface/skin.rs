@@ -132,6 +132,9 @@ pub struct SkinOptions {
     /// shows it. Working out the largest that can takes many times as long, so
     /// what is told then is only a bound that no distance may pass.
     pub first_stop: bool,
+    /// Whether only the search for a place that stops the move is wanted. A
+    /// skin that nothing stops then comes back empty.
+    pub search_only: bool,
 }
 
 impl Default for SkinOptions {
@@ -141,6 +144,7 @@ impl Default for SkinOptions {
             join_mm: 5e-3,
             may_meet: false,
             first_stop: false,
+            search_only: false,
         }
     }
 }
@@ -355,6 +359,12 @@ fn moved(
             points: stop.points,
             largest_mm: found.distance.map(cut),
         }));
+    }
+    if options.search_only {
+        return Ok(MovedSkin {
+            skin: Skin::default(),
+            error_mm: Vec::new(),
+        });
     }
     build(skin, &carriers, &trims, &kinks, distance_mm, options, dec)
 }

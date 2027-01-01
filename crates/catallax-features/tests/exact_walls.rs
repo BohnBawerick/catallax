@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 fn recipe(steps: Value) -> Recipe {
     let id = steps.as_array().unwrap().last().unwrap()["id"].clone();
-    let value = json!({"format": catallax_recipe::FORMAT, "name": "part", "steps": steps, "result": id});
+    let value =
+        json!({"format": catallax_recipe::FORMAT, "name": "part", "steps": steps, "result": id});
     Recipe::parse(&value.to_string()).unwrap()
 }
 fn pose() -> Value {
@@ -134,7 +135,7 @@ fn pocket_rounds(thickness: &str) -> Value {
 
 #[test]
 fn too_thick_exact_walls_refuse_with_one_sentence_and_the_known_largest() {
-    let block = json!([block("base", ["0","0","0"], ["40","30","20"])]);
+    let block = json!([block("base", ["0", "0", "0"], ["40", "30", "20"])]);
     let cylinder = json!([{"id":"base","op":"cylinder","radius":"12","height":"40","pose":pose()}]);
     let sphere = json!([{"id":"base","op":"sphere","radius":"18","pose":pose()}]);
     let cone_base = json!([cone()]);
@@ -176,9 +177,8 @@ fn too_thick_exact_walls_refuse_with_one_sentence_and_the_known_largest() {
         ),
     ];
     for (name, recipe, largest) in cases {
-        let expected = format!(
-            "too thick: nothing is left inside; the largest that works is {largest} mm"
-        );
+        let expected =
+            format!("too thick: nothing is left inside; the largest that works is {largest} mm");
         let exact = exact_refusal(&recipe);
         assert_eq!(exact.code, TOO_THICK, "{name}: {exact:?}");
         assert_eq!(exact.detail, expected, "{name}");
@@ -198,7 +198,10 @@ fn pocket_rounds_goes_on_within_a_tolerance_and_takes_its_answer() {
         Err(BuildError::Geometry { .. })
     ));
     let (volume, approximate) = outcome_volume(&recipe);
-    assert!(approximate, "the pocket shell must go on within a tolerance");
+    assert!(
+        approximate,
+        "the pocket shell must go on within a tolerance"
+    );
     let base = 21_840.483_797_508_026;
     assert!(
         (volume - base).abs() < 1e-5,
@@ -208,8 +211,9 @@ fn pocket_rounds_goes_on_within_a_tolerance_and_takes_its_answer() {
 
 #[test]
 fn walls_just_below_the_largest_keep_their_weight() {
-    let block_base = block("base", ["0","0","0"], ["40","30","20"]);
-    let cylinder_base = json!({"id":"base","op":"cylinder","radius":"12","height":"40","pose":pose()});
+    let block_base = block("base", ["0", "0", "0"], ["40", "30", "20"]);
+    let cylinder_base =
+        json!({"id":"base","op":"cylinder","radius":"12","height":"40","pose":pose()});
     let sphere_base = json!({"id":"base","op":"sphere","radius":"18","pose":pose()});
     let drafted_base = drafted();
     let cases: Vec<(&str, Recipe, f64)> = vec![
@@ -309,7 +313,7 @@ fn neighbours_that_leave_nothing_refuse_with_the_same_answer() {
 
     // A planar shrink that leaves nothing gives the same refusal.
     let vanished = recipe(json!([
-        block("base", ["0","0","0"], ["40","30","20"]),
+        block("base", ["0", "0", "0"], ["40", "30", "20"]),
         offset("base", "-10.5")
     ]));
     let refusal = exact_refusal(&vanished);
@@ -340,7 +344,10 @@ fn neighbours_that_leave_nothing_refuse_with_the_same_answer() {
     ]);
     let refusal = exact_refusal(&recipe(bored));
     assert_eq!(refusal.code, TOO_THICK);
-    assert!(refusal.detail.contains("the largest that works is 5 mm"), "{refusal:?}");
+    assert!(
+        refusal.detail.contains("the largest that works is 5 mm"),
+        "{refusal:?}"
+    );
 
     // Nonconvex planar shells and erosions that leave nothing refuse.
     let mut nonconvex: Value =

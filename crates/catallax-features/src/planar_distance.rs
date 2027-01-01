@@ -27,11 +27,7 @@ fn shifted(face: &PlaneFace, d: &Real, dec: &mut Decider) -> Result<PlaneFace, R
 impl ConvexCell {
     /// The largest inward distance with a point left in the cell. A kept face
     /// moves inward by that distance; an open face holds its original plane.
-    pub fn largest_wall(
-        &self,
-        open: &[bool],
-        dec: &mut Decider,
-    ) -> Result<Option<Real>, Refusal> {
+    pub fn largest_wall(&self, open: &[bool], dec: &mut Decider) -> Result<Option<Real>, Refusal> {
         if open.len() != self.faces.len() || self.faces.len() < 4 {
             return Ok(None);
         }
@@ -72,12 +68,7 @@ impl ConvexCell {
                             [Real::zero(), Real::zero(), Real::zero(), Real::zero()],
                             [Real::zero(), Real::zero(), Real::zero(), Real::zero()],
                         ];
-                        let mut rhs = [
-                            Real::zero(),
-                            Real::zero(),
-                            Real::zero(),
-                            Real::zero(),
-                        ];
+                        let mut rhs = [Real::zero(), Real::zero(), Real::zero(), Real::zero()];
                         for (row, picked) in chosen.iter().enumerate() {
                             let (normal, reach, height) = &rows[*picked];
                             matrix[row] = [
@@ -474,12 +465,7 @@ fn solve4(
             b[row] = &b[row] - &change;
         }
     }
-    let mut solution = [
-        Real::zero(),
-        Real::zero(),
-        Real::zero(),
-        Real::zero(),
-    ];
+    let mut solution = [Real::zero(), Real::zero(), Real::zero(), Real::zero()];
     for row in (0..4).rev() {
         let mut sum = b[row].clone();
         for k in row + 1..4 {

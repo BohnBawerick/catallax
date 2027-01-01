@@ -570,11 +570,7 @@ impl ConeSkin {
 
     /// The largest inward distance that still leaves material, when every
     /// face is kept and the caps are square to the axis.
-    pub fn largest_wall(
-        &self,
-        open: &[bool],
-        dec: &mut Decider,
-    ) -> Result<Option<Real>, Refusal> {
+    pub fn largest_wall(&self, open: &[bool], dec: &mut Decider) -> Result<Option<Real>, Refusal> {
         if open.len() != self.faces.len() || open.iter().any(|opened| *opened) {
             return Ok(None);
         }

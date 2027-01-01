@@ -168,7 +168,10 @@ fn consumed_cavity_is_refused_and_no_kept_faces_give_an_empty_body() {
         panic!("a wall that leaves no cavity must refuse");
     };
     assert_eq!(refusal.code, "tolerant.too-thick");
-    assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
+    assert!(
+        refusal.detail.contains("nothing is left inside"),
+        "{refusal:?}"
+    );
     source["steps"][2]["open"] = json!([{"face":{"step":"turned"}}]);
     let empty = build(&source, None);
     assert_eq!(empty.model.body(empty.result).kind, BodyKind::Empty);

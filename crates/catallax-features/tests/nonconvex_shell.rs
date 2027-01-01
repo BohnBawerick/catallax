@@ -248,7 +248,10 @@ fn holed_shells_preserve_the_void_and_consumed_shells_refuse() {
         panic!("a wall that leaves no cavity must refuse");
     };
     assert_eq!(refusal.code, "tolerant.too-thick");
-    assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
+    assert!(
+        refusal.detail.contains("nothing is left inside"),
+        "{refusal:?}"
+    );
 }
 
 fn final_names(built: &Built) -> (BTreeSet<Origin>, BTreeSet<[Origin; 2]>) {

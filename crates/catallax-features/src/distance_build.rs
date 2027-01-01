@@ -31,7 +31,10 @@ fn bad(detail: &str) -> Refusal {
     Refusal::new("distance.unsupported-envelope", detail)
 }
 fn nothing_left(largest: Option<Real>) -> Refusal {
-    too_thick("nothing is left inside", largest.map(|value| value.to_f64()))
+    too_thick(
+        "nothing is left inside",
+        largest.map(|value| value.to_f64()),
+    )
 }
 fn radial_limit(surface: &Surface) -> Option<Real> {
     match surface {

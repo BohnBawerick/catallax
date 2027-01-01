@@ -106,8 +106,7 @@ fn both_caps_produce_two_slabs_and_coincident_cavity_limits_keep_the_source() {
     for thickness in ["2", "3", "4", "5"] {
         source["steps"][2]["thickness"] = json!(thickness);
         let recipe = Recipe::parse(&source.to_string()).unwrap();
-        let Err(BuildError::Geometry { refusal, .. }) =
-            evaluate(&recipe, &mut Decider::default())
+        let Err(BuildError::Geometry { refusal, .. }) = evaluate(&recipe, &mut Decider::default())
         else {
             panic!("a wall that leaves no cavity must refuse");
         };

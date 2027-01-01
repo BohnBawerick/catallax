@@ -113,7 +113,10 @@ fn cone_tip_moves_without_inventing_a_planar_cap_and_collapse_is_empty() {
         panic!("a cone shrink that leaves nothing must refuse");
     };
     assert_eq!(refusal.code, "tolerant.too-thick");
-    assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
+    assert!(
+        refusal.detail.contains("nothing is left inside"),
+        "{refusal:?}"
+    );
 }
 #[test]
 fn conical_wall_sweeps_keep_sloping_normal_rims_on_both_sides() {

@@ -113,13 +113,15 @@ fn consumed_cavities_are_refused_instead_of_returning_empty() {
         let mut source = document();
         source["steps"][2]["distance"] = json!(distance);
         let recipe = Recipe::parse(&source.to_string()).unwrap();
-        let Err(BuildError::Geometry { refusal, .. }) =
-            evaluate(&recipe, &mut Decider::default())
+        let Err(BuildError::Geometry { refusal, .. }) = evaluate(&recipe, &mut Decider::default())
         else {
             panic!("a shrink that leaves nothing must refuse");
         };
         assert_eq!(refusal.code, "tolerant.too-thick");
-        assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
+        assert!(
+            refusal.detail.contains("nothing is left inside"),
+            "{refusal:?}"
+        );
     }
 }
 

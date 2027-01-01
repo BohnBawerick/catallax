@@ -112,6 +112,7 @@ pub(in crate::pair) fn cone_sphere(
     cone: &Cone,
     sphere: &Sphere,
     sigma: Real,
+    reach: Reach,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
     let mut stage = "bounded native window";
@@ -207,6 +208,7 @@ pub(in crate::pair) fn cone_sphere(
                 },
             ],
             &sigma,
+            reach,
             &mut stage,
             dec,
         )
@@ -269,8 +271,14 @@ mod tests {
             radius: Real::one(),
             ref_dir: Vector3::new(s(1), s(0), s(0)),
         };
-        let refusal =
-            cone_sphere(&cone, &sphere, Real::one(), &mut Decider::default()).unwrap_err();
+        let refusal = cone_sphere(
+            &cone,
+            &sphere,
+            Real::one(),
+            Reach::Certified,
+            &mut Decider::default(),
+        )
+        .unwrap_err();
         assert_eq!(refusal.code, "intersect.trace-native-apex");
     }
 }

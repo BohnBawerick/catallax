@@ -19,7 +19,7 @@ use catallax_step::pmi::{
     PartNotes, Pmi, PositionControl, PositionFrame, PositionSegment, Process, ProjectedZone,
     SavedView, Size, SizeKind, SurfaceTexture, TargetArea, TargetKind, nominals,
 };
-use catallax_step::{StepOptions, write_step_with_pmi};
+use catallax_step::{StepOptions, write_step_with_faces, write_step_with_pmi};
 use catallax_topology::{BodyId, FaceId, Loop, Model, cylinder};
 
 fn q(text: &str) -> Rational {
@@ -7458,4 +7458,46 @@ fn a_later_unreadable_trim_does_not_veto_a_free_projection() {
             .unwrap_err()
             .contains("axis meets a closed end")
     );
+}
+
+#[test]
+fn the_written_number_of_each_face_is_the_one_its_information_names() {
+    let bracket = bracket();
+    let feature = bracket.planes(2, "0");
+    let pmi = Pmi {
+        items: vec![item(
+            "A",
+            ItemKind::Datum(Datum {
+                letter: "A".into(),
+                feature: feature.clone(),
+            }),
+        )],
+        part: PartNotes::default(),
+        views: Vec::new(),
+    };
+    let mut bytes = Vec::new();
+    let (_, faces) = write_step_with_faces(
+        &bracket.model,
+        bracket.body,
+        &StepOptions::default(),
+        &pmi,
+        &mut Decider::default(),
+        &mut bytes,
+    )
+    .unwrap()
+    .value;
+    assert!(bracket.faces().iter().all(|face| faces.contains_key(face)));
+    let read = read_step_pmi(&bytes).unwrap();
+    let ItemKind::Datum(datum) = &read.pmi.items[0].kind else {
+        panic!("a datum was written");
+    };
+    let mut named: Vec<_> = feature
+        .iter()
+        .flat_map(|face| &faces[face])
+        .map(|number| format!("#{number}"))
+        .collect();
+    named.sort();
+    let mut read = datum.feature.clone();
+    read.sort();
+    assert_eq!(read, named);
 }

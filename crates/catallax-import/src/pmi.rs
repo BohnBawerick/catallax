@@ -599,16 +599,49 @@ impl<'a> Reader<'a> {
     }
 
     /// Shape representations named by the part or reached through a plain
-    /// representation relationship.
+    /// representation relationship, and those of the parts it places: what a
+    /// product that places others says is on their faces.
     fn part_representations(&self, owner: u64) -> BTreeSet<u64> {
-        self.sharing_at(owner, "SHAPE_DEFINITION_REPRESENTATION", 0)
+        let mut representations = BTreeSet::new();
+        let mut pending = vec![owner];
+        let mut seen = BTreeSet::new();
+        while let Some(shape) = pending.pop() {
+            if !seen.insert(shape) {
+                continue;
+            }
+            representations.extend(
+                self.sharing_at(shape, "SHAPE_DEFINITION_REPRESENTATION", 0)
+                    .into_iter()
+                    .filter_map(|(_, params)| {
+                        (reference(params.first()) == Some(shape))
+                            .then(|| reference(params.get(1)))
+                            .flatten()
+                    })
+                    .flat_map(|root| self.representation_links.related(root)),
+            );
+            let definition = self
+                .entity(shape)
+                .and_then(|entity| entity.part("PRODUCT_DEFINITION_SHAPE"))
+                .and_then(|params| reference(params.get(2)));
+            let usages = definition.map_or_else(Vec::new, |definition| {
+                self.sharing_at(definition, "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 3)
+            });
+            for (_, params) in usages {
+                if reference(params.get(3)) == definition
+                    && let Some(child) = reference(params.get(4))
+                {
+                    pending.extend(self.shapes_of(child));
+                }
+            }
+        }
+        representations
+    }
+
+    /// The shapes of a product definition.
+    fn shapes_of(&self, definition: u64) -> Vec<u64> {
+        self.sharing_at(definition, "PRODUCT_DEFINITION_SHAPE", 2)
             .into_iter()
-            .filter_map(|(_, params)| {
-                (reference(params.first()) == Some(owner))
-                    .then(|| reference(params.get(1)))
-                    .flatten()
-            })
-            .flat_map(|root| self.representation_links.related(root))
+            .map(|(shape, _)| shape)
             .collect()
     }
 
@@ -4939,6 +4972,63 @@ pub fn read_step_pmi(bytes: &[u8]) -> Result<StepPmi, ImportRefusal> {
     // A file whose assembly cannot be read has no bodies, and still its notes.
     let source = placed.unwrap_or(source);
     Ok(read_pmi(&Reader::new(source.source_graph())))
+}
+
+/// Reads the manufacturing information a STEP file ties to each of the product
+/// definitions `definitions`, by entity number: its items and notes, in the
+/// same order. This is how the information of a product that places others is
+/// read: its items name faces of the parts it places, by the entity numbers the
+/// file gives them, and coordinates are those of the parts as written.
+///
+/// Refuses only a file that is not readable Part 21 text.
+pub fn read_step_pmi_of(bytes: &[u8], definitions: &[u64]) -> Result<Vec<StepPmi>, ImportRefusal> {
+    let graph = parse(bytes)?;
+    let graph = if has_items(&graph) {
+        marked(graph)
+    } else {
+        graph
+    };
+    let reader = Reader::new(&graph);
+    let mut owned = BTreeMap::<BTreeSet<u64>, Vec<u64>>::new();
+    for (&id, entity) in &graph {
+        if let Some(item) = candidate(id, entity) {
+            owned
+                .entry(reader.candidate_owners(&item))
+                .or_default()
+                .push(id);
+        }
+    }
+    let shapes: BTreeMap<u64, u64> = definitions
+        .iter()
+        .flat_map(|&definition| {
+            reader
+                .shapes_of(definition)
+                .into_iter()
+                .map(move |shape| (shape, definition))
+        })
+        .collect();
+    let mut presentation = reader.assembly_presentation(&shapes);
+    Ok(definitions
+        .iter()
+        .map(|&definition| {
+            let own: BTreeSet<u64> = reader.shapes_of(definition).into_iter().collect();
+            let Some(&shape) = own.first() else {
+                return StepPmi::default();
+            };
+            // What is tied to this product alone, not to one it places.
+            let items = owned
+                .iter()
+                .filter(|(owners, _)| !owners.is_empty() && owners.is_subset(&own))
+                .flat_map(|(_, items)| items)
+                .filter_map(|id| candidate(*id, graph.get(id)?));
+            let mut read = read_items(&reader, items).report(&reader, Some((definition, shape)));
+            for shape in &own {
+                read.skipped
+                    .extend(presentation.remove(shape).unwrap_or_default());
+            }
+            read
+        })
+        .collect())
 }
 
 /// Whether a file has any item that is read from it.

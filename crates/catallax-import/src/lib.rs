@@ -83,6 +83,7 @@ pub use iges_step::iges_solids_as_step;
 pub use intersect::check_self_intersection;
 pub use pmi::{
     GraphicCallout, GraphicPlane, PmiEdit, SkippedPmi, StepPmi, patch_step_pmi, read_step_pmi,
+    read_step_pmi_of,
 };
 pub use recognize::*;
 pub use request::with_deadline;

@@ -17,8 +17,10 @@ use super::tree::{self, Tree, arg, as_ref, representation};
 use super::{representation_scale, side_colours};
 use crate::geometry_source::{ParsedStep, write_instance};
 use crate::part21::{Entity, Graph, Param, parse_document};
-use crate::recognize::source_length_scale;
+use crate::recognize::{number, source_length_scale};
 use crate::{ImportRefusal, pmi::assembly_name};
+use catallax_step::pmi::Pmi;
+use catallax_step::{PlacedFace, ProductEntities, product_pmi_data};
 
 /// A product structure. A file holding one part has that part as its root.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +42,19 @@ pub struct StepDefinition {
     pub part_number: String,
     /// A part's geometry or an assembly's components.
     pub content: StepContent,
+    /// The `PRODUCT_DEFINITION` of the split file this came from, which
+    /// [`crate::read_step_pmi_of`] takes. `None` for one the split made, and
+    /// not read by [`compose_step_assembly`].
+    pub product: Option<u64>,
+}
+
+/// A face of one of the parts being composed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PartFace {
+    /// The part's index in [`StepAssembly::definitions`].
+    pub definition: usize,
+    /// The face's entity number in that part's file.
+    pub face: u64,
 }
 
 /// What a definition holds.
@@ -603,6 +618,7 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
         return Ok(StepAssembly {
             root: 0,
             definitions: vec![StepDefinition {
+                product: only.copied(),
                 part_number: text_or(&definition.and_then(|d| d.number.clone()), &name),
                 name,
                 content: StepContent::Part {
@@ -663,6 +679,7 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
                 })
                 .collect();
             build.definitions.push(StepDefinition {
+                product: None,
                 name: file_name.clone(),
                 part_number: file_name,
                 content: StepContent::Assembly(components),
@@ -820,6 +837,7 @@ impl Build<'_> {
             // Geometry held by an assembly itself becomes a part inside it.
             if let Some(content) = part {
                 self.definitions.push(StepDefinition {
+                    product: Some(id),
                     name: name.clone(),
                     part_number: part_number.clone(),
                     content,
@@ -836,6 +854,7 @@ impl Build<'_> {
         let index = match content {
             Some(content) => {
                 self.definitions.push(StepDefinition {
+                    product: Some(id),
                     name,
                     part_number,
                     content,
@@ -948,6 +967,7 @@ struct Contexts {
     product: u64,
     definition: u64,
     geometry: u64,
+    millimetre: u64,
 }
 
 fn contexts(out: &mut Document) -> Contexts {
@@ -1001,6 +1021,7 @@ fn contexts(out: &mut Document) -> Contexts {
         product,
         definition,
         geometry,
+        millimetre: length,
     }
 }
 
@@ -1011,7 +1032,7 @@ fn product(
     definition: &StepDefinition,
     shaped: u64,
     category: &str,
-) -> u64 {
+) -> (u64, u64) {
     let product = out.add(
         "PRODUCT",
         vec![
@@ -1050,7 +1071,7 @@ fn product(
             Param::List(vec![Param::Ref(product)]),
         ],
     );
-    record
+    (record, shape)
 }
 
 /// A part's entity number after those already written, unless it leaves no
@@ -1144,7 +1165,7 @@ fn add_part(
                         .then_some(id)
                 })
                 .ok_or_else(|| invalid(format!("part \"{name}\" has no shape representation")))?;
-            (product(out, contexts, definition, shaped, "part"), shaped)
+            (product(out, contexts, definition, shaped, "part").0, shaped)
         }
     };
     let (items, _) = representation(&out.graph, shaped)
@@ -1274,6 +1295,71 @@ fn paint(out: &mut Document, offset: u64, shaped: u64, colour: [f64; 3]) {
     }
 }
 
+/// The shape representation that holds each face.
+fn faces_by_representation(graph: &Graph) -> BTreeMap<u64, u64> {
+    let mut held = BTreeMap::new();
+    for &id in graph.keys() {
+        let Some((items, _)) = representation(graph, id) else {
+            continue;
+        };
+        let mut pending: Vec<u64> = items;
+        let mut seen = BTreeSet::new();
+        while let Some(item) = pending.pop() {
+            let Some(entity) = graph.get(&item).filter(|_| seen.insert(item)) else {
+                continue;
+            };
+            match entity.type_name() {
+                "ADVANCED_FACE" | "FACE_SURFACE" => {
+                    held.entry(item).or_insert(id);
+                }
+                "MANIFOLD_SOLID_BREP"
+                | "BREP_WITH_VOIDS"
+                | "FACETED_BREP"
+                | "CLOSED_SHELL"
+                | "OPEN_SHELL"
+                | "ORIENTED_CLOSED_SHELL"
+                | "ORIENTED_OPEN_SHELL"
+                | "CONNECTED_FACE_SET"
+                | "SHELL_BASED_SURFACE_MODEL" => pending.extend(entity_refs(entity)),
+                _ => {}
+            }
+        }
+    }
+    held
+}
+
+/// The outward normal of a face on a plane whose axis is written out.
+fn flat_normal(graph: &Graph, face: u64) -> Option<[Rational; 3]> {
+    let [_, _, Param::Ref(surface), Param::Enum(same)] =
+        graph.get(&face)?.parts.first()?.1.as_slice()
+    else {
+        return None;
+    };
+    let [_, Param::Ref(placement)] = graph.get(surface)?.part("PLANE")? else {
+        return None;
+    };
+    let [_, _, axis, _] = graph.get(placement)?.part(AXES)? else {
+        return None;
+    };
+    let normal = match axis {
+        Param::Ref(direction) => {
+            let [_, Param::List(ratios)] = graph.get(direction)?.part("DIRECTION")? else {
+                return None;
+            };
+            let [x, y, z] = ratios.as_slice() else {
+                return None;
+            };
+            [number(x).ok()?, number(y).ok()?, number(z).ok()?]
+        }
+        _ => [Rational::zero(), Rational::zero(), Rational::one()],
+    };
+    Some(if same == "T" {
+        normal
+    } else {
+        normal.map(|value| -value)
+    })
+}
+
 /// Definitions reachable from the root, each after what it places.
 fn order(assembly: &StepAssembly) -> Result<Vec<usize>, Refusal> {
     let mut order = Vec::new();
@@ -1321,6 +1407,18 @@ pub fn compose_step_assembly(
     assembly: &StepAssembly,
     dec: &mut Decider,
 ) -> Result<Vec<u8>, Refusal> {
+    compose_step_assembly_with_notes(assembly, &BTreeMap::new(), dec)
+}
+
+/// [`compose_step_assembly`] with the manufacturing information of products
+/// that place others, by the index of each in [`StepAssembly::definitions`]:
+/// its items are on faces of the parts it places, and each dimension is written
+/// with the nominal it states.
+pub fn compose_step_assembly_with_notes(
+    assembly: &StepAssembly,
+    notes: &BTreeMap<usize, Pmi<PartFace>>,
+    dec: &mut Decider,
+) -> Result<Vec<u8>, Refusal> {
     let order = order(assembly)?;
     let root = &assembly.definitions[assembly.root];
     if let StepContent::Part { step, .. } = &root.content {
@@ -1330,11 +1428,15 @@ pub fn compose_step_assembly(
     let contexts = contexts(&mut out);
     let mut handles = BTreeMap::new();
     let mut occurrences = 0u64;
+    // What each part's entity numbers moved by, and each placing product's shape.
+    let mut offsets = BTreeMap::new();
+    let mut shapes = BTreeMap::new();
     for index in order {
         let definition = &assembly.definitions[index];
         let handle = match &definition.content {
             StepContent::Part { step, colour } => {
                 dec.charge_work(step.len() as u64 / 64 + 1)?;
+                offsets.insert(index, out.next);
                 add_part(&mut out, &contexts, definition, step, *colour)?
             }
             StepContent::Assembly(components) => {
@@ -1348,7 +1450,8 @@ pub fn compose_step_assembly(
                         Param::Ref(contexts.geometry),
                     ],
                 );
-                let record = product(&mut out, &contexts, definition, shaped, "assembly");
+                let (record, shape) = product(&mut out, &contexts, definition, shaped, "assembly");
+                shapes.insert(index, shape);
                 for component in components {
                     let child: Handle = handles[&component.definition];
                     let mut motion = Motion::from_quaternion(component.rotation)
@@ -1429,6 +1532,49 @@ pub fn compose_step_assembly(
     file.push_str("','1970-01-01T00:00:00',(''),(''),'catallax','catallax','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));\nENDSEC;\nDATA;\n");
     for (id, entity) in &out.graph {
         write_instance(&mut file, *id, entity);
+    }
+    // The information of the products that place others, after everything it names.
+    let mut next = out.next + 1;
+    let mut held = None;
+    for (&index, pmi) in notes {
+        let (Some(handle), Some(&shape)) = (handles.get(&index), shapes.get(&index)) else {
+            return Err(invalid("notes are on a definition that places nothing"));
+        };
+        if pmi.is_empty() {
+            continue;
+        }
+        let held = held.get_or_insert_with(|| faces_by_representation(&out.graph));
+        let mut faces = BTreeMap::new();
+        let pmi = pmi.try_map(|item, face| {
+            let placed = offsets
+                .get(&face.definition)
+                .and_then(|offset| moved(face.face, *offset));
+            let found = placed.and_then(|id| Some((id, *held.get(&id)?)));
+            let Some((id, representation)) = found else {
+                return Err(Refusal::new(
+                    "step.pmi-face-not-written",
+                    format!("{}: a face it is attached to is not in the file", item.id),
+                ));
+            };
+            faces.insert(
+                id,
+                PlacedFace {
+                    representation,
+                    normal: flat_normal(&out.graph, id),
+                },
+            );
+            Ok(id)
+        })?;
+        let entities = ProductEntities {
+            definition: handle.definition,
+            shape,
+            representation: handle.representation,
+            context: contexts.geometry,
+            length_unit: contexts.millimetre,
+        };
+        let (data, after) = product_pmi_data(&pmi, entities, &faces, next, dec)?;
+        file.push_str(&data);
+        next = after;
     }
     file.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     Ok(file.into_bytes())

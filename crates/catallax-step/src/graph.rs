@@ -249,6 +249,32 @@ impl Graph {
         move |id| numbers[id.0] as u64
     }
 
+    /// The data records reachable from `roots`, numbered from `first`, for a file that
+    /// already holds what `held` stands for: each such entity is referred to by the number
+    /// it has there and is not written again.
+    pub(crate) fn added_records(
+        &self,
+        roots: &[Id],
+        held: &std::collections::BTreeMap<Id, u64>,
+        first: u64,
+    ) -> (String, u64) {
+        let mut layout = Layout::default();
+        let standing: Vec<_> = held.keys().copied().map(Some).collect();
+        self.depth_first(&mut layout, &standing, roots.iter().copied());
+        let mut numbers = vec![0; self.entities.len()];
+        for (id, number) in held {
+            numbers[id.0] = *number as usize;
+        }
+        for (entry, number) in layout.0.iter().zip(first..) {
+            if let Placement::Entity(id) = *entry {
+                numbers[id.0] = number as usize;
+            }
+        }
+        let mut output = String::new();
+        self.write_data(&layout, &numbers, &mut output);
+        (output, first + layout.0.len() as u64)
+    }
+
     pub(crate) fn write_layout(&self, layout: &Layout, mut output: String) -> String {
         self.write_data(layout, &self.number(layout), &mut output);
         output

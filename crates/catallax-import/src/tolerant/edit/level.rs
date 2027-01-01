@@ -88,17 +88,19 @@ fn cut(x: f64) -> f64 {
 /// A wall or an inward offset with no room left, in the sentence shared by
 /// the exact and tolerant constructions.
 pub fn too_thick(why: &str, largest: Option<f64>) -> Refusal {
-    stated(why, largest, "the largest that works is")
+    stated(why, largest, |most| {
+        format!("the largest that works is {most} mm")
+    })
 }
 
 fn thick(why: &str, largest: Option<f64>) -> Refusal {
     too_thick(why, largest)
 }
 
-fn stated(why: &str, largest: Option<f64>, what: &str) -> Refusal {
+fn stated(why: &str, largest: Option<f64>, what: impl FnOnce(f64) -> String) -> Refusal {
     let most = largest
         .filter(|most| *most > 1e-3)
-        .map_or(String::new(), |most| format!("; {what} {} mm", cut(most)));
+        .map_or(String::new(), |most| format!("; {}", what(cut(most))));
     refuse(TOO_THICK, format!("too thick: {why}{most}"))
 }
 
@@ -1225,7 +1227,9 @@ impl Build<'_> {
         let (why, most) = limits.min_by(|a, b| least(&a.1).total_cmp(&least(&b.1)))?;
         // Where not every place was measured, another may allow less still.
         Some(if self.skipped {
-            stated(&why, most, "no wall thicker than this works:")
+            stated(&why, most, |most| {
+                format!("no wall thicker than {most} mm is proved to work")
+            })
         } else {
             thick(&why, most)
         })

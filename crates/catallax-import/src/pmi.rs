@@ -1215,10 +1215,16 @@ impl<'a> Reader<'a> {
                             .map(|(_, value)| value)
                             .ok_or("a deviation is not a length")
                     };
-                    Limits::Deviations {
-                        lower: bound(0)?,
-                        upper: bound(1)?,
-                    }
+                    let (lower, upper) = (bound(0)?, bound(1)?);
+                    // NIST's files list the two bounds of a symmetric tolerance
+                    // upper first. Equal and opposite, they mean one thing.
+                    let swapped = lower > Rational::zero() && upper == -lower.clone();
+                    let (lower, upper) = if swapped {
+                        (upper, lower)
+                    } else {
+                        (lower, upper)
+                    };
+                    Limits::Deviations { upper, lower }
                 }
                 "LIMITS_AND_FITS" => {
                     // Written as `H` and `7`, or whole as `H7` in either field.
@@ -1303,9 +1309,18 @@ impl<'a> Reader<'a> {
         let radian = self.entity(reference(factor.get(1))?)?;
         radian.part("PLANE_ANGLE_UNIT")?;
         let si = radian.part("SI_UNIT")?;
-        if !matches!(si, [Param::Unset, Param::Enum(name)] if name == "RADIAN")
-            || number(factor.first())? != Rational::parse("0.017453292519943295").ok()?
-        {
+        if !matches!(si, [Param::Unset, Param::Enum(name)] if name == "RADIAN") {
+            return None;
+        }
+        // The factor is pi / 180 to however many digits the writer used.
+        let stated = number(factor.first())?;
+        let exact = Rational::parse("0.017453292519943295").ok()?;
+        let off = if stated > exact {
+            &stated - &exact
+        } else {
+            &exact - &stated
+        };
+        if off > Rational::parse("0.000000000001").ok()? {
             return None;
         }
         match params.first() {

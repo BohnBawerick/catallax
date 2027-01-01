@@ -15,7 +15,7 @@ use catallax_features::evaluate;
 use catallax_import::tolerant::edit::weigh_opened;
 use catallax_import::tolerant::opened::open_step;
 use catallax_import::{build_file, read_iges, sha256_hex};
-use catallax_measure::{Accuracy, volume, volume_area_centroid};
+use catallax_measure::{Accuracy, volume_area_centroid};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{RPoint3, RVector3};
@@ -62,12 +62,17 @@ fn f64_text(value: &Rational) -> f64 {
     value.to_f64_nearest()
 }
 
-fn curve_length(curve: &DrawingCurve) -> Result<f64, String> {
+fn curve_length(curve: &DrawingCurve, direction: Option<&[f64; 3]>) -> Result<f64, String> {
     match curve {
-        DrawingCurve::Line { a, b } => Ok(((b[0] - a[0]).powi(2)
-            + (b[1] - a[1]).powi(2)
-            + (b[2] - a[2]).powi(2))
-        .sqrt()),
+        DrawingCurve::Line { a, b } => {
+            let mut v = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            if let Some(dir) = direction {
+                let norm = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
+                let dot = (v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2]) / norm;
+                v = [v[0] - dot * dir[0], v[1] - dot * dir[1], v[2] - dot * dir[2]];
+            }
+            Ok((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
+        }
         DrawingCurve::Arc {
             radius,
             start_deg,
@@ -329,7 +334,7 @@ fn views_command(args: &[String]) -> Result<Value, String> {
                             &mut Decider::default(),
                         );
                         match drawn {
-                            Ok(drawn) => match curve_length(&drawn.value.curve) {
+                            Ok(drawn) => match curve_length(&drawn.value.curve, None) {
                                 Ok(length) => {
                                     total += length;
                                     count += 1;
@@ -353,6 +358,11 @@ fn views_command(args: &[String]) -> Result<Value, String> {
     if let Some(list) = request["views"].as_array() {
         for view_json in list {
             let direction = vector(&view_json["direction"]);
+            let dirf = [
+                direction.x.to_f64_nearest(),
+                direction.y.to_f64_nearest(),
+                direction.z.to_f64_nearest(),
+            ];
             let result = with_operation_budget(u64::MAX, || {
                 let mut dec = Decider::default();
                 hidden_line_view(&built.model, built.result, &direction, &mut dec)
@@ -370,7 +380,7 @@ fn views_command(args: &[String]) -> Result<Value, String> {
                         }
                         let drawn = stroke_drawing(view, stroke, &mut Decider::default());
                         let length = match drawn {
-                            Ok(drawn) => match curve_length(&drawn.value.curve) {
+                            Ok(drawn) => match curve_length(&drawn.value.curve, Some(&dirf)) {
                                 Ok(length) => length,
                                 Err(reason) => {
                                     error = Some(reason);

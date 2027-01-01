@@ -6,7 +6,10 @@
 //! raw OpenCASCADE check in `tools/step-regressions/test_bend_twist.py`.
 use catallax_features::model_body::ModelBody;
 use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
+use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::edit::weigh_opened;
+use catallax_import::tolerant::opened::open_step;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, Real, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{Curve, Surface};
@@ -762,4 +765,29 @@ fn a_thin_plate_twists_until_its_sides_touch() {
         panic!("a geometric refusal: {work:?}");
     };
     assert_eq!(refusal.code, "numerical.tolerance-pair", "{refusal:?}");
+}
+
+/// A bend or a twist builds a fitted body, which is saved by `ModelBody::publish`: the exact
+/// writer has no form for its surfaces. The file opens again with the volume the step keeps.
+#[test]
+fn a_bent_block_saves_a_file_that_opens_again() {
+    // The neutral plane runs through the middle of the block, so the volume stays.
+    let bent = recipe(
+        json!({"id": "block", "op": "block", "size": ["50", "30", "25"],
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}),
+        json!({"id": "bent", "op": "bend", "body": "block",
+            "axis": {"point": ["25", "15", "-178.485932"], "direction": ["0", "1", "0"]},
+            "toward": ["0", "0", "1"], "radius": "190.985932"}),
+    );
+    let (body, _) = fitted(&bent);
+    let dec = &mut Decider::default();
+    let bytes = body.publish(dec).unwrap().bytes;
+    let step = StepId::new("part").unwrap();
+    let opened = open_step(&bytes, &sha256_hex(&bytes), &step, Default::default(), dec).unwrap();
+    let weight = weigh_opened(&opened, 0, 1e-9, dec).unwrap().0;
+    assert!(
+        (weight.volume.value - 37_500.0).abs() < 1e-3,
+        "{}",
+        weight.volume.value
+    );
 }

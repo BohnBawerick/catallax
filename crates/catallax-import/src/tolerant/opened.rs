@@ -205,6 +205,9 @@ pub struct OpenedStep {
     homes: Arc<Homes>,
 }
 
+/// What was taken off a far body, in millimetres, and its file as it opens there.
+type Home = ([f64; 3], Arc<OpenedStep>);
+
 /// The file as it opens with a far body brought near the origin.
 #[derive(Debug, Default)]
 struct Homes {
@@ -334,7 +337,7 @@ impl OpenedStep {
         &self,
         index: usize,
         dec: &mut Decider,
-    ) -> Result<Option<([f64; 3], Arc<OpenedStep>)>, Refusal> {
+    ) -> Result<Option<Home>, Refusal> {
         let (parsed, scale) = (&self.file.parsed, self.source().mm_per_unit());
         let far = self.homes.far.get_or_init(|| {
             let ends = parsed.corner_box(None);

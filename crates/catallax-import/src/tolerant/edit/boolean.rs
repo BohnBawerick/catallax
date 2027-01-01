@@ -1139,7 +1139,6 @@ fn regions(
             }
             continue;
         }
-        let n = read.normal(face, p);
         // Read every direction the same small way out from the vertex, and
         // farther out where two leave together: a fitted curve may be off by
         // FIT, so curves that touch are told apart only where they have
@@ -1148,9 +1147,31 @@ fn regions(
             .iter()
             .map(|d| pieces[d.piece].length())
             .fold(f64::INFINITY, f64::min);
-        let way = |d: Dart, share: f64| {
+        let from_corner = |d: Dart, share: f64| {
             let share = (share * least / pieces[d.piece].length()).max(1e-6);
-            let [a, b] = leaving(pieces, d, share);
+            leaving(pieces, d, share)
+        };
+        // The side the curves are counted from is that of the face where
+        // their directions are read. A spline surface of a file may fold back
+        // over itself by a few micrometres right at its border: at the corner
+        // the normal then points the other way from the face, and a curve
+        // across the face is past the fold a little way out.
+        let at_corner = read.normal(face, p);
+        let side_at = |share: f64| {
+            let across = out.iter().filter(|d| inner.contains(&d.piece));
+            let mut there = across.filter_map(|d| {
+                // A curve that has turned back by here is still on the fold.
+                let [a, b] = from_corner(*d, share);
+                let [_, on] = from_corner(*d, 1.01 * share);
+                let away = dot(sub(on, b), sub(b, a)) > 0.0;
+                away.then(|| read.normal(face, b))
+            });
+            there
+                .find(|n| dot(*n, at_corner) < 0.0)
+                .unwrap_or(at_corner)
+        };
+        let way = |d: Dart, share: f64, n: V| {
+            let [a, b] = from_corner(d, share);
             tangential(sub(b, a), n)
         };
         // Every dart that leaves, and the way back along each that arrives.
@@ -1172,8 +1193,11 @@ fn regions(
             _ => 1e-12,
         };
         let parted = |share: f64| {
-            let ways: Vec<(Dart, V, f64)> =
-                all.iter().map(|d| (*d, way(*d, share), stray(d))).collect();
+            let n = side_at(share);
+            let ways: Vec<(Dart, V, f64)> = all
+                .iter()
+                .map(|d| (*d, way(*d, share, n), stray(d)))
+                .collect();
             ways.iter().enumerate().all(|(i, (d, a, x))| {
                 ways[i + 1..].iter().all(|(e, b, y)| {
                     let angle = turn(n, *a, *b).abs();
@@ -1197,7 +1221,8 @@ fn regions(
                 ),
             ));
         };
-        let way = |d: Dart| way(d, share);
+        let n = side_at(share);
+        let way = |d: Dart| way(d, share, n);
         let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
         for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
             let back = way(Dart {

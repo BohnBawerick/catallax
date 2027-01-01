@@ -833,8 +833,13 @@ fn crossings(runs: &[Run], onto: &dyn Fn(V) -> [f64; 2], size: f64) -> Vec<Vec<V
                         let from = [c[0] - a[0], c[1] - a[1]];
                         let s = (from[0] * two[1] - from[1] * two[0]) / turn;
                         let t = (from[0] * one[1] - from[1] * one[0]) / turn;
-                        let within = |x: f64| (-1e-9..=1.0 + 1e-9).contains(&x);
-                        if within(s) && within(t) {
+                        // A line that ends on another crosses it there, whatever the
+                        // rounding of its end.
+                        let within = |x: f64, along: [f64; 2]| {
+                            let slack = 1e-6 * size / along[0].hypot(along[1]);
+                            (-slack..=1.0 + slack).contains(&x)
+                        };
+                        if within(s, one) && within(t, two) {
                             cuts[r][k].push(s.clamp(0.0, 1.0));
                             cuts[other][m].push(t.clamp(0.0, 1.0));
                         }
@@ -873,7 +878,7 @@ fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
                 run
             })
             .collect();
-        if runs.iter().all(|run| run.2 < 2.0 * step) {
+        if runs.iter().all(|run| run.2 < 3.0 * step) {
             let hidden: f64 = runs
                 .iter()
                 .filter(|run| stretch[run.0].2)
@@ -888,11 +893,11 @@ fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
             // first long one.
             let mut class = runs
                 .iter()
-                .find(|run| run.2 >= 2.0 * step)
+                .find(|run| run.2 >= 3.0 * step)
                 .map(|run| stretch[run.0].2)
                 .unwrap_or_default();
             for (from, to, length) in runs {
-                if length >= 2.0 * step {
+                if length >= 3.0 * step {
                     class = stretch[from].2;
                 } else {
                     for piece in &mut stretch[from..to] {

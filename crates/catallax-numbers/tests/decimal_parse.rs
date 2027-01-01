@@ -11,6 +11,22 @@ fn general(negative: bool, digits: &str, scale: i32) -> Rational {
     if scale >= 0 { &n * &power } else { &n / &power }
 }
 
+/// What reading `text` counts.
+fn counted(text: &str) -> u64 {
+    let read = || drop(Rational::parse(text).unwrap());
+    catallax_numbers::with_operation_budget(1_000_000, read)
+        .1
+        .uncharged
+}
+
+#[test]
+fn a_short_decimal_counts_one_product_as_a_long_one_does() {
+    // A limb for the digits and one below them, times the same for the power of ten.
+    for text in ["0", "1.5", "-3.25E4", "0.000125"] {
+        assert_eq!(counted(text), 2 * 2 + 1, "{text}");
+    }
+}
+
 #[test]
 fn a_decimal_of_any_length_is_its_digits_over_a_power_of_ten() {
     // Lengths on either side of the longest that fits a machine number, with digits that

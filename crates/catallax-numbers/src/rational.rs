@@ -118,9 +118,12 @@ impl Rational {
         let places = scale.unsigned_abs() as u32;
         let digits = whole.bytes().chain(fraction.bytes());
         let mut n = digits.fold(0_u128, |n, c| n * 10 + u128::from(c - b'0'));
+        let power = 10_u128.pow(places);
+        let limbs = |x: u128| u64::from((u128::BITS - x.leading_zeros()).div_ceil(64).max(1)) + 1;
+        let price = limbs(n) * limbs(power);
         let mut d = 1_u128;
         if scale >= 0 {
-            n = n.checked_mul(10_u128.pow(places))?;
+            n = n.checked_mul(power)?;
         } else if n != 0 {
             let twos = n.trailing_zeros().min(places);
             n >>= twos;
@@ -131,6 +134,9 @@ impl Rational {
             }
             d = (1_u128 << (places - twos)) * 5_u128.pow(places - fives);
         }
+        // Counted as the one product of the general path, so that a step that is charged
+        // for its arithmetic is charged what it was.
+        crate::operation::count_arithmetic(price);
         let n = BigInt::from(n);
         Some(Self {
             n: Integer(if negative { -n } else { n }),

@@ -871,9 +871,21 @@ fn plane_elliptic(
     ))
 }
 
+/// How far a question about two surfaces goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Reach {
+    /// Meetings in planes, lines and conics.
+    Plain,
+    /// Also branches with a closed form, and proofs that nothing meets.
+    Closed,
+    /// Also a branch without a closed form, proved span by span. That can use
+    /// up any allowance.
+    Certified,
+}
+
 struct CachedPlan {
     surfaces: [Surface; 2],
-    traced: bool,
+    reach: Reach,
     plan: Arc<Plan>,
 }
 thread_local! {
@@ -885,7 +897,7 @@ thread_local! {
 pub(super) fn plan(
     geom: &GeomStore,
     ids: [SurfaceId; 2],
-    traced: bool,
+    reach: Reach,
     dec: &mut Decider,
 ) -> Result<Arc<Plan>, Refusal> {
     let a = geom.surface(ids[0]);
@@ -931,7 +943,7 @@ pub(super) fn plan(
                 .borrow()
                 .iter()
                 .find(|entry| {
-                    entry.traced == traced
+                    entry.reach == reach
                         && entry.surfaces[0].shares_definition_nodes(a)
                         && entry.surfaces[1].shares_definition_nodes(b)
                 })
@@ -945,10 +957,10 @@ pub(super) fn plan(
         );
         return Ok(plan);
     }
-    let plan = Arc::new(if traced {
-        traced::plan(a, b, dec)?
-    } else {
+    let plan = Arc::new(if reach == Reach::Plain {
         uncached_plan(a, b, rational, dec)?
+    } else {
+        traced::plan(a, b, reach, dec)?
     });
     if rational {
         PLANS.with(|plans| {
@@ -958,7 +970,7 @@ pub(super) fn plan(
             }
             plans.push_back(CachedPlan {
                 surfaces: [a.clone(), b.clone()],
-                traced,
+                reach,
                 plan: plan.clone(),
             });
         });
@@ -995,7 +1007,7 @@ pub(super) fn traced_branches(
     if !parallel {
         return Ok(None);
     }
-    Ok(Some(plan(geom, ids, true, dec)?))
+    Ok(Some(plan(geom, ids, Reach::Closed, dec)?))
 }
 fn uncached_plan(
     a: &Surface,
@@ -1105,10 +1117,10 @@ pub(super) fn construct(
     geom: &mut GeomStore,
     a: SurfaceId,
     b: SurfaceId,
-    traced: bool,
+    reach: Reach,
     dec: &mut Decider,
 ) -> Answered<SurfacePair> {
-    let plan = plan(geom, [a, b], traced, dec)?;
+    let plan = plan(geom, [a, b], reach, dec)?;
     if let Some(answer) = &plan.terminal {
         if matches!(answer, SurfacePair::Coincident { .. }) {
             record(

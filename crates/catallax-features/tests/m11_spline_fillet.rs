@@ -968,7 +968,7 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
     if let Some(path) = std::env::var_os("CATALLAX_M11_STEP_OUT") {
         let (artifact, work) = with_operation_budget(100_000_000, || {
             let (body, within) = (&rounded.body, q("1/10000000"));
-            write_fitted(&body.model, body.body, &within, &mut Decider::default())
+            write_fitted(&body.model, body.body, "", &within, &mut Decider::default())
         });
         assert!(!work.exhausted, "{work:?}");
         std::fs::write(path, &artifact.unwrap().bytes).unwrap();

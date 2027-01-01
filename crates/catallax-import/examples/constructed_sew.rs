@@ -113,8 +113,14 @@ fn main() {
             .filter(|change| matches!(change, Change::EdgesSewn { .. }))
             .count();
         assert_eq!(seam_count, 12);
-        let exported =
-            write_fitted(&body.model, body.body, &body.options.tolerance_mm, &mut dec).unwrap();
+        let exported = write_fitted(
+            &body.model,
+            body.body,
+            sewn.name(),
+            &body.options.tolerance_mm,
+            &mut dec,
+        )
+        .unwrap();
         std::fs::write(folder.join("sewn-solid.step"), &exported.bytes).unwrap();
         serde_json::json!({"exports":[{"name":"sewn-solid","kind":"Solid","faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices,"bytes":exported.bytes.len()}],"seams":seam_count,"changes":sewn.changes(),"source_pair_checks":sewn.source_pair_checks(),"source_pair_summary":sewn.source_pair_summary(),"topology_repairs":sewn.topology_repairs()})
     });

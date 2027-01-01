@@ -1657,12 +1657,11 @@ fn intersect_with(
     })?;
     // Framed callers opt into direct conic points; canonical callers retain
     // their original implicit witnesses and file bounds.
-    // A plane's section of a torus at an angle to its axis, a branch rather
-    // than a circle, exists only after the traced pass, which a Boolean takes
-    // only between bodies of planes and tori. It meets a plane on the two
-    // planes' line below, and a torus through the general elimination. Any other surface would take that
+    // A plane's section of a torus at an angle to its axis is a branch rather
+    // than a circle. It meets a plane on the two planes' line below, and a
+    // torus through the general elimination. Any other surface would take that
     // elimination too, which runs for minutes on these quartics, so it
-    // refuses as the untraced pair does.
+    // refuses as a pair without a closed form does.
     if matches!(form, CurveForm::Branch)
         && let Curve::Intersection(section) = geom.curve(c)
         && let [a, b] = section.surfaces.map(|id| geom.surface(id))

@@ -63,16 +63,6 @@ fn cosine(one: P, two: P) -> f64 {
     if cosine.is_finite() { cosine } else { 0.0 }
 }
 
-/// How far the surface runs over a side at a part of it: the cubic that leaves the side at
-/// one end and comes back to it at the other, each with the slope that the surface has
-/// there. `along` is how much of the side goes the way into the surface at each end.
-///
-/// A wall can bend more at one end than at the other, or to the other hand. With one bend
-/// for all of it, sides were turned that then ran right across the bow.
-fn bow([from, to]: [f64; 2], part: f64) -> f64 {
-    (to * part - from * (1.0 - part)) * part * (1.0 - part)
-}
-
 /// The cosine of the angle between a triangle and the surface at its corners, each given
 /// with the way into the surface there.
 fn facing(corners: [(Corner, P); 3]) -> f64 {
@@ -178,7 +168,8 @@ pub(super) fn swap_sides(
         let nearer = crossing.is_some_and(|crossing| {
             let over: f64 = ([[a, b], [c, d]].iter().zip(&ways).zip(crossing.parts))
                 .map(|((ends, way), part)| {
-                    bow(way.map(|way| dot(way, sub(ends[1].at, ends[0].at))), part)
+                    let bow = dot(sub(way[1], way[0]), sub(ends[1].at, ends[0].at));
+                    bow * 0.5 * part * (1.0 - part)
                 })
                 .sum();
             over * crossing.rise.signum() > crossing.rise.abs() * SURE

@@ -412,6 +412,11 @@ pub(super) trait SurfaceSamples {
     fn bridge(&self, _axis: usize, _own: [f64; 2], _across: [f64; 2]) -> bool {
         false
     }
+    /// Whether a place is on an end of the face where the surface can turn sharply and go
+    /// on. The normal there can be that of what lies beyond, which is no part of the face.
+    fn sharp(&self, _uv: Uv) -> bool {
+        false
+    }
     /// Where the pieces of one parameter begin and end between two values.
     fn pieces(&self, _axis: usize, range: [f64; 2]) -> Vec<f64> {
         range.to_vec()
@@ -1124,7 +1129,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             let mut corners = [Corner::default(); 3];
             for (corner, (node, uv)) in corners.iter_mut().zip(nodes.into_iter().zip(places)) {
                 let mesh = node.data().mesh;
-                let smooth = !creased && !self.poles.contains(mesh);
+                let smooth = !creased && !self.poles.contains(mesh) && !self.chart.sharp(uv);
                 *corner = Corner {
                     mesh,
                     at: self.carried(node, dec)?,

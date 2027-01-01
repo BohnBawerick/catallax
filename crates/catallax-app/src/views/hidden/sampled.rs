@@ -422,7 +422,7 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
     let surfaces = face_normals(model, body, dec).ok();
     // The triangles beside one piece of an edge, each with its face and the surface's own
     // normal just inside that face from the middle of the piece.
-    let beside = |a: usize, b: usize| {
+    let beside = |a: usize, b: usize, ask: bool| {
         let [from, to] = [weld[a], weld[b]];
         let near = sides
             .get(&(from.min(to), from.max(to)))
@@ -437,7 +437,7 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
                     .vertices
                     .iter()
                     .find(|&&v| weld[v] != from && weld[v] != to);
-                let own = third.and_then(|&v| {
+                let own = third.filter(|_| ask).and_then(|&v| {
                     let inside = add(middle, times(sub(positions[v], middle), 0.01));
                     surfaces.as_ref()?.outward(t.face, inside)
                 });
@@ -454,31 +454,30 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
         let looked: Vec<[V; 2]> = (0..places)
             .filter_map(|k| {
                 let i = (2 * k + 1) * pieces / (2 * places);
-                let near = beside(edge.vertices[i], edge.vertices[i + 1]);
+                let near = beside(edge.vertices[i], edge.vertices[i + 1], true);
                 match near[..] {
                     [(_, _, Some(m)), (_, _, Some(n))] => Some([m, n]),
                     _ => None,
                 }
             })
             .collect();
-        let known = (!looked.is_empty()).then(|| {
-            let smooth = looked.iter().all(|[m, n]| dot(*m, *n) > SMOOTH);
-            // A smooth edge where the surface is edge-on all along is the outline seen
-            // from there.
-            let on = |[m, n]: &[V; 2]| dot(unit(add(*m, *n)), d).abs() < OUTLINE;
-            smooth && !looked.iter().all(on)
-        });
+        let known = (!looked.is_empty()).then(|| looked.iter().all(|[m, n]| dot(*m, *n) > SMOOTH));
+        // A smooth edge, or a seam, where the surface is edge-on all along is the outline
+        // seen from there, and drawn as one.
+        let on = |[m, n]: &[V; 2]| dot(unit(add(*m, *n)), d).abs() < OUTLINE;
+        let outline = known == Some(true) && looked.iter().all(on);
         let mut run: Option<Run> = None;
         for pair in edge.vertices.windows(2) {
             let [a, b] = [pair[0], pair[1]];
-            let near = beside(a, b);
+            let near = beside(a, b, false);
             let ways: Vec<V> = near.iter().map(|(_, way, _)| *way).collect();
             let out = unit(ways.iter().fold([0.0; 3], |sum, way| add(sum, *way)));
             let mut faces: Vec<FaceId> = near.iter().map(|(face, _, _)| *face).collect();
             faces.sort_unstable();
             faces.dedup();
-            let seam = faces.len() == 1 && ways.len() == 2;
+            let seam = faces.len() == 1 && ways.len() == 2 && !outline;
             let smooth = !seam
+                && !outline
                 && known.unwrap_or_else(|| {
                     ways.len() == 2
                         && dot(ways[0], ways[1]) > 0.98

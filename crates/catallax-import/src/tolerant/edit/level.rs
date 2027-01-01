@@ -1460,15 +1460,15 @@ impl Build<'_> {
                 loops,
             });
         }
+        // Once one skin has no room, the others are only searched, so that the
+        // refusal names the least of them whatever their order.
+        let search_only = !self.limits.is_empty();
         let mut options = skin::SkinOptions {
             join_mm: JOINED,
             first_stop: true,
+            search_only,
             ..skin::SkinOptions::default()
         };
-        if !self.limits.is_empty() {
-            self.skipped = true;
-            return Ok(());
-        }
         let mut moved = skin::move_skin(&skin, self.by, options, dec);
         if let Err(skin::SkinRefusal::TooFar(limit)) = &moved
             && limit.why != skin::WallStop::Curve
@@ -1490,8 +1490,13 @@ impl Build<'_> {
                 self.skipped = true;
                 return Ok(());
             }
+            // The refusal of the skin before it stands.
+            Err(_) if search_only => return Ok(()),
             Err(other) => return Err(other.into()),
         };
+        if search_only {
+            return Ok(());
+        }
         let back: BTreeMap<usize, usize> = corners.iter().map(|(own, k)| (*k, *own)).collect();
         for (key, k) in &edges {
             if self.edges.contains_key(key) {

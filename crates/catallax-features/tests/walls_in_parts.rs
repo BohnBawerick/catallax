@@ -199,6 +199,14 @@ fn a_skin_is_cut_along_itself() {
     assert!(off.is_empty(), "{off:#?}");
 }
 
+/// The figure of a refusal that stopped at the first place that shows a wall is
+/// too thick: no thicker one works.
+fn bound(detail: &str) -> f64 {
+    let figure = detail.split("no wall thicker than ").nth(1).unwrap();
+    let figure = figure.strip_suffix(" mm is proved to work").unwrap();
+    figure.parse().unwrap()
+}
+
 /// Two corners too tight for a wall are both looked at, whichever face comes
 /// first. The figure is that of the tighter one, and a wall of it is made.
 #[test]
@@ -227,8 +235,7 @@ fn the_smallest_limit_is_named_in_any_order() {
         let refusal = part.shell(&[], 6.0, &id, dec).unwrap_err();
         assert_eq!(refusal.code, "tolerant.too-thick");
         assert!(refusal.detail.contains("(29."), "{}", refusal.detail);
-        let figure = refusal.detail.split("works is ").nth(1).unwrap();
-        let most: f64 = figure.trim_end_matches(" mm").parse().unwrap();
+        let most = bound(&refusal.detail);
         let off = judged("corners", &part, &drawn, Some(24.0), &[Wall(most)]);
         assert!(off.is_empty(), "{off:#?}");
         most
@@ -238,7 +245,9 @@ fn the_smallest_limit_is_named_in_any_order() {
 
 /// A pipe about an edge folds where the edge bends more tightly than the pipe is
 /// wide, however short the bend. A hole with one small corner in its outline is
-/// grown over as far as the figure that is named, and no farther.
+/// refused past the corner's radius, by a figure that no offset may pass, and is
+/// grown over short of it. The figure is a bound from the first place that shows
+/// the corner, so the offset of the figure itself is not asked for.
 #[test]
 fn a_short_bend_in_an_edge_is_read() {
     // Mostly a large oval, with a corner of less than a millimetre at one place.
@@ -275,14 +284,8 @@ fn a_short_bend_in_an_edge_is_read() {
     let refusal = part.offset(1.5, &id, dec).unwrap_err();
     println!("short bend: {}: {}", refusal.code, refusal.detail);
     assert_eq!(refusal.code, "tolerant.too-thick");
-    let figure = refusal.detail.split("works is ").nth(1).unwrap();
-    let most: f64 = figure.trim_end_matches(" mm").parse().unwrap();
-    let off = judged(
-        "short bend",
-        &part,
-        &drawn,
-        Some(6.0),
-        &[Move(most), Move(0.2)],
-    );
+    let most = bound(&refusal.detail);
+    assert!((0.2..0.32).contains(&most), "{most}");
+    let off = judged("short bend", &part, &drawn, Some(6.0), &[Move(0.2)]);
     assert!(off.is_empty(), "{off:#?}");
 }

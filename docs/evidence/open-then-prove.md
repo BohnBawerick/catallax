@@ -106,10 +106,18 @@ A cut in half, a corner cut, a boss, a hole, a mirror, a round and a bevel were 
 
 ## Later: nothing is proved at opening
 
-On 2 January 2027 the small proof at opening went too. 300 public files on one machine, each the quickest of eight runs: TIMES
+On 2 January 2027 the small proof at opening went too. 300 public files on one machine, each the quickest of eight runs:
+
+| | Before | Now |
+|---|---:|---:|
+| Opening, middle file | 22.7 ms | 8.9 ms |
+| Opening, slowest tenth from | 132 ms | 77 ms |
+| Opening, all files | 15.0 s | 7.8 s |
+| Opening and drawing, middle file | 60.9 ms | 41.4 ms |
+| Files slower to open | | 0 |
 
 - **The proof** waits for the first question about exactness, and takes the whole file in one go with work of its own. Asked in any order and with any work left, every answer is the same (`every_answer_is_the_same_whatever_is_asked_first`).
-- **The side of each face** is told by one line for each shell where all marks of the file agree, and no longer by a line through every face. A face that could be either part of its surface still gets its own.
+- **The side of each face** is told by one line for each shell where all marks of the file agree, and no longer by a line through every face. A face that could be either part of its surface still gets its own. In 997 other public files the sense of one face, of three, of a boundary or of all faces was turned over by hand: both versions put right the same 1,187 bodies and were unsure of the same 111.
 - **The curves and surfaces** that the judge of the sides stored are those that the body is written with. They were worked out twice.
 
-Of 765 bodies, everything that could be asked was compared with the version before: kind, reason, gaps, weight with its error, drawing and written file. 50 bodies are exact that were not, because the opening had no work left to prove them. Nothing else differs, but for the gaps that the drawn form of an exact body now has.
+Of 765 bodies, everything that could be asked was compared with the version before: kind, reason, gaps, weight with its error, drawing and written file. 50 bodies are exact that were not, because the opening had no work left to prove them. Two things differ beside that: 14 bodies that are not exact give another reason, since the proof came further or ran apart, and the drawn form of an exact body has the gaps that were measured.

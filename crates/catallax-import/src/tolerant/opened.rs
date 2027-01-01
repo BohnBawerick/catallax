@@ -30,8 +30,8 @@ use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::reading::{self, FileSource, Found, Part, Reading, Stage};
 use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
-use crate::StepFile;
 use crate::geometry_source::{Holders, ParsedStep, UnsureSide, reaches_far, way_home};
+use crate::{ImportRefusal, StepFile};
 
 mod proof;
 mod selected_step;
@@ -932,7 +932,6 @@ pub fn reopen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ImportRefusal;
     use crate::fixtures::{BoxFixture, box_step};
     use catallax_numbers::with_operation_budget;
 

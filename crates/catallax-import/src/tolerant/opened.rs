@@ -265,7 +265,7 @@ impl OpenedStep {
             let outcome = &mut self.bodies[index];
             let built = match &told {
                 Some(refusal) => Err(Unproved {
-                    error: refusal.clone().into(),
+                    error: refusal.clone(),
                     left: false,
                 }),
                 None => build_exact(&self.file, None, index, outcome, &self.step, None, dec),

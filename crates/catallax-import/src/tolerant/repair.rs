@@ -70,6 +70,10 @@ pub(crate) struct Repair {
 /// What the faces of a sewn body say of their marks. All that was wrong is turned.
 pub(crate) type Sided = Result<(), crate::geometry_source::UnsureSide>;
 
+/// The cosine past which two faces go on from each other: 0.008 degrees. A flat cone meets
+/// its base at an angle far wider than that.
+const TANGENT: f64 = 1.0 - 1e-8;
+
 /// A face with one loop of edges and loops that are single corners, which folds back on a
 /// face that goes on smoothly from it: at some edge their normals point against each other,
 /// and at none the same way. Two faces cannot join so. Some files mark an eighth of a ball
@@ -152,8 +156,8 @@ fn turn_folded_faces(
             };
             let lean: f64 = (0..3).map(|k| own[k] * next[k]).sum();
             if beside != place {
-                against += usize::from(lean < -0.999);
-                along += usize::from(lean > 0.999);
+                against += usize::from(lean < -TANGENT);
+                along += usize::from(lean > TANGENT);
             }
         }
         if against > 0 && along == 0 {

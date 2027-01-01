@@ -549,11 +549,20 @@ impl numerical_fillet::Context {
                     solid
                 }
             }
-            Operation::FilletG2 { .. } => {
-                return Err(Refusal::new(
-                    "fillet.tolerant-g2",
-                    "Coming soon: a round with continuous curvature, on a part that is not exact",
-                ));
+            Operation::FilletG2 {
+                body,
+                edges,
+                radius,
+                fullness,
+            } => {
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                let size = edit::Blend::Curvature {
+                    radius: radius.value().to_f64_nearest(),
+                    fullness: fullness
+                        .as_ref()
+                        .map_or(1.0, |f| f.value().to_f64_nearest()),
+                };
+                solid.blend(edges, size, false, &step.id, dec)?
             }
             Operation::Chamfer {
                 body,

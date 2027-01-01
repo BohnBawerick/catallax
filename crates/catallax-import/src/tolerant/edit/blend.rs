@@ -34,18 +34,34 @@ pub enum Blend {
     /// A flat between two setbacks. The first is on the face the reference
     /// names first.
     Bevel([f64; 2]),
+    /// A strip with continuous curvature between a rolling ball's contacts: the
+    /// ball's radius and the share of the recipe's tangent length (RECIPE.md
+    /// section 4.5.3).
+    Curvature {
+        /// The rolling ball's radius.
+        radius: f64,
+        /// The share of the recipe's tangent length, above 0 and at most 5/4.
+        fullness: f64,
+    },
 }
 
 impl Blend {
     pub(super) fn code(&self, round: &'static str, bevel: &'static str) -> &'static str {
         match self {
-            Self::Round(_) => round,
+            Self::Round(_) | Self::Curvature { .. } => round,
             Self::Bevel(_) => bevel,
+        }
+    }
+    /// The radius of the ball that finds the strip's contacts, where one does.
+    pub(super) fn ball(&self) -> Option<f64> {
+        match self {
+            Self::Round(radius) | Self::Curvature { radius, .. } => Some(*radius),
+            Self::Bevel(_) => None,
         }
     }
     pub(super) fn reach(&self) -> f64 {
         match self {
-            Self::Round(r) => *r,
+            Self::Round(r) | Self::Curvature { radius: r, .. } => *r,
             Self::Bevel([a, b]) => a.max(*b),
         }
     }
@@ -54,6 +70,10 @@ impl Blend {
         match self {
             Self::Round(r) => Self::Round(share * r),
             Self::Bevel(far) => Self::Bevel(far.map(|x| share * x)),
+            Self::Curvature { radius, fullness } => Self::Curvature {
+                radius: share * radius,
+                fullness: *fullness,
+            },
         }
     }
     pub(super) fn end(&self, detail: impl Into<String>) -> Refusal {

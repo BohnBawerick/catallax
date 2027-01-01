@@ -195,10 +195,17 @@ fn a_changing_radius_takes_off_what_it_does_on_a_clean_block() {
     let mut then = vec![loose];
     then.extend(corner_off("round"));
     near("then", built(&then), plate - off - 24.0);
-    let smooth = json!({"id": "round", "op": "fillet_g2", "body": "part",
-        "edges": [{"between": [x, y]}], "radius": "2"});
-    let why = built(&[smooth]).unwrap_err();
-    assert!(why.contains("fillet.tolerant-g2"), "{why}");
+    let smooth = |body: &str, x: &Value, y: &Value| {
+        json!({"id": "round", "op": "fillet_g2", "body": body,
+            "edges": [{"between": [x, y]}], "radius": "2"})
+    };
+    let off = exactly_off(smooth("block", &east, &north));
+    assert!(off > 1.0, "{off}");
+    let loose = smooth("part", &x, &y);
+    near("smooth", built(std::slice::from_ref(&loose)), plate - off);
+    let mut then = vec![loose];
+    then.extend(corner_off("round"));
+    near("smooth then", built(&then), plate - off - 24.0);
 }
 
 #[test]

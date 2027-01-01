@@ -79,6 +79,30 @@ impl Support {
         below(own)
     }
 
+    /// The second derivative, at a point of the face, of the curve on it through
+    /// there with the given velocity whose surface parameters run in a straight
+    /// line. `None` where the parameters give out.
+    fn bend(&self, q: V, way: V) -> Option<V> {
+        let surface = &self.surface;
+        let uv = surface.foot_from(q, self.foot(q).0.uv).uv;
+        let at = |du: f64, dv: f64| surface.point([uv[0] + du, uv[1] + dv]);
+        let e = 1e-5;
+        let [u, v] =
+            [[e, 0.0], [0.0, e]].map(|[du, dv]| mul(sub(at(du, dv), at(-du, -dv)), 0.5 / e));
+        let (uu, uv_, vv) = (dot(u, u), dot(u, v), dot(v, v));
+        let det = uu * vv - uv_ * uv_;
+        if det <= 1e-12 * uu * vv {
+            return None;
+        }
+        let (x, y) = (dot(way, u), dot(way, v));
+        let velocity = [(x * vv - y * uv_) / det, (y * uu - x * uv_) / det];
+        // A step of a thousandth of a millimetre along the face.
+        let h = 1e-3;
+        let [du, dv] = velocity.map(|speed| speed * h);
+        let both = add(at(du, dv), at(-du, -dv));
+        Some(mul(sub(both, mul(at(0.0, 0.0), 2.0)), 1.0 / (h * h)))
+    }
+
     /// The signed distance from the face, outward positive, and its gradient.
     pub fn off(&self, p: V) -> (f64, V) {
         let (far, n, _) = self.rest(p);
@@ -312,13 +336,10 @@ pub(super) struct Wedge {
 impl Wedge {
     pub fn of(side: &Side<'_>, range: [f64; 2]) -> Self {
         let wide = side.path.as_ref().map_or(0.0, |path| path.wide);
-        let size = match side.blend {
-            Blend::Round(r) => r,
-            Blend::Bevel(_) => 0.0,
-        };
-        let offs = side.known.iter().map(|(_, off)| match side.blend {
-            Blend::Round(_) => norm(off[0]),
-            Blend::Bevel(_) => norm(off[0]).max(norm(off[1])),
+        let size = side.blend.ball().unwrap_or(0.0);
+        let offs = side.known.iter().map(|(_, off)| match side.blend.ball() {
+            Some(_) => norm(off[0]),
+            None => norm(off[0]).max(norm(off[1])),
         });
         Self {
             most: (offs.fold(0.0, f64::max) + size).max(wide),
@@ -412,7 +433,9 @@ impl Wedge {
         }
         match self.blend {
             Blend::Round(r) => norm(sub(x, s.c)) >= r - tol,
-            Blend::Bevel(_) => {
+            // A section with continuous curvature lies between the chord and
+            // the edge.
+            Blend::Bevel(_) | Blend::Curvature { .. } => {
                 let across = sub(s.q[1], s.q[0]);
                 let to = sub(p, s.q[0]);
                 let up = sub(to, mul(across, dot(to, across) / dot(across, across)));
@@ -445,9 +468,9 @@ impl Bed<'_> {
     /// ball lie opposite each other, and it rolls no one way.
     fn start(&self, t: f64, s: &Section) -> Option<Start> {
         let p = spine(self.curve, t).0;
-        Some(match self.blend {
-            Blend::Round(_) => (t, [sub(s.c, p), s.way(self.hand)?]),
-            Blend::Bevel(_) => (t, s.q.map(|q| sub(q, p))),
+        Some(match self.blend.ball() {
+            Some(_) => (t, [sub(s.c, p), s.way(self.hand)?]),
+            None => (t, s.q.map(|q| sub(q, p))),
         })
     }
 
@@ -487,8 +510,8 @@ impl Bed<'_> {
 
     /// Whether one section goes on from another without a break.
     fn goes_on(&self, a: Start, b: Start) -> bool {
-        match self.blend {
-            Blend::Round(r) => {
+        match self.blend.ball() {
+            Some(r) => {
                 let [from, to] =
                     [a, b].map(|(t, [off, way])| [add(spine(self.curve, t).0, off), way]);
                 if a.0 <= b.0 {
@@ -498,7 +521,7 @@ impl Bed<'_> {
                 }
             }
             // Each contact stays on its own side of the edge.
-            Blend::Bevel(_) => (0..2).all(|i| {
+            None => (0..2).all(|i| {
                 let (x, y) = (a.1[i], b.1[i]);
                 dot(x, y) > 0.7 * norm(x) * norm(y)
             }),
@@ -527,11 +550,11 @@ impl Bed<'_> {
             };
             let mut next = on.clone();
             let found = bed.found(t, start, &mut next, over).filter(|s| {
-                let off = match self.blend {
-                    Blend::Round(_) => [sub(s.c, p); 2],
-                    Blend::Bevel(_) => s.q.map(|q| sub(q, p)),
+                let off = match self.blend.ball() {
+                    Some(_) => [sub(s.c, p); 2],
+                    None => s.q.map(|q| sub(q, p)),
                 };
-                let round = matches!(self.blend, Blend::Round(_));
+                let round = self.blend.ball().is_some();
                 (0..2).all(|i| norm(sub(off[i], start[i])) <= 0.5 * norm(start[i]))
                     && (!round || s.way(self.hand).is_some_and(|way| dot(way, w) > 0.0))
             });
@@ -540,9 +563,9 @@ impl Bed<'_> {
                 if to >= 1.0 {
                     return Some(s);
                 }
-                last = Some(match self.blend {
-                    Blend::Round(_) => [sub(s.c, p); 2],
-                    Blend::Bevel(_) => s.q.map(|q| sub(q, p)),
+                last = Some(match self.blend.ball() {
+                    Some(_) => [sub(s.c, p); 2],
+                    None => s.q.map(|q| sub(q, p)),
                 });
                 (size, to) = (to, 1.0);
             } else {
@@ -558,7 +581,7 @@ impl Bed<'_> {
     /// The section of the two faces as they are at the edge, from its point.
     fn straight(&self, p: V, w: V) -> Option<[V; 2]> {
         Some(match self.blend {
-            Blend::Round(r) => {
+            Blend::Round(r) | Blend::Curvature { radius: r, .. } => {
                 let n = [self.own[0].off(p).1, self.own[1].off(p).1];
                 let far = self.ball * r / (1.0 + dot(n[0], n[1])).max(0.05);
                 [mul(add(n[0], n[1]), far); 2]
@@ -589,6 +612,10 @@ impl Bed<'_> {
                 let (q, c) = settle((p, w), add(p, start[0]), self.ball * r, on, over)?;
                 Section::round(q, c, r)
             }
+            Blend::Curvature { radius, fullness } => {
+                let (q, c) = settle((p, w), add(p, start[0]), self.ball * radius, on, over)?;
+                Section::curvature(q, c, fullness, |i, way| on[i].bend(q[i], way))
+            }
             Blend::Bevel(distances) => {
                 let mut q = [p; 2];
                 for i in 0..2 {
@@ -616,6 +643,7 @@ impl Bed<'_> {
                     q,
                     c: p,
                     m: mid(q[0], q[1]),
+                    rim: None,
                 })
             }
         }
@@ -631,6 +659,28 @@ pub(super) struct Section {
     pub c: V,
     /// The strip's middle.
     pub m: V,
+    /// The controls of the quintic from the first contact to the second, for a
+    /// section with continuous curvature.
+    pub rim: Option<[V; 6]>,
+}
+
+/// A point of a quintic and its first two derivatives.
+fn quintic(rim: &[V; 6], share: f64) -> [V; 3] {
+    let mut rows = [*rim; 3];
+    for (order, row) in rows.iter_mut().enumerate() {
+        // The differences of the controls, then de Casteljau on them.
+        for (done, by) in [5.0, 4.0].into_iter().take(order).enumerate() {
+            for i in 0..5 - done {
+                row[i] = mul(sub(row[i + 1], row[i]), by);
+            }
+        }
+        for size in (1..6 - order).rev() {
+            for i in 0..size {
+                row[i] = along(row[i], sub(row[i + 1], row[i]), share);
+            }
+        }
+    }
+    rows.map(|row| row[0])
 }
 
 impl Section {
@@ -641,6 +691,54 @@ impl Section {
             q,
             c,
             m: along(c, toward, radius),
+            rim: None,
+        })
+    }
+
+    /// The section of continuous curvature between a ball's contacts
+    /// (RECIPE.md section 4.5.3). `bend` gives a face's second derivative at
+    /// its contact for a velocity there.
+    pub fn curvature(
+        q: [V; 2],
+        c: V,
+        fullness: f64,
+        bend: impl Fn(usize, V) -> Option<V>,
+    ) -> Option<Self> {
+        let [ra, rb] = q.map(|q| sub(q, c));
+        let across = |v: V, from: V| unit(sub(v, mul(from, dot(v, from) / dot(from, from))));
+        // The arc's unit tangents at both contacts, from the first to the second.
+        let ta = across(rb, ra)?;
+        let tb = mul(across(ra, rb)?, -1.0);
+        // The length that makes the three legs of the cubic's polygon equal.
+        let d = sub(q[0], q[1]);
+        let sum = add(ta, tb);
+        let (a2, a1, a0) = (dot(sum, sum) - 1.0, 2.0 * dot(d, sum), dot(d, d));
+        let t = if a2.abs() < 1e-12 {
+            -a0 / a1
+        } else {
+            let root = (a1 * a1 - 4.0 * a2 * a0).max(0.0).sqrt();
+            let roots = [(-a1 - root) / (2.0 * a2), (-a1 + root) / (2.0 * a2)];
+            roots
+                .into_iter()
+                .filter(|t| *t > 0.0)
+                .fold(f64::MAX, f64::min)
+        };
+        if !(t > 0.0 && t < f64::MAX) {
+            return None;
+        }
+        let m = 3.0 * t * fullness;
+        let (ta, tb) = (mul(ta, m), mul(tb, m));
+        let p1 = along(q[0], ta, 0.2);
+        let p4 = along(q[1], tb, -0.2);
+        let second = |next: V, end: V, bend: V| along(sub(mul(next, 2.0), end), bend, 0.05);
+        let p2 = second(p1, q[0], bend(0, ta)?);
+        let p3 = second(p4, q[1], bend(1, tb)?);
+        let rim = [q[0], p1, p2, p3, p4, q[1]];
+        Some(Self {
+            q,
+            c,
+            m: quintic(&rim, 0.5)[0],
+            rim: Some(rim),
         })
     }
 
@@ -771,9 +869,7 @@ impl<'a> Side<'a> {
     /// The section of a round whose ball has a centre near `c`, from a place
     /// close by. A bevel has no ball.
     pub fn about(&self, c: V, start: f64) -> Option<(f64, Section)> {
-        if !matches!(self.blend, Blend::Round(_)) {
-            return None;
-        }
+        self.blend.ball()?;
         let (t, _) = self.place(c, start)?;
         Some((t, self.section(t)?))
     }
@@ -804,6 +900,7 @@ impl<'a> Side<'a> {
                 add(s.c, add(mul(a, f(1.0 - share)), mul(b, f(share))))
             }
             Blend::Bevel(_) => along(s.q[0], sub(s.q[1], s.q[0]), share),
+            Blend::Curvature { .. } => quintic(&s.rim?, share)[0],
         })
     }
 
@@ -823,7 +920,7 @@ impl<'a> Side<'a> {
         // That is the section's plane but for a lean: a ball need not touch its
         // faces square to the edge. The point is in the section whose contacts
         // and centre are in one plane with it.
-        if matches!(self.blend, Blend::Round(_)) {
+        if self.blend.ball().is_some() {
             let mut last: Option<(f64, f64)> = None;
             for _ in 0..12 {
                 let n = unit(cross(sub(s.q[0], s.c), sub(s.q[1], s.c)))?;
@@ -854,6 +951,22 @@ impl<'a> Side<'a> {
             Blend::Bevel(_) => {
                 let d = sub(s.q[1], s.q[0]);
                 dot(sub(p, s.q[0]), d) / dot(d, d)
+            }
+            Blend::Curvature { .. } => {
+                let rim = s.rim?;
+                let d = sub(s.q[1], s.q[0]);
+                let mut share = dot(sub(p, s.q[0]), d) / dot(d, d);
+                for _ in 0..30 {
+                    let [at, first, second] = quintic(&rim, share);
+                    let from = sub(at, p);
+                    let slope = dot(first, first) + dot(from, second).max(0.0);
+                    let step = dot(from, first) / slope;
+                    share -= step;
+                    if step.is_nan() || step.abs() < 1e-14 {
+                        break;
+                    }
+                }
+                share
             }
         };
         Some((t, share))
@@ -957,7 +1070,7 @@ pub(super) fn stretches<'a>(side: &Side<'a>, dec: &mut Decider) -> Result<Rests<
     let supports = side.supports;
     let own = side.own.each_ref().map(|on| on.face);
     let find = |own: [usize; 2]| supports.read_edges.borrow().get(&(side.edge, own)).cloned();
-    let round = matches!(side.blend, Blend::Round(_));
+    let round = side.blend.ball().is_some();
     let turned = |read: EdgeRead| -> EdgeRead {
         let EdgeRead::On(all, known, crowded) = read else {
             return read;
@@ -1155,6 +1268,7 @@ impl Strip {
                         let across = sub(first.q[1], first.q[0]);
                         Frame::new(first.q[0], cross(d, across), Some(d)).map(Surface::Plane)
                     }
+                    Blend::Curvature { .. } => None,
                 }
             }
             Curve::Ellipse { f, .. } if even && curve.radius().is_some() => {
@@ -1201,6 +1315,7 @@ impl Strip {
                             }
                         })
                     }
+                    Blend::Curvature { .. } => None,
                 }
             }
             _ => None,
@@ -1233,14 +1348,17 @@ impl Strip {
                 (surface, rails, 1e-9)
             }
             None => {
-                let (surface, rails) = fitted(side, range, dec)?;
+                let (surface, rails) = match side.blend {
+                    Blend::Curvature { .. } => fitted::<18>(side, range, dec)?,
+                    _ => fitted::<10>(side, range, dec)?,
+                };
                 (surface, rails, 2.0 * FIT)
             }
         };
         // Outward is away from the ball where the material is round it.
         let foot = surface.foot(middle.m, None);
         let out = match side.blend {
-            Blend::Round(_) => mul(sub(middle.m, middle.c), -side.ball),
+            Blend::Round(_) | Blend::Curvature { .. } => mul(sub(middle.m, middle.c), -side.ball),
             Blend::Bevel(_) => {
                 let e = curve.point(0.5 * (a + b));
                 mul(sub(e, middle.m), -side.ball)
@@ -1257,7 +1375,7 @@ impl Strip {
 }
 
 /// A strip as a spline through sections.
-fn fitted(
+fn fitted<const N: usize>(
     side: &Side<'_>,
     range: [f64; 2],
     dec: &mut Decider,
@@ -1267,12 +1385,20 @@ fn fitted(
     let lost = || Lost::Folds;
     let [a, b] = range;
     let span = b - a;
-    // The section as control points: contact, corner and contact, with the
-    // corner's weight, as homogeneous coordinates.
+    // The section as control points: for a ball the two contacts, then the
+    // corner with its weight as homogeneous coordinates; for a section with
+    // continuous curvature the six controls of its quintic.
     let round = matches!(side.blend, Blend::Round(_));
-    let row = |t: f64| -> Option<[f64; 10]> {
+    let quintic = matches!(side.blend, Blend::Curvature { .. });
+    let row = |t: f64| -> Option<[f64; N]> {
         let s = side.section(t)?;
-        let mut out = [0.0; 10];
+        let mut out = [0.0; N];
+        if quintic {
+            for (k, control) in s.rim?.iter().enumerate() {
+                out[3 * k..3 * k + 3].copy_from_slice(control);
+            }
+            return Some(out);
+        }
         out[..3].copy_from_slice(&s.q[0]);
         out[3..6].copy_from_slice(&s.q[1]);
         if let Blend::Round(r) = side.blend {
@@ -1301,9 +1427,9 @@ fn fitted(
         stops.pop();
     }
     stops.push(end);
-    let node = |t: f64, stops: &[f64]| -> Option<Node<10>> {
+    let node = |t: f64, stops: &[f64]| -> Option<Node<N>> {
         let m = row(t)?;
-        let slope = |h: f64| -> Option<[f64; 10]> {
+        let slope = |h: f64| -> Option<[f64; N]> {
             let (p, q) = (row(t + h)?, row(t + 2.0 * h)?);
             Some(std::array::from_fn(|k| {
                 (4.0 * p[k] - 3.0 * m[k] - q[k]) / (2.0 * h)
@@ -1386,7 +1512,7 @@ fn fitted(
             for s in [0.3, 0.5, 0.7] {
                 let t = pair[0].t + s * (pair[1].t - pair[0].t);
                 let (have, want) = (fit.at(t).0, row(t).ok_or_else(lost)?);
-                for k in 0..10 {
+                for k in 0..N {
                     off = off.max((have[k] - want[k]).abs());
                 }
             }
@@ -1422,11 +1548,28 @@ fn fitted(
                     kept: Default::default(),
                 }))
             };
+            let point = |c: &[f64; N], at: usize| [c[at], c[at + 1], c[at + 2]];
+            if quintic {
+                let mut v = vec![0.0; 6];
+                v.extend([1.0; 6]);
+                let surface = Surface::Patch(Patch {
+                    degree: [3, 5],
+                    knots: [fit.knots.clone(), v],
+                    controls: fit
+                        .controls
+                        .iter()
+                        .map(|c| (0..6).map(|j| point(c, 3 * j)).collect())
+                        .collect(),
+                    weights: None,
+                    samples: Default::default(),
+                });
+                return Ok((surface, [rail(0), rail(15)]));
+            }
             let controls = fit
                 .controls
                 .iter()
                 .map(|c| {
-                    let (p, q) = ([c[0], c[1], c[2]], [c[3], c[4], c[5]]);
+                    let (p, q) = (point(c, 0), point(c, 3));
                     if round {
                         vec![p, [c[6] / c[9], c[7] / c[9], c[8] / c[9]], q]
                     } else {

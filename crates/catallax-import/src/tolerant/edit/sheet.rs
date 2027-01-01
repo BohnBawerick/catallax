@@ -1279,7 +1279,7 @@ fn named(read: &Read<'_>, side: &Side<'_>, blend: Blend, step: &StepId) -> Optio
         .map(|edge| Origin {
             step: step.clone(),
             role: match blend {
-                Blend::Round(_) => Role::Blend { edge },
+                Blend::Round(_) | Blend::Curvature { .. } => Role::Blend { edge },
                 Blend::Bevel(_) => Role::Bevel { edge },
             },
         })
@@ -2008,7 +2008,9 @@ impl Builder<'_> {
                 };
                 let (_, d) = spine(piece.side.curve(), last_at);
                 let n = match kind {
-                    Blend::Round(_) => cross(sub(s.q[0], s.c), sub(s.q[1], s.c)),
+                    Blend::Round(_) | Blend::Curvature { .. } => {
+                        cross(sub(s.q[0], s.c), sub(s.q[1], s.c))
+                    }
                     Blend::Bevel(_) => d,
                 };
                 let Some(f) = Frame::new(s.q[0], n, None) else {
@@ -2177,7 +2179,7 @@ impl Builder<'_> {
         // edge. The one whose plane holds the edge's end is the last.
         let mut t = e.range[k];
         let mut d = spine(&e.curve, t).1;
-        if let Blend::Round(_) = kind {
+        if kind.ball().is_some() {
             for _ in 0..40 {
                 let s = piece.side.section(t).ok_or_else(lost)?;
                 let w = spine(&e.curve, t).1;
@@ -2463,6 +2465,20 @@ fn square(section: &Section, ends: [V; 2], kind: &Blend) -> Option<(Curve, [f64;
         Blend::Bevel(_) => {
             let d = unit(sub(ends[1], ends[0]))?;
             Some((Curve::Line { o: ends[0], d }, [0.0, dist(ends[0], ends[1])]))
+        }
+        Blend::Curvature { .. } => {
+            let mut rim = section.rim?.to_vec();
+            (rim[0], rim[5]) = (ends[0], ends[1]);
+            let mut knots = vec![0.0; 6];
+            knots.extend([1.0; 6]);
+            let curve = Curve::Spline(Spline {
+                degree: 5,
+                knots,
+                controls: rim,
+                weights: None,
+                kept: Default::default(),
+            });
+            Some((curve, [0.0, 1.0]))
         }
         Blend::Round(r) => {
             let x = sub(section.q[0], section.c);

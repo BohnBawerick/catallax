@@ -89,9 +89,11 @@ fn bend_recipe_builds_through_catallax_verify() {
                     )
                 });
                 assert!(!work.exhausted);
-                let EvaluationOutcome::Model(body) = result.unwrap() else {
-                    panic!("deformation must produce a body of the model");
-                };
+                let EvaluationOutcome::Model(body) = result.unwrap();
+                assert!(
+                    body.checkpoint().is_none() && body.opened().is_none(),
+                    "a fitted body"
+                );
                 body.deform_bounds().unwrap().clone()
             })
             .unwrap()
@@ -326,7 +328,7 @@ fn seamed_threaded_boss_uses_numerical_sweep_admission() {
                 with_operation_budget(100_000_000, || built.edit(&edited, &mut Decider::default()));
             let rebuilt = rebuilt.unwrap();
             assert_eq!(rebuilt.recipe(), &edited);
-            assert_eq!(rebuilt.body().counts().faces, 170);
+            assert_eq!(rebuilt.body().counts().unwrap().faces, 170);
             let face_origins = |body: &catallax_app::numerical_sweeps::SweepBody| {
                 let mut faces: Vec<_> = body
                     .face_origins()
@@ -612,7 +614,7 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
                         &mut Decider::default(),
                     )
                 });
-                app.unwrap().body().counts().faces
+                app.unwrap().body().counts().unwrap().faces
             })
             .unwrap()
             .join()

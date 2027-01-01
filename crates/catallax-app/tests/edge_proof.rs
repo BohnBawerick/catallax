@@ -46,12 +46,12 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         let expected = match &part {
             // None of these goes on from an opened file.
-            EvaluatedApplicationOutcome::Tolerant(_) => {
+            EvaluatedApplicationOutcome::Model(body) if body.opened().is_some() => {
                 panic!("{name} came out with stored tolerances")
             }
-            EvaluatedApplicationOutcome::Exact(body) => {
+            EvaluatedApplicationOutcome::Model(body) if body.checkpoint().is_some() => {
                 assert_ne!(name, "loft-smooth-fillet-r1_10");
-                let built = body.checkpoint.built();
+                let built = body.checkpoint().expect("matched as exact").built();
                 built
                     .model
                     .edges_of_body(built.result)
@@ -61,13 +61,14 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
             }
             EvaluatedApplicationOutcome::Model(body) => body
                 .model()
-                .edges_of_body(body.body())
+                .unwrap()
+                .edges_of_body(body.body().unwrap())
                 .into_iter()
                 .map(EdgeProofKey::Model)
                 .collect(),
         };
         assert!(!expected.is_empty());
-        let exact = matches!(part, EvaluatedApplicationOutcome::Exact(_));
+        let exact = matches!(&part, EvaluatedApplicationOutcome::Model(body) if body.checkpoint().is_some());
 
         let mut reference = None;
         for threads in [1, 2, 4, 24] {

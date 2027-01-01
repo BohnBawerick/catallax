@@ -57,7 +57,7 @@ fn a_flat_face_of_an_opened_part_is_filled_again() {
                 )
             });
             let made = match built {
-                Ok(EvaluationOutcome::Tolerant(made)) => made,
+                Ok(EvaluationOutcome::Model(made)) if made.opened().is_some() => made,
                 Ok(other) => panic!("{name}: {other:?}"),
                 // A face with a hole or with other than four edges is not filled.
                 Err(why) => {
@@ -69,7 +69,7 @@ fn a_flat_face_of_an_opened_part_is_filled_again() {
                 }
             };
             let dec = &mut Decider::default();
-            let after = weigh_opened(made.opened(), 0, WITHIN, dec)
+            let after = weigh_opened(made.opened().unwrap(), 0, WITHIN, dec)
                 .unwrap()
                 .0
                 .volume

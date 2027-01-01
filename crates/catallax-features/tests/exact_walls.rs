@@ -52,8 +52,8 @@ fn outcome_volume(recipe: &Recipe) -> (f64, bool) {
         &OpenedFiles::new(),
         &mut Decider::default(),
     ) {
-        Ok(EvaluationOutcome::Exact(done)) => {
-            let built = done.built();
+        Ok(EvaluationOutcome::Model(done)) if done.checkpoint().is_some() => {
+            let built = done.checkpoint().expect("matched as exact").built();
             let mass = catallax_measure::mass_properties(
                 &built.model,
                 built.result,
@@ -68,18 +68,23 @@ fn outcome_volume(recipe: &Recipe) -> (f64, bool) {
                 false,
             )
         }
-        Ok(EvaluationOutcome::Tolerant(done)) => (
-            weigh_opened(done.opened(), 0, 1e-9, &mut Decider::default())
-                .unwrap()
-                .0
-                .volume
-                .value,
+        Ok(EvaluationOutcome::Model(done)) if done.opened().is_some() => (
+            weigh_opened(
+                done.opened().expect("matched as filed"),
+                0,
+                1e-9,
+                &mut Decider::default(),
+            )
+            .unwrap()
+            .0
+            .volume
+            .value,
             true,
         ),
         Ok(EvaluationOutcome::Model(model)) => {
             let mass = catallax_measure::mass_properties(
-                model.model(),
-                model.body(),
+                model.model().expect("no file holds it"),
+                model.body().expect("no file holds it"),
                 &Default::default(),
                 &mut Decider::default(),
             )

@@ -51,19 +51,21 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
 fn fitted_walls(recipe: &Recipe) -> Arc<ModelBody> {
     let (outcome, work) = build(recipe);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("a spline prism shell builds only within a tolerance");
-    };
+    let EvaluationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     println!("{}: build {work:?}", recipe.name);
     result
 }
 
 fn faces(body: &ModelBody) -> Vec<FaceId> {
-    body.model().faces_of_body(body.body())
+    body.model().unwrap().faces_of_body(body.body().unwrap())
 }
 
 fn inner(body: &ModelBody, face: FaceId) -> bool {
-    let origins = body.model().face_origins(face);
+    let origins = body.model().unwrap().face_origins(face);
     origins.iter().any(|o| matches!(o.role, Role::Inner { .. }))
 }
 
@@ -115,7 +117,7 @@ fn ball(value: f64) -> Ball {
 /// thickness within that bound.
 fn check(name: &str, body: &ModelBody, count: usize, fitted: usize, thickness: f64) {
     assert_eq!(faces(body).len(), count, "{name}");
-    let model = body.model();
+    let model = body.model().unwrap();
     let bounds = body
         .offset_bounds()
         .expect("a fitted shell states its bounds");
@@ -233,11 +235,13 @@ fn shells_the_fit_cannot_build_keep_named_refusals() {
 /// The volume of an answer within a tolerance.
 fn volume(recipe: &Recipe) -> f64 {
     let (outcome, work) = build(recipe);
-    let EvaluationOutcome::Tolerant(built) = outcome.unwrap() else {
-        panic!("a body within a tolerance: {work:?}");
-    };
+    let EvaluationOutcome::Model(built) = outcome.unwrap();
+    assert!(
+        built.opened().is_some(),
+        "a body within a tolerance: {work:?}"
+    );
     let dec = &mut Decider::default();
-    weigh_opened(built.opened(), 0, 1e-9, dec)
+    weigh_opened(built.opened().unwrap(), 0, 1e-9, dec)
         .unwrap()
         .0
         .volume

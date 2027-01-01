@@ -89,6 +89,12 @@ pub(super) mod geo;
 mod open_conic;
 mod ray;
 mod sampled;
+
+/// Whether a solid of a model is exact only within a tolerance, or has a face on a
+/// fitted surface, so that no exact construction holds all of it.
+pub(super) fn held_within(model: &Model, body: BodyId) -> bool {
+    model.body(body).kind == BodyKind::Solid && sampled::serves(model, body)
+}
 mod surface;
 
 pub use sampled::VIEW_SAMPLED_MARK;

@@ -36,7 +36,9 @@ fn form() -> (Model, BodyId) {
     let built =
         evaluate_incremental_outcome(&recipe, None, &Default::default(), &mut Decider::default());
     match built.unwrap() {
-        EvaluationOutcome::Model(made) => (made.model().clone(), made.body()),
+        EvaluationOutcome::Model(made) if made.checkpoint().is_none() => {
+            (made.model().unwrap().clone(), made.body().unwrap())
+        }
         _ => panic!("a form is one body of the model"),
     }
 }

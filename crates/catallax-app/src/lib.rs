@@ -221,6 +221,14 @@ pub struct EvaluatedApplicationBody {
 }
 
 impl EvaluatedApplicationBody {
+    /// The checkpoint and picking names of an exact body. `None` of any other.
+    #[must_use]
+    pub fn of(body: &catallax_features::model_body::ModelBody) -> Option<Self> {
+        let checkpoint = body.checkpoint()?.clone();
+        let names = body_names(body)?;
+        Some(Self { checkpoint, names })
+    }
+
     /// Requests the certified mesh of this checkpoint, retaining its marks.
     ///
     /// This does not cache the mesh. Callers retain displays only for bodies they
@@ -415,6 +423,8 @@ pub enum Error {
     InvalidBody(Vec<catallax_topology::TopologyFault>),
     /// Display failed, with its original stable refusal code.
     Display(Refusal),
+    /// Writing a body's file failed, with its original stable refusal code.
+    Export(Refusal),
     /// Definition-native early display could not construct a complete preview.
     ConstructionPreview(Refusal),
     /// The default application work allowance expired; no new result is published.
@@ -430,6 +440,7 @@ impl Error {
             Self::Conversion(error) => error.code(),
             Self::Build(error) => error.code(),
             Self::Display(refusal)
+            | Self::Export(refusal)
             | Self::ConstructionPreview(refusal)
             | Self::Allocation(refusal) => refusal.code,
             Self::InvalidBody(_) => "application.invalid-body",
@@ -456,7 +467,7 @@ impl fmt::Display for Error {
             Self::Conversion(e) => e.fmt(f),
             Self::Build(e) => e.fmt(f),
             Self::InvalidBody(faults) => write!(f, "invalid body: {faults:?}"),
-            Self::Display(e) => write!(f, "{}", e.detail),
+            Self::Display(e) | Self::Export(e) => write!(f, "{}", e.detail),
             Self::ConstructionPreview(e) => write!(f, "{}", e.detail),
             Self::Allocation(e) => write!(f, "{}", e.detail),
             Self::ResourceLimit => write!(f, "aggregate build work exhausted"),
@@ -584,21 +595,50 @@ pub fn build_with_opened_without_display(
         )
         .map_err(Error::Build)?
         {
-            catallax_features::EvaluationOutcome::Exact(checkpoint) => {
-                let built = checkpoint.built();
-                check_result(built)?;
-                let names = result_names(&built.model, built.result);
-                Ok(EvaluatedApplicationOutcome::Exact(
-                    EvaluatedApplicationBody { checkpoint, names },
-                ))
-            }
-            catallax_features::EvaluationOutcome::Tolerant(body) => {
-                Ok(EvaluatedApplicationOutcome::Tolerant(body))
-            }
             catallax_features::EvaluationOutcome::Model(body) => {
+                if let Some(checkpoint) = body.checkpoint() {
+                    check_result(checkpoint.built())?;
+                }
                 Ok(EvaluatedApplicationOutcome::Model(body))
             }
         }
+    })
+}
+
+/// The picking names of a body: the origins of its faces, and the names of its edges and
+/// vertices. `None` where a file holds the body, which names its own.
+#[must_use]
+pub fn body_names(body: &catallax_features::model_body::ModelBody) -> Option<Names> {
+    Some(result_names(body.model()?, body.body()?))
+}
+
+/// The STEP file of a body, by one call whatever made it: the file a step wrote, the exact
+/// file of an exact body, and otherwise the body written within its tolerance.
+pub fn body_step(
+    body: &catallax_features::model_body::ModelBody,
+    dec: &mut Decider,
+) -> Result<Vec<u8>, Error> {
+    if let Some(bytes) = body.step_bytes() {
+        return Ok(bytes.to_vec());
+    }
+    bounded_build(|| {
+        let exact = body.checkpoint().map(EvaluationCheckpoint::built);
+        let Some(built) = exact else {
+            return body
+                .publish(dec)
+                .map(|file| file.bytes)
+                .map_err(Error::Export);
+        };
+        let mut out = Vec::new();
+        catallax_step::write_step(
+            &built.model,
+            &[built.result],
+            &Default::default(),
+            dec,
+            &mut out,
+        )
+        .map_err(Error::Export)?;
+        Ok(out)
     })
 }
 

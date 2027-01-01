@@ -308,7 +308,8 @@ fn a_turned_part_is_hollowed_by_a_recipe() {
                 assert!(
                     matches!(
                         built,
-                        Ok(EvaluationOutcome::Tolerant(_) | EvaluationOutcome::Exact(_))
+                        Ok(EvaluationOutcome::Model(ref body))
+                            if body.checkpoint().is_some() || body.opened().is_some()
                     ),
                     "{name} {stated:?} {pose:?}: {:?}",
                     built.err()

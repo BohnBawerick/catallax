@@ -112,16 +112,23 @@ pub fn part(name: &str, recipe: &Recipe) -> Part {
 pub fn read(name: &str, outcome: EvaluationOutcome) -> Part {
     let dec = &mut Decider::default();
     match outcome {
-        EvaluationOutcome::Tolerant(built) => {
+        EvaluationOutcome::Model(built) if built.opened().is_some() => {
             let step = StepId::new("read").unwrap();
             Part {
-                solid: EditSolid::of_opened(built.opened(), &step, None, dec).unwrap(),
+                solid: EditSolid::of_opened(built.opened().unwrap(), &step, None, dec).unwrap(),
                 step: built.step_bytes().unwrap().to_vec(),
                 origins: built.face_origins().values().cloned().collect(),
             }
         }
+        EvaluationOutcome::Model(built) if built.checkpoint().is_some() => {
+            panic!("{name}: a body with fitted faces is not exact")
+        }
         EvaluationOutcome::Model(built) => {
-            let (model, body, within) = (built.model(), built.body(), built.tolerance_mm());
+            let (model, body, within) = (
+                built.model().unwrap(),
+                built.body().unwrap(),
+                built.tolerance_mm(),
+            );
             let solid = EditSolid::of_model_within(model, body, within, dec).unwrap();
             Part {
                 step: solid.publish(dec).unwrap().bytes,
@@ -129,7 +136,6 @@ pub fn read(name: &str, outcome: EvaluationOutcome) -> Part {
                 origins: built.face_origins().values().cloned().collect(),
             }
         }
-        EvaluationOutcome::Exact(_) => panic!("{name}: a body with fitted faces is not exact"),
     }
 }
 

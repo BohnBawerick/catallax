@@ -10,7 +10,7 @@
 #[path = "../../catallax-mesh/tests/common/drawing.rs"]
 mod drawing;
 
-use catallax_features::{EvaluationOutcome, TolerantEvaluation, model_body::ModelBody};
+use catallax_features::{EvaluationOutcome, model_body::ModelBody};
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::Decider;
 use catallax_recipe::{HolePart, Origin, Role};
@@ -36,11 +36,11 @@ fn rounded() -> Arc<ModelBody> {
     }
 }
 
-fn drilled(steps: Vec<Value>) -> Arc<TolerantEvaluation> {
+fn drilled(steps: Vec<Value>) -> Arc<ModelBody> {
     let (outcome, work) = build(&rounded_pocket(steps));
     assert!(!work.exhausted, "{work:?}");
     match outcome {
-        Ok(EvaluationOutcome::Tolerant(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => result,
         other => panic!("a hole in a body with tolerant entities states a tolerance: {other:?}"),
     }
 }
@@ -55,7 +55,7 @@ fn counted<'a>(origins: impl Iterator<Item = &'a Vec<Origin>>) -> BTreeMap<Strin
 }
 
 /// The hole's parts among the faces' names.
-fn parts(result: &TolerantEvaluation) -> Vec<HolePart> {
+fn parts(result: &ModelBody) -> Vec<HolePart> {
     result
         .face_origins()
         .values()
@@ -71,7 +71,7 @@ fn parts(result: &TolerantEvaluation) -> Vec<HolePart> {
 fn a_hole_after_a_numerical_fillet_builds() {
     let rounded = rounded();
     let result = drilled(vec![lengthwise(json!("through"))]);
-    assert_eq!(result.opened().bodies().len(), 1);
+    assert_eq!(result.opened().unwrap().bodies().len(), 1);
     assert!(result.tolerance_mm() > &catallax_numbers::Rational::zero());
     assert!(result.step_bytes().is_some());
     // One wall is new, named as the hole's, and every other face keeps the
@@ -162,8 +162,8 @@ fn a_bore_rim_is_rounded_after_the_hole() {
 
 /// The volume inside the display mesh of a result, to a thousandth of a
 /// millimetre of chord.
-fn volume(result: &TolerantEvaluation) -> f64 {
-    let opened = result.opened();
+fn volume(result: &ModelBody) -> f64 {
+    let opened = result.opened().unwrap();
     let options = catallax_mesh::preview::PreviewOptions {
         chord_tolerance: catallax_numbers::Rational::parse("0.001").unwrap(),
         ..Default::default()
@@ -192,5 +192,5 @@ fn a_rounded_body_is_repeated() {
         json!({"id": "again", "op": "pattern", "body": "round",
         "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}}),
     ]);
-    assert_eq!(result.opened().bodies().len(), 2);
+    assert_eq!(result.opened().unwrap().bodies().len(), 2);
 }

@@ -14,6 +14,8 @@ use catallax_import::tolerant::{
 };
 use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
 
+use crate::model_body::ModelBody;
+
 /// STEP files the caller has already opened, by the SHA-256 in the recipe.
 /// A part in here is never opened again.
 pub type OpenedFiles = BTreeMap<String, Arc<OpenedStep>>;
@@ -21,7 +23,7 @@ pub type OpenedFiles = BTreeMap<String, Arc<OpenedStep>>;
 /// The result of a recipe that goes on from an imported part that is not
 /// exact. It always states a tolerance.
 #[derive(Clone, Debug)]
-pub struct TolerantEvaluation {
+pub(crate) struct TolerantEvaluation {
     recipe: Arc<Recipe>,
     opened: Arc<OpenedStep>,
     origins: BTreeMap<String, Vec<Origin>>,
@@ -31,35 +33,16 @@ pub struct TolerantEvaluation {
 }
 
 impl TolerantEvaluation {
-    /// The body as an opened file gives it, one entry for each lump. Display,
-    /// measuring and export read it as they read any import.
-    pub fn opened(&self) -> &Arc<OpenedStep> {
-        &self.opened
-    }
-    /// The authored controls.
-    pub fn recipe(&self) -> &Recipe {
-        &self.recipe
-    }
-    /// The origins of each face, by its name in the opened body.
-    pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
-        &self.origins
-    }
-    /// The largest distance, in millimetres, that an edge or a vertex of the
-    /// body was measured from its faces, with a margin.
-    pub fn tolerance_mm(&self) -> &Rational {
-        &self.tolerance_mm
-    }
-    /// Where the body touches itself, or two of its lumps touch, without a
-    /// shared edge, such as two bores that meet along a line: one point for
-    /// each contact of two faces. The wall or the gap has no thickness there,
-    /// so a maker should be told.
-    pub fn touches(&self) -> &[[f64; 3]] {
-        &self.touches
-    }
-    /// The STEP file the result was written to and opened from. `None` for an
-    /// import that no later step has changed.
-    pub fn step_bytes(&self) -> Option<&[u8]> {
-        self.step.as_deref().map(Vec::as_slice)
+    /// The result as a recipe gives it out.
+    pub(super) fn into_model(self) -> ModelBody {
+        ModelBody::filed(
+            self.recipe,
+            self.tolerance_mm,
+            self.opened,
+            self.origins,
+            self.touches,
+            self.step,
+        )
     }
 }
 
@@ -293,6 +276,7 @@ impl numerical_fillet::Context {
             | Operation::Split { .. }
             | Operation::ExtrudeTo { .. }
             | Operation::ExtrudeNext { .. }
+            | Operation::ExtrudeOnFace { .. }
             | Operation::Twist { .. }
             | Operation::Bend { .. }
             | Operation::Fill { .. }
@@ -636,6 +620,43 @@ impl numerical_fillet::Context {
                     role: Role::End,
                 };
                 source.sweep_up_to(limit, &sweep, along, &[end], dec)?
+            }
+            // The prism is exact; its sketch plane is the support's face as it stands.
+            Operation::ExtrudeOnFace {
+                profile,
+                body,
+                face,
+                normal_direction,
+                x_direction,
+                offset,
+                distance,
+                placement,
+            } => {
+                let profile = &inputs.profiles[profile];
+                crate::check_face_profile(&profile.pose, dec)?;
+                let (support, id) = self.solid_of(body, bodies, model, dec)?.to_model(dec)?;
+                let planes = step::support_planes(&support, id, face)?;
+                let map = crate::face_placement(
+                    &planes,
+                    &step::vector(normal_direction),
+                    &step::vector(x_direction),
+                    offset.value(),
+                    placement,
+                    dec,
+                )?;
+                let mut own = Model::default();
+                let local = crate::extrude::extrude_with_decider(
+                    &mut own,
+                    profile,
+                    &step.id,
+                    distance.value(),
+                    None,
+                    dec,
+                )?;
+                let map = Isometry::from(&map);
+                let placed =
+                    catallax_topology::transformed_body(&mut own, local, &map, Clone::clone);
+                EditSolid::of_model(&own, placed, dec)?.named(&self.name)
             }
             // The exact filler, on the body's own edges.
             Operation::Fill {

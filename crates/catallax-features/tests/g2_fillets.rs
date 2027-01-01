@@ -9,8 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use catallax_boolean::{Containment, classify_point};
 use catallax_features::{
-    BuildError, Built, EvaluationOutcome, TolerantEvaluation, evaluate_incremental_outcome,
-    model_body::ModelBody,
+    BuildError, Built, EvaluationOutcome, evaluate_incremental_outcome, model_body::ModelBody,
 };
 use catallax_import::sha256_hex;
 use catallax_measure::Accuracy;
@@ -67,9 +66,8 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
 fn built(recipe: &Recipe) -> (Built, Vec<u8>, OperationWork) {
     let (outcome, work) = build(recipe);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Exact(checkpoint) = outcome.unwrap() else {
-        panic!("a G2 fillet between planes builds exactly");
-    };
+    let EvaluationOutcome::Model(checkpoint) = outcome.unwrap();
+    let checkpoint = checkpoint.checkpoint().expect("an exact body").clone();
     let built = checkpoint.into_built();
     assert!(built.model.check(built.result).is_empty());
     let mut step = Vec::new();
@@ -459,9 +457,11 @@ fn fitted(
     let (outcome, work) = build(recipe);
     println!("{}: build work {work:?}", recipe.name);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("a G2 fillet on a curved face is fitted");
-    };
+    let EvaluationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     let blends: Vec<_> = result
         .admission()
         .unwrap()
@@ -771,9 +771,11 @@ fn a_rods_two_rims_round_in_one_step() {
     .unwrap();
     let (outcome, work) = build(&rod);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("a G2 fillet round a rod's rims is fitted");
-    };
+    let EvaluationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     let blends = result
         .admission()
         .unwrap()
@@ -1153,7 +1155,7 @@ fn assert_corner(recipe: &Recipe, step_name: &str, at: &Corner, own: &dyn Fn([f6
     println!("{}: build work {}", step_name, work.used);
     assert!(!work.exhausted, "{work:?}");
     let result = match outcome {
-        Ok(EvaluationOutcome::Model(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) if result.checkpoint().is_none() => result,
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
@@ -1324,10 +1326,11 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<ModelBody> {
         "{name}: build work {}, refunded {}",
         work.used, work.refunded
     );
-    let EvaluationOutcome::Model(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"))
-    else {
-        panic!("{name}: expected a fitted result");
-    };
+    let EvaluationOutcome::Model(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     assert!(!work.exhausted, "{work:?}");
     let origins = result.face_origins();
     let count = origins
@@ -1351,14 +1354,12 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<ModelBody> {
 
 /// A bore or a tool against a body with one fitted corner. The result states
 /// a tolerance, and the corner keeps its name.
-fn bored_case(doc: &Value, name: &str) -> Arc<TolerantEvaluation> {
+fn bored_case(doc: &Value, name: &str) -> Arc<ModelBody> {
     let (outcome, work) = build(&parse(doc).unwrap());
     assert!(!work.exhausted, "{name}: {work:?}");
-    let EvaluationOutcome::Tolerant(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"))
-    else {
-        panic!("{name}: a cut fitted corner states a tolerance");
-    };
-    assert_eq!(result.opened().bodies().len(), 1, "{name}");
+    let EvaluationOutcome::Model(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    assert!(result.opened().is_some(), "a file holds the body");
+    assert_eq!(result.opened().unwrap().bodies().len(), 1, "{name}");
     let corners = result
         .face_origins()
         .values()
@@ -1373,12 +1374,12 @@ fn bored_case(doc: &Value, name: &str) -> Arc<TolerantEvaluation> {
 /// direction through the bore and the body round it. The bore is 4 mm across
 /// about the upright line through (20, 8), from 1 mm under the body to 11 mm
 /// up. A bore of another depth, place or side differs along some line.
-fn bored_as(plain: &TolerantEvaluation, bored: &TolerantEvaluation, name: &str) {
+fn bored_as(plain: &ModelBody, bored: &ModelBody, name: &str) {
     use catallax_import::tolerant::edit::EditSolid;
     let dec = &mut Decider::default();
     let id = catallax_recipe::StepId::new("part").unwrap();
-    let [plain, bored] =
-        [plain, bored].map(|body| EditSolid::of_opened(body.opened(), &id, None, dec).unwrap());
+    let [plain, bored] = [plain, bored]
+        .map(|body| EditSolid::of_opened(body.opened().unwrap(), &id, None, dec).unwrap());
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = |low: f64, high: f64| {
         state ^= state << 13;
@@ -1428,14 +1429,14 @@ fn bored_as(plain: &TolerantEvaluation, bored: &TolerantEvaluation, name: &str) 
 }
 
 /// The rolling bar with its bore beside it, where the bore takes nothing off.
-fn bar_beside_its_bore(name: &str) -> Arc<TolerantEvaluation> {
+fn bar_beside_its_bore(name: &str) -> Arc<ModelBody> {
     let mut doc = bar_corner(true, false, true);
     doc["steps"][5]["pose"]["translation"][0] = json!("200");
     bored_case(&doc, name)
 }
 
 /// The origins of the faces a step made.
-fn named(result: &TolerantEvaluation, step: &str) -> Vec<Vec<catallax_recipe::Origin>> {
+fn named(result: &ModelBody, step: &str) -> Vec<Vec<catallax_recipe::Origin>> {
     result
         .face_origins()
         .values()
@@ -1723,7 +1724,10 @@ fn a_curvature_corner_of_rolling_rounds_needs_its_setback_past_the_radius() {
         .unwrap()
         .truncate(1);
     let (outcome, _) = build(&parse(&single).unwrap());
-    assert!(matches!(outcome, Ok(EvaluationOutcome::Exact(_))));
+    assert!(matches!(
+        outcome,
+        Ok(EvaluationOutcome::Model(body)) if body.checkpoint().is_some()
+    ));
 }
 
 /// The agreed case cov-fillet-g2-pocket-corner: a plate 60 x 40 x 10 less a
@@ -1752,7 +1756,7 @@ fn a_pockets_inner_corner_closes_on_a_fitted_patch() {
     println!("{}: build work {}", recipe.name, work.used);
     assert!(!work.exhausted, "{work:?}");
     let result = match outcome {
-        Ok(EvaluationOutcome::Model(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) if result.checkpoint().is_none() => result,
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
@@ -1810,7 +1814,7 @@ fn a_bars_corner_beside_its_peg_closes_on_a_fitted_patch() {
     println!("{}: build work {}", recipe.name, work.used);
     assert!(!work.exhausted, "{work:?}");
     let result = match outcome {
-        Ok(EvaluationOutcome::Model(result)) => result,
+        Ok(EvaluationOutcome::Model(result)) if result.checkpoint().is_none() => result,
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
@@ -1917,9 +1921,11 @@ fn mixed_corner_at_a_boss_foot() {
     }
     let (outcome, work) = build(&parse(&doc).unwrap());
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("expected a fitted boss corner");
-    };
+    let EvaluationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     let definition = result.admission().unwrap().definition();
     let patch = definition
         .faces

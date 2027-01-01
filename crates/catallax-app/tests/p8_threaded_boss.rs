@@ -52,7 +52,7 @@ fn the_thread_sweeps_with_a_proved_wall_bound() {
     let checks = body.checks().values().next().unwrap();
     // Eight turns of nine spans, each a quarter of the round section.
     assert_eq!(checks.sections, 72);
-    assert_eq!(body.body().counts().faces, 72 * 4 + 2);
+    assert_eq!(body.body().counts().unwrap().faces, 72 * 4 + 2);
     let bound = checks
         .proved_wall_bound_mm
         .expect("a screw sweep proves its wall bound");
@@ -68,7 +68,7 @@ fn the_spring_sweeps_with_the_same_builder() {
     let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     assert!(!work.exhausted, "{work:?}");
     // Five turns of nine spans.
-    assert_eq!(body.body().counts().faces, 45 * 4 + 2);
+    assert_eq!(body.body().counts().unwrap().faces, 45 * 4 + 2);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn the_thread_unites_with_its_boss() {
     let (built, work) = build(prefix("threaded"), 100_000_000);
     let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     assert!(!work.exhausted, "{work:?}");
-    let counts = body.body().counts();
+    let counts = body.body().counts().unwrap();
     // Half of the thread's 288 wall faces lie outside the boss. The boss
     // wall is cut along two meridians, so no edge is left a whole ring.
     assert_eq!(counts.faces, 170, "{counts:?}");
@@ -90,8 +90,8 @@ fn the_thread_unites_with_its_boss() {
     // refinement: 5.4M units, 309,000 triangles and 25 times the time.
     let (drawn, work) = with_operation_budget(400_000, || {
         catallax_mesh::preview_body(
-            body.body().model(),
-            body.body().body(),
+            body.body().model().unwrap(),
+            body.body().body().unwrap(),
             &(&MeshOptions::default()).into(),
             &mut Decider::default(),
         )
@@ -117,7 +117,7 @@ fn the_thread_unites_with_its_boss() {
 }
 
 fn assert_spring_junction(body: &numerical_sweeps::SweepBody, cap_z: f64) {
-    let (model, solid) = (body.body().model(), body.body().body());
+    let (model, solid) = (body.body().model().unwrap(), body.body().body().unwrap());
     let faces = model.faces_of_body(solid);
     let loops = |face: FaceId| -> Vec<Vec<(EdgeId, Sense)>> {
         model
@@ -219,7 +219,7 @@ fn the_spring_unites_through_the_plate() {
     let (built, work) = build(prefix("part"), 100_000_000);
     let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     assert!(!work.exhausted, "{work:?}");
-    let counts = body.body().counts();
+    let counts = body.body().counts().unwrap();
     // The spring leaves the plate through one hole in its top face. Six of
     // its wall patches stay inside the plate and sixteen are cut in two.
     assert_eq!(counts.faces, 341, "{counts:?}");
@@ -255,7 +255,7 @@ fn the_checkpoint_edit_builds() {
     let (built, work) = build(recipe, 100_000_000);
     let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     assert!(!work.exhausted, "{work:?}");
-    assert_eq!(body.body().counts().faces, 343);
+    assert_eq!(body.body().counts().unwrap().faces, 343);
     assert_spring_junction(&body, 2.5 + 17.5);
 }
 
@@ -580,7 +580,10 @@ fn an_extruded_plate_costs_what_a_block_plate_costs() {
     let (extruded, extruded_work) = build(extruded_threaded(), 100_000_000);
     let extruded = extruded.unwrap_or_else(|error| panic!("{extruded_work:?}: {error:?}"));
     assert!(!extruded_work.exhausted, "{extruded_work:?}");
-    assert_eq!(extruded.body().counts().faces, block.body().counts().faces);
+    assert_eq!(
+        extruded.body().counts().unwrap().faces,
+        block.body().counts().unwrap().faces
+    );
     assert!(
         extruded_work.used.abs_diff(block_work.used) * 10 <= block_work.used,
         "{extruded_work:?} against {block_work:?}"

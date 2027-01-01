@@ -158,14 +158,16 @@ fn main() {
             &mut Decider::default(),
         )
     });
-    let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("the exact builders refuse this rim");
-    };
+    let EvaluatedApplicationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none(),
+        "the exact builders refuse this rim"
+    );
     println!(
         "{}",
         json!({"measure":"build","part":"owner pocket rim R2","work":build.used,
             "exhausted":build.exhausted,"wall_ms":start.elapsed().as_secs_f64() * 1e3,
-            "faces":result.counts().faces})
+            "faces":result.counts().unwrap().faces})
     );
     let mut written = Vec::new();
     for run in 0..runs {

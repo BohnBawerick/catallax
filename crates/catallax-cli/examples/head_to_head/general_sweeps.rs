@@ -61,7 +61,7 @@ fn consumers(body: Option<&SweepBody>, out: &Path, limit: u64) -> io::Result<Val
     let (artifact, mut export) = observe(limit, || body.body().publish(&mut Decider::default()));
     export["proof"] = json!("numerical");
     export["exact"] = json!(false);
-    export["expected_faces"] = json!(body.body().counts().faces);
+    export["expected_faces"] = json!(body.body().counts().unwrap().faces);
     export["tolerance_mm"] = json!(body.body().tolerance_mm().to_string());
     if let Some(artifact) = artifact {
         let path = out.join("answer.step");

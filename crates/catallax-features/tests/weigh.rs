@@ -28,13 +28,16 @@ fn part(steps: &[Value]) -> Recipe {
 fn weight(outcome: &EvaluationOutcome) -> Weight {
     let dec = &mut Decider::default();
     let (found, work) = with_operation_budget(2_000_000, || match outcome {
-        EvaluationOutcome::Exact(built) => {
+        EvaluationOutcome::Model(built) if built.checkpoint().is_some() => {
+            let built = built.checkpoint().expect("matched as exact").clone();
             let built = built.built();
             weigh_body(&built.model, built.result, WITHIN, dec)
         }
-        EvaluationOutcome::Model(built) => weigh_body(built.model(), built.body(), WITHIN, dec),
-        EvaluationOutcome::Tolerant(built) => {
-            edit::weigh_opened(built.opened(), 0, WITHIN, dec).map(|found| found.0)
+        EvaluationOutcome::Model(built) if built.opened().is_some() => {
+            edit::weigh_opened(built.opened().unwrap(), 0, WITHIN, dec).map(|found| found.0)
+        }
+        EvaluationOutcome::Model(built) => {
+            weigh_body(built.model().unwrap(), built.body().unwrap(), WITHIN, dec)
         }
     });
     found.unwrap_or_else(|error| panic!("{error:?} {work:?}"))
@@ -58,9 +61,8 @@ fn an_exact_part_and_its_file_weigh_what_is_proved_of_it() {
     ] {
         let recipe = Recipe::parse(text).unwrap();
         let outcome = evaluated(&recipe);
-        let EvaluationOutcome::Exact(built) = &outcome else {
-            panic!("{} is exact", recipe.name)
-        };
+        let EvaluationOutcome::Model(built) = &outcome;
+        let built = built.checkpoint().expect("an exact body").clone();
         let (model, body) = (&built.built().model, built.built().result);
         let dec = &mut Decider::default();
         let proved = catallax_measure::mass_properties(model, body, &Default::default(), dec)
@@ -787,9 +789,8 @@ fn a_hollow_counts_as_one_however_its_file_marks_it() {
         block("space", "2", "5"),
         boolean("hollow", "subtract", "whole", "space"),
     ]);
-    let EvaluationOutcome::Exact(built) = evaluated(&recipe) else {
-        panic!("blocks are exact")
-    };
+    let EvaluationOutcome::Model(built) = evaluated(&recipe);
+    let built = built.checkpoint().expect("an exact body").clone();
     let dec = &mut Decider::default();
     let mut bytes = Vec::new();
     let (model, body) = (&built.built().model, built.built().result);
@@ -855,9 +856,8 @@ fn a_rolled_rim_weighs_what_is_proved_of_it() {
     ];
     for (what, steps) in [("slanted", &slanted[..]), ("crossed", &crossed[..])] {
         let outcome = evaluated(&part(steps));
-        let EvaluationOutcome::Exact(built) = &outcome else {
-            panic!("{what} is exact")
-        };
+        let EvaluationOutcome::Model(built) = &outcome;
+        let built = built.checkpoint().expect("an exact body").clone();
         let (model, body) = (&built.built().model, built.built().result);
         let dec = &mut Decider::default();
         let proved = catallax_measure::volume(model, body, &Default::default(), dec).unwrap();
@@ -1179,9 +1179,8 @@ fn a_plate_with_many_corners_and_directions_of_few_digits_opens() {
     let mut most = 0;
     for number in 0..count {
         let (steps, volume) = plate(&mut chance);
-        let EvaluationOutcome::Exact(built) = evaluated(&part(&steps)) else {
-            panic!("blocks and rods are exact")
-        };
+        let EvaluationOutcome::Model(built) = evaluated(&part(&steps));
+        let built = built.checkpoint().expect("an exact body").clone();
         let dec = &mut Decider::default();
         let mut bytes = Vec::new();
         let (model, body) = (&built.built().model, built.built().result);

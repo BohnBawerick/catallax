@@ -203,6 +203,9 @@ pub struct OpenedStep {
     told: Arc<Mutex<BTreeMap<usize, Told>>>,
     /// The file brought home, for bodies that stand far off.
     homes: Arc<Homes>,
+    /// [`Self::stated_accuracy_mm`], once it was looked for: finding it reads every entity
+    /// of the file, and each body's weight asks for it.
+    stated: Arc<OnceLock<Option<Rational>>>,
 }
 
 /// What was taken off a far body, in millimetres, and its file as it opens there.
@@ -323,6 +326,7 @@ impl OpenedStep {
             asked: Default::default(),
             told: Arc::default(),
             homes: Arc::default(),
+            stated: Arc::default(),
         }
     }
     /// A body that stands so far off that binary64 cannot hold what is asked of it
@@ -537,7 +541,8 @@ impl OpenedStep {
     /// The accuracy that the file states for its own lengths, in millimetres: the
     /// largest uncertainty of its 3D contexts. `None` where it states none.
     pub fn stated_accuracy_mm(&self) -> Option<Rational> {
-        self.parsed_source().stated_accuracy_mm()
+        let stated = || self.parsed_source().stated_accuracy_mm();
+        self.stated.get_or_init(stated).clone()
     }
     /// Gives the bodies what a step measured of them.
     pub(super) fn set_gaps(&mut self, gaps: Vec<Vec<EdgeGap>>) {

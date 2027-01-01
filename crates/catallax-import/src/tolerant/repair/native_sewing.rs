@@ -276,7 +276,8 @@ fn all_there_is(
         return Ok(false);
     };
     let mut meter = Meter::default();
-    let round = surface.periods().iter().any(Option::is_some) || surface.closes(&mut meter)[..].contains(&true);
+    let round = surface.periods().iter().any(Option::is_some)
+        || surface.closes(&mut meter)[..].contains(&true);
     meter.charge(dec)?;
     Ok(!round)
 }

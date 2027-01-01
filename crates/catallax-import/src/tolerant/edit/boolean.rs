@@ -3847,7 +3847,10 @@ mod zone_tests {
         ];
         let vertex = |p, tol| Vertex { p, tol };
         let solid = Solid {
-            vertices: vec![vertex([0.0, 0.0, 1.0], 0.006_5), vertex([0.0, 0.0, 3.0], 0.0)],
+            vertices: vec![
+                vertex([0.0, 0.0, 1.0], 0.006_5),
+                vertex([0.0, 0.0, 3.0], 0.0),
+            ],
             edges: vec![Edge {
                 curve: Arc::new(Curve::Line {
                     o: [0.0, 0.0, 1.0],
@@ -3875,8 +3878,14 @@ mod zone_tests {
                 .collect(),
             ..Solid::default()
         };
-        let together = common_point(solid.faces.iter().map(|f| &*f.surface).collect(), solid.vertices[0].p);
-        assert!(together.is_some_and(|p| (p[0] - 0.1826).abs() < 1e-3), "{together:?}");
+        let together = common_point(
+            solid.faces.iter().map(|f| &*f.surface).collect(),
+            solid.vertices[0].p,
+        );
+        assert!(
+            together.is_some_and(|p| (p[0] - 0.1826).abs() < 1e-3),
+            "{together:?}"
+        );
         assert!(zones(&solid)[0].tol < 0.012);
     }
 }

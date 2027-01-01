@@ -10,7 +10,13 @@ use catallax_numbers::Decider;
 fn a_sliver_sheet_keeps_its_three_sides_and_is_drawn() {
     let opened = drawing::unproved(include_bytes!("fixtures/sliver-sheet.step"));
     assert!(opened.bodies()[0].changes().is_empty());
-    let preview = drawing::of_opened(&opened, 0, &PreviewOptions::default(), &mut Decider::default()).unwrap();
+    let preview = drawing::of_opened(
+        &opened,
+        0,
+        &PreviewOptions::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
     assert!(preview.omitted.is_empty(), "{:?}", preview.omitted);
     assert!(!preview.triangles.is_empty());
     assert_eq!(preview.edges.len(), 3);

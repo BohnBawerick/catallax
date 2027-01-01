@@ -164,6 +164,9 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         // An isometry keeps every distance, so a tolerance moves unchanged.
         let tolerance = self.tolerances.vertices.remove(&id).or(source.tolerance);
         let mapped = self.model.add_vertex(Vertex { point, tolerance });
+        if let Some(key) = self.model.vertex_key(id).map(str::to_owned) {
+            self.model.set_vertex_key(mapped, &key);
+        }
         self.vertices.insert(id, mapped);
         mapped
     }
@@ -195,6 +198,9 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             && let Some(range) = self.model.edge_range(id).cloned()
         {
             self.model.store_edge_range(mapped, range);
+        }
+        if let Some(key) = self.model.edge_key(id).map(str::to_owned) {
+            self.model.set_edge_key(mapped, &key);
         }
         let constructions = match self.names.edges.remove(&id) {
             Some(names) => names,
@@ -332,6 +338,9 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             origins,
         );
         self.faces.insert(id, mapped);
+        if let Some(key) = self.model.face_key(id).map(str::to_owned) {
+            self.model.set_face_key(mapped, &key);
+        }
         if let Some(cover) = self.model.face_chart_cover(id).map(<[FaceId]>::to_vec) {
             let cover: Vec<_> = cover.into_iter().map(|face| self.face(face)).collect();
             self.model.not_journaled("a chart expansion");

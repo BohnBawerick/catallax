@@ -1,14 +1,10 @@
 //! Authored features bounded by complete circles: rims, planar caps and
 //! cylindrical walls between two rims, all about axes along z. Each rim has
 //! its one vertex at angle zero.
+use crate::parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
 use catallax_numbers::{Ball, Rational};
 use catallax_shapes::{Circle, Curve, Cylinder, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{
-    Sense,
-    numerical::{
-        CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalTrim, NumericalVertex,
-    },
-};
+use catallax_topology::Sense;
 
 pub fn q(s: &str) -> Rational {
     Rational::parse(s).unwrap()
@@ -43,27 +39,22 @@ impl Rim {
 }
 
 /// A definition with no entities yet.
-pub fn empty(name: &str) -> NumericalDefinition {
-    NumericalDefinition {
-        name: name.into(),
-        vertices: Vec::new(),
-        edges: Vec::new(),
-        faces: Vec::new(),
-    }
+pub fn empty() -> Parts {
+    Parts::default()
 }
 
 /// Adds the circle of `radius` about `centre`, keyed `key`, and its vertex,
 /// keyed `key` with `-v` after it.
-pub fn rim(d: &mut NumericalDefinition, key: &str, centre: [&str; 3], radius: &str) -> Rim {
+pub fn rim(d: &mut Parts, key: &str, centre: [&str; 3], radius: &str) -> Rim {
     let centre = centre.map(q);
     let radius = q(radius);
     let vertex = d.vertices.len();
-    d.vertices.push(NumericalVertex {
+    d.vertices.push(PartVertex {
         key: format!("{key}-v"),
         position: [&centre[0] + &radius, centre[1].clone(), centre[2].clone()],
     });
     let edge = d.edges.len();
-    d.edges.push(NumericalEdge {
+    d.edges.push(PartEdge {
         key: key.into(),
         curve: Curve::Circle(Circle {
             center: point(&centre),
@@ -82,29 +73,24 @@ pub fn rim(d: &mut NumericalDefinition, key: &str, centre: [&str; 3], radius: &s
     }
 }
 
-fn circle_loop(rim: &Rim, sense: Sense) -> Vec<NumericalTrim> {
-    vec![NumericalTrim {
-        tag: CopyTag::Independent,
-        edge: rim.edge,
-        sense,
-        uv: [rim.uv(), rim.uv()],
-    }]
+fn circle_loop(rim: &Rim, sense: Sense) -> Vec<PartUse> {
+    vec![PartUse::new(rim.edge, sense, [rim.uv(), rim.uv()])]
 }
 
 /// Adds `rim` as a hole of the planar face at index `face`, whose
 /// parameters are x and y. `up` says whether the face's material normal is
 /// plus z.
-pub fn hole(d: &mut NumericalDefinition, face: usize, up: bool, rim: &Rim) {
+pub fn hole(d: &mut Parts, face: usize, up: bool, rim: &Rim) {
     let sense = if up { Sense::Reversed } else { Sense::Same };
     d.faces[face].loops.push(circle_loop(rim, sense));
 }
 
 /// Adds the planar face in the plane of `outer`, bounded by it, with
 /// `holes` cut out. `up` says whether its material normal is plus z.
-pub fn cap(d: &mut NumericalDefinition, key: &str, up: bool, outer: &Rim, holes: &[&Rim]) {
+pub fn cap(d: &mut Parts, key: &str, up: bool, outer: &Rim, holes: &[&Rim]) {
     let origin = [q("0"), q("0"), outer.centre[2].clone()];
     let face = d.faces.len();
-    d.faces.push(NumericalFace {
+    d.faces.push(PartFace {
         key: key.into(),
         surface: Surface::Plane(Plane {
             origin: point(&origin),
@@ -126,10 +112,10 @@ pub fn cap(d: &mut NumericalDefinition, key: &str, up: bool, outer: &Rim, holes:
 /// `lower` under `upper`, and its seam, keyed `key` with `-seam` after it.
 /// `outward` says whether the material is inside the cylinder (a boss) or
 /// outside it (a bore).
-pub fn wall(d: &mut NumericalDefinition, key: &str, lower: &Rim, upper: &Rim, outward: bool) {
+pub fn wall(d: &mut Parts, key: &str, lower: &Rim, upper: &Rim, outward: bool) {
     let (z0, z1) = (lower.centre[2].clone(), upper.centre[2].clone());
     let seam = d.edges.len();
-    d.edges.push(NumericalEdge {
+    d.edges.push(PartEdge {
         key: format!("{key}-seam"),
         curve: Curve::Line(Line {
             origin: point(&[lower.uv()[0].clone(), lower.uv()[1].clone(), z0.clone()]),
@@ -140,16 +126,16 @@ pub fn wall(d: &mut NumericalDefinition, key: &str, lower: &Rim, upper: &Rim, ou
     });
     let turn = period();
     let zero = q("0");
-    let trim =
-        |edge: usize, sense: Sense, from: [&Rational; 2], to: [&Rational; 2]| NumericalTrim {
-            tag: CopyTag::Independent,
+    let trim = |edge: usize, sense: Sense, from: [&Rational; 2], to: [&Rational; 2]| {
+        PartUse::new(
             edge,
             sense,
-            uv: [
+            [
                 [from[0].clone(), from[1].clone()],
                 [to[0].clone(), to[1].clone()],
             ],
-        };
+        )
+    };
     let loops = if outward {
         vec![
             trim(lower.edge, Sense::Same, [&zero, &z0], [&turn, &z0]),
@@ -165,7 +151,7 @@ pub fn wall(d: &mut NumericalDefinition, key: &str, lower: &Rim, upper: &Rim, ou
             trim(seam, Sense::Reversed, [&turn, &z1], [&turn, &z0]),
         ]
     };
-    d.faces.push(NumericalFace {
+    d.faces.push(PartFace {
         key: key.into(),
         surface: Surface::Cylinder(Cylinder {
             origin: point(&[

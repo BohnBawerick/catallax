@@ -1,12 +1,8 @@
 //! Authored square stock with a through bore and one explicit periodic seam.
+use crate::parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
 use catallax_numbers::{Ball, Rational};
 use catallax_shapes::{Circle, Curve, Cylinder, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{
-    Sense,
-    numerical::{
-        NumericalDefinition, NumericalEdge, NumericalFace, NumericalTrim, NumericalVertex,
-    },
-};
+use catallax_topology::Sense;
 use std::collections::BTreeMap;
 
 pub fn q(s: &str) -> Rational {
@@ -18,7 +14,7 @@ fn point(p: [i64; 3]) -> catallax_shapes::Point3 {
 fn vector(p: [i64; 3]) -> catallax_shapes::Vector3 {
     RVector3::new(p[0].into(), p[1].into(), p[2].into()).to_real()
 }
-pub fn bore() -> NumericalDefinition {
+pub fn bore() -> Parts {
     let positions = [
         [-2, -2, 0],
         [2, -2, 0],
@@ -31,12 +27,11 @@ pub fn bore() -> NumericalDefinition {
         [1, 0, 0],
         [1, 0, 1],
     ];
-    let mut d = NumericalDefinition {
-        name: "authored-periodic-bore".into(),
+    let mut d = Parts {
         vertices: positions
             .iter()
             .enumerate()
-            .map(|(i, p)| NumericalVertex {
+            .map(|(i, p)| PartVertex {
                 key: format!("v{i}"),
                 position: p.map(Rational::from_i64),
             })
@@ -97,7 +92,7 @@ pub fn bore() -> NumericalDefinition {
                 let edge = d.edges.len();
                 let a = positions[ends[0]];
                 let b = positions[ends[1]];
-                d.edges.push(NumericalEdge {
+                d.edges.push(PartEdge {
                     key: format!("e{edge}"),
                     curve: Curve::Line(Line {
                         origin: point(a),
@@ -108,18 +103,17 @@ pub fn bore() -> NumericalDefinition {
                 });
                 edge
             });
-            trims.push(NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
+            trims.push(PartUse::new(
                 edge,
-                sense: if d.edges[edge].vertices == ends {
+                if d.edges[edge].vertices == ends {
                     Sense::Same
                 } else {
                     Sense::Reversed
                 },
-                uv: ends.map(uv),
-            });
+                ends.map(uv),
+            ));
         }
-        d.faces.push(NumericalFace {
+        d.faces.push(PartFace {
             key: format!("f{f}"),
             surface: Surface::Plane(Plane {
                 origin: point(origins[f]),
@@ -133,7 +127,7 @@ pub fn bore() -> NumericalDefinition {
     let period = Ball::pi(128).mid() * q("2");
     let circles = [d.edges.len(), d.edges.len() + 1];
     for (height, vertex) in [(0, 8), (1, 9)] {
-        d.edges.push(NumericalEdge {
+        d.edges.push(PartEdge {
             key: format!("rim-{height}"),
             curve: Curve::Circle(Circle {
                 center: point([0, 0, height]),
@@ -144,19 +138,18 @@ pub fn bore() -> NumericalDefinition {
             vertices: [vertex, vertex],
             parameters: [q("0"), period.clone()],
         });
-        d.faces[height as usize].loops.push(vec![NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            edge: circles[height as usize],
-            sense: if height == 0 {
+        d.faces[height as usize].loops.push(vec![PartUse::new(
+            circles[height as usize],
+            if height == 0 {
                 Sense::Same
             } else {
                 Sense::Reversed
             },
-            uv: [[q("1"), q("0")], [q("1"), q("0")]],
-        }]);
+            [[q("1"), q("0")], [q("1"), q("0")]],
+        )]);
     }
     let seam = d.edges.len();
-    d.edges.push(NumericalEdge {
+    d.edges.push(PartEdge {
         key: "cylinder-u-seam".into(),
         curve: Curve::Line(Line {
             origin: point([1, 0, 0]),
@@ -165,7 +158,7 @@ pub fn bore() -> NumericalDefinition {
         vertices: [8, 9],
         parameters: [q("0"), q("1")],
     });
-    d.faces.push(NumericalFace {
+    d.faces.push(PartFace {
         key: "bore-wall".into(),
         surface: Surface::Cylinder(Cylinder {
             origin: point([0, 0, 0]),
@@ -175,30 +168,22 @@ pub fn bore() -> NumericalDefinition {
         }),
         sense: Sense::Reversed,
         loops: vec![vec![
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: circles[0],
-                sense: Sense::Reversed,
-                uv: [[period.clone(), q("0")], [q("0"), q("0")]],
-            },
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: seam,
-                sense: Sense::Same,
-                uv: [[q("0"), q("0")], [q("0"), q("1")]],
-            },
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: circles[1],
-                sense: Sense::Same,
-                uv: [[q("0"), q("1")], [period.clone(), q("1")]],
-            },
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: seam,
-                sense: Sense::Reversed,
-                uv: [[period.clone(), q("1")], [period, q("0")]],
-            },
+            PartUse::new(
+                circles[0],
+                Sense::Reversed,
+                [[period.clone(), q("0")], [q("0"), q("0")]],
+            ),
+            PartUse::new(seam, Sense::Same, [[q("0"), q("0")], [q("0"), q("1")]]),
+            PartUse::new(
+                circles[1],
+                Sense::Same,
+                [[q("0"), q("1")], [period.clone(), q("1")]],
+            ),
+            PartUse::new(
+                seam,
+                Sense::Reversed,
+                [[period.clone(), q("1")], [period, q("0")]],
+            ),
         ]],
     });
     d
@@ -206,7 +191,7 @@ pub fn bore() -> NumericalDefinition {
 
 /// Change only the authored bore radius, retaining its axis-aligned seam.
 #[allow(dead_code)]
-pub fn bore_with_radius(radius: &str) -> NumericalDefinition {
+pub fn bore_with_radius(radius: &str) -> Parts {
     let r = q(radius);
     let mut definition = bore();
     for vertex in &mut definition.vertices[8..10] {
@@ -232,9 +217,8 @@ pub fn bore_with_radius(radius: &str) -> NumericalDefinition {
 
 /// Independent circular bores in the same square stock.
 #[allow(dead_code)]
-pub fn bores(centers: &[&str], radius: &str) -> NumericalDefinition {
+pub fn bores(centers: &[&str], radius: &str) -> Parts {
     let mut d = bore_with_radius(radius);
-    d.name = "authored-multiple-bores".into();
     let vertices = d.vertices.split_off(8);
     let edges = d.edges.split_off(12);
     let wall = d.faces.pop().unwrap();
@@ -293,9 +277,8 @@ pub fn bores(centers: &[&str], radius: &str) -> NumericalDefinition {
 
 /// A cylindrical ring whose planar caps have complete circular outer rims.
 #[allow(dead_code)]
-pub fn annulus(outer_radius: &str) -> NumericalDefinition {
+pub fn annulus(outer_radius: &str) -> Parts {
     let mut d = bore();
-    d.name = "authored-circular-annulus".into();
     drop(d.vertices.drain(..8));
     drop(d.edges.drain(..12));
     drop(d.faces.drain(2..6));
@@ -316,11 +299,11 @@ pub fn annulus(outer_radius: &str) -> NumericalDefinition {
     for height in 0..2 {
         let vertex = d.vertices.len();
         let position = [radius.clone(), q("0"), Rational::from_i64(height as i64)];
-        d.vertices.push(NumericalVertex {
+        d.vertices.push(PartVertex {
             key: format!("outer-v{height}"),
             position,
         });
-        d.edges.push(NumericalEdge {
+        d.edges.push(PartEdge {
             key: format!("outer-rim-{height}"),
             curve: Curve::Circle(Circle {
                 center: point([0, 0, height as i64]),
@@ -331,19 +314,18 @@ pub fn annulus(outer_radius: &str) -> NumericalDefinition {
             vertices: [vertex, vertex],
             parameters: [q("0"), period.clone()],
         });
-        d.faces[height].loops[0] = vec![NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            edge: rims[height],
-            sense: if height == 0 {
+        d.faces[height].loops[0] = vec![PartUse::new(
+            rims[height],
+            if height == 0 {
                 Sense::Reversed
             } else {
                 Sense::Same
             },
-            uv: [[radius.clone(), q("0")], [radius.clone(), q("0")]],
-        }];
+            [[radius.clone(), q("0")], [radius.clone(), q("0")]],
+        )];
     }
     let seam = d.edges.len();
-    d.edges.push(NumericalEdge {
+    d.edges.push(PartEdge {
         key: "outer-seam".into(),
         curve: Curve::Line(Line {
             origin: RPoint3::new(radius.clone(), q("0"), q("0")).to_real(),
@@ -352,7 +334,7 @@ pub fn annulus(outer_radius: &str) -> NumericalDefinition {
         vertices: [2, 3],
         parameters: [q("0"), q("1")],
     });
-    d.faces.push(NumericalFace {
+    d.faces.push(PartFace {
         key: "outer-wall".into(),
         surface: Surface::Cylinder(Cylinder {
             origin: point([0, 0, 0]),
@@ -362,30 +344,22 @@ pub fn annulus(outer_radius: &str) -> NumericalDefinition {
         }),
         sense: Sense::Same,
         loops: vec![vec![
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: rims[0],
-                sense: Sense::Same,
-                uv: [[q("0"), q("0")], [period.clone(), q("0")]],
-            },
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: seam,
-                sense: Sense::Same,
-                uv: [[period.clone(), q("0")], [period.clone(), q("1")]],
-            },
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: rims[1],
-                sense: Sense::Reversed,
-                uv: [[period.clone(), q("1")], [q("0"), q("1")]],
-            },
-            NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: seam,
-                sense: Sense::Reversed,
-                uv: [[q("0"), q("1")], [q("0"), q("0")]],
-            },
+            PartUse::new(
+                rims[0],
+                Sense::Same,
+                [[q("0"), q("0")], [period.clone(), q("0")]],
+            ),
+            PartUse::new(
+                seam,
+                Sense::Same,
+                [[period.clone(), q("0")], [period.clone(), q("1")]],
+            ),
+            PartUse::new(
+                rims[1],
+                Sense::Reversed,
+                [[period.clone(), q("1")], [q("0"), q("1")]],
+            ),
+            PartUse::new(seam, Sense::Reversed, [[q("0"), q("1")], [q("0"), q("0")]]),
         ]],
     });
     d

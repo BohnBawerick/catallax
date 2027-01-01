@@ -436,19 +436,6 @@ fn add_corpus(batch: &mut Batch) {
             }
             // Its surfaces are read from its file and are none of these carriers.
             EvaluationOutcome::Model(built) if built.opened().is_some() => tolerant += 1,
-            EvaluationOutcome::Model(built) if built.admission().is_some() => {
-                fitted += 1;
-                for (index, face) in built
-                    .admission()
-                    .unwrap()
-                    .definition()
-                    .faces
-                    .iter()
-                    .enumerate()
-                {
-                    add_face(batch, id, index, &face.surface);
-                }
-            }
             EvaluationOutcome::Model(built) => {
                 fitted += 1;
                 let model = built.model().unwrap();

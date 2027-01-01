@@ -184,26 +184,6 @@ fn circle_on(circle: &Circle, surface: &Surface) -> Option<bool> {
     })
 }
 
-/// The edges of `definition` whose 3D curve lies exactly on the surface of
-/// every face that uses it, by index. An edge no face uses is not one.
-pub(super) fn exact_edges(definition: &NumericalDefinition) -> Vec<bool> {
-    let mut used = vec![false; definition.edges.len()];
-    let mut exact = vec![true; definition.edges.len()];
-    for face in &definition.faces {
-        for trim in face.loops.iter().flatten() {
-            used[trim.edge] = true;
-            if exact[trim.edge] {
-                exact[trim.edge] = lies_on(&definition.edges[trim.edge].curve, &face.surface);
-            }
-        }
-    }
-    exact
-        .into_iter()
-        .zip(used)
-        .map(|(exact, used)| exact && used)
-        .collect()
-}
-
 /// Records that `curve` lies on `surface`: the fact an exact builder records
 /// for an edge of a face, here with the identities above as its proof.
 pub(super) fn record(model: &mut Model, curve: CurveId, surface: SurfaceId) {

@@ -122,14 +122,18 @@ fn meridians(
         .collect())
 }
 
+/// The place of the one vertex that a ring gets.
+type RingStart = (EdgeId, [Rational; 3]);
+
+/// Where each ring of a body gets its vertex, in the order of its edges, and whether one
+/// of the selected is started inside a quarter of its circle.
 pub(super) fn vertices(
     model: &Model,
     body: BodyId,
     selected: &BTreeSet<EdgeId>,
-    vertices: &mut Vec<NumericalVertex>,
     dec: &mut Decider,
-) -> Result<(BTreeMap<EdgeId, usize>, bool), Refusal> {
-    let mut rings = BTreeMap::new();
+) -> Result<(Vec<RingStart>, bool), Refusal> {
+    let mut rings = Vec::new();
     let mut inside_quadrant = false;
     let meridians = meridians(model, body, dec)?;
     for id in model.edges_of_body(body) {
@@ -152,11 +156,7 @@ pub(super) fn vertices(
                     ));
                 }
             }
-            rings.insert(id, vertices.len());
-            vertices.push(NumericalVertex {
-                key: format!("{id:?}:ring-vertex"),
-                position,
-            });
+            rings.push((id, position));
             continue;
         }
         // Beside a closed spline band, the vertex is where the ring crosses
@@ -168,11 +168,7 @@ pub(super) fn vertices(
                 axis,
             };
             let start = super::bands::ring_start(model, id, &band, f64::INFINITY, dec)?;
-            rings.insert(id, vertices.len());
-            vertices.push(NumericalVertex {
-                key: format!("{id:?}:ring-vertex"),
-                position: start.point,
-            });
+            rings.push((id, start.point));
             continue;
         }
         let Curve::Circle(circle) = model.geom().curve(model.edge(id).curve) else {
@@ -209,11 +205,7 @@ pub(super) fn vertices(
             selected.contains(&id) && (quarter - quarter.round()).abs() > SAME_MERIDIAN;
         let point = frame.point(phase);
         let position = [exact(point[0])?, exact(point[1])?, exact(point[2])?];
-        rings.insert(id, vertices.len());
-        vertices.push(NumericalVertex {
-            key: format!("{id:?}:ring-vertex"),
-            position,
-        });
+        rings.push((id, position));
     }
     Ok((rings, inside_quadrant))
 }
@@ -238,36 +230,41 @@ fn spline_start(spline: &BSplineCurve) -> Result<[Rational; 3], Refusal> {
     }
 }
 
-fn position(vertex: &NumericalVertex) -> Point3 {
-    let [x, y, z] = vertex.position.clone();
-    Point3::new(x.into(), y.into(), z.into())
+fn position(edit: &BodyEdit, vertex: usize) -> Result<Point3, Refusal> {
+    let [x, y, z] = edit.position(vertex)?;
+    Ok(Point3::new(x.into(), y.into(), z.into()))
+}
+
+/// Whether a use is of a whole circle.
+fn whole_circle(edit: &BodyEdit, own: &EdgeUse) -> bool {
+    let [start, end] = edit.edge_ends(own.edge);
+    start == end && matches!(edit.curve(own.edge), Curve::Circle(_))
 }
 
 fn angular_direction(
     surface: &Surface,
-    trim: &NumericalTrim,
-    edge: &NumericalEdge,
+    trim: &EdgeUse,
+    edit: &BodyEdit,
     dec: &mut Decider,
 ) -> Result<f64, Refusal> {
-    let Curve::Circle(circle) = &edge.curve else {
+    let Curve::Circle(circle) = edit.curve(trim.edge) else {
         return Err(unsupported(
             "a periodic band boundary must be a circular ring",
         ));
     };
     let frame = Circle64::new(circle, dec)?;
-    let parameter = if trim.sense == Sense::Same {
-        &edge.parameters[0]
-    } else {
-        &edge.parameters[1]
-    };
+    let [from, to] = edit.parameters(trim.edge);
+    let parameter = if trim.sense == Sense::Same { from } else { to };
     let (sin, cos) = libm::sincos(parameter.to_f64_nearest());
     let tangent = std::array::from_fn(|i| -sin * frame.x[i] + cos * frame.y[i]);
-    let at = trim.uv[0].each_ref().map(|q| Ball::from_rational(q, BITS));
+    let at = ends(trim)[0]
+        .each_ref()
+        .map(|q| Ball::from_rational(q, BITS));
     let du = surface.derivatives(&at[0], &at[1], dec)?[0]
         .each_ref()
         .map(|v| v.mid().to_f64_nearest());
     let travel = if trim.sense == Sense::Same { 1.0 } else { -1.0 };
-    Ok(dot(tangent, du) * (&edge.parameters[1] - &edge.parameters[0]).to_f64_nearest() * travel)
+    Ok(dot(tangent, du) * (to - from).to_f64_nearest() * travel)
 }
 
 /// The rim of a band whose usual seam would meet that rim again, if there
@@ -282,15 +279,16 @@ fn angular_direction(
 /// vertices. Admission refuses such a seam. A rim vertex on the same
 /// meridian beyond the seam's end does not count: the seam does not reach
 /// it, and the body is left as it is.
-pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> Option<usize> {
-    if !matches!(face.surface, Surface::Cylinder(_)) {
+pub(super) fn seam_meets_rim(
+    surface: &Surface,
+    loops: &[Vec<EdgeUse>],
+    edit: &BodyEdit,
+) -> Option<usize> {
+    if !matches!(surface, Surface::Cylinder(_)) {
         return None;
     }
-    let closed = |trim: &NumericalTrim| {
-        let edge = &edges[trim.edge];
-        edge.vertices[0] == edge.vertices[1] && matches!(edge.curve, Curve::Circle(_))
-    };
-    let [first, second] = face.loops.as_slice() else {
+    let closed = |trim: &EdgeUse| whole_circle(edit, trim);
+    let [first, second] = loops else {
         return None;
     };
     let rim = match (first.as_slice(), second.as_slice()) {
@@ -298,14 +296,14 @@ pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> O
         (other, [a]) if closed(a) && !other.iter().any(closed) => 0,
         _ => return None,
     };
-    let row = &face.loops[rim];
+    let row = &loops[rim];
     // The seam's segment: from the ring's height to the rim's first vertex.
-    let [seam, end] = &row.first()?.uv[0];
-    let ring = &face.loops[1 - rim].first()?.uv[0][1];
+    let [seam, end] = &ends(row.first()?)[0];
+    let ring = &ends(loops[1 - rim].first()?)[0][1];
     seam_meets(row, seam.to_f64_nearest(), [ring, end]).then_some(rim)
 }
 
-/// Whether a seam on the meridian `seam`, between the two heights `ends`,
+/// Whether a seam on the meridian `seam`, between the two heights `span`,
 /// meets the rim `row` anywhere but at those heights: at a rim vertex,
 /// along a rim edge on its meridian, or across a rim edge that passes over
 /// it. A rim edge is taken as straight in u and v, which a cylinder's
@@ -313,17 +311,17 @@ pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> O
 /// are. Two u values count as one meridian within 2^-40 of a turn's angle:
 /// rule T1's floor is 1e-11 of the body's size at least, so admission refuses
 /// a seam that passes a vertex that closely.
-pub(super) fn seam_meets(row: &[NumericalTrim], seam: f64, ends: [&Rational; 2]) -> bool {
-    let [low, high] = if ends[0] < ends[1] {
-        ends
+pub(super) fn seam_meets(row: &[EdgeUse], seam: f64, span: [&Rational; 2]) -> bool {
+    let [low, high] = if span[0] < span[1] {
+        span
     } else {
-        [ends[1], ends[0]]
+        [span[1], span[0]]
     };
     let inside = |v: &Rational| v > low && v < high;
     let (low64, high64) = (low.to_f64_nearest(), high.to_f64_nearest());
     let turn = std::f64::consts::TAU;
     row.iter().any(|trim| {
-        let [[u0, v0], [u1, v1]] = &trim.uv;
+        let [[u0, v0], [u1, v1]] = ends(trim);
         let (a, b) = (u0.to_f64_nearest() - seam, u1.to_f64_nearest() - seam);
         let on = [a, b].map(|gap| turn_gap(gap) <= SAME_MERIDIAN);
         if on[0] && inside(v0) || on[1] && inside(v1) {
@@ -360,22 +358,20 @@ pub(super) fn turn_gap(delta: f64) -> f64 {
 const SAME_MERIDIAN: f64 = 1.0 / (1u64 << 40) as f64;
 
 pub(super) fn close_band(
-    face: &mut NumericalFace,
-    vertices: &[NumericalVertex],
-    edges: &mut Vec<NumericalEdge>,
+    key: &str,
+    surface: &Surface,
+    loops: &mut Vec<Vec<EdgeUse>>,
+    edit: &mut BodyEdit,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    if matches!(face.surface, Surface::Plane(_) | Surface::BSpline(_)) {
+    if matches!(surface, Surface::Plane(_) | Surface::BSpline(_)) {
         return Ok(());
     }
-    let closed = |trim: &NumericalTrim| {
-        let edge = &edges[trim.edge];
-        edge.vertices[0] == edge.vertices[1] && matches!(edge.curve, Curve::Circle(_))
-    };
-    if !face.loops.iter().flatten().any(closed) {
+    let closed = |trim: &EdgeUse| whole_circle(edit, trim);
+    if !loops.iter().flatten().any(closed) {
         return Ok(());
     }
-    let [first, second] = face.loops.as_slice() else {
+    let [first, second] = loops.as_slice() else {
         return Err(unsupported(
             "a complete native band needs two winding boundaries",
         ));
@@ -390,12 +386,12 @@ pub(super) fn close_band(
         }
     };
     let mut a = a;
-    let direction = angular_direction(&face.surface, &a, &edges[a.edge], dec)?;
+    let direction = angular_direction(surface, &a, edit, dec)?;
     let period = Ball::pi(BITS).mid().mul_pow2(1);
     if let [b] = rim.as_mut_slice()
         && closed(b)
     {
-        let other = angular_direction(&face.surface, b, &edges[b.edge], dec)?;
+        let other = angular_direction(surface, b, edit, dec)?;
         if !direction.is_finite() || !other.is_finite() || direction * other >= 0.0 {
             return Err(fit_failure(
                 "complete band rings have inconsistent angular traversal",
@@ -406,36 +402,43 @@ pub(super) fn close_band(
         } else {
             -&period
         };
-        a.uv[1][0] = &a.uv[0][0] + &turn;
-        b.uv[0][0] = a.uv[1][0].clone();
-        b.uv[1][0] = a.uv[0][0].clone();
+        let (a, b) = (ends_mut(&mut a), ends_mut(b));
+        a[1][0] = &a[0][0] + &turn;
+        b[0][0] = a[1][0].clone();
+        b[1][0] = a[0][0].clone();
     } else {
         let first = rim
             .first()
             .ok_or_else(|| unsupported("a periodic rim is empty"))?;
         let last = rim.last().unwrap();
-        let turn = &last.uv[1][0] - &first.uv[0][0];
+        let [from, to] = [&ends(first)[0][0], &ends(last)[1][0]];
+        let turn = to - from;
         if turn.abs() != period || direction * turn.to_f64_nearest() >= 0.0 {
             return Err(fit_failure(
                 "a finite periodic rim must wind once opposite its ring",
             ));
         }
-        a.uv[0][0] = last.uv[1][0].clone();
-        a.uv[1][0] = first.uv[0][0].clone();
+        let a = ends_mut(&mut a);
+        a[0][0] = to.clone();
+        a[1][0] = from.clone();
     }
     let first = rim.first().unwrap();
     let last = rim.last().unwrap();
-    let rim_vertex = edges[first.edge].vertices[usize::from(first.sense == Sense::Reversed)];
-    let rim_end = edges[last.edge].vertices[usize::from(last.sense == Sense::Same)];
+    let rim_vertex = edit.edge_ends(first.edge)[usize::from(first.sense == Sense::Reversed)];
+    let rim_end = edit.edge_ends(last.edge)[usize::from(last.sense == Sense::Same)];
     if rim_vertex != rim_end {
         return Err(fit_failure(
             "a periodic rim does not close at its seam vertex",
         ));
     }
-    let ends = [edges[a.edge].vertices[0], rim_vertex];
-    let from = position(&vertices[ends[0]]);
-    let to = position(&vertices[ends[1]]);
-    let (curve, parameters) = match &face.surface {
+    let seam_ends = [edit.edge_ends(a.edge)[0], rim_vertex];
+    let from = position(edit, seam_ends[0])?;
+    let to = position(edit, seam_ends[1])?;
+    let [start, end] = [
+        ends(&a).clone(),
+        [ends(first)[0].clone(), ends(last)[1].clone()],
+    ];
+    let (curve, parameters) = match surface {
         Surface::Cylinder(_) | Surface::Cone(_) => (
             Curve::Line(Line::new(from.clone(), to.minus(&from), dec)?),
             [Rational::zero(), Rational::one()],
@@ -452,7 +455,7 @@ pub(super) fn close_band(
             let circle = Circle::new(center, normal, torus.minor.square(), radial, dec)?;
             (
                 Curve::Circle(circle),
-                [a.uv[1][1].clone(), first.uv[0][1].clone()],
+                [start[1][1].clone(), end[0][1].clone()],
             )
         }
         _ => {
@@ -461,31 +464,23 @@ pub(super) fn close_band(
             ));
         }
     };
-    let seam = edges.len();
-    edges.push(NumericalEdge {
-        key: format!("{}:periodic-seam", face.key),
+    let seam = edit.add_edge(
+        &format!("{key}:periodic-seam"),
         curve,
-        vertices: ends,
+        seam_ends,
         parameters,
-    });
-    let forward = NumericalTrim {
-        tag: catallax_topology::numerical::CopyTag::Independent,
-        edge: seam,
-        sense: Sense::Same,
-        uv: [a.uv[1].clone(), first.uv[0].clone()],
-    };
-    let reverse = NumericalTrim {
-        tag: catallax_topology::numerical::CopyTag::Independent,
-        edge: seam,
-        sense: Sense::Reversed,
-        uv: [last.uv[1].clone(), a.uv[0].clone()],
-    };
+    )?;
+    let ([a_start, a_end], [rim_start, rim_end]) = (start, end);
+    let forward = UseCopy::Straight([a_end, rim_start]);
+    let forward = EdgeUse::new(seam, Sense::Same, forward);
+    let reverse = UseCopy::Straight([rim_end, a_start]);
+    let reverse = EdgeUse::new(seam, Sense::Reversed, reverse);
     let mut boundary = Vec::with_capacity(rim.len() + 3);
     boundary.push(a);
     boundary.push(forward);
     boundary.append(&mut rim);
     boundary.push(reverse);
-    face.loops = vec![boundary];
+    *loops = vec![boundary];
     Ok(())
 }
 
@@ -493,7 +488,6 @@ pub(super) fn close_band(
 mod tests {
     use super::*;
     use catallax_shapes::{Cone, Cylinder, Vector3};
-    use catallax_topology::numerical::CopyTag;
     use std::f64::consts::{PI, TAU};
 
     fn real(n: i64) -> Real {
@@ -505,7 +499,7 @@ mod tests {
     /// the two heights are equal, a line along the axis otherwise. The last
     /// edge ends where the first starts, one turn on. Edge `i` leaves leg
     /// `i`, and the ring is the last edge.
-    fn band(surface: Surface, legs: &[(f64, i64)]) -> (NumericalFace, Vec<NumericalEdge>) {
+    fn band(legs: &[(f64, i64)]) -> (Vec<Vec<EdgeUse>>, BodyEdit) {
         let axis = || Vector3::new(real(0), real(0), real(1));
         let circle = |height: i64| {
             Curve::Circle(Circle {
@@ -521,7 +515,10 @@ mod tests {
         });
         let count = legs.len();
         let at = |(u, height): (f64, i64)| [exact(u).unwrap(), Rational::from_i64(height)];
-        let mut edges = Vec::with_capacity(count + 1);
+        let mut edit = BodyEdit::new();
+        for _ in 0..=count {
+            edit.add_vertex("", [0; 3].map(Rational::from_i64));
+        }
         let mut rim = Vec::with_capacity(count);
         for (index, leg) in legs.iter().enumerate() {
             let next = match legs.get(index + 1) {
@@ -530,50 +527,26 @@ mod tests {
             };
             let arc = leg.1 == next.1;
             let reversed = arc && leg.0 > next.0;
-            edges.push(NumericalEdge {
-                key: String::new(),
-                curve: if arc { circle(leg.1) } else { line.clone() },
-                vertices: if reversed {
-                    [(index + 1) % count, index]
-                } else {
-                    [index, (index + 1) % count]
-                },
-                parameters: if arc {
-                    [leg.0.min(next.0), leg.0.max(next.0)].map(|u| exact(u).unwrap())
-                } else {
-                    [leg.1, next.1].map(Rational::from_i64)
-                },
-            });
-            rim.push(NumericalTrim {
-                edge: index,
-                sense: if reversed {
-                    Sense::Reversed
-                } else {
-                    Sense::Same
-                },
-                uv: [at(*leg), at(next)],
-                tag: CopyTag::Independent,
-            });
+            let curve = if arc { circle(leg.1) } else { line.clone() };
+            let (ends, sense) = if reversed {
+                ([(index + 1) % count, index], Sense::Reversed)
+            } else {
+                ([index, (index + 1) % count], Sense::Same)
+            };
+            let parameters = if arc {
+                [leg.0.min(next.0), leg.0.max(next.0)].map(|u| exact(u).unwrap())
+            } else {
+                [leg.1, next.1].map(Rational::from_i64)
+            };
+            edit.add_edge("", curve, ends, parameters).unwrap();
+            let places = UseCopy::Straight([at(*leg), at(next)]);
+            rim.push(EdgeUse::new(index, sense, places));
         }
-        edges.push(NumericalEdge {
-            key: String::new(),
-            curve: circle(30),
-            vertices: [count, count],
-            parameters: [Rational::zero(), exact(TAU).unwrap()],
-        });
-        let ring = NumericalTrim {
-            edge: count,
-            sense: Sense::Same,
-            uv: [at((0.0, 30)), at((TAU, 30))],
-            tag: CopyTag::Independent,
-        };
-        let face = NumericalFace {
-            key: String::new(),
-            surface,
-            sense: Sense::Same,
-            loops: vec![vec![ring], rim],
-        };
-        (face, edges)
+        let turn = [Rational::zero(), exact(TAU).unwrap()];
+        edit.add_edge("", circle(30), [count; 2], turn).unwrap();
+        let places = UseCopy::Straight([at((0.0, 30)), at((TAU, 30))]);
+        let ring = EdgeUse::new(count, Sense::Same, places);
+        (vec![vec![ring], rim], edit)
     }
 
     /// An arc at height 0 over half a turn, a line up to 15, the arc back at
@@ -612,18 +585,13 @@ mod tests {
 
     /// The edge [`super::super::seams::plan`] cuts for the band's seam, with
     /// `kept` edges left whole.
-    fn cut(
-        face: &NumericalFace,
-        edges: &[NumericalEdge],
-        kept: &[usize],
-    ) -> Option<(usize, [f64; 3])> {
+    fn cut(loops: &[Vec<EdgeUse>], edit: &BodyEdit, kept: &[usize]) -> Option<(usize, [f64; 3])> {
         // Handles for the band's edges and its face, from a model that
         // holds nothing else.
         let mut model = Model::new();
-        let ids: Vec<EdgeId> = edges
-            .iter()
+        let ids: Vec<EdgeId> = (0..edit.edges().len())
             .map(|edge| {
-                let curve = model.geom_mut().add_curve(edge.curve.clone());
+                let curve = model.geom_mut().add_curve(edit.curve(edge).clone());
                 model.add_edge(catallax_topology::Edge {
                     curve,
                     sense: Sense::Same,
@@ -633,7 +601,7 @@ mod tests {
                 })
             })
             .collect();
-        let surface = model.geom_mut().add_surface(face.surface.clone());
+        let surface = model.geom_mut().add_surface(cylinder());
         let id = model.add_face(catallax_topology::Face {
             surface,
             sense: Sense::Same,
@@ -641,7 +609,7 @@ mod tests {
             tolerance: None,
         });
         let keep = kept.iter().map(|index| ids[*index]).collect();
-        super::super::seams::plan(id, face, 1, edges, &ids, &keep, &mut Decider::default())
+        super::super::seams::plan(id, loops, 1, edit, &ids, &keep, &mut Decider::default())
             .unwrap()
             .map(|cut| {
                 (
@@ -656,15 +624,23 @@ mod tests {
         // From the ring at 30 down to a rim that starts at 0, the seam passes
         // the upper end of the line on its meridian, at 15.
         for start in [0, 1] {
-            let (face, edges) = band(cylinder(), &stepped(start));
-            assert_eq!(seam_meets_rim(&face, &edges), Some(1), "start {start}");
+            let (loops, edit) = band(&stepped(start));
+            assert_eq!(
+                seam_meets_rim(&cylinder(), &loops, &edit),
+                Some(1),
+                "start {start}"
+            );
         }
         // Started at a line's upper end, the seam stops at 15. The line's
         // lower end is on the same meridian beyond it: the seam is clear and
         // the band is left as it is.
         for start in [2, 3] {
-            let (face, edges) = band(cylinder(), &stepped(start));
-            assert_eq!(seam_meets_rim(&face, &edges), None, "start {start}");
+            let (loops, edit) = band(&stepped(start));
+            assert_eq!(
+                seam_meets_rim(&cylinder(), &loops, &edit),
+                None,
+                "start {start}"
+            );
         }
         // Only cylinders are looked at.
         let cone = Surface::Cone(Cone {
@@ -673,19 +649,19 @@ mod tests {
             slope: real(1),
             ref_dir: Vector3::new(real(1), real(0), real(0)),
         });
-        let (face, edges) = band(cone, &stepped(0));
-        assert_eq!(seam_meets_rim(&face, &edges), None);
+        let (loops, edit) = band(&stepped(0));
+        assert_eq!(seam_meets_rim(&cone, &loops, &edit), None);
     }
 
     #[test]
     fn a_seam_that_a_rim_arc_passes_over_is_cut_where_none_does() {
         // No vertex of the rim lies on the seam's meridian between the
         // ring and the rim's start, but two of its arcs pass over it.
-        let (face, edges) = band(cylinder(), &OVERHUNG);
-        assert_eq!(seam_meets_rim(&face, &edges), Some(1));
+        let (loops, edit) = band(&OVERHUNG);
+        assert_eq!(seam_meets_rim(&cylinder(), &loops, &edit), Some(1));
         // Only the interval from 3 to 5 of the widest arc clears both
         // the upper arc and the rotated chart. Its midpoint at 2 does not.
-        let (edge, [x, y, z]) = cut(&face, &edges, &[]).unwrap();
+        let (edge, [x, y, z]) = cut(&loops, &edit, &[]).unwrap();
         assert_eq!(edge, 4);
         assert_eq!(z, 10.0);
         assert!((3.0..5.0).contains(&y.atan2(x).rem_euclid(TAU)));
@@ -702,9 +678,9 @@ mod tests {
             (3.0, 10),
             (3.0, 0),
         ];
-        let (face, edges) = band(cylinder(), &legs);
-        assert_eq!(seam_meets_rim(&face, &edges), Some(1));
-        let (edge, [x, y, z]) = cut(&face, &edges, &[]).unwrap();
+        let (loops, edit) = band(&legs);
+        assert_eq!(seam_meets_rim(&cylinder(), &loops, &edit), Some(1));
+        let (edge, [x, y, z]) = cut(&loops, &edit, &[]).unwrap();
         assert_eq!(edge, 6);
         assert_eq!(z, 0.0);
         assert!((y.atan2(x).rem_euclid(TAU) - (3.0 + TAU) / 2.0).abs() < 1e-12);
@@ -712,12 +688,12 @@ mod tests {
 
     #[test]
     fn the_seam_cut_spares_an_edge_the_caller_keeps_whole() {
-        let (face, edges) = band(cylinder(), &stepped(0));
+        let (loops, edit) = band(&stepped(0));
         // The rim's two arcs turn equally far, so the cut goes on the first.
-        assert_eq!(cut(&face, &edges, &[]).map(|(edge, _)| edge), Some(0));
+        assert_eq!(cut(&loops, &edit, &[]).map(|(edge, _)| edge), Some(0));
         // Kept whole, that arc is passed over for the other.
-        assert_eq!(cut(&face, &edges, &[0]).map(|(edge, _)| edge), Some(2));
+        assert_eq!(cut(&loops, &edit, &[0]).map(|(edge, _)| edge), Some(2));
         // With both kept there is no arc to cut.
-        assert_eq!(cut(&face, &edges, &[0, 2]), None);
+        assert_eq!(cut(&loops, &edit, &[0, 2]), None);
     }
 }

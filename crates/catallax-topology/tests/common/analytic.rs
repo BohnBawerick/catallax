@@ -1,13 +1,9 @@
 //! An authored quarter cylinder, with retained circles and shared 3D vertices.
+use crate::parts::{PartCopy, PartEdge, PartFace, PartUse, PartVertex, Parts};
 use catallax_numbers::{Ball, Rational};
 use catallax_shapes::{Circle, Curve, Cylinder, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{
-    Sense,
-    numerical::{
-        NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
-        NumericalVertex,
-    },
-};
+use catallax_topology::Sense;
+use catallax_topology::numerical::CopyTag;
 use std::collections::BTreeMap;
 
 pub fn q(s: &str) -> Rational {
@@ -19,7 +15,7 @@ fn point(p: [i64; 3]) -> catallax_shapes::Point3 {
 fn vector(p: [i64; 3]) -> catallax_shapes::Vector3 {
     RVector3::new(p[0].into(), p[1].into(), p[2].into()).to_real()
 }
-pub fn quarter() -> NumericalDefinition {
+pub fn quarter() -> Parts {
     let positions = [
         [0, 0, 0],
         [1, 0, 0],
@@ -28,12 +24,11 @@ pub fn quarter() -> NumericalDefinition {
         [1, 0, 1],
         [0, 1, 1],
     ];
-    let mut result = NumericalDefinition {
-        name: "quarter-cylinder".into(),
+    let mut result = Parts {
         vertices: positions
             .iter()
             .enumerate()
-            .map(|(i, p)| NumericalVertex {
+            .map(|(i, p)| PartVertex {
                 key: format!("v{i}"),
                 position: p.map(Rational::from_i64),
             })
@@ -121,7 +116,7 @@ pub fn quarter() -> NumericalDefinition {
                         [q("0"), q("1")],
                     )
                 };
-                result.edges.push(NumericalEdge {
+                result.edges.push(PartEdge {
                     key: format!("e{index}"),
                     curve,
                     parameters,
@@ -129,18 +124,17 @@ pub fn quarter() -> NumericalDefinition {
                 });
                 index
             });
-            trims.push(NumericalTrim {
-                tag: catallax_topology::numerical::CopyTag::Independent,
-                edge: index,
-                sense: if result.edges[index].vertices == ends {
+            trims.push(PartUse::new(
+                index,
+                if result.edges[index].vertices == ends {
                     Sense::Same
                 } else {
                     Sense::Reversed
                 },
-                uv: ends.map(uv),
-            });
+                ends.map(uv),
+            ));
         }
-        result.faces.push(NumericalFace {
+        result.faces.push(PartFace {
             key: format!("f{f}"),
             surface,
             sense: if f == 0 { Sense::Reversed } else { Sense::Same },
@@ -154,7 +148,7 @@ pub fn quarter() -> NumericalDefinition {
 /// right parameter, but v bowed by three quarters of `bow` in the middle, so
 /// its ends still close the loop. Returns the binding and the edge's key.
 #[allow(dead_code)]
-pub fn bowed_copy(source: &NumericalDefinition, bow: &str) -> (NumericalNativeTrim, String) {
+pub fn bowed_copy(source: &Parts, bow: &str) -> (PartCopy, String) {
     use catallax_shapes::{BSplineCurve, Point3};
     let (use_index, trim) = source.faces[4].loops[0]
         .iter()
@@ -201,13 +195,13 @@ pub fn bowed_copy(source: &NumericalDefinition, bow: &str) -> (NumericalNativeTr
     )
     .unwrap();
     (
-        NumericalNativeTrim {
+        PartCopy {
             face: source.faces[4].key.clone(),
             boundary: 0,
             use_index,
             edge: edge.key.clone(),
             curve,
-            tag: catallax_topology::numerical::CopyTag::Independent,
+            tag: CopyTag::Independent,
         },
         edge.key.clone(),
     )
@@ -220,10 +214,7 @@ pub fn bowed_copy(source: &NumericalDefinition, bow: &str) -> (NumericalNativeTr
 /// only its speed differs. It is the stretch of known-answer edge 8. Returns
 /// the binding and the edge's key.
 #[allow(dead_code)]
-pub fn stretched_copy(
-    source: &NumericalDefinition,
-    stretch: &str,
-) -> (NumericalNativeTrim, String) {
+pub fn stretched_copy(source: &Parts, stretch: &str) -> (PartCopy, String) {
     use catallax_shapes::{BSplineCurve, Point3};
     let (use_index, trim) = source.faces[4].loops[0]
         .iter()
@@ -269,13 +260,13 @@ pub fn stretched_copy(
     )
     .unwrap();
     (
-        NumericalNativeTrim {
+        PartCopy {
             face: source.faces[4].key.clone(),
             boundary: 0,
             use_index,
             edge: edge.key.clone(),
             curve,
-            tag: catallax_topology::numerical::CopyTag::Independent,
+            tag: CopyTag::Independent,
         },
         edge.key.clone(),
     )
@@ -283,7 +274,7 @@ pub fn stretched_copy(
 
 /// The quarter cylinder scaled by `k` about the origin.
 #[allow(dead_code)]
-pub fn scaled(mut d: NumericalDefinition, k: &Rational) -> NumericalDefinition {
+pub fn scaled(mut d: Parts, k: &Rational) -> Parts {
     use catallax_shapes::Point3;
     let real = |r: &Rational| -> catallax_numbers::Real { r.clone().into() };
     let point = |p: &Point3| {

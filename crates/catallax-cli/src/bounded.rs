@@ -1,6 +1,8 @@
 //! Separate wire records for bounded answers and checked numerical builds.
 
-use catallax_numbers::{BoundedEvidence, CertificateScope, EvidenceUnit, OperationResult};
+use catallax_numbers::{
+    BoundedEvidence, CertificateScope, EvidenceUnit, NumericalRepair, OperationResult, Rational,
+};
 use serde_json::{Value, json};
 
 /// A bounded answer's rule, preset level and measured kept-definition bound.
@@ -63,27 +65,14 @@ pub fn operation_result_summary<T>(
     }
 }
 
-/// Serializes numerical evidence, including point samples and edge-use proofs.
-pub fn numerical_evidence_summary(evidence: &catallax_numbers::NumericalEvidence) -> Value {
-    use catallax_numbers::{NumericalCheck, NumericalRepair};
-    let checks: Vec<_> = evidence.checks().iter().map(|check| match check {
-        NumericalCheck::Passed { name, scope } => json!({"kind":"passed", "name":name, "scope":scope}),
-        NumericalCheck::ProvedRange { name, scope, range, upper_mm } => json!({
-            "kind":"whole-range-bound", "name":name, "scope":scope,
-            "parameter_range":range.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            "upper_mm":upper_mm.to_string()
-        }),
-        NumericalCheck::Samples { name, scope, samples } => json!({
-            "kind":"samples", "name":name, "scope":scope,
-            "sampled_max_mm":samples.iter().map(|s| &s.distance_upper_mm).max().map(ToString::to_string),
-            "samples":samples.iter().map(|sample| json!({
-                "parameters":sample.parameters.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "distance_upper_mm":sample.distance_upper_mm.to_string()
-            })).collect::<Vec<_>>()
-        }),
-    }).collect();
-    let repairs: Vec<_> = evidence
-        .repairs()
+/// What a manifest states of a body within a tolerance: what it was measured within, the
+/// widest gap it has, and the vertices that were moved for it.
+pub fn numerical_summary(
+    tolerance_mm: &str,
+    largest: &Rational,
+    repairs: &[NumericalRepair],
+) -> Value {
+    let repairs: Vec<_> = repairs
         .iter()
         .map(|repair| match repair {
             NumericalRepair::VertexMoved {
@@ -93,13 +82,16 @@ pub fn numerical_evidence_summary(evidence: &catallax_numbers::NumericalEvidence
                 distance_upper_mm,
             } => json!({
                 "kind":"vertex-moved", "vertex":vertex,
-                "before_mm":before.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "after_mm":after.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "before_mm":before.each_ref().map(ToString::to_string),
+                "after_mm":after.each_ref().map(ToString::to_string),
                 "distance_upper_mm":distance_upper_mm.to_string()
             }),
         })
         .collect();
-    json!({"tolerance_mm":evidence.tolerance_mm().to_string(), "checks":checks, "repairs":repairs})
+    json!({"tolerance_mm":tolerance_mm,
+        "checks":[{"kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
+            "largest_mm":largest.to_string()}],
+        "repairs":repairs})
 }
 
 /// Public numerical build delivery. This format is separate from exact manifests
@@ -108,15 +100,17 @@ pub fn numerical_evidence_summary(evidence: &catallax_numbers::NumericalEvidence
 /// undecided decision keeps its code, detail and exact rational magnitude bound;
 /// that residual does not grant geometric accuracy or body acceptance.
 pub fn numerical_build_summary(
-    result: &Result<catallax_app::Admission, catallax_numbers::Refusal>,
+    name: &str,
+    result: &Result<catallax_app::FittedBody, catallax_numbers::Refusal>,
 ) -> Value {
     match result {
         Ok(body) => {
-            let counts = body.counts();
+            let counts = body.model.counts(body.body);
+            let within = body.options.tolerance_mm.to_string();
             json!({"format":"catallax-numerical-result/1", "status":"numerical", "proof":"numerical", "exact":false,
-                "definition":body.definition().name,
+                "definition":name,
                 "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
-                "numerical":numerical_evidence_summary(body.evidence()), "step":null})
+                "numerical":numerical_summary(&within, &body.largest_mm(), &[]), "step":null})
         }
         Err(refusal) => {
             let mut reason = json!({"code":refusal.code,"detail":refusal.detail});

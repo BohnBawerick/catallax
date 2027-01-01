@@ -1389,14 +1389,14 @@ fn nearest(layout: &Layout, wire: &[V], p: V) -> (usize, usize, f64, f64) {
     (best.0, best.1, best.2, libm::sqrt(best.3))
 }
 
-/// Builds the fitted definition of a loft with rails.
-pub(super) fn definition(
+/// The fitted walls and caps of a loft with rails, before anything is measured.
+pub(super) fn laid_out(
     recipe: &Recipe,
     step: &Step,
     profiles: &im::OrdMap<StepId, crate::Profile>,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<(NumericalDefinition, SweepChecks, Vec<catallax_recipe::Role>), Refusal> {
+) -> Result<(BodyEdit, SweepChecks, Vec<catallax_recipe::Role>), Refusal> {
     let Operation::Loft {
         sections,
         shape,
@@ -1754,7 +1754,7 @@ pub(super) fn definition(
         end_frame.y = mul(end_frame.y, -1.0);
     }
     let last = Rational::from_i64((n - 1) as i64);
-    let mut assembly = Assembly::new(step.id.to_string(), common.len(), positive);
+    let mut assembly = Assembly::new(common.len(), positive);
     for (lp, intervals) in common.iter().enumerate() {
         for (k, interval) in intervals.iter().enumerate() {
             let segment = authored_segment(&interval.bounds, &infos[lp].ids).clone();
@@ -1815,5 +1815,5 @@ pub(super) fn definition(
         }
     }
     assembly.caps(start_frame, end_frame, dec)?;
-    Ok((assembly.definition, checks, assembly.roles))
+    Ok((assembly.edit, checks, assembly.roles))
 }

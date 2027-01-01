@@ -3,7 +3,8 @@
 //! again with the same weight, and one more step is taken after it.
 
 use catallax_features::{
-    EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
+    EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_incremental_outcome,
+    evaluate_outcome_with_opened,
 };
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::{EditSolid, weigh_opened};
@@ -141,7 +142,7 @@ fn a_body_imprints_an_opened_plate_and_one_that_misses_is_refused() {
 }
 
 #[test]
-fn a_radius_that_stays_the_same_rounds_and_one_that_changes_is_refused() {
+fn a_radius_that_stays_the_same_rounds() {
     let [x, y] = [face([1.0, 0.0, 0.0]), face([0.0, 1.0, 0.0])];
     let top = face([0.0, 0.0, 1.0]);
     let round = |end: &str| {
@@ -155,6 +156,47 @@ fn a_radius_that_stays_the_same_rounds_and_one_that_changes_is_refused() {
         built(&[round("1")]),
         plate - 6.0 * (1.0 - PI / 4.0),
     );
-    let why = built(&[round("2")]).unwrap_err();
-    assert!(why.contains("fillet.tolerant-variable"), "{why}");
+}
+
+/// The volume that a round takes off a clean 20 by 16 by 6 block by the exact construction.
+fn exactly_off(round: Value) -> f64 {
+    let steps = [
+        json!({"id": "block", "op": "block", "size": ["20", "16", "6"],
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-10", "-8", "0"]}}),
+        round,
+    ];
+    let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "clean",
+        "steps": steps, "result": "round"});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let EvaluationOutcome::Model(made) =
+        evaluate_incremental_outcome(&recipe, None, &Default::default(), dec).unwrap();
+    let solid = EditSolid::of_model(made.model(), made.body(), dec).unwrap();
+    20.0 * 16.0 * 6.0 - solid.weigh(1e-9, dec).unwrap().volume.value
+}
+
+#[test]
+fn a_changing_radius_takes_off_what_it_does_on_a_clean_block() {
+    let [x, y] = [face([1.0, 0.0, 0.0]), face([0.0, 1.0, 0.0])];
+    let top = face([0.0, 0.0, 1.0]);
+    let side = |face: &str| json!({"step": "block", "role": {"side": {"segment": face}}});
+    let variable = |body: &str, x: &Value, y: &Value, top: &Value| {
+        json!({"id": "round", "op": "fillet_variable", "body": body, "edges": [{
+            "edge": {"between": [x, y]}, "from": {"faces": [x, y, top]},
+            "radius": {"kind": "linear", "start": "1", "end": "2"}}]})
+    };
+    let [east, north] = [side("x_max"), side("y_max")];
+    let cap = json!({"step": "block", "role": "end"});
+    let plate = 6.0 * (320.0 - 9.0 * PI);
+    let off = exactly_off(variable("block", &east, &north, &cap));
+    assert!(off > 1.0, "{off}");
+    let loose = variable("part", &x, &y, &top);
+    near("variable", built(std::slice::from_ref(&loose)), plate - off);
+    let mut then = vec![loose];
+    then.extend(corner_off("round"));
+    near("then", built(&then), plate - off - 24.0);
+    let smooth = json!({"id": "round", "op": "fillet_g2", "body": "part",
+        "edges": [{"between": [x, y]}], "radius": "2"});
+    let why = built(&[smooth]).unwrap_err();
+    assert!(why.contains("fillet.tolerant-g2"), "{why}");
 }

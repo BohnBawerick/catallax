@@ -474,19 +474,27 @@ impl numerical_fillet::Context {
                     radii.extend(numerical_fillet::end_radii(&law.radius)?);
                 }
                 let one = radii.first().filter(|one| radii.iter().all(|r| r == *one));
-                let Some(radius) = one else {
-                    return Err(Refusal::new(
-                        "fillet.tolerant-variable",
-                        "Coming soon: a radius that changes along an edge, on a part that is not \
-                         exact",
-                    ));
-                };
                 let solid = self.solid_of(body, bodies, model, dec)?;
-                let selection = catallax_recipe::EdgeSelection::Refs(
-                    edges.iter().map(|law| law.edge.clone()).collect(),
-                );
-                let size = edit::Blend::Round(radius.to_f64_nearest());
-                solid.blend(&selection, size, false, &step.id, dec)?
+                if let Some(radius) = one {
+                    let selection = catallax_recipe::EdgeSelection::Refs(
+                        edges.iter().map(|law| law.edge.clone()).collect(),
+                    );
+                    let size = edit::Blend::Round(radius.to_f64_nearest());
+                    solid.blend(&selection, size, false, &step.id, dec)?
+                } else {
+                    let mut solid = Arc::unwrap_or_clone(solid);
+                    for law in edges {
+                        solid = opened_steps::round_edge(
+                            &solid,
+                            &law.edge,
+                            &law.from,
+                            &law.radius,
+                            &step.id,
+                            dec,
+                        )?;
+                    }
+                    solid
+                }
             }
             Operation::FilletG2 { .. } => {
                 return Err(Refusal::new(

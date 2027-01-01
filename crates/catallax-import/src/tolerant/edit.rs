@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
-use catallax_recipe::{EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
+use catallax_recipe::{EdgeRef, EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
 use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
@@ -140,6 +140,23 @@ pub struct Published {
 
 pub(super) fn from_import(error: super::Error) -> Refusal {
     error.into()
+}
+
+/// A straight edge between two flat faces.
+pub struct FlatEdge {
+    /// Its two ends.
+    pub ends: [[f64; 3]; 2],
+    /// The way into each face from the edge, square to it. The first face is the one that
+    /// the reference names first.
+    pub into: [[f64; 3]; 2],
+    /// How far each face reaches from the edge that way.
+    pub reach: [f64; 2],
+    /// Whether the corner sticks out.
+    pub convex: bool,
+    /// The origins of each face.
+    pub faces: [Vec<Origin>; 2],
+    /// The origins of every face at each end.
+    pub at: [Vec<Origin>; 2],
 }
 
 /// A point and a direction there.
@@ -524,6 +541,85 @@ impl EditSolid {
         };
         let out = face.surface.foot(f.o, None).normal;
         Ok(Some((f.o, if face.same { out } else { out.map(|x| -x) })))
+    }
+
+    /// The one straight edge between two flat faces that a reference names. `None` where
+    /// the edge it names is not one of those.
+    pub fn flat_edge(&self, named: &EdgeRef) -> Result<Option<FlatEdge>, Refusal> {
+        let solid = &self.solid;
+        let has = |face: usize, pattern: &OriginPattern| {
+            let origins = &solid.faces[face].origins;
+            origins.iter().any(|origin| pattern.matches(origin))
+        };
+        let mut sides: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges.len()];
+        for (f, face) in solid.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                sides[u.edge].push((f, u.forward));
+            }
+        }
+        let [a, b] = &named.between;
+        let mut found = sides.iter().enumerate().filter_map(|(e, uses)| {
+            let [x, y] = uses[..] else { return None };
+            if has(x.0, a) && has(y.0, b) {
+                Some((e, [x, y]))
+            } else if has(y.0, a) && has(x.0, b) {
+                Some((e, [y, x]))
+            } else {
+                None
+            }
+        });
+        let (Some((e, uses)), None) = (found.next(), found.next()) else {
+            return Err(refuse(
+                "fillet.ambiguous-edge",
+                "an edge reference must name exactly one edge",
+            ));
+        };
+        let edge = &solid.edges[e];
+        let ends = edge.range.map(|t| edge.curve.point(t));
+        let along = geom::sub(ends[1], ends[0]);
+        let long = geom::norm(along);
+        let middle = edge.curve.point(0.5 * (edge.range[0] + edge.range[1]));
+        let straight = geom::dist(middle, geom::mul(geom::add(ends[0], ends[1]), 0.5));
+        if long <= 0.0 || straight > 1e-7 * long {
+            return Ok(None);
+        }
+        let mut into = [[0.0; 3]; 2];
+        let mut normals = [[0.0; 3]; 2];
+        for (k, (f, forward)) in uses.into_iter().enumerate() {
+            let face = &solid.faces[f];
+            if !matches!(*face.surface, geom::Surface::Plane(_)) {
+                return Ok(None);
+            }
+            let n = face.surface.foot(middle, None).normal;
+            normals[k] = if face.same { n } else { geom::mul(n, -1.0) };
+            let way = if forward { 1.0 } else { -1.0 };
+            let inward = geom::cross(normals[k], geom::mul(along, way / long));
+            into[k] = geom::mul(inward, 1.0 / geom::norm(inward));
+        }
+        let vertices = |f: usize| {
+            let uses = solid.faces[f].loops.iter().flatten();
+            uses.flat_map(|u| solid.edges[u.edge].ends)
+        };
+        // How far each face reaches from the edge, which a round may not pass.
+        let reach = [0, 1].map(|k| {
+            vertices(uses[k].0)
+                .map(|v| geom::dot(geom::sub(solid.vertices[v].p, ends[0]), into[k]))
+                .fold(0.0, f64::max)
+        });
+        let at = edge.ends.map(|v| {
+            (0..solid.faces.len())
+                .filter(|&f| vertices(f).any(|w| w == v))
+                .flat_map(|f| solid.faces[f].origins.iter().cloned())
+                .collect()
+        });
+        Ok(Some(FlatEdge {
+            ends,
+            into,
+            reach,
+            convex: geom::dot(into[0], normals[1]) < 0.0,
+            faces: uses.map(|(f, _)| solid.faces[f].origins.clone()),
+            at,
+        }))
     }
 
     /// Rounds or bevels the edges a selection names, and the edges that run on

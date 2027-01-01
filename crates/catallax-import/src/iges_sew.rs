@@ -698,6 +698,31 @@ fn upper_decimal(value: &Rational) -> String {
     value.to_decimal_bounds(12).1
 }
 
+/// A cone face whose seam ran to its apex holds that point, and once the seam
+/// is taken out nothing else says so. A vertex loop there keeps it.
+fn keep_apex(face: &mut Face, seams: &[Vertex], tolerance: &Rational) {
+    let Ok(Some(apex)) = crate::build::cone_apex(face) else {
+        return;
+    };
+    let resolution = Rational::from_ratio(1, 10_000_000).expect("nonzero denominator");
+    let reach = tolerance.clone().max(resolution);
+    let reached = seams.iter().find(|vertex| {
+        let off = sub(&vertex.point, &apex);
+        dot(&off, &off) <= &reach * &reach
+    });
+    if let Some(vertex) = reached {
+        face.loops.push(FaceLoop {
+            outer: false,
+            orientation: true,
+            edges: Vec::new(),
+            vertex: Some(Vertex {
+                name: vertex.name.clone(),
+                point: apex,
+            }),
+        });
+    }
+}
+
 /// Sews faces into solids and surface models, in the order of their first face.
 pub(crate) fn sew(
     mut patches: Vec<Patch>,
@@ -807,6 +832,7 @@ pub(crate) fn sew(
         .enumerate()
         .map(|(index, (patch, side))| {
             let flip = flipped[index] == Some(true);
+            let mut seams: Vec<Vertex> = Vec::new();
             let loops = patch
                 .loops
                 .iter()
@@ -837,7 +863,12 @@ pub(crate) fn sew(
                     edges = edges
                         .into_iter()
                         .zip(cut)
-                        .filter_map(|(edge, cut)| (!cut).then_some(edge))
+                        .filter_map(|(edge, cut)| {
+                            if cut {
+                                seams.extend([edge.start.clone(), edge.end.clone()]);
+                            }
+                            (!cut).then_some(edge)
+                        })
                         .collect();
                     FaceLoop {
                         outer: ring == 0,
@@ -847,12 +878,14 @@ pub(crate) fn sew(
                     }
                 })
                 .collect();
-            Face {
+            let mut face = Face {
                 name: patch.name.clone(),
                 surface: side.surface.clone(),
                 same_sense: side.same_sense != flip,
                 loops,
-            }
+            };
+            keep_apex(&mut face, &seams, tolerance);
+            face
         })
         .collect();
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();

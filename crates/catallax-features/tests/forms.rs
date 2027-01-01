@@ -470,13 +470,18 @@ fn opens_as_a_solid(name: &str, file: &[u8], allowance: u64) {
     );
 }
 
-/// 2,000 faces with a hard point each are the most a form may have. Writing
-/// them and opening the file each fit the default allowance, so 480 of them
-/// fit their share of it.
+/// The work a face of a form may take to be written.
+const WRITE_WORK_PER_FACE: u64 = 17_000;
+
+/// 2,000 faces with a hard point each are the most a form may have. Writing a
+/// form costs work that grows with its faces: about 12,700 a face with hard
+/// points, as the file is read back and its curves checked. A third more is
+/// allowed, 17,000 a face, which for 2,000 faces is 34 million of the
+/// application's 100 million, and opening the file takes less.
 #[test]
 fn a_form_of_many_hard_points_is_written_and_opened_within_its_share() {
     let cage = spikes([4, 4, 4]);
-    let share = DEFAULT_WORK * cage.faces.len() as u64 / 2_000;
+    let share = WRITE_WORK_PER_FACE * cage.faces.len() as u64;
     let solid = form_solid(&cage, &mut Decider::default()).unwrap();
     let (file, work) = with_operation_budget(share, || solid.publish(&mut Decider::default()));
     assert!(!work.exhausted, "write {work:?}");

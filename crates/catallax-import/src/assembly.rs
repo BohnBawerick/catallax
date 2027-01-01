@@ -24,8 +24,8 @@ pub(crate) use place::Place;
 pub(crate) use tree::Tree;
 
 pub use exchange::{
-    StepAssembly, StepComponent, StepContent, StepDefinition, StepProblem, compose_step_assembly,
-    split_step_assembly,
+    PartFace, StepAssembly, StepComponent, StepContent, StepDefinition, StepProblem,
+    compose_step_assembly, compose_step_assembly_with_notes, split_step_assembly,
 };
 
 /// A product's recognized source geometry and metadata. The original STEP

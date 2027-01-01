@@ -4,8 +4,8 @@
 use std::f64::consts::PI;
 
 use catallax_import::{SourceFormat, apply_source};
-use catallax_measure::{Accuracy, volume};
-use catallax_numbers::Decider;
+use catallax_measure::{Accuracy, bounding_box, volume};
+use catallax_numbers::{Decider, Rational};
 use catallax_topology::{BodyId, BodyKind, Model};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -63,7 +63,54 @@ fn the_turned_spline_body_opens_as_one_solid_of_three_faces() {
         let (_, body) = imported.bodies[0];
         assert_eq!(model.body(body).kind, BodyKind::Solid, "{name}");
         assert_eq!(model.faces_of_body(body).len(), 3, "{name}");
+        let (lo, hi) = measured(&model, body);
+        let expected = 6411.6535524;
+        assert!(
+            lo <= expected + 1e-5 && hi >= expected - 1e-5,
+            "{name}: measured {lo} to {hi}, expected {expected}"
+        );
+        let bounds = bounding_box(&model, body, &Accuracy::default(), &mut Decider::default())
+            .unwrap()
+            .value
+            .unwrap();
+        let close = |value: Rational, expected: &str| {
+            let expected = Rational::parse(expected).unwrap();
+            let gap = if value >= expected {
+                value - expected
+            } else {
+                expected - value
+            };
+            gap < Rational::from_ratio(1, 1_000_000).unwrap()
+        };
+        assert!(close(bounds.min[0].clone(), "-12.010781121567"));
+        assert!(close(bounds.max[0].clone(), "12.010781121567"));
+        assert!(close(bounds.min[2].clone(), "0"));
+        assert!(close(bounds.max[2].clone(), "20"));
     }
+}
+
+#[test]
+fn the_filled_rounded_box_opens_weighs_and_is_bounded() {
+    let bytes = std::fs::read("tests/fixtures/iges/occ_fill_round.igs").unwrap();
+    let mut model = Model::new();
+    let imported = apply_source(&mut model, SourceFormat::Iges, &bytes, "fill_round", None)
+        .unwrap_or_else(|error| panic!("fill_round: {error:?}"));
+    assert_eq!(imported.bodies.len(), 1);
+    let (_, body) = imported.bodies[0];
+    assert_eq!(model.body(body).kind, BodyKind::Solid);
+    assert_eq!(model.faces_of_body(body).len(), 10);
+    let (lo, hi) = measured(&model, body);
+    let expected = 5862.654824683756;
+    assert!(
+        lo <= expected + 1e-6 && hi >= expected - 1e-6,
+        "measured {lo} to {hi}, expected {expected}"
+    );
+    let bounds = bounding_box(&model, body, &Accuracy::default(), &mut Decider::default())
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(bounds.min.map(|v| v.to_f64_nearest()), [0.0, 0.0, 0.0]);
+    assert_eq!(bounds.max.map(|v| v.to_f64_nearest()), [30.0, 20.0, 10.0]);
 }
 
 #[test]

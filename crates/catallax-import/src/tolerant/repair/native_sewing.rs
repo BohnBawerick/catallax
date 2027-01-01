@@ -2,7 +2,7 @@
 use super::super::native::{NativeSample, sample_station};
 use super::super::plain::{Meter, PlainReader};
 use super::{sewing, *};
-use crate::geometry_source::{AngleUnit, ParsedStep};
+use crate::geometry_source::{AngleUnit, ParsedStep, Topology};
 
 const STATIONS: usize = 16;
 type Samples = [NativeSample; STATIONS + 1];
@@ -208,6 +208,7 @@ pub(super) fn sew(
                 return Ok(None);
             }
             result = Some(sewing::Match {
+                leaves_nothing: all_there_is(body, reader, &mut samples, [a, b], cap, dec)?,
                 other: b,
                 reversed,
                 gaps,
@@ -221,6 +222,69 @@ pub(super) fn sew(
         merge_shells(body, plan, dec)?;
     }
     Ok(())
+}
+
+/// Whether two sides of a face, and others that are no more than points, are all that
+/// bound it on a surface that does not close. Sewn together the two would leave the
+/// face nothing: it is a sliver thinner than the gap that may be closed, as small files
+/// have them. A face of two sides only is welded to no area, and is left out of a
+/// drawing but for its edge.
+fn all_there_is(
+    body: &Draft,
+    reader: &mut PlainReader<'_>,
+    samples: &mut BTreeMap<usize, Samples>,
+    pair: [usize; 2],
+    cap: f64,
+    dec: &mut Decider,
+) -> Result<bool, Error> {
+    let faces = body.shells.iter().flat_map(|shell| &shell.faces);
+    let mut around = faces.filter_map(|face| {
+        face.loops.iter().find_map(|ring| {
+            let holds = |edge| ring.edges.iter().any(|coedge| coedge.edge == edge);
+            pair.into_iter().all(holds).then_some((face, ring))
+        })
+    });
+    let Some((face, ring)) = around.next() else {
+        return Ok(false);
+    };
+    if ring.edges.len() <= pair.len() {
+        return Ok(false);
+    }
+    for coedge in &ring.edges {
+        dec.charge_work(1)?;
+        if pair.contains(&coedge.edge) {
+            continue;
+        }
+        if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(coedge.edge) {
+            entry.insert(sample_edge(reader, body, coedge.edge, dec)?);
+        }
+        let [first, ..] = samples[&coedge.edge];
+        let long = samples[&coedge.edge]
+            .iter()
+            .any(|at| distance(&first.point_mm, &at.point_mm) > cap);
+        if long {
+            return Ok(false);
+        }
+    }
+    let entity = face.name.strip_prefix('#').and_then(|id| id.parse().ok());
+    let surface = match entity {
+        Some(entity) => match reader.source().topology(entity, dec)? {
+            Topology::Face {
+                surface: Some(surface),
+                ..
+            } => reader.surface(surface, dec)?,
+            _ => None,
+        },
+        None => None,
+    };
+    let Some(surface) = surface else {
+        return Ok(false);
+    };
+    let mut meter = Meter::default();
+    let round = surface.periods().iter().any(Option::is_some)
+        || surface.closes(&mut meter)[..].contains(&true);
+    meter.charge(dec)?;
+    Ok(!round)
 }
 
 fn merge_shells(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {

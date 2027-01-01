@@ -82,6 +82,9 @@ impl Exporter<'_> {
     }
 
     fn edge_tolerance(&self, edge: EdgeId) -> f64 {
+        if self.pathless.contains(&edge) {
+            return 0.0;
+        }
         let tolerance = &self.model.edge(edge).tolerance;
         tolerance.as_ref().map_or(0.0, |t| t.mm().to_f64_nearest())
     }

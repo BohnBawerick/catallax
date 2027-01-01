@@ -243,6 +243,25 @@ impl StepText {
         ))
     }
 
+    /// A surface model from its shells, each with whether it is closed and its faces.
+    pub fn surface_model(&mut self, name: &str, shells: &[(bool, Vec<u32>)]) -> u32 {
+        let shells: Vec<u32> = shells
+            .iter()
+            .map(|(closed, faces)| {
+                let kind = if *closed {
+                    "CLOSED_SHELL"
+                } else {
+                    "OPEN_SHELL"
+                };
+                self.add(&format!("{kind}('',{})", list(faces)))
+            })
+            .collect();
+        self.add(&format!(
+            "SHELL_BASED_SURFACE_MODEL('{name}',{})",
+            list(&shells)
+        ))
+    }
+
     /// A solid from its outer shell's faces and each cavity's.
     pub fn solid(&mut self, name: &str, outer: &[u32], cavities: &[Vec<u32>]) -> u32 {
         let outer = self.add(&format!("CLOSED_SHELL('',{})", list(outer)));
@@ -263,17 +282,39 @@ impl StepText {
     }
 
     /// Closes the file with its solids, in millimetres and radians.
-    pub fn finish(mut self, solids: &[u32]) -> Vec<u8> {
+    pub fn finish(self, solids: &[u32]) -> Vec<u8> {
+        self.finish_with_accuracy(solids, None)
+    }
+
+    /// Closes the file with its bodies, in millimetres and radians, stating
+    /// the accuracy they are held to when the file states one.
+    pub fn finish_with_accuracy(
+        mut self,
+        bodies: &[u32],
+        accuracy_mm: Option<&Rational>,
+    ) -> Vec<u8> {
         let mm = self.add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))");
         let rad = self.add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
         let sr = self.add("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
+        let uncertainty = accuracy_mm.map(|value| {
+            let mut text = value
+                .to_decimal_exact()
+                .unwrap_or_else(|| format!("{}", value.to_f64_nearest()));
+            if !text.contains('.') && !text.contains('e') && !text.contains('E') {
+                text.push('.');
+            }
+            self.add(&format!(
+                "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({text}),#{mm},'','')"
+            ))
+        });
         let context = self.add(&format!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
-             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr})) REPRESENTATION_CONTEXT('',''))"
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3) {}GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr})) \
+             REPRESENTATION_CONTEXT('',''))",
+            uncertainty.map_or_else(String::new, |id| format!("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{id})) "))
         ));
         let shape = self.add(&format!(
             "ADVANCED_BREP_SHAPE_REPRESENTATION('',{},#{context})",
-            list(solids)
+            list(bodies)
         ));
         let app = self.add("APPLICATION_CONTEXT('automotive design')");
         let mechanical = self.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));

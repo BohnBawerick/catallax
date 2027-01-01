@@ -171,11 +171,42 @@ impl Exporter<'_> {
             {
                 atlas.piecewise_carrier(self.dec)?.ok_or_else(unsupported)?
             }
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if atlas.covers_source() => {
+                let source = atlas.source().clone();
+                let bits = self.dec.policy().max_precision_bits.min(192);
+                if bits == 0 {
+                    return Err(number::budget(
+                        "a spline surface has no control enclosure precision",
+                    ));
+                }
+                let controls = source
+                    .controls()
+                    .iter()
+                    .zip(source.weights())
+                    .map(|(point, weight)| {
+                        Ok((
+                            [
+                                self.dec.enclose_at(&point.x, bits)?,
+                                self.dec.enclose_at(&point.y, bits)?,
+                                self.dec.enclose_at(&point.z, bits)?,
+                            ],
+                            self.dec.enclose_at(weight, bits)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, catallax_numbers::Refusal>>()?;
+                (source, controls)
+            }
             Surface::BSpline(SplineSupport::SplineFillet(fillet)) => (
                 fillet.carrier().clone(),
                 fillet.enclosed_controls(self.dec)?,
             ),
             _ => return Err(unsupported()),
+        };
+        let (closed_u, closed_v) = match self.model.geom().surface(id) {
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if atlas.covers_source() => {
+                (atlas.periodic_u(), atlas.periodic_v())
+            }
+            _ => (false, false),
         };
         let digits = self.digits();
         let mut points = Vec::with_capacity(carrier.controls().len());
@@ -266,8 +297,8 @@ impl Exporter<'_> {
                     text(degree_v.to_string()),
                     grid(points.iter().map(|p| Field::Ref(*p)).collect()),
                     text(".UNSPECIFIED."),
-                    boolean(false),
-                    boolean(false),
+                    boolean(closed_u),
+                    boolean(closed_v),
                     boolean(false),
                 ],
             ),

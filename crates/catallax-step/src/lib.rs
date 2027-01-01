@@ -252,6 +252,111 @@ pub fn write_step_with_pmi<W: Write>(
     })
 }
 
+/// The entities a file already has for a product that places others, by number.
+#[derive(Clone, Copy, Debug)]
+pub struct ProductEntities {
+    /// Its `PRODUCT_DEFINITION`.
+    pub definition: u64,
+    /// The `PRODUCT_DEFINITION_SHAPE` of that definition.
+    pub shape: u64,
+    /// Its shape representation.
+    pub representation: u64,
+    /// The representation context, with lengths in millimetres.
+    pub context: u64,
+    /// The millimetre.
+    pub length_unit: u64,
+}
+
+/// A face of one of the parts a product places, as the file holds it.
+#[derive(Clone, Debug)]
+pub struct PlacedFace {
+    /// The shape representation that holds the face.
+    pub representation: u64,
+    /// The outward normal of a flat face, which a datum target on it needs.
+    pub normal: Option<[Rational; 3]>,
+}
+
+/// The data records of the information of a product that places others, to be added to
+/// the file that holds it. Items name faces by their entity number there, each described
+/// in `faces`. The records take numbers from `first` on; the number after the last
+/// is returned with them.
+///
+/// Every dimension is written with the nominal it states: nothing is measured, and
+/// nothing is checked against the faces' geometry. Refuses `step.pmi-invalid` for
+/// information that contradicts itself or a dimension that states no nominal, and
+/// `step.pmi-face-not-written` for an item on a face `faces` does not describe.
+pub fn product_pmi_data(
+    pmi: &pmi::Pmi<u64>,
+    product: ProductEntities,
+    faces: &BTreeMap<u64, PlacedFace>,
+    first: u64,
+    dec: &mut Decider,
+) -> Result<(String, u64), catallax_numbers::Refusal> {
+    pmi.validate()?;
+    let mut graph = graph::Graph::default();
+    let mut held = BTreeMap::new();
+    let mut stand = |graph: &mut graph::Graph, number: u64| {
+        let id = graph.add("HELD_ELSEWHERE", Vec::new());
+        held.insert(id, number);
+        id
+    };
+    let representation = stand(&mut graph, product.representation);
+    let references = document::PartReferences {
+        product: document::Product {
+            definition: stand(&mut graph, product.definition),
+            shape: stand(&mut graph, product.shape),
+            representation,
+            frame: representation,
+        },
+        context: stand(&mut graph, product.context),
+        length_unit: stand(&mut graph, product.length_unit),
+    };
+    let mut held_faces = pmi::HeldFaces::default();
+    let mut representations = BTreeMap::new();
+    for (&number, face) in faces {
+        held_faces
+            .written
+            .insert(number, vec![stand(&mut graph, number)]);
+        let holder = *representations
+            .entry(face.representation)
+            .or_insert_with(|| stand(&mut graph, face.representation));
+        held_faces.holders.insert(number, holder);
+        if let Some(normal) = &face.normal {
+            held_faces.normals.insert(number, normal.clone());
+        }
+    }
+    let digits = StepOptions::default().significant_digits;
+    let roots = pmi::emit_stated(&mut graph, &held_faces, references, pmi, digits, dec)?;
+    Ok(graph.added_records(&roots, &held, first))
+}
+
+/// [`write_step_with_pmi`] which also says the entity numbers each of the body's faces
+/// was written as, so that another product of the same file can name them.
+pub fn write_step_with_faces<W: Write>(
+    model: &Model,
+    body: BodyId,
+    options: &StepOptions,
+    pmi: &pmi::Pmi<catallax_topology::FaceId>,
+    dec: &mut Decider,
+    out: &mut W,
+) -> Answered<(StepReport, BTreeMap<catallax_topology::FaceId, Vec<u64>>)> {
+    let answer = guarded(|| {
+        catallax_numbers::reuse_operation_enclosures();
+        pmi.validate()?;
+        let mut answer = build_with_pmi(model, &[body], options, pmi, &BTreeMap::new(), dec)?;
+        definition_deviation(model, &[body], &mut answer);
+        Ok(answer)
+    })?;
+    let faces = answer.value.face_numbers();
+    let report = answer
+        .value
+        .write(&options.product_name, options.seams, dec, out)?;
+    Ok(catallax_numbers::Answer {
+        value: (report, faces),
+        marks: answer.marks,
+    })
+}
+
 // The file's bound against the exact definition: what the writer moved plus
 // the worst fitted carrier's measured distance to its definition.
 fn definition_deviation(
@@ -309,25 +414,37 @@ fn build_part_styled(
             None
         };
         let mut answer = if let Some(pmi) = pmi {
-            let [body] = bodies else {
-                unreachable!("PMI is written for one body");
-            };
-            let charts = model
-                .chart_expansion(*body)
-                .is_some_and(catallax_topology::ChartExpansion::needs_cells);
-            if charts || catallax_topology::DraftedCylinder::of_body(model, *body, dec)?.is_some() {
-                return Err(catallax_numbers::Refusal::new(
-                    "step.pmi-unsupported-body",
-                    "manufacturing information is not written for a body with expanded charts or a drafted cylinder",
-                ));
-            }
-            build_prepared(model, bodies, options, dec, true, Some(pmi), styles)?
+            build_with_pmi(model, bodies, options, pmi, styles, dec)?
         } else {
             build_geometry(model, bodies, options, styles, dec)?
         };
         definition_deviation(model, bodies, &mut answer);
         Ok(answer)
     })
+}
+
+// The one body with information on its faces, whose faces are kept apart.
+fn build_with_pmi(
+    model: &Model,
+    bodies: &[BodyId],
+    options: &StepOptions,
+    pmi: &pmi::Pmi<catallax_topology::FaceId>,
+    styles: &BTreeMap<catallax_topology::FaceId, catallax_topology::FaceStyle>,
+    dec: &mut Decider,
+) -> Answered<document::PartDocument> {
+    let [body] = bodies else {
+        unreachable!("PMI is written for one body");
+    };
+    let charts = model
+        .chart_expansion(*body)
+        .is_some_and(catallax_topology::ChartExpansion::needs_cells);
+    if charts || catallax_topology::DraftedCylinder::of_body(model, *body, dec)?.is_some() {
+        return Err(catallax_numbers::Refusal::new(
+            "step.pmi-unsupported-body",
+            "manufacturing information is not written for a body with expanded charts or a drafted cylinder",
+        ));
+    }
+    build_prepared(model, bodies, options, dec, true, Some(pmi), styles)
 }
 
 fn build_geometry(

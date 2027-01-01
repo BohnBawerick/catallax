@@ -341,7 +341,9 @@ fn build_placed(
     let spline = has_spline_faces(&solid.faces);
     let stands = !spline && fit::stands(&solid.faces);
     if spline {
-        turns.extend(respelled.then_some((false, FIT_WORK)));
+        if respelled || has_cut_rings(&solid.faces) {
+            turns.push_back((false, FIT_WORK));
+        }
     } else if stands {
         let fit_first = !fit::plain(&solid.faces);
         turns.extend([(fit_first, WORK_OF_FIRST), (!fit_first, FIT_WORK)]);
@@ -485,6 +487,20 @@ fn read_for_build(solid: &Solid) -> Option<Solid> {
         changed |= bounds::end_at_tip(face);
     }
     changed.then_some(read)
+}
+
+/// Whether a closed spline edge lies between faces of which none is a spline, as
+/// where a drill cuts a ring or a ball: the exact build derives such an edge from
+/// its two faces.
+fn has_cut_rings(faces: &[StepFace]) -> bool {
+    !faces
+        .iter()
+        .any(|face| matches!(face.surface, Surface::BSpline(_)))
+        && faces
+            .iter()
+            .flat_map(|face| &face.loops)
+            .flat_map(|bound| &bound.edges)
+            .any(crate::spline_build::closed_ring)
 }
 
 fn has_spline_faces(faces: &[StepFace]) -> bool {
@@ -793,6 +809,7 @@ impl Builder<'_> {
             )));
         }
         let closed_form = matches!(e.curve, Curve::Circle(..))
+            || crate::spline_build::closed_ring(e)
             || (self.scratch && matches!(e.curve, Curve::Ellipse(..)))
             || (matches!(e.curve, Curve::Ellipse(..))
                 && self
@@ -1007,7 +1024,16 @@ impl Builder<'_> {
                         .as_ref()
                         .is_some_and(|derived| derived.replaces(&e.edge));
                     let spline_surface = matches!(face.surface, Surface::BSpline(_));
-                    let spline_edge = matches!(e.curve, Curve::BSpline(_));
+                    let spline_edge = matches!(e.curve, Curve::BSpline(_)) && !rebuilt_curve;
+                    // The exact weigher is wrong for a face cut this way. Where
+                    // the two faces give the section itself, it stands in.
+                    if !self.scratch && spline_edge && rings_the_axis(&face.surface, e) {
+                        return Err(BuildRefusal::from(unsupported(
+                            &e.edge,
+                            "EDGE_CURVE (a spline edge running round a cylinder or cone, as where one \
+                             is cut at a slant, is not read exactly yet; a STEP file of the part opens)",
+                        )));
+                    }
                     if !self.scratch || spline_surface || spline_edge {
                         if !spline_surface {
                             let whole_curve = if spline_edge {
@@ -1064,9 +1090,9 @@ impl Builder<'_> {
             }
         }
         // A pointed cone may close at its apex through a seam instead of a
-        // vertex loop: one rim, and a seam ending at the apex.
+        // vertex loop: a seam ending at the apex, beside the rim and any holes.
         if let Some(apex) = &apex
-            && loops.len() == 1
+            && !loops.is_empty()
             && !face.loops.iter().any(|b| b.vertex.is_some())
             && seam_points(face).contains(apex)
         {
@@ -1257,6 +1283,57 @@ pub(crate) fn chains<'e>(
     Builder::chains(face, orientation, edges)
 }
 
+/// Whether an edge is a closed spline that goes round the axis of the cylinder or
+/// cone it bounds, told by the way its controls go round it.
+fn rings_the_axis(surface: &Surface, edge: &OrientedEdge) -> bool {
+    let place = match surface {
+        Surface::Cylinder(place, _) | Surface::Cone45(place, _) | Surface::Cone(place, ..) => place,
+        _ => return false,
+    };
+    let Curve::BSpline(spline) = &edge.curve else {
+        return false;
+    };
+    if !crate::spline_build::closed_ring(edge) {
+        return false;
+    }
+    let axis = &place.axis;
+    let Some(x) = (0..3)
+        .map(|i| {
+            let mut e: Vec3 = std::array::from_fn(|_| Rational::zero());
+            e[i] = Rational::one();
+            cross(axis, &e)
+        })
+        .find(|x| !is_zero(x))
+    else {
+        return false;
+    };
+    // The lengths of the two directions do not change the count of turns.
+    let y = cross(axis, &x);
+    let flat: Vec<(Rational, Rational)> = spline
+        .geometry
+        .controls()
+        .iter()
+        .map(|p| {
+            let d = sub(p, &place.origin);
+            (dot(&d, &x), dot(&d, &y))
+        })
+        .collect();
+    let mut turns = 0i32;
+    for (a, b) in flat.iter().zip(flat.iter().cycle().skip(1)) {
+        let from = a.1.sign() == catallax_numbers::Sign::Positive;
+        let to = b.1.sign() == catallax_numbers::Sign::Positive;
+        if from != to {
+            let side = (&(&a.0 * &b.1) - &(&a.1 * &b.0)).sign();
+            if to && side == catallax_numbers::Sign::Positive {
+                turns += 1;
+            } else if !to && side == catallax_numbers::Sign::Negative {
+                turns -= 1;
+            }
+        }
+    }
+    turns != 0
+}
+
 /// End points of the seams of a face: edges used once each way in one bound.
 pub(crate) fn seam_points(face: &StepFace) -> Vec<Vec3> {
     let mut out: Vec<Vec3> = Vec::new();
@@ -1280,7 +1357,7 @@ pub(crate) fn seam_points(face: &StepFace) -> Vec<Vec3> {
 }
 
 /// The apex of a conical face, where a vertex loop may bound it.
-fn cone_apex(face: &StepFace) -> Result<Option<Vec3>, ImportRefusal> {
+pub(crate) fn cone_apex(face: &StepFace) -> Result<Option<Vec3>, ImportRefusal> {
     Ok(match &face.surface {
         Surface::Cone45(p, r) => {
             let axis = unit(&p.axis).ok_or_else(|| {

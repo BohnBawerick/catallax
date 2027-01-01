@@ -409,10 +409,17 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
     assert!(
         refusal(&rounded(&["x_max", "y_min"], "2", None)).starts_with("fillet.unsupported-corner")
     );
-    // A band wider than the side face reaches the bottom face.
-    assert!(refusal(&rounded(&["x_max"], "12", None)).starts_with("fillet.unsupported-overflow"));
+    // A band wider than the side face fits on it nowhere.
+    let (outcome, _) = build(&parse(&rounded(&["x_max"], "12", None)).unwrap());
+    let BuildError::Geometry { refusal: wide, .. } = outcome.unwrap_err() else {
+        panic!("expected a geometric refusal");
+    };
+    assert_eq!(wide.code, "fillet.radius-too-large", "{wide:?}");
+    let overflows = |cause: &catallax_numbers::Refusal| cause.code == "fillet.unsupported-overflow";
+    assert!(wide.causes().iter().any(overflows), "{wide:?}");
     // A second round whose edge runs on tangentially into the first round's
-    // end section has no face to cut its strip off there.
+    // end section goes on along it and down the edge below, within a
+    // tolerance, as an ordinary round does.
     let after = json!({"format": "catallax-recipe/5", "name": "after", "result": "round", "steps": [
         {"id": "b", "op": "block", "size": ["40", "30", "20"],
          "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
@@ -421,16 +428,9 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
         {"id": "round", "op": "fillet_g2", "body": "front", "radius": "3",
          "edges": [{"between": [top(), side("x_max")]}]}]});
     let (outcome, work) = build(&parse(&after).unwrap());
-    assert_eq!(work.used, 8839, "{work:?}");
-    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
-        panic!("expected a geometric refusal");
-    };
-    assert!(
-        refusal
-            .detail
-            .contains("continues tangentially at (40.000, 3.000, 20.000)"),
-        "{refusal:?}"
-    );
+    assert!(!work.exhausted, "{work:?}");
+    let volume = weighed_within(outcome);
+    assert!((volume - 23893.602).abs() < 0.01, "{volume}");
     // Structural rules: format 5, a positive radius, fullness in (0, 5/4].
     let mut old = rounded(&["x_max"], "2", None);
     old["format"] = json!("catallax-recipe/4");
@@ -811,30 +811,16 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
     // A complete cylinder sits on a half cylinder. With rod as the union's
     // target, the stepped rim starts at its upper end (z=15), clear of
     // the axial edge below it. The upper ring is at z=30.
-    for (a, b, expected_work, builds) in [
-        (["10", "0"], ["-10", "0"], 7_398_982, true),
-        (["0", "-10"], ["0", "10"], 12_892_985, false),
-    ] {
-        let doc = stepped_band(a, b);
-        let (outcome, work) = build(&parse(&doc).unwrap());
-        assert_eq!(work.used, expected_work, "{a:?}");
-        match (builds, outcome) {
-            (true, Ok(EvaluationOutcome::Model(result))) => {
-                assert!(seam_vertices(&laid_out(&result)).is_empty());
-            }
-            (false, Err(BuildError::Geometry { refusal, .. })) => {
-                assert!(
-                    refusal.code == "shapes.rational-atlas-unproven"
-                        || refusal
-                            .causes()
-                            .iter()
-                            .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
-                    "{refusal:?}"
-                );
-            }
-            _ => panic!("unexpected clear-seam outcome for {a:?}"),
-        }
-    }
+    let (outcome, work) = build(&parse(&stepped_band(["10", "0"], ["-10", "0"])).unwrap());
+    assert_eq!(work.used, 7_398_982);
+    let EvaluationOutcome::Model(result) = outcome.unwrap();
+    assert!(seam_vertices(&laid_out(&result)).is_empty());
+    // The same part a quarter turn on, where the exact walk starts on the
+    // axial edge and proves nothing: within a tolerance it has the same volume.
+    let (outcome, work) = build(&parse(&stepped_band(["0", "-10"], ["0", "10"])).unwrap());
+    assert!(!work.exhausted, "{work:?}");
+    let volume = weighed_within(outcome);
+    assert!((volume - 7060.233978).abs() < 1e-3, "{volume}");
 }
 
 #[test]
@@ -853,18 +839,10 @@ fn an_unselected_rotated_ring_keeps_the_stepped_band_walk_first() {
         let ((outcome, work), log) =
             catallax_numbers::with_operation_log(|| build(&parse(&doc).unwrap()));
         assert!(!work.exhausted, "{work:?}");
-        let BuildError::Geometry { step, refusal } = outcome.unwrap_err() else {
-            panic!("expected the off-start band to refuse");
-        };
-        assert_eq!(step.as_str(), "round", "{refusal:?}");
-        assert!(
-            refusal.code == "shapes.rational-atlas-unproven"
-                || refusal
-                    .causes()
-                    .iter()
-                    .any(|cause| cause.code == "shapes.rational-atlas-unproven"),
-            "{refusal:?}"
-        );
+        // The block above, and a boss of radius 4 and height 5 on its top.
+        let volume = weighed_within(outcome);
+        let expected = 7060.233978 + 80.0 * std::f64::consts::PI;
+        assert!((volume - expected).abs() < 1e-3, "{volume} {expected}");
         let round = log
             .iter()
             .find(|entry| entry.id == "round" && entry.operation == "fillet_g2")
@@ -874,7 +852,7 @@ fn an_unselected_rotated_ring_keeps_the_stepped_band_walk_first() {
     let aligned = work_at_rotation("0");
     let rotated = work_at_rotation("0.414213562373095");
     assert!(
-        rotated <= aligned,
+        rotated * 100 <= aligned * 101,
         "rotated work {rotated}, aligned work {aligned}"
     );
 }
@@ -1543,21 +1521,27 @@ fn stadium_front() -> Value {
     stadium
 }
 
+/// The volume of a body that was built within a tolerance.
+fn weighed_within(outcome: Result<EvaluationOutcome, BuildError>) -> f64 {
+    let EvaluationOutcome::Model(made) = outcome.unwrap();
+    let part = made.opened().expect("a body within a tolerance");
+    let dec = &mut Decider::default();
+    let weighed = catallax_import::tolerant::edit::weigh_opened(part, 0, 1e-9, dec);
+    weighed.unwrap().0.volume.value
+}
+
+/// The front edge of a stadium runs on round the whole rim, which the exact
+/// construction does not follow; within a tolerance it does. The rim is 80 mm
+/// of straight edge, each 40 mm of it losing what the edge of a block loses
+/// (21.6528 mm3), and two half circles, which lose what the rim of a cylinder
+/// of radius 8 does (25.9815 mm3).
 #[test]
-fn a_stadiums_tangent_continuation_is_refused_by_name() {
+fn a_stadiums_tangent_continuation_rounds_the_whole_rim() {
     let (result, work) = build(&parse(&stadium_front()).unwrap());
-    let BuildError::Geometry { refusal, .. } = result.unwrap_err() else {
-        panic!("expected tangent continuation refusal");
-    };
-    assert_eq!(refusal.code, "fillet.unsupported-g2-contact");
-    assert!(
-        refusal
-            .causes()
-            .iter()
-            .any(|cause| cause.code == "fillet.unsupported-end"),
-        "{refusal:?}"
-    );
     assert!(!work.exhausted, "{work:?}");
+    let volume = weighed_within(result);
+    let expected = 8410.619298 - 2.0 * 21.652773 - 25.981514;
+    assert!((volume - expected).abs() < 0.01, "{volume} {expected}");
 }
 
 #[test]

@@ -446,7 +446,32 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        match self.boolean_unjudged(tool, kind, dec) {
+        match self.boolean_judged(tool, kind, boolean::Corners::Held, dec) {
+            // Loose corners were held back from where their faces meet, which may be
+            // far along a contact. Faces that cross at a shallow angle meet as far
+            // off and have their corner there, so where it changes anything the
+            // Boolean is done once more with each corner at its meeting point.
+            Err(refusal)
+                if refusal.undecided().is_none()
+                    && refusal.code != "tolerant.empty"
+                    && boolean::corners_differ([&self.solid, &tool.solid]) =>
+            {
+                self.boolean_judged(tool, kind, boolean::Corners::Met, dec)
+                    .map_err(|_| refusal)
+            }
+            answer => answer,
+        }
+    }
+
+    /// [`Self::boolean`] with loose corners taken one way or the other.
+    fn boolean_judged(
+        &self,
+        tool: &Self,
+        kind: BooleanKind,
+        corners: boolean::Corners,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        match self.boolean_by(tool, kind, corners, dec) {
             Ok(mut built) => {
                 let (_, kept) =
                     gate::judge(&[self.input(), tool.input()], kind, Some(&built.solid), dec)?;
@@ -470,7 +495,17 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let mut solid = boolean::boolean(&self.solid, &tool.solid, kind, dec)?;
+        self.boolean_by(tool, kind, boolean::Corners::Held, dec)
+    }
+
+    fn boolean_by(
+        &self,
+        tool: &Self,
+        kind: BooleanKind,
+        corners: boolean::Corners,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let mut solid = boolean::boolean_by([&self.solid, &tool.solid], kind, corners, dec)?;
         solid.name.clone_from(&self.solid.name);
         Ok(Self {
             solid,

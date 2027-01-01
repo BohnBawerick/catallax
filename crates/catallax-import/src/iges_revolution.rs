@@ -540,15 +540,36 @@ impl RawRevolution {
                 end,
                 normal,
                 ..
-            } => vec![
-                start.clone(),
-                end.clone(),
-                add(centre, &cross(normal, &sub(start, centre))),
-                centre.clone(),
-            ],
+            } => {
+                let radial2 = |p: &Vec3| {
+                    let radial = frame.radial(p);
+                    dot(&radial, &radial)
+                };
+                let limit = tolerance * tolerance;
+                if radial2(start) > limit || radial2(end) > limit {
+                    vec![start.clone(), end.clone()]
+                } else {
+                    vec![
+                        start.clone(),
+                        end.clone(),
+                        add(centre, &cross(normal, &sub(start, centre))),
+                        centre.clone(),
+                    ]
+                }
+            }
             Generatrix::Spline { curve, .. } => curve.geometry.controls().to_vec(),
         };
-        let Some(reference) = points.iter().map(|p| frame.radial(p)).find(|r| !is_zero(r)) else {
+        let mut reference: Option<Vec3> = None;
+        let mut widest = Rational::zero();
+        for point in &points {
+            let radial = frame.radial(point);
+            let squared = dot(&radial, &radial);
+            if squared > widest {
+                widest = squared;
+                reference = Some(radial);
+            }
+        }
+        let Some(reference) = reference else {
             return Err(self.refused("whose generatrix lies on its axis"));
         };
         frame.reference = reference;
@@ -1032,9 +1053,10 @@ impl Sweep {
                 }
                 Err("an arc that is neither a parallel nor a meridian")
             }
-            Curve::BSpline(spline) => self
-                .meridian(spline.geometry.controls())
-                .ok_or("a spline that is not a meridian"),
+            Curve::BSpline(spline) => self.meridian(spline.geometry.controls()).ok_or(
+                "a spline that is not a meridian, as where a turned face is cut at a \
+                     slant, which is not read from IGES yet; a STEP file of the part opens",
+            ),
             _ => Err("a curve that is neither a parallel nor a meridian"),
         }
     }
@@ -1101,6 +1123,9 @@ impl Sweep {
                 }
                 return Err(format!("its trim {name} could not be placed in the sweep"));
             }
+            if self.tolerance.sign() == Sign::Positive && over.hi() <= self.tolerance {
+                continue;
+            }
             // Extend after the terminate angle, or before the start angle when
             // the piece starts just below it and that is shorter.
             let back = &turn - &from;
@@ -1120,6 +1145,13 @@ impl Sweep {
             } else {
                 need(name, false, zero.clone(), over);
             }
+        }
+        if let Some(short) = &result
+            && self.tolerance.sign() == Sign::Positive
+            && short.before.hi() <= self.tolerance
+            && short.after.hi() <= self.tolerance
+        {
+            return Ok(None);
         }
         Ok(result)
     }
@@ -1391,24 +1423,98 @@ impl Sweep {
         Ok((at(&a)?, at(&b)?))
     }
 
-    /// Where a parallel through \`point\` lies along the generatrix.
+    /// Whether the parallel about `centre` passes through `q`.
+    fn through(&self, centre: &Vec3, radius: &Rational, q: &Vec3) -> bool {
+        let d = sub(q, centre);
+        if self.tolerance.sign() == Sign::Positive {
+            plane_within(q, centre, &self.axis, &self.tolerance)
+                && root_within(&dot(&d, &d), radius, &self.tolerance)
+        } else {
+            dot(&d, &self.axis).is_zero() && dot(&d, &d) == radius * radius
+        }
+    }
+
+    /// Whether a meridian of a circular generatrix is run, as the loop goes,
+    /// towards the generatrix's end.
+    fn runs_forward(&self, piece: &Piece, along: bool) -> Result<bool, String> {
+        let open = || format!("its trim {} does not say which way it runs", piece.name);
+        let Generatrix::Arc { centre, normal, .. } = &self.generatrix else {
+            return Err(open());
+        };
+        let Curve::Circle(place, _) = &piece.curve else {
+            return Err(open());
+        };
+        // A quarter turn on from the start, the way the circle runs.
+        let quarter = add(
+            &place.origin,
+            &scale(
+                &cross(&place.axis, &sub(&piece.start, &place.origin)),
+                &unit_scale(&place.axis),
+            ),
+        );
+        let meridian = |q: &Vec3| {
+            let v = sub(q, &self.origin);
+            let radial = reject(&v, &self.axis);
+            let height =
+                ball(&dot(&v, &self.axis)).checked_div(&root(&dot(&self.axis, &self.axis)))?;
+            Some([root(&dot(&radial, &radial)), height])
+        };
+        let [cr, ch] = self.written(centre).ok_or_else(open)?;
+        let [ar, ah] = meridian(&piece.start).ok_or_else(open)?;
+        let [br, bh] = meridian(&quarter).ok_or_else(open)?;
+        let y = &(&(&ar - &cr) * &(&bh - &ch)) - &(&(&ah - &ch) * &(&br - &cr));
+        let turned = dot(normal, &cross(&self.reference, &self.axis)).sign() == Sign::Negative;
+        if positive(&y) {
+            Ok(along != turned)
+        } else if negative(&y) {
+            Ok(along == turned)
+        } else {
+            Err(open())
+        }
+    }
+
+    /// Where a parallel through the seam of a closed generatrix lies: at the
+    /// end the meridian before it in the loop runs to.
+    fn seam_side(
+        &self,
+        ring: &[(Piece, bool)],
+        placed: &[Placed],
+        k: usize,
+    ) -> Result<Place, String> {
+        let before = (1..ring.len())
+            .map(|back| (k + ring.len() - back) % ring.len())
+            .find(|&j| matches!(placed[j], Placed::Meridian(_)))
+            .ok_or("a parallel through both ends of its generatrix")?;
+        let (piece, along) = &ring[before];
+        Ok(if self.runs_forward(piece, *along)? {
+            Place::End
+        } else {
+            Place::Start
+        })
+    }
+
+    /// Whether an angle is the seam of a full turn, as near as the file states
+    /// its lengths on a circle of this radius.
+    fn on_seam(&self, angle: &Ball, radius: &Rational) -> bool {
+        let turn = Self::turn();
+        let reach = ball(&self.tolerance);
+        (-2i64..=2).any(|turns| {
+            let off = &(angle - &ball(&self.start)) - &(&turn * &ball(&Rational::from_i64(turns)));
+            let arc = &off * &ball(radius);
+            off.is_exact_zero()
+                || self.tolerance.sign() == Sign::Positive
+                    && negative(&(&arc - &reach))
+                    && positive(&(&arc + &reach))
+        })
+    }
+
+    /// Where a parallel through `point` lies along the generatrix.
     fn place(&self, centre: &Vec3, radius: &Rational, point: &Vec3) -> Result<Place, String> {
         let (a, b) = self.generatrix_ends()?;
-        let through = |q: &Vec3| {
-            let d = sub(q, centre);
-            let coplanar = if self.tolerance.sign() == Sign::Positive {
-                plane_within(q, centre, &self.axis, &self.tolerance)
-            } else {
-                dot(&d, &self.axis).is_zero()
-            };
-            coplanar
-                && if self.tolerance.sign() == Sign::Positive {
-                    root_within(&dot(&d, &d), radius, &self.tolerance)
-                } else {
-                    dot(&d, &d) == radius * radius
-                }
-        };
-        match (through(&a), through(&b)) {
+        match (
+            self.through(centre, radius, &a),
+            self.through(centre, radius, &b),
+        ) {
             (true, false) => Ok(Place::Start),
             (false, true) => Ok(Place::End),
             (true, true) => Err("a parallel through both ends of its generatrix".into()),
@@ -1518,7 +1624,15 @@ impl Sweep {
                 travel,
             } = here
             {
-                let x = self.position(&self.place(centre, radius, &piece.start)?)?;
+                let seam = matches!(self.generatrix, Generatrix::Arc { .. })
+                    && within(&a, &b, &self.tolerance)
+                    && self.through(centre, radius, &a);
+                let place = if seam {
+                    self.seam_side(ring, &placed, k)?
+                } else {
+                    self.place(centre, radius, &piece.start)?
+                };
+                let x = self.position(&place)?;
                 total = &total + travel;
                 area = &area + &(&x * travel);
             }
@@ -1576,9 +1690,7 @@ impl Sweep {
                 }
                 if !placed.iter().all(|p| match p {
                     Placed::Parallel { .. } => true,
-                    Placed::Meridian(angle) => {
-                        self.unrolled(angle).is_ok_and(|a| a.is_exact_zero())
-                    }
+                    Placed::Meridian(angle) => self.on_seam(angle, radius),
                 }) {
                     return Err("a trim loop round the axis that is not one parallel".into());
                 }
@@ -2030,6 +2142,37 @@ mod tests {
         let c = &(&(&q("2500") - &(&x * &x)) - &(&z * &z)) / &(&q("100") - &(&q("2") * &z));
         assert_eq!(chosen.centre, [Rational::zero(), Rational::zero(), c]);
         assert!(chosen.upper < q("0.0000000000002"));
+    }
+
+    #[test]
+    fn a_cone_apex_rounded_off_the_axis_is_placed_by_file_tolerance() {
+        let dec = Decider::default();
+        let cone = turned(
+            line(["-1.776356839E-15", "0", "-20"], ["12", "0", "0"]),
+            "6.283185307",
+        )
+        .strict_within(&dec, &q("1E-07"))
+        .expect("the apex is within the file resolution of the axis");
+        assert!(matches!(cone.surface, Surface::Cone(..)));
+        assert!(cone.sweep.is_some());
+    }
+
+    #[test]
+    fn a_sweep_shortfall_inside_file_resolution_needs_no_correction() {
+        let dec = Decider::default();
+        let raw = turned(
+            line(["10", "0", "0"], ["10", "0", "10"]),
+            "1.5707963267948966",
+        );
+        let read = raw.strict_within(&dec, &q("1E-07")).unwrap();
+        let sweep = read.sweep.expect("a partial turn");
+        let meridian = Curve::Line(v(["0", "10", "0"]), v(["0", "10", "10"]));
+        assert!(
+            sweep
+                .shortfall(&[("D9", &meridian, &v(["0", "10", "0"]), &v(["0", "10", "10"]))])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

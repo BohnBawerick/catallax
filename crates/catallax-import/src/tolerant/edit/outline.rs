@@ -2287,6 +2287,10 @@ fn simple(
     out
 }
 
+/// An edge farther off its faces than this is loose where another leaves a
+/// corner along it: a fitted curve is not.
+const LOOSE: f64 = 10.0 * JOIN;
+
 /// Whether the part of a boundary that would be cut off at a corner leaves the
 /// corner along the rest of it, with a loose edge there. A reader tells two
 /// boundaries that touch apart by how they leave the corner, and takes loose
@@ -2305,7 +2309,7 @@ fn grazing(solid: &Solid, row: &[Use], part: &[usize], corner: usize) -> bool {
     let [rest, own] = ways;
     own.iter().any(|(way, tol)| {
         rest.iter()
-            .any(|(other, wide)| tol.max(*wide) > JOIN && norm(cross(*way, *other)) <= 1e-3)
+            .any(|(other, wide)| tol.max(*wide) > LOOSE && norm(cross(*way, *other)) <= 1e-3)
     })
 }
 

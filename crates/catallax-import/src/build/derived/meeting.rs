@@ -703,7 +703,27 @@ fn spline_beside(
     let Some(exact) = trace_samples(model, curve, dec)? else {
         return Ok(None);
     };
-    Ok(clouds_near(&written, &exact).then_some(true))
+    Ok(if clouds_near(&written, &exact) {
+        same_way_round(&written, &exact)
+    } else {
+        None
+    })
+}
+
+/// Whether two rings' points, each in the order of its curve, go round the same
+/// way. A closed edge has no second corner to say it by.
+fn same_way_round(written: &[[f64; 3]], exact: &[[f64; 3]]) -> Option<bool> {
+    let nearest = |p: &[f64; 3]| {
+        let square = |q: &[f64; 3]| (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>();
+        (0..exact.len()).min_by(|&a, &b| square(&exact[a]).total_cmp(&square(&exact[b])))
+    };
+    let count = exact.len() as i64;
+    let mut travel = 0;
+    for pair in written.windows(2) {
+        let step = (nearest(&pair[1])? as i64 - nearest(&pair[0])? as i64).rem_euclid(count);
+        travel += if step > count / 2 { step - count } else { step };
+    }
+    (travel != 0).then_some(travel > 0)
 }
 
 fn spline_runs_along(

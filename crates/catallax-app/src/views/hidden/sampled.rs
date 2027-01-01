@@ -447,8 +447,9 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
             if long < NOISE * size && far(line[0].0, line[line.len() - 1].0) <= 1e-9 * size {
                 continue;
             }
-            // The mesh lies inside the surface by up to its chord: the outline is drawn out on
-            // the surface itself, and asked about on the mesh, which hides what lies behind.
+            // The mesh lies inside the surface by up to its chord: the outline is drawn out by
+            // the height of the surface over it, and asked about on the mesh, which hides what
+            // lies behind.
             let mut shown = None;
             if let Some(surfaces) = &surfaces {
                 dec.charge_work(16 * line.len() as u64)?;
@@ -458,7 +459,9 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
                             |(p, way)| match square(surfaces, range.face, *p, d, chord) {
                                 Some((on, out)) if far(on, *p) <= 4.0 * chord => {
                                     *way = out;
-                                    on
+                                    // Only across the outline: a step along the surface
+                                    // may drift from where the mesh turns.
+                                    add(*p, times(out, dot(sub(on, *p), out).clamp(0.0, chord)))
                                 }
                                 _ => *p,
                             },

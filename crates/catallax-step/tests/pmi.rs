@@ -6662,19 +6662,6 @@ fn datum_carriers_follow_the_ap242_rules() {
             mutate(&file, &a1, &a1.replace(",.T.,", ",.F.,")),
             "its placed target needs .T.",
         ),
-        // A datum has an empty name and is not product definitional.
-        (
-            mutate(&file, &datum_a, &datum_a.replace(",.F.,", ",.T.,")),
-            "needs an empty name and .F.",
-        ),
-        (
-            mutate(
-                &file,
-                &datum_a,
-                &datum_a.replacen("DATUM(''", "DATUM('A'", 1),
-            ),
-            "needs an empty name and .F.",
-        ),
     ];
     for (broken, reason) in &cases {
         let (back, skipped) = read_back(broken, &report);
@@ -6704,21 +6691,21 @@ fn datum_carriers_follow_the_ap242_rules() {
     assert!(ids(&back).contains(&"Datum C".to_owned()));
     assert!(reasons(&skipped).contains(&format!("its datum feature {feature_b} needs .T.")));
 
-    // A datum reference compartment has an empty name, no description, no
-    // identifier and is not product definitional. Only the composite whose
-    // upper segment holds it goes.
+    // The name, description, flag and identifier of a datum and of a compartment
+    // only label them, and files that fill them in mean the same.
     let id_attribute = format!("#999999=ID_ATTRIBUTE('D',{modified_id});\n");
-    for broken in [
+    for labelled in [
+        mutate(&file, &datum_a, &datum_a.replace(",.F.,", ",.T.,")),
+        mutate(
+            &file,
+            &datum_a,
+            &datum_a.replacen("DATUM(''", "DATUM('A'", 1),
+        ),
         mutate(&file, &modified, &modified.replacen(",.F.,", ",.T.,", 1)),
         mutate(
             &file,
             &modified,
-            &modified.replacen("COMPARTMENT('',$,", "COMPARTMENT('D',$,", 1),
-        ),
-        mutate(
-            &file,
-            &modified,
-            &modified.replacen("COMPARTMENT('',$,", "COMPARTMENT('','D',", 1),
+            &modified.replacen("COMPARTMENT('',$,", "COMPARTMENT('D','D',", 1),
         ),
         mutate(
             &file,
@@ -6726,15 +6713,8 @@ fn datum_carriers_follow_the_ap242_rules() {
             &format!("{id_attribute}ENDSEC;\nEND-ISO"),
         ),
     ] {
-        let (back, skipped) = read_back(&broken, &report);
-        let mut expected = ids(&all_items);
-        expected.retain(|id| id != "Bolt pattern");
-        assert_eq!(ids(&back), expected, "{}", reasons(&skipped));
-        assert!(
-            reasons(&skipped).contains(&format!("compartment {modified_id} needs an empty name")),
-            "{}",
-            reasons(&skipped)
-        );
+        let (back, skipped) = read_back(&labelled, &report);
+        assert_eq!(ids(&back), ids(&all_items), "{}", reasons(&skipped));
     }
 }
 

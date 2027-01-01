@@ -798,7 +798,14 @@ impl<'a> Reader<'a> {
                 .ok_or_else(|| {
                     format!("its face usage #{usage} has an invalid identified face select")
                 })?;
-                let held = self.faces_in(*representation);
+                // A plain relationship says two representations are one shape, and
+                // some files name the face through the one that does not list it.
+                let held: BTreeSet<u64> = self
+                    .representation_links
+                    .related(*representation)
+                    .into_iter()
+                    .flat_map(|related| self.faces_in(related).iter().copied().collect::<Vec<_>>())
+                    .collect();
                 for item in items {
                     let kind = self.entity(item).map_or("", Entity::type_name);
                     if kind != "ADVANCED_FACE" && kind != "FACE_SURFACE" {
@@ -1030,8 +1037,8 @@ impl<'a> Reader<'a> {
         string(entity.parts[0].1.get(4))
     }
 
-    /// A datum follows AP242 when its shape aspect name is empty and it is
-    /// not product definitional.
+    /// A datum is a single datum record. Its name, description and flag only label
+    /// it, and files that fill them in, such as NIST's, mean the same datum.
     fn datum_carrier(&self, datum: u64) -> Result<(), String> {
         let fields = self
             .entity(datum)
@@ -1039,12 +1046,8 @@ impl<'a> Reader<'a> {
             .and_then(|entity| entity.part("DATUM"))
             .ok_or("it is not a single datum")?;
         match fields {
-            [Param::Str(name), _, _, Param::Enum(flag), _] if name.is_empty() && flag == "F" => {
-                Ok(())
-            }
-            _ => Err(format!(
-                "datum #{datum} needs an empty name and .F. as its product definitional flag"
-            )),
+            [Param::Str(_), _, _, Param::Enum(_), _] => Ok(()),
+            _ => Err(format!("datum #{datum} has unreadable attributes")),
         }
     }
 
@@ -1666,7 +1669,8 @@ impl<'a> Reader<'a> {
 
     fn basic_angle(&self, id: u64, params: &[Param]) -> Result<Found, String> {
         let (name, a, b) = self.relationship(id).ok_or("it names no two planes")?;
-        if name != "angular distance" {
+        // CAx-IF says `angular distance`; NIST's D2MI files say `full angle dimension`.
+        if name != "angular distance" && name != "full angle dimension" {
             return Err(format!("a `{name}` angular location is not read"));
         }
         let (nominal, limits) = self.dimension_value_as(id, |reader, measure| {
@@ -1730,10 +1734,7 @@ impl<'a> Reader<'a> {
                 .filter(|entity| entity.parts.len() == 1)
                 .and_then(|entity| entity.part("DATUM_SYSTEM"))
         {
-            if fields.len() != 5
-                || reference(fields.get(2)) != Some(owner)
-                || !matches!(fields.get(3), Some(Param::Enum(flag)) if flag == "F")
-            {
+            if fields.len() != 5 || reference(fields.get(2)) != Some(owner) {
                 return Err("its datum system has an invalid shape or attributes".into());
             }
             let compartments = reference_list(fields.get(4))
@@ -1747,22 +1748,10 @@ impl<'a> Reader<'a> {
                         .filter(|entity| entity.parts.len() == 1)
                         .and_then(|entity| entity.part("DATUM_REFERENCE_COMPARTMENT"))
                         .ok_or("a datum reference is not a single compartment")?;
-                    let [name, description, shape, Param::Enum(flag), datum, modifiers] = fields
-                    else {
+                    // Its name, description, flag and identifier only label it.
+                    let [_, _, shape, Param::Enum(_), datum, modifiers] = fields else {
                         return Err("a datum reference compartment has invalid attributes".into());
                     };
-                    // A general datum reference has an empty name, no
-                    // description, no identifier and is not product
-                    // definitional.
-                    if !matches!(name, Param::Str(name) if name.is_empty())
-                        || !matches!(description, Param::Unset)
-                        || flag != "F"
-                        || !self.sharing_at(compartment, "ID_ATTRIBUTE", 1).is_empty()
-                    {
-                        return Err(format!(
-                            "datum reference compartment #{compartment} needs an empty name, no description, no identifier and .F. as its product definitional flag"
-                        ));
-                    }
                     if reference(Some(shape)) != Some(owner)
                         || self.sharing_at(compartment, "DATUM_SYSTEM", 4).len() != 1
                     {

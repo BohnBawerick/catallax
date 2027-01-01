@@ -1,26 +1,24 @@
 //! What each body of a file opens as.
 //!
-//! There is one way through, and each step only improves on the one before it:
-//!
 //! 1. The reader ([`super::reading`]) takes every body once, in binary64, and measures
 //!    how far its edges and corners are from its faces. It costs a little for
 //!    each edge, whatever the shape.
-//! 2. The exact build ([`crate::build`]) takes the body as the reader holds it and
-//!    proves it, as written or with its surfaces fitted to each other. An opening
-//!    lets it take about what drawing the body will, and no more. That is enough
-//!    for most bodies.
-//! 3. A body that is not exact is written to the one solid model with what the reader
-//!    measured. It can be shown, measured, edited and written like any other.
+//! 2. Each body is written to the one solid model with what the reader measured. It can
+//!    be shown, measured, edited and written. That is all that opening a file does.
+//! 3. The exact build ([`crate::build`]) takes the body as the reader holds it and
+//!    proves it, as written or with its surfaces fitted to each other. It runs when
+//!    something that hangs on it is first asked, for all bodies of the file, and takes
+//!    about what drawing them does ([`proof`]). That is enough for most bodies.
 //!
 //! Nothing is kept of the reader's own form of a body. Where it is needed again, the
 //! reader reads that one body again.
 //!
-//! [`OpenedStep::prove`] is the second step without the limit, for a caller whose
+//! [`OpenedStep::prove`] is the third step without the limit, for a caller whose
 //! user asks for the exact body.
 
 use catallax_numbers::{
-    Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work, optional_work_leaving, uncharged_memo,
+    Decider, Rational, Refusal, current_operation_work, operation_budget_active, optional_work,
+    optional_work_leaving, uncharged_memo,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -32,13 +30,13 @@ use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::reading::{self, FileSource, Found, Part, Reading, Stage};
 use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
-use crate::geometry_source::{Holders, ParsedStep, UnsureSide, face_name, reaches_far, way_home};
-use crate::{ImportRefusal, StepFile};
+use crate::StepFile;
+use crate::geometry_source::{Holders, ParsedStep, UnsureSide, reaches_far, way_home};
 
 mod proof;
 mod selected_step;
+pub(super) use proof::TURNED;
 use proof::{Exact, Proof, Proofs, Unproved};
-
 pub use selected_step::{SelectedStepBody, SelectedStepFile};
 
 /// Material/topology result, independent of exact versus numerical evidence.
@@ -879,6 +877,7 @@ pub fn reopen(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ImportRefusal;
     use crate::fixtures::{BoxFixture, box_step};
     use catallax_numbers::with_operation_budget;
 
@@ -920,10 +919,10 @@ mod tests {
         let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
         let whole = open(text, n::DEFAULT_WORK);
         assert!(whole.exact(0).is_some());
+        assert!(whole.bodies[0].solid.get().is_some());
         let read = whole.read_work_used() + whole.native_admission_work_used();
-        let short = open(text, read + 50);
-        assert!(short.exact(0).is_none() && short.gaps(0).is_some());
-        for opened in [whole, short] {
+        {
+            let opened = open(text, read + 50);
             let ask = |work| {
                 let ask = || opened.solid(0, &mut Decider::default()).map(|_| ());
                 with_operation_budget(work, ask)
@@ -938,6 +937,21 @@ mod tests {
             next.unwrap();
             assert_eq!(work.used, 0);
         }
+    }
+
+    /// Opening a file and showing it asks for no proof. What hangs on one does.
+    #[test]
+    fn nothing_is_proved_until_it_is_asked_for() {
+        let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
+        let opened = open(text, n::DEFAULT_WORK);
+        let body = &opened.bodies()[0];
+        opened.solid(0, &mut Decider::default()).unwrap();
+        opened.followed(0, &mut Decider::default()).unwrap();
+        assert_eq!(opened.kind(0), Some(BodyKind::Solid));
+        assert!(!body.is_loose() && body.changes().is_empty());
+        assert!(body.refusal().is_none() && body.first_blocker().is_none());
+        assert!(!opened.proofs.are_made());
+        assert!(opened.exact(0).is_some() && opened.proofs.are_made());
     }
 
     /// The copies of the edges are most of a body's cost, and only edits read them.
@@ -956,17 +970,14 @@ mod tests {
         assert!(copies(opened.followed(0, dec).unwrap()) > 0);
     }
 
-    /// The same solid, opened with too little left to prove it, can be proved
-    /// later, and is after a reopening.
+    /// A solid whose proof was left can be proved later, and is after a reopening.
     #[test]
     fn a_proof_that_was_left_is_made_when_it_is_asked_for() {
         let source = box_step(BoxFixture::new(["2", "3", "4"]));
         let whole = open(&source, n::DEFAULT_WORK);
         assert_eq!(whole.bodies()[0].tier(), Tier::ValidSolid);
         assert!(!whole.bodies()[0].proof_left());
-        let read = whole.read_work_used() + whole.native_admission_work_used();
-        let work = read + whole.checked_upgrade_work_used() / 2;
-        let mut short = open(&source, work);
+        let mut short = whole.unproved();
         assert_eq!(short.bodies()[0].tier(), Tier::TolerantSolid);
         assert!(short.gaps(0).is_some());
         assert!(short.bodies()[0].proof_left());
@@ -1192,9 +1203,7 @@ ENDSEC;
 END-ISO-10303-21;
 "
             );
-            let whole = open(&source, n::DEFAULT_WORK);
-            let read = whole.read_work_used() + whole.native_admission_work_used();
-            let short = open(&source, read + whole.checked_upgrade_work_used() / 2);
+            let short = open(&source, n::DEFAULT_WORK).unproved();
             assert_eq!(short.bodies()[0].tier(), Tier::TolerantSolid);
             assert!(short.bodies()[0].proof_left());
             let saved = super::super::edit::write_opened(&short, 0, &mut Decider::default());

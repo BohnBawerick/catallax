@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::{Decider, Refusal, current_operation_work, refund_on_refusal};
 use serde::Serialize;
 
-use super::{OpenedStep, Storage, Tier, reading};
+use super::{OpenedStep, Tier, reading};
 use crate::geometry_source::{
     AngleUnit, ParsedStep, Written, product_representations, step_reachable,
 };

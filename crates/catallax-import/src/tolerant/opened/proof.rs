@@ -127,6 +127,11 @@ impl Proofs {
         }
     }
 
+    #[cfg(test)]
+    pub fn are_made(&self) -> bool {
+        self.made.get().is_some()
+    }
+
     pub fn of(&self, index: usize) -> &Proof {
         &self.all().bodies[index]
     }

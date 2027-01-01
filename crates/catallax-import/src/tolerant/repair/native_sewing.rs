@@ -224,9 +224,11 @@ pub(super) fn sew(
     Ok(())
 }
 
-/// Whether two edges and points are all that bound a face on a surface that does not
-/// close. Sewn together they would leave the face nothing: it is a sliver thinner than
-/// the gap that may be closed, as small files have them.
+/// Whether two sides of a face, and others that are no more than points, are all that
+/// bound it on a surface that does not close. Sewn together the two would leave the
+/// face nothing: it is a sliver thinner than the gap that may be closed, as small files
+/// have them. A face of two sides only is welded to no area, and is left out of a
+/// drawing but for its edge.
 fn all_there_is(
     body: &Draft,
     reader: &mut PlainReader<'_>,
@@ -245,6 +247,9 @@ fn all_there_is(
     let Some((face, ring)) = around.next() else {
         return Ok(false);
     };
+    if ring.edges.len() <= pair.len() {
+        return Ok(false);
+    }
     for coedge in &ring.edges {
         dec.charge_work(1)?;
         if pair.contains(&coedge.edge) {

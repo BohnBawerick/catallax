@@ -52,11 +52,14 @@ fn outcome_volume(recipe: &Recipe) -> (f64, bool) {
         &OpenedFiles::new(),
         &mut Decider::default(),
     ) {
-        Ok(EvaluationOutcome::Exact(done)) => {
-            let built = done.built();
+        Ok(EvaluationOutcome::Model(body)) => {
+            if let Some(opened) = body.opened() {
+                let (weighed, _) = weigh_opened(opened, 0, 1e-9, &mut Decider::default()).unwrap();
+                return (weighed.volume.value, true);
+            }
             let mass = catallax_measure::mass_properties(
-                &built.model,
-                built.result,
+                body.model().unwrap(),
+                body.body().unwrap(),
                 &Default::default(),
                 &mut Decider::default(),
             )
@@ -65,30 +68,7 @@ fn outcome_volume(recipe: &Recipe) -> (f64, bool) {
             .volume;
             (
                 0.5 * (mass.lo.to_f64_nearest() + mass.hi.to_f64_nearest()),
-                false,
-            )
-        }
-        Ok(EvaluationOutcome::Tolerant(done)) => (
-            weigh_opened(done.opened(), 0, 1e-9, &mut Decider::default())
-                .unwrap()
-                .0
-                .volume
-                .value,
-            true,
-        ),
-        Ok(EvaluationOutcome::Model(model)) => {
-            let mass = catallax_measure::mass_properties(
-                model.model(),
-                model.body(),
-                &Default::default(),
-                &mut Decider::default(),
-            )
-            .unwrap()
-            .value
-            .volume;
-            (
-                0.5 * (mass.lo.to_f64_nearest() + mass.hi.to_f64_nearest()),
-                true,
+                !body.tolerance_mm().is_zero(),
             )
         }
         Err(error) => panic!("expected a built body, got {error:?}"),

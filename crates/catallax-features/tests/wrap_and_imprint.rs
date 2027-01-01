@@ -171,7 +171,7 @@ fn exactly_off(round: Value) -> f64 {
     let dec = &mut Decider::default();
     let EvaluationOutcome::Model(made) =
         evaluate_incremental_outcome(&recipe, None, &Default::default(), dec).unwrap();
-    let solid = EditSolid::of_model(made.model(), made.body(), dec).unwrap();
+    let solid = EditSolid::of_model(made.model().unwrap(), made.body().unwrap(), dec).unwrap();
     20.0 * 16.0 * 6.0 - solid.weigh(1e-9, dec).unwrap().volume.value
 }
 
@@ -372,7 +372,7 @@ fn round_an_arc(loops: Value, [flat_side, arc]: [&str; 2], corner: [&str; 2], cu
     };
     let plain = exact(&steps, dec);
     let weigh = |made: &catallax_features::model_body::ModelBody, dec: &mut Decider| {
-        let solid = EditSolid::of_model(made.model(), made.body(), dec).unwrap();
+        let solid = EditSolid::of_model(made.model().unwrap(), made.body().unwrap(), dec).unwrap();
         solid.weigh(1e-9, dec).unwrap().volume.value
     };
     let top = json!({"step": "quarter", "role": "end"});
@@ -382,8 +382,8 @@ fn round_an_arc(loops: Value, [flat_side, arc]: [&str; 2], corner: [&str; 2], cu
     assert!(off > 1.0, "{off}");
     let mut file = Vec::new();
     catallax_step::write_step(
-        plain.model(),
-        &[plain.body()],
+        plain.model().unwrap(),
+        &[plain.body().unwrap()],
         &Default::default(),
         dec,
         &mut file,

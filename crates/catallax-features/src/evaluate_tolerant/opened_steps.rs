@@ -469,7 +469,10 @@ fn cut_sliver(
             crate::BuildError::Geometry { refusal, .. } => refusal,
             other => soon(&format!("this corner could not be built: {other:?}")),
         })?;
-        EditSolid::of_model(body.model(), body.body(), dec)
+        let (Some(model), Some(body)) = (body.model(), body.body()) else {
+            return Err(soon("this corner was built without its faces"));
+        };
+        EditSolid::of_model(model, body, dec)
     };
     let prism = built(&steps[..steps.len() - 1])?;
     let rounded = built(steps)?;

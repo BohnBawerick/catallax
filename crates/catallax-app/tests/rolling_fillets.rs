@@ -152,7 +152,23 @@ fn a_rim_radius_past_the_wall_names_the_face_it_reaches_and_the_limit() {
         .into_iter()
         .filter(|edge| *edge != ("right-round", "right"))
         .collect();
-    let open = refusal(&rim("8", &five));
+    // At R8 itself the exact builders prove nothing, and within a tolerance
+    // the round is built: the volume goes on from the exact ones below it,
+    // 316838.3246 at R7.999 and 365.14 less for each millimetre more.
+    let (at_limit, _) = build(&rim("8", &five));
+    let EvaluatedApplicationOutcome::Model(made) = at_limit.unwrap();
+    let volume = catallax_import::tolerant::edit::weigh_opened(
+        made.opened().expect("a body within a tolerance"),
+        0,
+        1e-9,
+        &mut Decider::default(),
+    )
+    .unwrap()
+    .0
+    .volume
+    .value;
+    assert!((volume - 316_837.959_5).abs() < 0.005, "{volume}");
+    let open = refusal(&rim("81/10", &five));
     assert_eq!(open.code, "fillet.radius-too-large");
     assert!(
         open.detail.ends_with("; radius limit 8 mm"),

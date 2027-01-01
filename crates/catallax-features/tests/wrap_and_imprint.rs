@@ -58,14 +58,9 @@ fn built(steps: &[Value]) -> Result<f64, String> {
         evaluate_outcome_with_opened(&recipe, None, &files, &parts, &mut Decider::default())
     });
     let dec = &mut Decider::default();
-    let EvaluationOutcome::Tolerant(made) = result.map_err(|error| format!("{error:?}"))? else {
-        return Err("not within a tolerance".into());
-    };
-    let volume = weigh_opened(made.opened(), 0, 1e-9, dec)
-        .unwrap()
-        .0
-        .volume
-        .value;
+    let EvaluationOutcome::Model(made) = result.map_err(|error| format!("{error:?}"))?;
+    let part = made.opened().expect("a body within a tolerance");
+    let volume = weigh_opened(part, 0, 1e-9, dec).unwrap().0.volume.value;
     let bytes = made.step_bytes().expect("a saved file");
     let step = StepId::new("again").unwrap();
     let again = open_step(bytes, &sha256_hex(bytes), &step, Default::default(), dec).unwrap();

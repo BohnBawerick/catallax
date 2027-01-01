@@ -936,6 +936,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
             let mut length = 0.0;
             let mut longer = 0.0;
             let mut bow = 0.0f64;
+            let mut missed = 0.0f64;
             for across in ROWS {
                 let mut at = |step: f64| {
                     let mut uv = [from + (to - from) * step / f64::from(steps); 2];
@@ -950,6 +951,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
                     let between = at(f64::from(step) + OUT_OF_STEP)?;
                     length += distance(pair[0], pair[1]);
                     longer += distance(pair[0], between) + distance(between, pair[1]);
+                    missed = missed.max(off_chord(between, [pair[0], pair[1]]));
                 }
                 for three in row.windows(3) {
                     bow = bow.max(off_chord(three[1], [three[0], three[2]]));
@@ -957,7 +959,10 @@ impl<C: SurfaceSamples> Even<'_, C> {
             }
             // A thread turns many times, and steps of about a turn each see a line. A
             // place out of step with them is off that line, and finer steps follow it.
-            if longer > 1.1 * length && longer - length > chord && steps < MOST {
+            // Where steps see the surface, such a place bows from its chord by under a
+            // quarter of what two steps bow.
+            let aliased = missed > chord && missed > 0.3 * bow;
+            if (longer > 1.1 * length && longer - length > chord || aliased) && steps < MOST {
                 steps *= 2;
                 continue;
             }
@@ -1949,6 +1954,31 @@ mod tests {
         // A chord of 0.01 of sag spans 0.23 of a turn's angle: some 430 of them.
         let chords = 1.0 / even.stretch;
         assert!((256.0..=1024.0).contains(&chords), "{chords}");
+    }
+
+    /// A band that goes round 208 times, thirteen in each of sixteen steps. Places
+    /// out of step by the golden section then fall near one line too, as on a coil
+    /// of public part 00005573.
+    #[test]
+    fn a_coil_is_stretched_by_all_its_turns() {
+        struct Coil;
+        impl SurfaceSamples for Coil {
+            fn position(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                let turn = 208.0 * TAU * v;
+                Ok([5.0 * turn.cos(), 5.0 * turn.sin(), 416.0 * v + 1.8 * u])
+            }
+            fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                unreachable!("no angle is asked for")
+            }
+        }
+        let bounds = [[0.0; 2], [1.0; 2]];
+        let dec = &mut Decider::default();
+        let coil = Bridged::new(&Coil, (bounds, [None; 2]), 1.0, dec).unwrap();
+        let even = Even::new(&coil, bounds, [None; 2], 1.0, dec).unwrap();
+        assert!(even.lengths[1] > 6000.0, "{:?}", even.lengths);
+        // A chord of 1 mm of sag spans some 6 of the 31 round a turn.
+        let chords = 1.0 / even.stretch;
+        assert!((512.0..=4096.0).contains(&chords), "{chords}");
     }
 
     /// A hole that touches the outline in one corner, and starts there a turn away

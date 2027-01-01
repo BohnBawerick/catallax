@@ -346,11 +346,18 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
         return within;
     }
     if within.code == catallax_import::tolerant::edit::TOO_THICK {
-        // One plain sentence: the exact limit when it is known, else the one
-        // found within a tolerance.
-        if exact.detail.contains("the largest that works is") {
-            within.detail.clone_from(&exact.detail);
+        if exact.code == within.code {
+            // One plain sentence for the same too-thick answer: the exact
+            // limit when it is known, else the one found within a tolerance.
+            if exact.detail.contains("the largest that works is") {
+                within.detail.clone_from(&exact.detail);
+            }
+            return within.with_cause(exact);
         }
+        within.detail = format!(
+            "exact path refused: {}; within a tolerance: {}",
+            exact.detail, within.detail
+        );
         return within.with_cause(exact);
     }
     if matches!(

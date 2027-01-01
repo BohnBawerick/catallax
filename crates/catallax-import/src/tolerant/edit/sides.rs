@@ -577,8 +577,8 @@ fn folded(read: &Read<'_>, edge: &Edge, pair: &[(usize, bool)]) -> Option<bool> 
 /// A round is the part of a ball or ring that touches two faces or more, each along an
 /// edge, and runs on from each. The rest of it would fold back on all of them. A pocket in
 /// the end of a rod that is as round as the rod folds back on one. A sliver left beside a
-/// round folds back on two as well, but it is the smaller part of its surface: a file that
-/// marks a round wrong gives the larger.
+/// round folds back on two as well, but it is clearly the smaller part of its surface: a
+/// file that marks a round wrong gives the larger.
 fn all_but_a_round(read: &Read<'_>, regions: &[Region]) -> Option<usize> {
     let solid = read.solid;
     (0..regions.len())
@@ -603,17 +603,17 @@ fn all_but_a_round(read: &Read<'_>, regions: &[Region]) -> Option<usize> {
             beside
                 .iter()
                 .any(|(a, p)| beside.iter().any(|(b, q)| off(*a, *q) || off(*b, *p)))
-                && larger_part(read, *face)
+                && !smaller_part(read, *face)
         })
 }
 
 /// Places along each parameter that a face is looked for at.
 const LOOKS: usize = 12;
 
-/// Whether a face as it is marked covers more than half of its surface: of places spread
-/// over it, more are in the face than not. Along a parameter that does not close, the
-/// places are spread between those of its edges.
-fn larger_part(read: &Read<'_>, face: usize) -> bool {
+/// Whether a face as it is marked covers less than two fifths of its surface, by places
+/// spread over it. Along a parameter that does not close, the places are spread between
+/// those of its edges.
+fn smaller_part(read: &Read<'_>, face: usize) -> bool {
     let (solid, own) = (read.solid, &read.solid.faces[face]);
     let uses: Vec<_> = own.loops.iter().flatten().collect();
     let part: BTreeSet<Side> = uses
@@ -661,7 +661,7 @@ fn larger_part(read: &Read<'_>, face: usize) -> bool {
             }
         }
     }
-    inside > outside
+    5 * inside < 2 * (inside + outside)
 }
 
 /// What the edges along which two faces touch smoothly say of a face that could be either

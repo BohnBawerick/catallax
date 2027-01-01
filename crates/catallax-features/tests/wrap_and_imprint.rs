@@ -218,3 +218,67 @@ fn a_path_imprints_the_top_of_an_opened_plate() {
         near("then", built(&then), plate - 24.0);
     }
 }
+
+const ROD: &[u8] =
+    include_bytes!("../../catallax-app/tests/fixtures/counterbored-rod-as-splines.step");
+
+/// The flat end of a turned part is a spline in its file and flat all the same.
+#[test]
+fn a_sketch_is_raised_on_the_spline_end_of_a_turned_part() {
+    let sha = sha256_hex(ROD);
+    let dec = &mut Decider::default();
+    let step = StepId::new("part").unwrap();
+    let opened = Arc::new(open_step(ROD, &sha, &step, Default::default(), dec).unwrap());
+    let solid = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+    let end = solid
+        .origins()
+        .flatten()
+        .map(|origin| serde_json::to_value(origin).unwrap())
+        .find(|name| {
+            let pattern: OriginPattern = serde_json::from_value(name.clone()).unwrap();
+            let found = solid.flat_face(&pattern).unwrap();
+            found.is_some_and(|(point, out)| out[2] > 0.999 && point[2] > 99.0)
+        })
+        .unwrap();
+    let part = json!({"id": "part", "op": "import_step", "file": {"name": "rod.step", "sha256": sha},
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}});
+    let sketch = json!({"id": "sketch", "op": "sketch",
+    "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+    "loops": [[
+        {"kind": "line", "id": "a", "to": ["13", "-3"]},
+        {"kind": "line", "id": "b", "to": ["13", "3"]},
+        {"kind": "line", "id": "c", "to": ["9", "3"]},
+        {"kind": "line", "id": "d", "to": ["9", "-3"]}
+    ]]});
+    let wrap = json!({"id": "wrap", "op": "wrap", "profile": "sketch", "body": "part",
+        "face": end, "mode": "emboss", "height": "2"});
+    let volume = |steps: &[Value]| {
+        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "rod",
+            "steps": steps, "result": steps.last().unwrap()["id"]});
+        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+        let files = ImportFiles::from([(sha.clone(), ROD)]);
+        let parts = OpenedFiles::from([(sha.clone(), Arc::clone(&opened))]);
+        let (built, _) = with_operation_budget(100_000_000, || {
+            evaluate_outcome_with_opened(&recipe, None, &files, &parts, &mut Decider::default())
+        });
+        let EvaluationOutcome::Model(made) = built.unwrap();
+        let part = made.opened().unwrap();
+        weigh_opened(part, 0, 1e-9, &mut Decider::default())
+            .unwrap()
+            .0
+            .volume
+            .value
+    };
+    let before = volume(std::slice::from_ref(&part));
+    let after = volume(&[part, sketch, wrap]);
+    assert!((after - before - 48.0).abs() < 0.05, "{before} {after}");
+}
+
+#[test]
+fn a_path_that_stops_inside_a_face_is_refused() {
+    let path = json!({"id": "line", "op": "path", "start": ["6", "-3", "6"],
+        "segments": [{"kind": "line", "id": "short", "to": ["6", "3", "6"]}]});
+    let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+    let why = built(&[path, mark]).unwrap_err();
+    assert!(why.contains("imprint.path-end"), "{why}");
+}

@@ -176,6 +176,13 @@ pub(super) fn round_edge(
             "this round on a part that is not exact is for straight edges between flat faces",
         ));
     };
+    if edge.runs_on {
+        return Err(Refusal::new(
+            "fillet.unsupported-variable-contact",
+            "the edge continues tangentially into an edge it is not blended with, so no face cuts \
+             its strip off there",
+        ));
+    }
     let [mut p, mut q] = edge.ends;
     let mut at = edge.at.clone();
     let gap: [f64; 3] = std::array::from_fn(|i| q[i] - p[i]);

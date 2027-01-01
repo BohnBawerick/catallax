@@ -142,8 +142,29 @@ pub(super) fn from_import(error: super::Error) -> Refusal {
     error.into()
 }
 
+/// A point of a face and its surface's normal there, where the whole surface is one
+/// plane: a plane, or a spline whose controls lie in one.
+fn flat(surface: &geom::Surface) -> Option<PointAndWay> {
+    let (point, controls) = match surface {
+        geom::Surface::Plane(f) => (f.o, None),
+        geom::Surface::Patch(patch) => (patch.controls[0][0], Some(&patch.controls)),
+        _ => return None,
+    };
+    let out = surface.foot(point, None).normal;
+    let off = |c: &[f64; 3]| {
+        (0..3)
+            .map(|i| (c[i] - point[i]) * out[i])
+            .sum::<f64>()
+            .abs()
+    };
+    let level = controls.is_none_or(|rows| rows.iter().flatten().all(|c| off(c) < 1e-7));
+    level.then_some((point, out))
+}
+
 /// A straight edge between two flat faces.
 pub struct FlatEdge {
+    /// Whether another edge goes on from one of its ends without a corner.
+    pub runs_on: bool,
     /// Its two ends.
     pub ends: [[f64; 3]; 2],
     /// The way into each face from the edge, square to it. The first face is the one that
@@ -538,11 +559,8 @@ impl EditSolid {
     /// A point of each flat face, and the way out of the body there.
     pub fn flat_faces(&self) -> impl Iterator<Item = PointAndWay> + '_ {
         self.solid.faces.iter().filter_map(|face| {
-            let geom::Surface::Plane(f) = &*face.surface else {
-                return None;
-            };
-            let out = face.surface.foot(f.o, None).normal;
-            Some((f.o, if face.same { out } else { out.map(|x| -x) }))
+            let (point, out) = flat(&face.surface)?;
+            Some((point, if face.same { out } else { out.map(|x| -x) }))
         })
     }
 
@@ -559,11 +577,8 @@ impl EditSolid {
                 "the wrap's face pattern must match exactly one face of the body",
             ));
         };
-        let geom::Surface::Plane(f) = &*face.surface else {
-            return Ok(None);
-        };
-        let out = face.surface.foot(f.o, None).normal;
-        Ok(Some((f.o, if face.same { out } else { out.map(|x| -x) })))
+        Ok(flat(&face.surface)
+            .map(|(point, out)| (point, if face.same { out } else { out.map(|x| -x) })))
     }
 
     /// The one straight edge between two flat faces that a reference names. `None` where
@@ -610,7 +625,7 @@ impl EditSolid {
         let mut normals = [[0.0; 3]; 2];
         for (k, (f, forward)) in uses.into_iter().enumerate() {
             let face = &solid.faces[f];
-            if !matches!(*face.surface, geom::Surface::Plane(_)) {
+            if flat(&face.surface).is_none() {
                 return Ok(None);
             }
             let n = face.surface.foot(middle, None).normal;
@@ -635,7 +650,26 @@ impl EditSolid {
                 .flat_map(|f| solid.faces[f].origins.iter().cloned())
                 .collect()
         });
+        // Whether another edge goes on from an end the way this one was going.
+        let runs_on = (0..2).any(|k| {
+            let v = edge.ends[k];
+            let on = geom::mul(along, if k == 0 { -1.0 / long } else { 1.0 / long });
+            solid.edges.iter().enumerate().any(|(other, next)| {
+                if other == e {
+                    return false;
+                }
+                let [a, b] = next.range;
+                let step = 1e-6 * (b - a);
+                let from = [(next.ends[0], a, step), (next.ends[1], b, -step)];
+                from.into_iter().any(|(w, t, step)| {
+                    let way = geom::sub(next.curve.point(t + step), next.curve.point(t));
+                    let far = geom::norm(way);
+                    w == v && far > 0.0 && geom::dot(way, on) > far * (1.0 - 1e-6)
+                })
+            })
+        });
         Ok(Some(FlatEdge {
+            runs_on,
             ends,
             into,
             reach,

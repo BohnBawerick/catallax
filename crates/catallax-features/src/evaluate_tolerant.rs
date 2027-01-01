@@ -262,6 +262,16 @@ impl numerical_fillet::Context {
             return false;
         }
         match step.op {
+            // A body that is fitted and not exact takes these on its solid, opened
+            // from a file or not.
+            Operation::Wrap { .. }
+            | Operation::Imprint { .. }
+            | Operation::FilletVariable { .. }
+            | Operation::FilletG2 { .. }
+                if inputs.iter().any(|(id, _)| self.has(id)) =>
+            {
+                return true;
+            }
             // The envelope of a field is not the body it stands for.
             Operation::Boolean { .. }
             | Operation::Hole { .. }
@@ -491,7 +501,18 @@ impl numerical_fillet::Context {
                         .ok_or_else(|| {
                             Refusal::new("imprint.no-contact", "an empty path marks nothing")
                         })?;
-                        target.imprint_sheet(&EditSheet::of_model(&own, sheet, dec)?, dec)?
+                        let sheet = EditSheet::of_model(&own, sheet, dec)?;
+                        // A cut that stops inside a face makes no faces, as on the exact side.
+                        target.imprint_sheet(&sheet, dec).map_err(|refusal| {
+                            if refusal.code == "tolerant.section" {
+                                Refusal::new(
+                                    "imprint.path-end",
+                                    "a path that marks a face has to cross it or close on itself",
+                                )
+                            } else {
+                                refusal
+                            }
+                        })?
                     }
                     _ => {
                         return Err(Refusal::new(

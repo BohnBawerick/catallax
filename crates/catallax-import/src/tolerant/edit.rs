@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
-use catallax_recipe::{EdgeRef, EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
+use catallax_recipe::{EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
 use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
@@ -68,7 +68,8 @@ mod wedge;
 mod weigh;
 mod write;
 
-pub use blend::{Blend, Corner};
+use blend::Extra;
+pub use blend::{Blend, Corner, RadiusAsk};
 pub use boolean::Kind as BooleanKind;
 pub use draft::Draft;
 pub use drill::DrillBand;
@@ -161,53 +162,6 @@ fn flat(surface: &geom::Surface) -> Option<PointAndWay> {
     };
     let level = controls.is_none_or(|rows| rows.iter().flatten().all(|c| off(c) < 1e-7));
     level.then_some((point, out))
-}
-
-/// An open arc between a flat face and the cylinder square to it.
-pub struct RimArc {
-    /// Whether the other faces at its ends are flat and hold the axis.
-    pub radial: bool,
-    /// The centre of its circle.
-    pub center: [f64; 3],
-    /// The way out of the flat face.
-    pub out: [f64; 3],
-    /// The radius of its circle.
-    pub radius: f64,
-    /// Its first point.
-    pub start: [f64; 3],
-    /// A point half way along it.
-    pub middle: [f64; 3],
-    /// Its last point.
-    pub end: [f64; 3],
-    /// Whether the material is inside the cylinder.
-    pub boss: bool,
-    /// How far the cylinder runs from the rim into the material.
-    pub deep: f64,
-    /// The origins of the flat face and of the round one.
-    pub faces: [Vec<Origin>; 2],
-    /// The origins of every face at each end.
-    pub at: [Vec<Origin>; 2],
-    /// Whether another edge goes on from one of its ends without a corner.
-    pub runs_on: bool,
-}
-
-/// A straight edge between two flat faces.
-pub struct FlatEdge {
-    /// Whether another edge goes on from one of its ends without a corner.
-    pub runs_on: bool,
-    /// Its two ends.
-    pub ends: [[f64; 3]; 2],
-    /// The way into each face from the edge, square to it. The first face is the one that
-    /// the reference names first.
-    pub into: [[f64; 3]; 2],
-    /// How far each face reaches from the edge that way.
-    pub reach: [f64; 2],
-    /// Whether the corner sticks out.
-    pub convex: bool,
-    /// The origins of each face.
-    pub faces: [Vec<Origin>; 2],
-    /// The origins of every face at each end.
-    pub at: [Vec<Origin>; 2],
 }
 
 /// The whole band of a cylinder.
@@ -706,235 +660,6 @@ impl EditSolid {
             .map(|(point, out)| (point, if face.same { out } else { out.map(|x| -x) })))
     }
 
-    /// The one open arc between a flat face and the cylinder square to it that a reference
-    /// names, where the corner sticks out. `None` where the edge it names is not one.
-    pub fn rim_arc(&self, named: &EdgeRef) -> Result<Option<RimArc>, Refusal> {
-        let mut given = self.solid.clone();
-        level::joined(&mut given);
-        let has = |face: usize, pattern: &OriginPattern| {
-            let origins = &given.faces[face].origins;
-            origins.iter().any(|origin| pattern.matches(origin))
-        };
-        let mut sides: Vec<Vec<(usize, bool)>> = vec![Vec::new(); given.edges.len()];
-        for (f, face) in given.faces.iter().enumerate() {
-            for u in face.loops.iter().flatten() {
-                sides[u.edge].push((f, u.forward));
-            }
-        }
-        let [a, b] = &named.between;
-        let mut found = sides.iter().enumerate().filter_map(|(e, uses)| {
-            let [x, y] = uses[..] else { return None };
-            let named = has(x.0, a) && has(y.0, b) || has(y.0, a) && has(x.0, b);
-            let level = |f: usize| flat(&given.faces[f].surface).is_some();
-            match (named, level(x.0), level(y.0)) {
-                (true, true, false) => Some((e, [x, y])),
-                (true, false, true) => Some((e, [y, x])),
-                _ => None,
-            }
-        });
-        let (Some((e, [level, round])), None) = (found.next(), found.next()) else {
-            return Ok(None);
-        };
-        let face = &given.faces[round.0];
-        let geom::Surface::Cylinder { f, r, .. } = &*face.surface else {
-            return Ok(None);
-        };
-        let cap = &given.faces[level.0];
-        let Some((_, normal)) = flat(&cap.surface) else {
-            return Ok(None);
-        };
-        let out = if cap.same {
-            normal
-        } else {
-            geom::mul(normal, -1.0)
-        };
-        let edge = &given.edges[e];
-        let [low, high] = edge.range;
-        let points: Vec<[f64; 3]> = (0..=16)
-            .map(|i| edge.curve.point(low + (high - low) * f64::from(i) / 16.0))
-            .collect();
-        let ends = [points[0], points[16]];
-        let height = geom::dot(geom::sub(ends[0], f.o), f.z);
-        let center = geom::add(f.o, geom::mul(f.z, height));
-        let on = |p: &[f64; 3]| {
-            let from = geom::sub(*p, center);
-            geom::dot(from, f.z).abs() < 1e-6 && (geom::norm(from) - r).abs() < 1e-6
-        };
-        if !points.iter().all(on)
-            || geom::norm(geom::cross(out, f.z)) > 1e-9
-            || geom::dist(ends[0], ends[1]) < 1e-6
-        {
-            return Ok(None);
-        }
-        let spoke = geom::mul(geom::sub(points[8], center), 1.0 / r);
-        let towards = face.surface.foot(points[8], None).normal;
-        let towards = if face.same {
-            towards
-        } else {
-            geom::mul(towards, -1.0)
-        };
-        let boss = geom::dot(towards, spoke) > 0.0;
-        // The cylinder has to run from the rim into the material.
-        let vertices = |face: usize| {
-            let uses = given.faces[face].loops.iter().flatten();
-            uses.flat_map(|u| given.edges[u.edge].ends)
-        };
-        let deep = vertices(round.0)
-            .map(|v| -geom::dot(geom::sub(given.vertices[v].p, center), out))
-            .fold(0.0, f64::max);
-        if deep <= 0.0 {
-            return Ok(None);
-        }
-        let runs_on = (0..2).any(|k| {
-            let v = edge.ends[k];
-            let t = edge.range[k];
-            let step = 1e-6 * (high - low) * if k == 0 { 1.0 } else { -1.0 };
-            let way = geom::sub(edge.curve.point(t), edge.curve.point(t + step));
-            given.edges.iter().enumerate().any(|(other, next)| {
-                let [a, b] = next.range;
-                let short = 1e-6 * (b - a);
-                other != e
-                    && [(next.ends[0], a, short), (next.ends[1], b, -short)]
-                        .into_iter()
-                        .any(|(w, t, short)| {
-                            let on = geom::sub(next.curve.point(t + short), next.curve.point(t));
-                            w == v
-                                && geom::dot(way, on)
-                                    > (1.0 - 1e-6) * geom::norm(way) * geom::norm(on)
-                        })
-            })
-        });
-        let at = edge.ends.map(|v| {
-            (0..given.faces.len())
-                .filter(|&f| vertices(f).any(|w| w == v))
-                .flat_map(|f| given.faces[f].origins.iter().cloned())
-                .collect()
-        });
-        // Whether each face at an end, beside these two, holds the axis.
-        let radial = edge.ends.into_iter().all(|v| {
-            (0..given.faces.len())
-                .filter(|&i| i != level.0 && i != round.0 && vertices(i).any(|w| w == v))
-                .all(|i| {
-                    flat(&given.faces[i].surface).is_some_and(|(point, normal)| {
-                        geom::dot(normal, f.z).abs() < 1e-9
-                            && geom::dot(geom::sub(center, point), normal).abs() < 1e-6
-                    })
-                })
-        });
-        Ok(Some(RimArc {
-            radial,
-            center,
-            out,
-            radius: *r,
-            start: ends[0],
-            middle: points[8],
-            end: ends[1],
-            boss,
-            deep,
-            faces: [level, round].map(|(f, _)| given.faces[f].origins.clone()),
-            at,
-            runs_on,
-        }))
-    }
-
-    /// The one straight edge between two flat faces that a reference names. `None` where
-    /// the edge it names is not one of those.
-    pub fn flat_edge(&self, named: &EdgeRef) -> Result<Option<FlatEdge>, Refusal> {
-        let solid = &self.solid;
-        let has = |face: usize, pattern: &OriginPattern| {
-            let origins = &solid.faces[face].origins;
-            origins.iter().any(|origin| pattern.matches(origin))
-        };
-        let mut sides: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges.len()];
-        for (f, face) in solid.faces.iter().enumerate() {
-            for u in face.loops.iter().flatten() {
-                sides[u.edge].push((f, u.forward));
-            }
-        }
-        let [a, b] = &named.between;
-        let mut found = sides.iter().enumerate().filter_map(|(e, uses)| {
-            let [x, y] = uses[..] else { return None };
-            if has(x.0, a) && has(y.0, b) {
-                Some((e, [x, y]))
-            } else if has(y.0, a) && has(x.0, b) {
-                Some((e, [y, x]))
-            } else {
-                None
-            }
-        });
-        let (Some((e, uses)), None) = (found.next(), found.next()) else {
-            return Err(refuse(
-                "fillet.ambiguous-edge",
-                "an edge reference must name exactly one edge",
-            ));
-        };
-        let edge = &solid.edges[e];
-        let ends = edge.range.map(|t| edge.curve.point(t));
-        let along = geom::sub(ends[1], ends[0]);
-        let long = geom::norm(along);
-        let middle = edge.curve.point(0.5 * (edge.range[0] + edge.range[1]));
-        let straight = geom::dist(middle, geom::mul(geom::add(ends[0], ends[1]), 0.5));
-        if long <= 0.0 || straight > 1e-7 * long {
-            return Ok(None);
-        }
-        let mut into = [[0.0; 3]; 2];
-        let mut normals = [[0.0; 3]; 2];
-        for (k, (f, forward)) in uses.into_iter().enumerate() {
-            let face = &solid.faces[f];
-            if flat(&face.surface).is_none() {
-                return Ok(None);
-            }
-            let n = face.surface.foot(middle, None).normal;
-            normals[k] = if face.same { n } else { geom::mul(n, -1.0) };
-            let way = if forward { 1.0 } else { -1.0 };
-            let inward = geom::cross(normals[k], geom::mul(along, way / long));
-            into[k] = geom::mul(inward, 1.0 / geom::norm(inward));
-        }
-        let vertices = |f: usize| {
-            let uses = solid.faces[f].loops.iter().flatten();
-            uses.flat_map(|u| solid.edges[u.edge].ends)
-        };
-        // How far each face reaches from the edge, which a round may not pass.
-        let reach = [0, 1].map(|k| {
-            vertices(uses[k].0)
-                .map(|v| geom::dot(geom::sub(solid.vertices[v].p, ends[0]), into[k]))
-                .fold(0.0, f64::max)
-        });
-        let at = edge.ends.map(|v| {
-            (0..solid.faces.len())
-                .filter(|&f| vertices(f).any(|w| w == v))
-                .flat_map(|f| solid.faces[f].origins.iter().cloned())
-                .collect()
-        });
-        // Whether another edge goes on from an end the way this one was going.
-        let runs_on = (0..2).any(|k| {
-            let v = edge.ends[k];
-            let on = geom::mul(along, if k == 0 { -1.0 / long } else { 1.0 / long });
-            solid.edges.iter().enumerate().any(|(other, next)| {
-                if other == e {
-                    return false;
-                }
-                let [a, b] = next.range;
-                let step = 1e-6 * (b - a);
-                let from = [(next.ends[0], a, step), (next.ends[1], b, -step)];
-                from.into_iter().any(|(w, t, step)| {
-                    let way = geom::sub(next.curve.point(t + step), next.curve.point(t));
-                    let far = geom::norm(way);
-                    w == v && far > 0.0 && geom::dot(way, on) > far * (1.0 - 1e-6)
-                })
-            })
-        });
-        Ok(Some(FlatEdge {
-            runs_on,
-            ends,
-            into,
-            reach,
-            convex: geom::dot(into[0], normals[1]) < 0.0,
-            faces: uses.map(|(f, _)| solid.faces[f].origins.clone()),
-            at,
-        }))
-    }
-
     /// Rounds or bevels the edges a selection names, and the edges that run on
     /// from them without a corner. `ordered` says that the two setbacks of a
     /// bevel differ, so each edge must match its reference one way only.
@@ -946,7 +671,7 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.blend_with(selection, blend, None, ordered, step, dec)
+        self.blend_with(selection, blend, Extra::Plain, ordered, step, dec)
     }
 
     /// [`Self::blend`] for a round whose corners of three are closed with
@@ -960,21 +685,35 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let blend = Blend::Round(radius);
-        self.blend_with(selection, blend, Some(corner), false, step, dec)
+        self.blend_with(selection, blend, Extra::Corner(corner), false, step, dec)
+    }
+
+    /// [`Self::blend`] for a round whose radius changes along each edge.
+    pub fn blend_laws(
+        &self,
+        asks: &[RadiusAsk],
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let refs = asks.iter().map(|ask| ask.edge.clone()).collect();
+        let widest = asks.iter().flat_map(|ask| ask.radii).fold(0.0, f64::max);
+        let selection = EdgeSelection::Refs(refs);
+        let blend = Blend::Round(widest);
+        self.blend_with(&selection, blend, Extra::Laws(asks), false, step, dec)
     }
 
     fn blend_with(
         &self,
         selection: &EdgeSelection,
         blend: Blend,
-        corner: Option<Corner>,
+        extra: Extra<'_>,
         ordered: bool,
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let source = blend::whole_edges(&self.solid);
         let (mut solid, asked) =
-            blend::blend(&source, selection, blend, corner, ordered, step, dec)?;
+            blend::blend(&source, selection, blend, extra, ordered, step, dec)?;
         solid.name.clone_from(&self.solid.name);
         let mut built = Self {
             solid,

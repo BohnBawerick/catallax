@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::{EdgeSelection, FilletFit, OriginPattern, StepId};
+use catallax_recipe::{EdgeRef, EdgeSelection, FilletFit, OriginPattern, StepId, VertexName};
 
 use super::apart::{Border, meeting};
 use super::boolean::{Glued, Kind, Stand, boolean, glue, touching};
@@ -19,7 +19,7 @@ use super::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
 use super::roll::pieces;
 use super::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
-use super::strip::{Ramp, Side, Supports, Wedge};
+use super::strip::{Law, Ramp, Side, Supports, Wedge};
 use super::wedge::{Asked, Sharp};
 
 /// The sharpest corner that a run goes on over, in radians. OpenCASCADE carries
@@ -98,6 +98,97 @@ impl Blend {
             detail,
         )
     }
+}
+
+/// A radius law as a step gives it: the edge, the faces at the end it starts
+/// at, and the radii at that end and the other.
+pub struct RadiusAsk {
+    /// The edge.
+    pub edge: EdgeRef,
+    /// The faces that name the end the law starts at.
+    pub from: VertexName,
+    /// The radius there, then at the other end.
+    pub radii: [f64; 2],
+}
+
+/// What a round has beside its size.
+pub(super) enum Extra<'a> {
+    Plain,
+    Corner(Corner),
+    Laws(&'a [RadiusAsk]),
+}
+
+/// The laws of a step, each on its edge of the body.
+fn laws(source: &Solid, asks: &[RadiusAsk]) -> Result<Vec<Arc<Law>>, Refusal> {
+    let mut out = Vec::new();
+    // Each law's edge, and the radius at each of its vertices.
+    let mut edges = BTreeSet::new();
+    let mut at: BTreeMap<usize, f64> = BTreeMap::new();
+    for ask in asks {
+        let named = EdgeSelection::Refs(vec![ask.edge.clone()]);
+        let [(e, _)] = select(source, &named, &Blend::Round(1.0), false)?[..] else {
+            return Err(refuse(
+                "fillet.ambiguous-edge",
+                "each radius law must resolve to one input edge",
+            ));
+        };
+        let edge = &source.edges[e];
+        let [a, b] = edge.ends;
+        if a == b {
+            return Err(refuse(
+                "fillet.unsupported-variable-contact",
+                "an endpoint law needs an open edge with two endpoints",
+            ));
+        }
+        let names = |v: usize| {
+            let here: Vec<_> = source
+                .faces
+                .iter()
+                .filter(|face| {
+                    let uses = face.loops.iter().flatten();
+                    uses.flat_map(|u| source.edges[u.edge].ends).any(|w| w == v)
+                })
+                .flat_map(|face| face.origins.iter())
+                .collect();
+            ask.from.faces().iter().all(|face| here.contains(&face))
+        };
+        let forward = match (names(a), names(b)) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => {
+                return Err(refuse(
+                    "fillet.invalid-law-endpoint",
+                    "from must name exactly one endpoint of its selected edge",
+                ));
+            }
+        };
+        let [start, end] = ask.radii;
+        // A zero end needs its own construction.
+        if !(start > 0.0 && end > 0.0 && start.is_finite() && end.is_finite()) {
+            return Err(refuse(
+                "fillet.unsupported-variable-contact",
+                "Coming soon: a radius law that reaches zero, on a part that is not exact",
+            ));
+        }
+        if !edges.insert(e) {
+            return Err(refuse(
+                "fillet.conflicting-radius-laws",
+                "two radius laws resolve to the same input edge",
+            ));
+        }
+        let ends = if forward { [a, b] } else { [b, a] };
+        for (v, radius) in ends.into_iter().zip(ask.radii) {
+            if (*at.entry(v).or_insert(radius) - radius).abs() > 1e-9 {
+                return Err(refuse(
+                    "fillet.incompatible-radius-laws",
+                    "the laws give two radii at one junction",
+                ));
+            }
+        }
+        let curve = Arc::clone(&edge.curve);
+        out.push(Arc::new(Law::new(curve, edge.range, forward, ask.radii)));
+    }
+    Ok(out)
 }
 
 /// A round's curvature-continuous corner: how far along each edge from the
@@ -693,8 +784,8 @@ fn meets(solid: &Solid, chosen: &[Chosen]) -> Result<(), Refusal> {
     }
     Err(refuse(
         "fillet.unsupported-corner",
-        "Coming soon: rounds with continuous curvature that meet at a corner, on a part that is not \
-         exact",
+        "variable and curvature-continuous rounds that meet at a corner need a junction \
+         construction",
     ))
 }
 
@@ -704,7 +795,7 @@ pub(crate) fn blend(
     source: &Solid,
     selection: &EdgeSelection,
     kind: Blend,
-    corner: Option<Corner>,
+    extra: Extra<'_>,
     ordered: bool,
     step: &StepId,
     dec: &mut Decider,
@@ -720,9 +811,26 @@ pub(crate) fn blend(
     }
     let shells = source.shells();
     let lumps = super::write::lumps(source, &shells, dec)?;
+    let (corner, laws) = match extra {
+        Extra::Plain => (None, Vec::new()),
+        Extra::Corner(corner) => (Some(corner), Vec::new()),
+        Extra::Laws(asks) => (None, laws(source, asks)?),
+    };
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen, ordered)?;
-    if matches!(kind, Blend::Curvature { .. }) {
+    let without_law = |&(e, _): &Chosen| {
+        let edge = &source.edges[e];
+        let p = edge.curve.point(edge.middle());
+        !laws.iter().any(|law| law.through(p, edge.tol.max(1e-6)))
+    };
+    if !laws.is_empty() && chosen.iter().any(without_law) {
+        return Err(refuse(
+            "fillet.unsupported-variable-contact",
+            "the edge continues tangentially into an edge it is not blended with, so no face cuts \
+             its strip off there",
+        ));
+    }
+    if matches!(kind, Blend::Curvature { .. }) || !laws.is_empty() {
         meets(source, &chosen)?;
     }
     let uses = users(source);
@@ -753,8 +861,9 @@ pub(crate) fn blend(
             near: &mut near,
             asked: &mut asked,
         };
+        let shape = (corner, laws.as_slice());
         whole.append(&replace(
-            lump, &wants, seen, kind, corner, ordered, step, dec,
+            lump, &wants, seen, kind, shape, ordered, step, dec,
         )?);
     }
     // A chosen edge that no lump has was replaced by nothing.
@@ -800,7 +909,7 @@ fn replace(
     wants: &[Want],
     Seen { found, near, asked }: Seen<'_>,
     kind: Blend,
-    corner: Option<Corner>,
+    (corner, laws): (Option<Corner>, &[Arc<Law>]),
     ordered: bool,
     step: &StepId,
     dec: &mut Decider,
@@ -845,6 +954,7 @@ fn replace(
         let places = chosen.iter().flat_map(|(edge, _)| Sharp::of(&read, *edge));
         asked.sharp.extend(places);
         let mut supports = Supports::new(&read, &kind);
+        supports.laws = laws.to_vec();
         if let (Blend::Round(radius), Some(corner)) = (kind, corner) {
             supports.ramps = ramps(&read, &chosen, radius, corner)?;
         }

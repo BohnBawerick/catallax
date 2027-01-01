@@ -2513,7 +2513,9 @@ fn square(section: &Section, ends: [V; 2], kind: &Blend) -> Option<(Curve, [f64;
             let d = unit(sub(ends[1], ends[0]))?;
             Some((Curve::Line { o: ends[0], d }, [0.0, dist(ends[0], ends[1])]))
         }
-        Blend::Round(r) => {
+        Blend::Round(_) => {
+            // The radius of this section, which a law changes along its edge.
+            let r = &dist(section.c, section.q[0]);
             let x = sub(section.q[0], section.c);
             let z = cross(x, sub(section.q[1], section.c));
             let f = Frame::new(section.c, z, Some(x))?;

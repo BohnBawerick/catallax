@@ -545,18 +545,16 @@ impl numerical_fillet::Context {
                     let size = edit::Blend::Round(radius.to_f64_nearest());
                     solid.blend(&selection, size, false, &step.id, dec)?
                 } else {
-                    let mut solid = Arc::unwrap_or_clone(solid);
-                    for law in edges {
-                        solid = opened_steps::round_edge(
-                            &solid,
-                            &law.edge,
-                            &law.from,
-                            &law.radius,
-                            &step.id,
-                            dec,
-                        )?;
-                    }
-                    solid
+                    let asks: Vec<edit::RadiusAsk> = edges
+                        .iter()
+                        .zip(radii.chunks(2))
+                        .map(|(law, radii)| edit::RadiusAsk {
+                            edge: law.edge.clone(),
+                            from: law.from.clone(),
+                            radii: [radii[0].to_f64_nearest(), radii[1].to_f64_nearest()],
+                        })
+                        .collect();
+                    solid.blend_laws(&asks, &step.id, dec)?
                 }
             }
             Operation::FilletG2 {

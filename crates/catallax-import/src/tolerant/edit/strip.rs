@@ -126,6 +126,8 @@ pub(super) struct Supports<'a> {
     pub blend: Blend,
     /// The corners that each edge's round runs into.
     pub ramps: BTreeMap<usize, Vec<Ramp>>,
+    /// The radius laws of the chosen edges, where their radii change.
+    pub laws: Vec<Arc<Law>>,
     by: f64,
     made: RefCell<BTreeMap<usize, Support>>,
     /// The edges read so far, each with its own two faces in some order.
@@ -138,6 +140,7 @@ impl<'a> Supports<'a> {
             read,
             blend: *blend,
             ramps: BTreeMap::new(),
+            laws: Vec::new(),
             by: 8.0 * blend.reach(),
             made: RefCell::default(),
             read_edges: RefCell::default(),
@@ -287,6 +290,8 @@ pub(super) struct Side<'a> {
     pub hand: f64,
     /// The corners that the edge's round runs into.
     ramps: Arc<Vec<Ramp>>,
+    /// The radius beside the edge, where it changes.
+    law: Option<Arc<Law>>,
     /// Sections that were found already. A search goes on from the one nearest.
     known: Arc<Vec<Start>>,
     /// The curve that the sections are square to, where it is not the edge's.
@@ -318,6 +323,7 @@ pub(super) struct Bed<'a> {
     hand: f64,
     known: &'a [Start],
     ramps: &'a [Ramp],
+    law: Option<&'a Law>,
 }
 
 /// The wedge of a stretch of an edge: what its sections are made from, kept by
@@ -334,6 +340,7 @@ pub(super) struct Wedge {
     hand: f64,
     known: Arc<Vec<Start>>,
     ramps: Arc<Vec<Ramp>>,
+    law: Option<Arc<Law>>,
     /// The farthest that an edge is from the curve that stands for it.
     wide: f64,
     /// No section is wider than this by much.
@@ -360,6 +367,7 @@ impl Wedge {
             hand: side.hand,
             known: Arc::clone(&side.known),
             ramps: Arc::clone(&side.ramps),
+            law: side.law.clone(),
             wide,
         }
     }
@@ -375,6 +383,7 @@ impl Wedge {
             hand: self.hand,
             known: &self.known,
             ramps: &self.ramps,
+            law: self.law.as_deref(),
         }
     }
 
@@ -441,7 +450,7 @@ impl Wedge {
             return true;
         }
         match self.blend {
-            Blend::Round(r) => norm(sub(x, s.c)) >= r - tol,
+            Blend::Round(r) => norm(sub(x, s.c)) >= bed.local(p, r) - tol,
             // A section with continuous curvature lies between the chord and
             // the edge.
             Blend::Bevel(_) | Blend::Curvature { .. } => {
@@ -455,6 +464,13 @@ impl Wedge {
 }
 
 impl Bed<'_> {
+    /// The ball's radius beside a point of the edge, for a ball of `radius`
+    /// where it is widest.
+    fn local(&self, p: V, radius: f64) -> f64 {
+        self.law
+            .map_or(radius, |law| law.radius(p) * (radius / law.most()))
+    }
+
     /// The direction from the edge into one of its faces.
     fn inward(&self, i: usize, p: V, w: V) -> Option<V> {
         unit(mul(cross(self.own[i].off(p).1, w), self.into[i]))
@@ -591,6 +607,7 @@ impl Bed<'_> {
     fn straight(&self, p: V, w: V) -> Option<[V; 2]> {
         Some(match self.blend {
             Blend::Round(r) | Blend::Curvature { radius: r, .. } => {
+                let r = self.local(p, r);
                 let n = [self.own[0].off(p).1, self.own[1].off(p).1];
                 let far = self.ball * r / (1.0 + dot(n[0], n[1])).max(0.05);
                 [mul(add(n[0], n[1]), far); 2]
@@ -618,6 +635,7 @@ impl Bed<'_> {
         let w = unit(d)?;
         match self.blend {
             Blend::Round(r) => {
+                let r = self.local(p, r);
                 let (q, c) = settle((p, w), add(p, start[0]), self.ball * r, on, over)?;
                 let arc = Section::round(q, c, r)?;
                 if self.ramps.is_empty() {
@@ -717,6 +735,97 @@ fn step(x: f64) -> f64 {
         x if x <= 0.25 => K * x * x * x,
         x if x >= 0.75 => 1.0 - K * (1.0 - x) * (1.0 - x) * (1.0 - x),
         x => 0.5 + 2.0 * (x - 0.5) - K * (x - 0.5) * (x - 0.5) * (x - 0.5),
+    }
+}
+
+/// A radius that changes along an edge: linear in the length along the input
+/// edge from the end that the law starts at (RECIPE.md section 4.5.2). Past an
+/// end it goes on with its slope there.
+pub(super) struct Law {
+    curve: Arc<Curve>,
+    /// Whether the law starts at the first end of the edge's range.
+    forward: bool,
+    radii: [f64; 2],
+    /// Places along the edge, each with the length up to it.
+    table: Vec<(f64, f64)>,
+}
+
+impl Law {
+    pub fn new(curve: Arc<Curve>, range: [f64; 2], forward: bool, radii: [f64; 2]) -> Self {
+        const SPANS: u32 = 128;
+        let speed = |t: f64| norm(spine(&curve, t).1);
+        let width = (range[1] - range[0]) / f64::from(SPANS);
+        let mut table = vec![(range[0], 0.0)];
+        let mut total = 0.0;
+        for i in 0..SPANS {
+            let t = range[0] + width * f64::from(i);
+            total += (speed(t) + 4.0 * speed(t + 0.5 * width) + speed(t + width)) * width / 6.0;
+            table.push((t + width, total));
+        }
+        Self {
+            curve,
+            forward,
+            radii,
+            table,
+        }
+    }
+
+    /// The wider of the two radii.
+    pub fn most(&self) -> f64 {
+        self.radii[0].max(self.radii[1])
+    }
+
+    /// The place on the edge nearest a point, and how far off it is.
+    fn place(&self, p: V) -> (f64, f64) {
+        let mut best = (self.table[0].0, f64::MAX);
+        for &(t, _) in self.table.iter().step_by(8) {
+            let far = dist(spine(&self.curve, t).0, p);
+            if far < best.1 {
+                best = (t, far);
+            }
+        }
+        let mut t = best.0;
+        for _ in 0..40 {
+            let (o, d) = spine(&self.curve, t);
+            let step = dot(sub(p, o), d) / dot(d, d);
+            t += step;
+            if step.is_nan() || step.abs() * norm(d) < 1e-13 {
+                break;
+            }
+        }
+        (t, dist(spine(&self.curve, t).0, p))
+    }
+
+    /// Whether the law's edge passes through a point.
+    pub fn through(&self, p: V, tol: f64) -> bool {
+        let (t, far) = self.place(p);
+        let (from, to) = (self.table[0].0, self.table[self.table.len() - 1].0);
+        let slack = 1e-6 * (to - from);
+        far <= tol && t >= from - slack && t <= to + slack
+    }
+
+    /// The radius beside a point of the edge.
+    pub fn radius(&self, p: V) -> f64 {
+        let (t, _) = self.place(p);
+        let last = self.table.len() - 1;
+        let (from, to) = (self.table[0].0, self.table[last].0);
+        let long = self.table[last].1;
+        let speed = |t: f64| norm(spine(&self.curve, t).1);
+        let along = if t <= from {
+            (t - from) * speed(from)
+        } else if t >= to {
+            long + (t - to) * speed(to)
+        } else {
+            let (a, s) = self.table[self.table.partition_point(|row| row.0 <= t) - 1];
+            let width = t - a;
+            s + (speed(a) + 4.0 * speed(a + 0.5 * width) + speed(t)) * width / 6.0
+        };
+        let mut share = along / long;
+        if !self.forward {
+            share = 1.0 - share;
+        }
+        let [start, end] = self.radii;
+        (start + (end - start) * share).max(1e-9)
     }
 }
 
@@ -901,6 +1010,12 @@ impl<'a> Side<'a> {
             hand: 1.0,
             known: Arc::default(),
             ramps: Arc::new(supports.ramps.get(&edge).cloned().unwrap_or_default()),
+            law: {
+                let e = &supports.read.solid.edges[edge];
+                let (p, within) = (e.curve.point(e.middle()), e.tol.max(1e-6));
+                let mut laws = supports.laws.iter();
+                laws.find(|law| law.through(p, within)).cloned()
+            },
             path: None,
         };
         let e = &solid.edges[edge];
@@ -956,7 +1071,7 @@ impl<'a> Side<'a> {
 
     /// Whether one section is every section of a stretch.
     fn even(&self, range: [f64; 2]) -> bool {
-        if !self.ramps.is_empty() {
+        if !self.ramps.is_empty() || self.law.is_some() {
             return false;
         }
         let curve = self.curve();
@@ -993,6 +1108,7 @@ impl<'a> Side<'a> {
             hand: self.hand,
             known: &self.known,
             ramps: &self.ramps,
+            law: self.law.as_deref(),
         }
     }
 
@@ -1216,7 +1332,8 @@ pub(super) fn stretches<'a>(side: &Side<'a>, dec: &mut Decider) -> Result<Rests<
         };
         let short = side.curve().length(range) < SHORT * side.blend.reach();
         Stretch {
-            clear: !(round && (crowded || short)) || side.even(range),
+            // A ball that changes keeps to the planes square to its edge.
+            clear: !(round && (crowded || short)) || side.even(range) || side.law.is_some(),
             side,
             range,
         }
@@ -1513,7 +1630,9 @@ fn fitted<const N: usize>(
         }
         out[..3].copy_from_slice(&s.q[0]);
         out[3..6].copy_from_slice(&s.q[1]);
-        if let Blend::Round(r) = side.blend {
+        if let Blend::Round(_) = side.blend {
+            // The ball's radius here, which a law changes along the edge.
+            let r = dist(s.c, s.q[0]);
             let toward = unit(sub(s.m, s.c))?;
             let w = dot(toward, sub(s.q[0], s.c)) / r;
             let corner = along(s.c, toward, r / w);

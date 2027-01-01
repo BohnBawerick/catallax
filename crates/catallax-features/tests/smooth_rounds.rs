@@ -204,3 +204,37 @@ fn a_straight_edge_between_a_curved_face_and_a_flat_one_is_rounded() {
         .expect("a long edge");
     log.rounds("log", meet, "1", 1.732600);
 }
+
+/// Three edges of a block that meet close on the recipe's patch. The figure is what the
+/// exact construction takes off the same block.
+#[test]
+fn a_square_corner_of_three_is_closed_by_its_patch() {
+    let block = Part::new(&[
+        json!({"id": "plate", "op": "block", "size": ["40", "40", "10"],
+        "pose": pose(["-20", "-20", "0"])}),
+    ]);
+    let side = |way: [f64; 3]| {
+        block.face(|solid, name| {
+            let found = solid.flat_face(name).unwrap();
+            found.is_some_and(|(_, out)| (0..3).all(|k| (out[k] - way[k]).abs() < 1e-3))
+        })
+    };
+    let (x, y, z) = (
+        side([1.0, 0.0, 0.0]),
+        side([0.0, 1.0, 0.0]),
+        side([0.0, 0.0, 1.0]),
+    );
+    let round = json!({"id": "round", "op": "fillet_g2", "body": "part", "radius": "2",
+        "edges": [{"between": [x, y]}, {"between": [y, z]}, {"between": [x, z]}]});
+    let before = block.volume(&[]).unwrap();
+    let after = block.volume(std::slice::from_ref(&round)).unwrap();
+    assert!(
+        (before - after - 47.999877).abs() < 0.001,
+        "{}",
+        before - after
+    );
+    let two = json!({"id": "round", "op": "fillet_g2", "body": "part", "radius": "2",
+        "edges": [{"between": [x, z]}, {"between": [y, z]}]});
+    let why = block.volume(&[two]).unwrap_err();
+    assert!(why.contains("fillet.unsupported-corner"), "{why}");
+}

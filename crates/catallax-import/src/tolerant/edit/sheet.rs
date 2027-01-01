@@ -15,6 +15,7 @@ use catallax_recipe::{EdgeName, Origin, Role, StepId};
 
 use super::blend::Blend;
 use super::boolean::{self, Sheet, chord_gap};
+use super::corner;
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Spline, Surface, V, add, cross, dist, dot, mid, mul, norm,
     sub, unit,
@@ -1074,9 +1075,7 @@ impl Ball {
         blend: Blend,
         step: &StepId,
     ) -> Option<Self> {
-        let Blend::Round(radius) = blend else {
-            return None;
-        };
+        let radius = blend.ball()?;
         let solid = supports.read.solid;
         let mut faces: Vec<usize> = edges.iter().flat_map(|(_, faces)| *faces).collect();
         faces.sort_unstable();
@@ -1139,8 +1138,9 @@ impl Ball {
         })
     }
 
-    /// The piece of the ball between the three strips, for a body that has
-    /// them.
+    /// The piece that closes the three strips, for a body that has them: the
+    /// ball's own, or the patch that the recipe defines for strips of
+    /// continuous curvature.
     pub fn sheet(&self, body: &Solid, blend: Blend) -> Option<Sheet> {
         let radius = blend.reach();
         let mut solid = Solid::default();
@@ -1186,11 +1186,20 @@ impl Ball {
                 u.forward = !u.forward;
             }
         }
-        let axis = super::geom::square_to(unit(middle)?);
-        let surface = Arc::new(Surface::Sphere {
-            f: Frame::new(self.centre, axis, None)?,
-            r: radius,
-        });
+        let (surface, same) = match blend {
+            Blend::Curvature { fullness, .. } => {
+                let axes = [0, 1, 2].map(|k: usize| mul(sub(p[k], self.centre), 1.0 / radius));
+                let surface = corner::square(self.centre, axes, radius, fullness)?;
+                let at = surface.foot(add(self.centre, mul(unit(middle)?, radius)), None);
+                let away = dot(at.normal, unit(middle)?) * out > 0.0;
+                (Arc::new(surface), away)
+            }
+            _ => {
+                let axis = super::geom::square_to(unit(middle)?);
+                let f = Frame::new(self.centre, axis, None)?;
+                (Arc::new(Surface::Sphere { f, r: radius }), out > 0.0)
+            }
+        };
         // The strips are the faces that hold the arcs. They and the three
         // faces touch the ball and no more.
         let holds = |face: &Face, i: usize| {
@@ -1198,8 +1207,12 @@ impl Ball {
             (0..=4).all(|k| {
                 let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 4.0;
                 let foot = face.surface.foot(e.curve.point(t), None);
+                // A sphere's normal is along the radius too.
+                let round = matches!(*surface, Surface::Sphere { .. });
                 foot.signed.abs() < 1e-5
-                    && norm(cross(foot.normal, sub(e.curve.point(t), self.centre))) < 1e-3 * radius
+                    && (!round
+                        || norm(cross(foot.normal, sub(e.curve.point(t), self.centre)))
+                            < 1e-3 * radius)
             })
         };
         let strips: Vec<usize> = (0..body.faces.len())
@@ -1242,7 +1255,7 @@ impl Ball {
             .collect();
         solid.faces.push(Face {
             surface,
-            same: out > 0.0,
+            same,
             loops: vec![row],
             points: Vec::new(),
             origins: self.origins.clone(),
@@ -2468,6 +2481,10 @@ fn square(section: &Section, ends: [V; 2], kind: &Blend) -> Option<(Curve, [f64;
         }
         Blend::Curvature { .. } => {
             let mut rim = section.rim?.to_vec();
+            // A corner goes round its sections either way.
+            if dist(ends[0], rim[5]) < dist(ends[0], rim[0]) {
+                rim.reverse();
+            }
             (rim[0], rim[5]) = (ends[0], ends[1]);
             let mut knots = vec![0.0; 6];
             knots.extend([1.0; 6]);

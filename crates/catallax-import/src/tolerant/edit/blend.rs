@@ -571,7 +571,9 @@ fn meets(solid: &Solid, chosen: &[Chosen]) -> Result<(), Refusal> {
         [a, b] => dot(*a, mul(*b, -1.0)) > BEND.cos(),
         _ => false,
     };
-    if ways.values().all(|ways| goes_on(ways)) {
+    // Three at a corner close on the recipe's patch, which [`balls`] asks
+    // for.
+    if ways.values().all(|ways| goes_on(ways) || ways.len() == 3) {
         return Ok(());
     }
     Err(refuse(
@@ -733,6 +735,22 @@ fn replace(
         }
         let runs = runs(&read, &supports, &chosen, kind);
         let balls = balls(&read, &supports, &chosen, kind, step);
+        if matches!(kind, Blend::Curvature { .. }) {
+            let three = |v: usize| {
+                let here = chosen
+                    .iter()
+                    .filter(|(e, _)| read.solid.edges[*e].ends.contains(&v));
+                here.count() == 3
+            };
+            // Without its patch a corner would be left as a mitre.
+            if (0..read.solid.vertices.len()).filter(|v| three(*v)).count() != balls.len() {
+                return Err(refuse(
+                    "fillet.unsupported-corner",
+                    "a corner of three rounds with continuous curvature needs three planes square \
+                     to each other, all convex or all concave",
+                ));
+            }
+        }
         for run in &runs {
             dec.charge_work(200 * run.links.len() as u64)?;
             let Made { sheet, walls } = sheet(&supports, run, kind, step, dec)?;

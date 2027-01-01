@@ -16,7 +16,7 @@ use catallax_numbers::{Fact, FactKind, FactOrigin, MarkLog, Rational};
 use catallax_recipe::{Origin, Role, StepId};
 use catallax_shapes::{
     Circle, Cone, Curve as GeomCurve, CurveId, Cylinder, Ellipse, GeomKey, IntersectionCurve, Line,
-    Meet, MeetOf, Plane, Point3, PointDef, Position, RPoint3, RVector3, Sphere,
+    Meet, MeetOf, ParamKind, Plane, Point3, PointDef, Position, RPoint3, RVector3, Sphere,
     Surface as GeomSurface, SurfaceId, Torus, TorusSheet, Vector3,
 };
 use catallax_topology::{
@@ -947,9 +947,16 @@ impl Builder<'_> {
                 self.model.geom_mut().add_surface(geom)
             }
         };
-        // Spheres and tori are closed. A face on one whose bounds reduce to
-        // seams, or to one vertex loop, is the complete surface: no loops.
-        let closed = matches!(face.surface, Surface::Sphere(..) | Surface::Torus(..));
+        // Spheres, tori and spline surfaces periodic in both parameters are
+        // closed. A face on one whose bounds reduce to seams, or to one vertex
+        // loop, is the complete surface: no loops.
+        let closed = matches!(face.surface, Surface::Sphere(..) | Surface::Torus(..))
+            || matches!(
+                self.model.geom().surface(surface),
+                GeomSurface::BSpline(support)
+                    if support.param_kinds()
+                        == [ParamKind::PeriodicFinite, ParamKind::PeriodicFinite]
+            );
         let apex = cone_apex(face)?;
         let mut loops = Vec::new();
         let mut points = 0;

@@ -26,7 +26,7 @@ use catallax_topology::{BodyId, Model};
 use serde::{Deserialize, Serialize};
 
 use crate::exact::{dot, isqrt, sub};
-use crate::iges::{Accepted, Reader, Sewing, Strict};
+use crate::iges::{Accepted, Reader, Sewing, SewnGroup, Strict};
 use crate::iges_revolution::{RevolutionMove, Trim};
 use crate::iges_sew::Piece;
 use crate::iges_source::SourcePatch;
@@ -547,7 +547,7 @@ impl Sewing for RepairSewing<'_> {
         reader: &Reader<'_>,
         scope: &str,
         patches: Vec<Accepted>,
-    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
+    ) -> Result<SewnGroup, ImportRefusal> {
         let sources: Vec<SourcePatch> = patches
             .into_iter()
             .map(|patch| match patch {
@@ -577,7 +577,7 @@ impl Sewing for RepairSewing<'_> {
             }
             self.components.borrow_mut().push(component);
         }
-        Ok((solids, surfaces))
+        Ok((solids, surfaces, Vec::new()))
     }
 }
 
@@ -803,6 +803,7 @@ impl RepairSewing<'_> {
             mm_per_unit: self.scale.clone(),
             solids: sewn.0.clone(),
             surface_models: sewn.1.clone(),
+            face_tolerances: Vec::new(),
         };
         crate::check_self_intersection(&file)
             .map_err(|refusal| format!("the repaired component intersects itself: {refusal:?}"))?;
@@ -1041,7 +1042,8 @@ fn strict_sew(
     let patches = patches
         .map(|patch| reader.strict_patch(patch))
         .collect::<Result<Vec<_>, _>>()?;
-    crate::iges_sew::sew(patches, reader.dec)
+    let (solids, surfaces, _) = crate::iges_sew::sew(patches, reader.dec, &reader.tolerance)?;
+    Ok((solids, surfaces))
 }
 
 /// The marks of a repaired component's bodies: one per movement.

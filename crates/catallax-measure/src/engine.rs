@@ -423,6 +423,24 @@ pub(crate) fn measure_with_work(
         }
         let face = model.face(id);
         let surface = model.geom().surface(face.surface);
+        if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface
+            && face.loops.is_empty()
+            && atlas.covers_source()
+        {
+            if let Some(band) = crate::rational_patch::prepare_atlas(
+                model,
+                id,
+                atlas,
+                anchor,
+                property,
+                traces.fitted_patches,
+                &mut marginals,
+                dec,
+            )? {
+                prepared.push(Prepared::RationalPatch(band));
+            }
+            continue;
+        }
         if matches!(surface, Surface::BSpline(SplineSupport::RationalPatch(_))) {
             match crate::rational_patch::prepare(
                 model,

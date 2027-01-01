@@ -40,12 +40,15 @@ use catallax_topology::FaceStyle;
 
 use crate::assembly::Part;
 
-use crate::iges_revolution::{Generatrix, RawRevolution, ReadSurface, Trim};
+use crate::iges_revolution::{
+    Generatrix, RawRevolution, ReadSurface, Trim, radius_within, root_within,
+};
 use crate::iges_sew::{Patch, Piece};
 use crate::iges_source::{BoundaryRead, SourceBoundary, SourcePatch};
 use crate::{
-    Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, Placement, SemiAngle, Solid, StepFile,
-    StepSplineCurve, StepSplineSurface, Surface, SurfaceModel, SurfaceShell, Vec3, Vertex,
+    Curve, Face, FaceLoop, FaceTolerance, ImportRefusal, OrientedEdge, Placement, SemiAngle, Solid,
+    StepFile, StepSplineCurve, StepSplineSurface, Surface, SurfaceModel, SurfaceShell, Vec3,
+    Vertex,
 };
 
 /// One parameter of an entity or of the global section.
@@ -263,6 +266,8 @@ struct Drafts {
 struct Flat {
     solids: Vec<Solid>,
     surface_models: Vec<SurfaceModel>,
+    /// Faces joined within the file's stated tolerance, and how far.
+    face_tolerances: Vec<FaceTolerance>,
     /// The groups and definitions around each body, innermost first.
     scopes: BTreeMap<String, Vec<usize>>,
 }
@@ -311,6 +316,7 @@ impl Parsed {
             dec,
             outer: None,
             sewing,
+            tolerance: self.resolution.clone().unwrap_or_else(Rational::zero),
         }
     }
 
@@ -783,6 +789,8 @@ pub(crate) struct Reader<'a> {
     outer: Option<Motion>,
     /// How each scope's trimmed and bounded surfaces become bodies.
     sewing: &'a dyn Sewing,
+    /// The length tolerance the file states, in millimetres.
+    pub(crate) tolerance: Rational,
 }
 
 /// One trimmed or bounded surface taken into a scope, before sewing.
@@ -797,6 +805,9 @@ pub(crate) enum Accepted {
 /// How the trimmed and bounded surfaces of one sewing scope become bodies.
 /// Every reader of the file shares one traversal of scopes and instances;
 /// only this step differs between strict reading and the repair route.
+/// Bodies, open sheets and moved-face tolerances sewn from one scope.
+pub(crate) type SewnGroup = (Vec<Solid>, Vec<SurfaceModel>, Vec<FaceTolerance>);
+
 pub(crate) trait Sewing {
     /// Takes one surface as it is read, in member order. Strict reading
     /// converts it here, so its first refusal is the one it always gave.
@@ -810,7 +821,7 @@ pub(crate) trait Sewing {
         reader: &Reader<'_>,
         scope: &str,
         patches: Vec<Accepted>,
-    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal>;
+    ) -> Result<SewnGroup, ImportRefusal>;
 }
 
 /// Strict reading: exact supports, exactly closed loops and exact sewing.
@@ -826,7 +837,7 @@ impl Sewing for Strict {
         reader: &Reader<'_>,
         _scope: &str,
         patches: Vec<Accepted>,
-    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
+    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>, Vec<FaceTolerance>), ImportRefusal> {
         let patches = patches
             .into_iter()
             .map(|patch| match patch {
@@ -834,7 +845,7 @@ impl Sewing for Strict {
                 Accepted::Source(source) => reader.strict_patch(source),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        crate::iges_sew::sew(patches, reader.dec)
+        crate::iges_sew::sew(patches, reader.dec, &reader.tolerance)
     }
 }
 
@@ -1080,6 +1091,7 @@ impl Reader<'_> {
             mm_per_unit: self.scale.clone(),
             solids: flat.solids,
             surface_models: flat.surface_models,
+            face_tolerances: flat.face_tolerances,
         })
     }
 
@@ -1100,6 +1112,7 @@ impl Reader<'_> {
         let mut flat = Flat {
             solids: Vec::new(),
             surface_models: Vec::new(),
+            face_tolerances: Vec::new(),
             scopes: BTreeMap::new(),
         };
         for (&sequence, e) in self.entries {
@@ -1123,6 +1136,7 @@ impl Reader<'_> {
             mm_per_unit: self.scale.clone(),
             solids: flat.solids,
             surface_models: flat.surface_models,
+            face_tolerances: flat.face_tolerances,
         })
     }
 
@@ -1156,11 +1170,7 @@ impl Reader<'_> {
 
     /// The shells and sewn faces among `members`, keyed with `suffix`: the
     /// instances they are read through, innermost first.
-    fn geometry(
-        &self,
-        members: &[usize],
-        suffix: &str,
-    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
+    fn geometry(&self, members: &[usize], suffix: &str) -> Result<SewnGroup, ImportRefusal> {
         let mut shells = Vec::new();
         let mut patches = Vec::new();
         for &sequence in members {
@@ -1184,9 +1194,9 @@ impl Reader<'_> {
                 _ => {}
             }
         }
-        let (solids, sewn) = self.sewing.sew(self, suffix, patches)?;
+        let (solids, sewn, face_tolerances) = self.sewing.sew(self, suffix, patches)?;
         shells.extend(sewn);
-        Ok((solids, shells))
+        Ok((solids, shells, face_tolerances))
     }
 
     /// The groups and subfigure instances among `members`.
@@ -1210,7 +1220,7 @@ impl Reader<'_> {
         depth: usize,
         flat: &mut Flat,
     ) -> Result<(), ImportRefusal> {
-        let (solids, surface_models) = self.geometry(members, suffix)?;
+        let (solids, surface_models, face_tolerances) = self.geometry(members, suffix)?;
         if !scopes.is_empty() {
             for name in solids
                 .iter()
@@ -1222,6 +1232,7 @@ impl Reader<'_> {
         }
         flat.solids.extend(solids);
         flat.surface_models.extend(surface_models);
+        flat.face_tolerances.extend(face_tolerances);
         for sequence in self.nested(members)? {
             self.deep(sequence, depth)?;
             if self.entry(sequence)?.kind == 402 {
@@ -1241,6 +1252,7 @@ impl Reader<'_> {
                     None => motion,
                 }),
                 sewing: self.sewing,
+                tolerance: self.tolerance.clone(),
             };
             let members = self.members(definition)?;
             let suffix = format!("/D{sequence}{suffix}");
@@ -1309,7 +1321,7 @@ impl Reader<'_> {
         drafts
             .products
             .push((name.to_string(), Draft::Assembly(Vec::new())));
-        let (solids, surface_models) = self.geometry(members, "")?;
+        let (solids, surface_models, face_tolerances) = self.geometry(members, "")?;
         let nested = self.nested(members)?;
         let mut children = Vec::new();
         if !solids.is_empty() || !surface_models.is_empty() {
@@ -1317,6 +1329,7 @@ impl Reader<'_> {
                 mm_per_unit: self.scale.clone(),
                 solids,
                 surface_models,
+                face_tolerances,
             });
             if label.is_some() && nested.is_empty() {
                 drafts.products[index].1 = part;
@@ -1554,7 +1567,11 @@ impl Reader<'_> {
             loops.push(self.domain_boundary(&name, source.kind, source.support, &read.surface)?);
         }
         for bound in source.boundaries {
-            loops.push(crate::iges_sew::chain(&name, bound.read?.pieces)?);
+            loops.push(crate::iges_sew::chain_within(
+                &name,
+                bound.read?.pieces,
+                &self.tolerance,
+            )?);
         }
         let mut sides = None;
         if let Some(sweep) = &read.sweep {
@@ -1793,7 +1810,13 @@ impl Reader<'_> {
                 }
                 let other = crate::exact::root_near(&squared(&end));
                 let places = [&centre, &start, &end].into_iter().flat_map(|q| &q[..2]);
-                if (&other - &radius).abs().to_f64_nearest() > crate::exact::rounding(places) {
+                let rounding = crate::exact::rounding(places);
+                let slack = if self.tolerance.sign() == catallax_numbers::Sign::Positive {
+                    rounding.max(self.tolerance.to_f64_nearest())
+                } else {
+                    rounding
+                };
+                if (&other - &radius).abs().to_f64_nearest() > slack {
                     return Err(unsupported(
                         sequence,
                         "IGES 100 (CIRCULAR ARC whose end is not on its circle)",
@@ -2129,14 +2152,118 @@ impl Reader<'_> {
         };
         if e.kind == 120 {
             return match self.revolution(sequence, e, &motion) {
-                Ok(raw) => (raw.strict(self.dec), Some(raw)),
+                Ok(raw) => (raw.strict_within(self.dec, &self.tolerance), Some(raw)),
                 Err(error) => (Err(error), None),
             };
+        }
+        if e.kind == 122 {
+            return (self.tabulated(sequence, e, &motion), None);
         }
         (
             self.surface(sequence, e, &motion).map(ReadSurface::plain),
             None,
         )
+    }
+
+    /// A tabulated cylinder (122): a directrix curve swept along a straight
+    /// generatrix to the written terminate point.
+    fn tabulated(
+        &self,
+        sequence: usize,
+        e: &Entry,
+        motion: &Motion,
+    ) -> Result<ReadSurface, ImportRefusal> {
+        let p = &e.params;
+        let curve = self.int(p, 0)?;
+        let placed = motion.after(&self.motion(curve)?);
+        let generatrix = self
+            .generatrix(curve, &placed)
+            .map_err(|error| match error {
+                ImportRefusal::Unsupported { type_name, .. } => unsupported(
+                    sequence,
+                    format!(
+                        "IGES 122 (TABULATED CYLINDER whose directrix D{curve} is {type_name})"
+                    ),
+                ),
+                other => other,
+            })?;
+        let end = motion.point(&[self.length(p, 1)?, self.length(p, 2)?, self.length(p, 3)?]);
+        let start = match &generatrix {
+            Generatrix::Line { start, .. } | Generatrix::Arc { start, .. } => start.clone(),
+            Generatrix::Spline { curve, .. } => curve.geometry.controls()[0].clone(),
+        };
+        let sweep = crate::exact::sub(&end, &start);
+        if sweep.iter().all(Rational::is_zero) {
+            return Err(unsupported(
+                sequence,
+                "IGES 122 (TABULATED CYLINDER whose generatrix has zero length)",
+            ));
+        }
+        match &generatrix {
+            Generatrix::Line { start, end, .. } => {
+                let direction = crate::exact::sub(end, start);
+                let normal = cross(&direction, &sweep);
+                if normal.iter().all(Rational::is_zero) {
+                    return Err(unsupported(
+                        sequence,
+                        "IGES 122 (TABULATED CYLINDER whose directrix is parallel to its generatrix)",
+                    ));
+                }
+                let place = placement(start.clone(), normal, Some(direction.clone()))?;
+                Ok(ReadSurface::plain(Surface::Plane(place)))
+            }
+            Generatrix::Arc {
+                centre,
+                start,
+                end,
+                normal,
+                ..
+            } => {
+                let radial = crate::exact::sub(start, centre);
+                let r2 = dot(&radial, &radial);
+                let end_radial = crate::exact::sub(end, centre);
+                let r2_end = dot(&end_radial, &end_radial);
+                let normal2 = dot(normal, normal);
+                if normal2.is_zero() {
+                    return Err(malformed(format!(
+                        "D{sequence} is a tabulated cylinder with a degenerate directrix arc"
+                    )));
+                }
+                let cross_sweep = cross(&sweep, normal);
+                let parallel = if self.tolerance.sign() == catallax_numbers::Sign::Positive {
+                    let limit = &self.tolerance * &self.tolerance;
+                    dot(&cross_sweep, &cross_sweep) <= &limit * &normal2
+                } else {
+                    cross_sweep.iter().all(Rational::is_zero)
+                };
+                if parallel
+                    && let Some(radius) = radius_within(&r2, &self.tolerance)
+                    && root_within(&r2, &radius, &self.tolerance)
+                    && root_within(&r2_end, &radius, &self.tolerance)
+                {
+                    let place = placement(centre.clone(), normal.clone(), Some(radial))?;
+                    let agrees = dot(&sweep, normal).sign() == catallax_numbers::Sign::Positive;
+                    return Ok(ReadSurface {
+                        surface: Surface::Cylinder(place, radius),
+                        agrees,
+                        sweep: None,
+                    });
+                }
+                let profile = generatrix.profile(self.dec)?;
+                let surface =
+                    crate::recognize::extruded(profile, &sweep, self.dec, SourceFormat::Iges)?;
+                Ok(ReadSurface::plain(Surface::BSpline(surface)))
+            }
+            Generatrix::Spline { curve, .. } => {
+                let surface = crate::recognize::extruded(
+                    curve.clone(),
+                    &sweep,
+                    self.dec,
+                    SourceFormat::Iges,
+                )?;
+                Ok(ReadSurface::plain(Surface::BSpline(surface)))
+            }
+        }
     }
 
     /// A surface of revolution (120) as written: L, C, SA, TA. Its axis line
@@ -2264,6 +2391,22 @@ impl Reader<'_> {
         };
         Ok(match (e.kind, e.form) {
             (190, 0 | 1) => Surface::Plane(placement(located(0)?, oriented(1)?, reference(2)?)?),
+            (108, 0 | 1) => {
+                let normal: Vec3 = [self.real(p, 0)?, self.real(p, 1)?, self.real(p, 2)?];
+                let squared = dot(&normal, &normal);
+                if squared.is_zero() {
+                    return Err(malformed(format!(
+                        "D{sequence} is a plane with a zero normal"
+                    )));
+                }
+                let offset = self.length(p, 3)?;
+                let local: Vec3 = std::array::from_fn(|i| &(&normal[i] * &offset) / &squared);
+                Surface::Plane(placement(
+                    motion.point(&local),
+                    motion.rotate(&normal),
+                    None,
+                )?)
+            }
             (192, 0 | 1) => Surface::Cylinder(
                 placement(located(0)?, oriented(1)?, reference(3)?)?,
                 self.positive(p, 2)?,

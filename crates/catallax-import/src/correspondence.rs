@@ -140,6 +140,7 @@ fn signature(mut face: Face, dec: &mut Decider) -> Result<Vec<u8>, Refusal> {
     let bytes = crate::canonical_bytes(&StepFile {
         mm_per_unit: Rational::one(), // recognized coordinates are already mm
         surface_models: Vec::new(),
+        face_tolerances: Vec::new(),
         solids: vec![Solid {
             name: String::new(),
             faces: vec![face],

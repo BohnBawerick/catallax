@@ -10,9 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{cap_attempt, capped_attempt, current_operation_work};
+use catallax_numbers::{
+    Rational, cap_attempt, capped_attempt, current_operation_work, uncharged_memo,
+};
 use catallax_topology::numerical as n;
+use std::sync::Arc;
 
+use super::placed::{reaches_far, way_home};
 use super::*;
 use crate::tolerant::{self, edit};
 
@@ -237,8 +241,46 @@ impl ParsedStep {
         Ok(looked)
     }
 
-    /// [`Self::sided`] for one solid or all of them, within some work.
+    /// [`Self::sided`] for one solid or all of them, within some work. The sides of a file
+    /// that stands far from the origin are read on a copy of it brought home, where its
+    /// numbers hold it, and its own marks are put right by what is found there.
     fn look(
+        self,
+        only: Option<EntityId>,
+        work: u64,
+        dec: &mut Decider,
+    ) -> Result<(Self, bool), ImportRefusal> {
+        let Some((off, scale)) = self.stands_far(dec) else {
+            return self.look_here(only, work, dec);
+        };
+        let near = (self.brought(off, &scale, dec)).map_err(|_| ImportRefusal::ResourceLimit)?;
+        let before = Arc::clone(&near.graph);
+        let (looked, clean) = near.look_here(only, work, dec)?;
+        let mut here = self;
+        // Only the flags of faces and bounds are written, and they hold no place.
+        let changed = (looked.graph.iter()).filter(|(id, entity)| before.get(id) != Some(*entity));
+        let changed: Vec<_> = changed.map(|(id, entity)| (*id, entity.clone())).collect();
+        if !changed.is_empty() {
+            Arc::make_mut(&mut here.graph).extend(changed);
+        }
+        Arc::make_mut(&mut here.source).marks = looked.source.marks.clone();
+        Ok((here, clean))
+    }
+
+    /// What to take off the file to bring it home, and its length in millimetres, where its
+    /// middle is far from the origin.
+    fn stands_far(&self, dec: &mut Decider) -> Option<([i64; 3], Rational)> {
+        let ends = self.corner_box(None)?;
+        // No length of a file is longer than a metre.
+        if !reaches_far(ends, 1000.0) {
+            return None;
+        }
+        let scale = uncharged_memo(|| crate::recognize::source_length_scale(&self.graph, dec));
+        let scale = scale.ok()?;
+        Some((way_home(ends, &scale)?, scale))
+    }
+
+    fn look_here(
         self,
         only: Option<EntityId>,
         work: u64,

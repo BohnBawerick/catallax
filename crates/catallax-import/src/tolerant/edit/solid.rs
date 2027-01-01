@@ -799,9 +799,18 @@ pub(super) fn patch_range(
     range
 }
 
-/// A box round a face: its boundary, and for a curved surface the parts that
-/// bulge past the boundary.
+/// A box round a face. The surface may lie as far from the face's boundary as
+/// its edges are loose: a block whose top was healed 0.02 mm over its walls
+/// read every point in it as outside, as no line up met the top.
 fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
+    let loose = face.loops.iter().flatten();
+    let loose = loose.map(|u| solid.edges[u.edge].tol).fold(0.0, f64::max);
+    shape_box(solid, chords, face).grown(loose)
+}
+
+/// A box round a face's boundary, and for a curved surface the parts that
+/// bulge past the boundary.
+fn shape_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
     let mut bounds = Bounds::EMPTY;
     for u in face.loops.iter().flatten() {
         bounds.join(&chords[u.edge].bounds);

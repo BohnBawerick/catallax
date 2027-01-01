@@ -9,6 +9,8 @@
 //! weighted by the fourth power of how far the other two surfaces there lie
 //! along that touch's axis. It is fitted by a spline and checked against this.
 
+use catallax_shapes::binary64::{Axis, Knot, Row};
+
 use super::geom::{Patch, Surface, V, add, dot, mul};
 use super::strip::FIT;
 
@@ -111,27 +113,12 @@ fn section(l: f64, axis: usize, s: f64) -> V {
     p
 }
 
-/// The B-splines of degree five that are not zero at a place, and the first's
-/// index, on even knots from `low` to `high`.
-fn basis(low: f64, high: f64, spans: usize, x: f64) -> (usize, [f64; DEGREE + 1]) {
-    let width = (high - low) / spans as f64;
-    let span = (((x - low) / width).floor().max(0.0) as usize).min(spans - 1);
-    let knot = |i: isize| low + width * i.clamp(0, spans as isize) as f64;
-    let mut values = [0.0; DEGREE + 1];
-    let (mut left, mut right) = ([0.0; DEGREE + 1], [0.0; DEGREE + 1]);
-    values[0] = 1.0;
-    for j in 1..=DEGREE {
-        left[j] = x - knot(span as isize + 1 - j as isize);
-        right[j] = knot(span as isize + j as isize) - x;
-        let mut saved = 0.0;
-        for r in 0..j {
-            let share = values[r] / (right[r + 1] + left[j - r]);
-            values[r] = saved + right[r + 1] * share;
-            saved = left[j - r] * share;
-        }
-        values[j] = saved;
-    }
-    (span, values)
+/// The functions of the fit that a place holds, and the first's index.
+fn held(grid: &[f64], x: f64) -> (usize, Row) {
+    let axis = Axis::taken(DEGREE, grid, &[], grid.len() - DEGREE - 1);
+    let span = axis.span(x, Knot::Starts);
+    let [values] = axis.rows::<1>(span, x);
+    (span - DEGREE, values)
 }
 
 fn knots(low: f64, high: f64, spans: usize) -> Vec<f64> {
@@ -235,12 +222,13 @@ pub(super) fn square(centre: V, axes: [V; 3], radius: f64, fullness: f64) -> Opt
     }
     for spans in [10usize, 18, 28] {
         let side = spans + DEGREE;
+        let grid = [knots(low[0], high[0], spans), knots(low[1], high[1], spans)];
         let size = side * side;
         let mut matrix = vec![0.0; size * size];
         let mut rhs = vec![0.0; size];
         for (at, h, weight) in &samples {
-            let (i, x) = basis(low[0], high[0], spans, at[0]);
-            let (j, y) = basis(low[1], high[1], spans, at[1]);
+            let (i, x) = held(&grid[0], at[0]);
+            let (j, y) = held(&grid[1], at[1]);
             let row: Vec<(usize, f64)> = (0..=DEGREE)
                 .flat_map(|a| (0..=DEGREE).map(move |b| (a, b)))
                 .map(|(a, b)| ((i + a) * side + j + b, x[a] * y[b]))
@@ -272,8 +260,8 @@ pub(super) fn square(centre: V, axes: [V; 3], radius: f64, fullness: f64) -> Opt
         }
         solve(&mut matrix, &mut rhs)?;
         let value = |at: [f64; 2]| {
-            let (i, x) = basis(low[0], high[0], spans, at[0]);
-            let (j, y) = basis(low[1], high[1], spans, at[1]);
+            let (i, x) = held(&grid[0], at[0]);
+            let (j, y) = held(&grid[1], at[1]);
             let mut sum = 0.0;
             for a in 0..=DEGREE {
                 for b in 0..=DEGREE {
@@ -295,11 +283,9 @@ pub(super) fn square(centre: V, axes: [V; 3], radius: f64, fullness: f64) -> Opt
         if !holds {
             continue;
         }
-        let knots = [knots(low[0], high[0], spans), knots(low[1], high[1], spans)];
         // A control's place in the plane is the mean of its knots.
-        let place = |k: usize, i: usize| {
-            knots[k][i + 1..i + 1 + DEGREE].iter().sum::<f64>() / DEGREE as f64
-        };
+        let place =
+            |k: usize, i: usize| grid[k][i + 1..i + 1 + DEGREE].iter().sum::<f64>() / DEGREE as f64;
         let world = |p: V| {
             let out = (0..3).fold([0.0; 3], |sum, k| add(sum, mul(axes[k], p[k])));
             add(centre, mul(out, radius))
@@ -316,7 +302,7 @@ pub(super) fn square(centre: V, axes: [V; 3], radius: f64, fullness: f64) -> Opt
             .collect();
         return Some(Surface::Patch(Patch {
             degree: [DEGREE; 2],
-            knots,
+            knots: grid,
             controls,
             weights: None,
             samples: Default::default(),

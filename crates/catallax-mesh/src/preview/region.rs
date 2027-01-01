@@ -1070,12 +1070,17 @@ impl<C: SurfaceSamples> SurfaceSamples for Even<'_, C> {
             if on.is_finite() { on } else { uv[axis] }
         })
     }
-    fn sharp(&self, uv: Uv) -> bool {
+    fn sharp(&self, uv: Uv) -> u8 {
         let near = self.near();
-        (0..2).any(|axis| {
-            let mut ends = self.sharp[axis].iter();
-            ends.any(|end| (end - uv[axis]).abs() <= near[axis])
-        })
+        let mut on = 0;
+        for axis in 0..2 {
+            for (end, at) in self.sharp[axis].iter().enumerate() {
+                if (at - uv[axis]).abs() <= near[axis] {
+                    on |= 1 << (2 * axis + end);
+                }
+            }
+        }
+        on
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         self.carrier.position(self.source(uv), dec)

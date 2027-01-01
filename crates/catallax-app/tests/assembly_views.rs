@@ -7,8 +7,8 @@ use std::num::NonZeroUsize;
 use catallax_app::DEFAULT_BUILD_WORK;
 use catallax_app::views::{
     AssemblyView, DrawingCurve, DrawingPlacement, EdgeKind, PartDefinition, PartInstance,
-    StrokeSource, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, Visibility, assembly_drawing,
-    assembly_edges, assembly_view, hidden_line_view,
+    StrokeSource, VIEW_SAMPLED_MARK, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, Visibility,
+    assembly_drawing, assembly_edges, assembly_view, hidden_line_view,
 };
 use catallax_features::evaluate;
 use catallax_numbers::{Answer, Decider, OperationWork, Real, set_threads, with_operation_budget};
@@ -645,7 +645,7 @@ fn built(source: &str) -> (Model, BodyId) {
 }
 
 #[test]
-fn a_part_with_unknown_outlines_leaves_what_it_may_cover_undecided() {
+fn a_part_with_unknown_outlines_is_drawn_from_its_mesh() {
     // The housing's fillet bands have no contour generators yet. Along z its
     // flange spans |x| < 22 at 0 < y < 5 and its boss |x| < 12 up to y = 30.
     let (housing, body) = built(include_str!("../../../parts/P5-flanged-housing.json"));
@@ -714,7 +714,9 @@ fn a_part_with_unknown_outlines_leaves_what_it_may_cover_undecided() {
     assert!(drawn.value.iter().all(Result::is_ok));
 
     for (answer, whole) in [(&answer, true), (&short, false)] {
-        assert!(marked(answer, VIEW_UNCERTAIN_MARK));
+        // With the work to finish, nothing is left undecided.
+        assert_eq!(marked(answer, VIEW_SAMPLED_MARK), whole);
+        assert_eq!(marked(answer, VIEW_UNCERTAIN_MARK), !whole);
         let drawn = assembly_drawing(&answer.value, &mut Decider::default()).unwrap();
         let mut found = BTreeSet::new();
         for (s, drawn) in answer.value.strokes.iter().zip(&drawn.value) {
@@ -732,10 +734,11 @@ fn a_part_with_unknown_outlines_leaves_what_it_may_cover_undecided() {
             }
             found.insert((s.instance, s.stroke.visibility));
         }
-        assert!(found.contains(&(1, Visibility::Uncertain)));
         if whole {
             assert!(found.contains(&(1, Visibility::Visible)));
             assert!(!found.contains(&(2, Visibility::Uncertain)), "{found:?}");
+        } else {
+            assert!(found.contains(&(1, Visibility::Uncertain)));
         }
     }
 }

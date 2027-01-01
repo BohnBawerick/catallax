@@ -242,3 +242,127 @@ fn a_part_behind_its_own_copy_is_hidden_by_it() {
     // By itself each shows the same.
     assert_eq!(view.views[0].strokes.len(), view.views[1].strokes.len());
 }
+
+/// How many pixels of the outline of the filled mesh, on a sheet `WIDE` pixels across,
+/// have no solid line of the outline's kind within three pixels.
+fn bare_outline(model: &Model, body: BodyId, direction: [i64; 3]) -> (usize, usize) {
+    const WIDE: usize = 800;
+    let fine = PreviewOptions {
+        chord_tolerance: Rational::from_ratio(1, 500).unwrap(),
+        angular_deviation: None,
+        max_vertices: 1_000_000,
+    };
+    let mesh = preview_body(model, body, &fine, &mut Decider::default()).unwrap();
+    let [x, y, z] = direction.map(|x| Rational::from_ratio(x, 1).unwrap());
+    let along = RVector3::new(x, y, z);
+    let view = hidden_line_view(model, body, &along, &mut Decider::default())
+        .unwrap()
+        .value;
+    let d = unit(direction.map(|x| x as f64));
+    let other = if d[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let u = unit(cross(other, d));
+    let v = cross(d, u);
+    let flat = |p: &[f64; 3]| [u, v].map(|a| a[0] * p[0] + a[1] * p[1] + a[2] * p[2]);
+    let places: Vec<[f64; 2]> = mesh.positions.iter().map(flat).collect();
+    let low: [f64; 2] =
+        std::array::from_fn(|k| places.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
+    let span = (0..2)
+        .map(|k| places.iter().map(|p| p[k] - low[k]).fold(0.0, f64::max))
+        .fold(0.0, f64::max);
+    let scale = (WIDE - 20) as f64 / span;
+    let pixel = |p: [f64; 2]| [0, 1].map(|k| (p[k] - low[k]) * scale + 10.0);
+    let mut filled = vec![false; WIDE * WIDE];
+    for triangle in &mesh.triangles {
+        let [a, b, c] = triangle.vertices.map(|i| pixel(places[i]));
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area == 0.0 {
+            continue;
+        }
+        let end = |k: usize, most: bool| {
+            let each = [a[k], b[k], c[k]];
+            if most {
+                each.into_iter().fold(f64::NEG_INFINITY, f64::max) as usize
+            } else {
+                each.into_iter().fold(f64::INFINITY, f64::min) as usize
+            }
+        };
+        for row in end(1, false)..=end(1, true) {
+            for column in end(0, false)..=end(0, true) {
+                let [x, y] = [column as f64 + 0.5, row as f64 + 0.5];
+                let s = ((x - a[0]) * (c[1] - a[1]) - (y - a[1]) * (c[0] - a[0])) / area;
+                let t = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / area;
+                if s >= -1e-6 && t >= -1e-6 && s + t <= 1.0 + 1e-6 {
+                    filled[row * WIDE + column] = true;
+                }
+            }
+        }
+    }
+    let mut drawn = vec![false; WIDE * WIDE];
+    for stroke in &view.strokes {
+        if stroke.visibility != Visibility::Visible || stroke.smooth || stroke.seam {
+            continue;
+        }
+        let curve = stroke_drawing(&view, stroke, &mut Decider::default())
+            .unwrap()
+            .value
+            .curve;
+        for pair in points(curve).windows(2) {
+            let [a, b] = [pixel(flat(&pair[0])), pixel(flat(&pair[1]))];
+            let count = ((a[0] - b[0]).hypot(a[1] - b[1]).ceil() as usize).max(1);
+            for i in 0..=count {
+                let share = i as f64 / count as f64;
+                let [x, y] = [0, 1].map(|k| (a[k] + (b[k] - a[k]) * share) as isize);
+                for (dx, dy) in (-3..=3).flat_map(|dx| (-3..=3).map(move |dy| (dx, dy))) {
+                    let [column, row] = [x + dx, y + dy];
+                    if (0..WIDE as isize).contains(&column) && (0..WIDE as isize).contains(&row) {
+                        drawn[row as usize * WIDE + column as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut outline = 0;
+    let mut bare = 0;
+    for at in WIDE..WIDE * (WIDE - 1) {
+        let beside = [at - 1, at + 1, at - WIDE, at + WIDE];
+        if filled[at] && beside.iter().any(|&other| !filled[other]) {
+            outline += 1;
+            bare += usize::from(!drawn[at]);
+        }
+    }
+    (bare, outline)
+}
+
+#[test]
+fn the_outline_of_a_held_body_has_no_gap() {
+    let bodies = [
+        (
+            "ball",
+            opened(include_bytes!(
+                "../../catallax-features/tests/fixtures/bored-ball-of-splines.step"
+            )),
+        ),
+        (
+            "rod with a horn",
+            opened(include_bytes!(
+                "../../catallax-features/tests/fixtures/rod-with-a-horn-of-splines.step"
+            )),
+        ),
+        ("form", form()),
+    ];
+    let mut found = Vec::new();
+    for (name, (model, body)) in &bodies {
+        for direction in [[1, -1, 1], [0, -1, 0], [0, 0, 1], [3, 1, 2], [-1, 0, 0]] {
+            let (bare, outline) = bare_outline(model, *body, direction);
+            assert!(outline > 500, "{name} {direction:?}: {outline}");
+            if bare > 8 {
+                found.push(format!("{name} {direction:?}: {bare} of {outline}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}

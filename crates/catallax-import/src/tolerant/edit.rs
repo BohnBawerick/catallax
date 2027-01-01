@@ -1069,6 +1069,52 @@ fn write_opened_as(
 /// How much more than its widest gap a result may state: its corners have a tenth of room.
 const ROOM: f64 = 1.2;
 
+/// The surfaces of a body's faces, to ask the way out of the body beside an edge.
+#[derive(Debug)]
+pub struct FaceNormals(BTreeMap<FaceId, (std::sync::Arc<geom::Surface>, bool)>);
+
+impl FaceNormals {
+    /// The way out of the body through a face, at a point of it or close beside. Where
+    /// two faces lie on one surface with a crease between them, a point inside the face
+    /// tells them apart and one on their edge does not.
+    pub fn outward(&self, face: FaceId, p: [f64; 3]) -> Option<[f64; 3]> {
+        let (surface, same) = self.0.get(&face)?;
+        let n = surface.foot(p, None).normal;
+        Some(if *same { n } else { n.map(|x| -x) })
+    }
+
+    /// The place of a face's surface nearest to a point, with the way out of the body there.
+    /// `None` where the surface ends before it.
+    pub fn nearest(&self, face: FaceId, p: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+        let (surface, same) = self.0.get(&face)?;
+        let foot = surface.foot(p, None);
+        let on = std::array::from_fn(|i| p[i] - foot.signed * foot.normal[i]);
+        let out = foot.normal.map(|x| if *same { x } else { -x });
+        (!foot.border).then_some((on, out))
+    }
+}
+
+/// The face normals of a body.
+pub fn face_normals(
+    model: &Model,
+    body: BodyId,
+    dec: &mut Decider,
+) -> Result<FaceNormals, Refusal> {
+    let sheet = model.body(body).kind == BodyKind::Surface;
+    let origin = |_| Vec::new();
+    let (solid, _) = taken::taken_named(model, body, sheet, &origin, dec)?;
+    // The faces are taken lump by lump and shell by shell.
+    let lumps = model.body(body).lumps.iter();
+    let shells = lumps.flat_map(|lump| model.lump(*lump).shells.iter());
+    let faces = shells.flat_map(|shell| model.shell(*shell).faces.iter().copied());
+    Ok(FaceNormals(
+        faces
+            .zip(solid.faces)
+            .map(|(id, face)| (id, (face.surface, face.same)))
+            .collect(),
+    ))
+}
+
 /// What one body of an opened file weighs, over its own faces
 /// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
 pub fn weigh_opened(

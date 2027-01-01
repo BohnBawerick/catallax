@@ -759,3 +759,47 @@ fn rectangle_seed_at_concave_trim_vertex_preserves_shared_indices() {
 fn rectangle_seed_on_concave_trim_segment_preserves_shared_indices() {
     assert_concave_prism_shared_edges(0.25);
 }
+
+/// A strip 0.23 mm wide that goes four times round a radius of 2.6 mm and ends on a slant,
+/// as the crest of a thread runs out. Its sides cross the round of the strip on both hands,
+/// and two triangles that share such a side must not be turned so that one lies on the other.
+#[test]
+fn the_crest_of_a_thread_is_drawn_without_folds() {
+    let source = include_bytes!("fixtures/thread-crest-with-slanted-ends.step");
+    for chord in ["0.1", "0.3"] {
+        let options = PreviewOptions {
+            chord_tolerance: Rational::parse(chord).unwrap(),
+            ..PreviewOptions::default()
+        };
+        let drawn = drawing::of_file(source, &options, &mut Decider::default()).unwrap();
+        assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
+        let normals: Vec<[f64; 3]> = (drawn.triangles.iter())
+            .map(|triangle| {
+                let [a, b, c] = triangle.vertices.map(|v| drawn.positions[v]);
+                let [u, v] = [b, c].map(|to| std::array::from_fn::<_, 3, _>(|k| to[k] - a[k]));
+                std::array::from_fn(|k| {
+                    let [i, j] = [(k + 1) % 3, (k + 2) % 3];
+                    u[i] * v[j] - u[j] * v[i]
+                })
+            })
+            .collect();
+        let mut sides = BTreeMap::<_, Vec<usize>>::new();
+        for (index, triangle) in drawn.triangles.iter().enumerate() {
+            let [a, b, c] = triangle.vertices;
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                sides
+                    .entry((from.min(to), from.max(to)))
+                    .or_default()
+                    .push(index);
+            }
+        }
+        let folded = sides.values().filter(|beside| {
+            let [one, two] = beside[..] else { return false };
+            (0..3)
+                .map(|k| normals[one][k] * normals[two][k])
+                .sum::<f64>()
+                < 0.0
+        });
+        assert_eq!(folded.count(), 0, "chord {chord}");
+    }
+}

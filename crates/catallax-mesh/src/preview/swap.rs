@@ -52,11 +52,6 @@ const SURE: f64 = 1.0 / 64.0;
 /// The cosine of the angle from which on a triangle counts as tipped off the surface.
 const TIPPED: f64 = 0.5;
 
-/// The cosine of the angle that a turn may tip a triangle to where none was tipped so far.
-/// Two sides that lean to opposite hands stand twice as far apart. On the inner side of a
-/// ring the straight ways over the surface would lead there.
-const LEAN: f64 = 0.9;
-
 /// The way out of a triangle, as long as twice its area.
 fn out([a, b, c]: [P; 3]) -> P {
     cross(sub(b, a), sub(c, a))
@@ -186,8 +181,16 @@ pub(super) fn swap_sides(
         let least = |[one, two]: [[(Corner, P); 3]; 2]| facing(one).min(facing(two));
         let before = least([[a, b, c], [b, a, d]]);
         let after = least([[c, a, d], [d, b, c]]);
+        // Two triangles that lean to opposite hands can fold over each other while each is
+        // still near enough to the surface. On the inner side of a ring the straight ways
+        // over the surface would lead there.
+        let apart = |[one, two]: [[(Corner, P); 3]; 2]| {
+            let [one, two] = [one, two].map(|triangle| out(triangle.map(|(corner, _)| corner.at)));
+            cosine(one, two)
+        };
+        let folds = apart([[c, a, d], [d, b, c]]) < apart([[a, b, c], [b, a, d]]).min(0.0);
         let stood = bent && before < TIPPED && after > TIPPED;
-        if !stood && (!nearer || after < before.min(LEAN)) {
+        if !stood && (!nearer || after < before.min(TIPPED) || folds) {
             continue;
         }
         let [a, b, c, d] = [a, b, c, d].map(|(corner, _)| corner);

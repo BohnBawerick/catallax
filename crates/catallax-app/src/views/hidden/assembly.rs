@@ -1089,6 +1089,15 @@ pub fn assembly_view(
         if direction.is_zero() {
             return Err(Refusal::new("app.view-direction", "view direction is zero"));
         }
+        // A part that is not exact is drawn from its mesh, and then every part is, so that
+        // each hides the others the same way.
+        let sampled = instances.iter().any(|instance| {
+            let part = definitions[instance.definition];
+            super::sampled::serves(part.model, part.body)
+        });
+        if sampled {
+            return super::sampled::assembly(definitions, instances, direction, dec);
+        }
         let d = direction.to_real();
 
         // One view for each part and each direction it is seen along.

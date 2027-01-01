@@ -79,8 +79,8 @@ pub use drawing::{
 };
 pub use hidden::{
     AssemblyStroke, AssemblyView, HiddenLineView, InstanceView, StrokeSource, VIEW_RAY_MARK,
-    VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, ViewStroke, Visibility,
-    assembly_drawing, assembly_view, hidden_line_view,
+    VIEW_SAMPLED_MARK, VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, ViewStroke,
+    Visibility, assembly_drawing, assembly_view, hidden_line_view,
 };
 pub use parts::{
     AssemblyEdges, DrawingPlacement, EdgeKind, PartDefinition, PartEdge, PartInstance, PlacedEdges,

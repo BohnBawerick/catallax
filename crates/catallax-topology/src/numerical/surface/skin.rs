@@ -128,6 +128,10 @@ pub struct SkinOptions {
     /// Whether two parts of the moved skin may run into each other. Only folds
     /// are ruled out then, and the caller cuts the parts along each other.
     pub may_meet: bool,
+    /// Whether a distance that cannot be had is refused at the first place that
+    /// shows it. Working out the largest that can takes many times as long, so
+    /// what is told then is only a bound that no distance may pass.
+    pub first_stop: bool,
 }
 
 impl Default for SkinOptions {
@@ -136,6 +140,7 @@ impl Default for SkinOptions {
             fit_mm: 1e-5,
             join_mm: 5e-3,
             may_meet: false,
+            first_stop: false,
         }
     }
 }
@@ -339,9 +344,9 @@ fn moved(
         dec,
     )?;
     let found = if options.may_meet {
-        reach.unfolded(d, dec)?
+        reach.unfolded(d, options.first_stop, dec)?
     } else {
-        reach.search(d, dec)?
+        reach.search(d, options.first_stop, dec)?
     };
     if let Some(stop) = found.stop {
         return Err(SkinRefusal::TooFar(WallLimit {

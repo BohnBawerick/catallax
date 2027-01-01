@@ -91,8 +91,8 @@
    "changes": [
     {
      "file": "crates/catallax-app/src/views/section.rs",
-     "find": "sum + (&bounds.min[i] - coord)\n                .abs()\n                .max((&bounds.max[i] - coord).abs())",
-     "put": "let low = (&bounds.min[i] - coord).abs();\n            sum + if FAULT {\n                low\n            } else {\n                low.max((&bounds.max[i] - coord).abs())\n            }"
+     "find": "sum + (&min[i] - coord).abs().max((&max[i] - coord).abs())",
+     "put": "let low = (&min[i] - coord).abs();\n            sum + if FAULT {\n                low\n            } else {\n                low.max((&max[i] - coord).abs())\n            }"
     }
    ]
   },

@@ -1194,6 +1194,72 @@ impl<C: SurfaceSamples> Judge<'_, C> {
     }
 }
 
+/// The triangles of a face that has no width as it is drawn: its boundary goes out
+/// along one way and back along another that keeps to it, as a sliver along a circle
+/// does. In a chart the two are often one line, with no triangle between them, and the
+/// faces beside it, which go each their own way, would not meet. Each side of the
+/// boundary gets one triangle across to the other way. None where the face is wider
+/// than a drawing shows: each way is drawn within the chord target of its curve.
+fn zipped<F, E>(loops: &[Vec<Node>], mesh: &PreviewMesh<F, E>, chord: f64) -> Option<Vec<[usize; 3]>> {
+    let [ring] = loops else { return None };
+    let mut points: Vec<usize> = ring.iter().map(|node| node.mesh).collect();
+    points.dedup();
+    if points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    let at = |i: usize| mesh.positions[points[i]];
+    let far = |from: usize| {
+        (0..points.len()).max_by(|&a, &b| {
+            norm(sub(at(a), at(from))).total_cmp(&norm(sub(at(b), at(from))))
+        })
+    };
+    let start = far(0)?;
+    let end = far(start)?;
+    let around = |from: usize, to: usize| -> Vec<usize> {
+        let count = (to + points.len() - from) % points.len();
+        (0..=count).map(|k| (from + k) % points.len()).collect()
+    };
+    // Both from one end to the other, the second against the boundary.
+    let one = around(start, end);
+    let mut other = around(end, start);
+    other.reverse();
+    let keeps = |way: &[usize], beside: &[usize]| {
+        way.iter().all(|&i| {
+            beside.windows(2).any(|pair| off_chord(at(i), [at(pair[0]), at(pair[1])]) <= 2.0 * chord)
+        })
+    };
+    if one.len() < 2 || other.len() < 2 || !keeps(&one, &other) || !keeps(&other, &one) {
+        return None;
+    }
+    // How far along each way a point is, as a share of the way.
+    let shares = |way: &[usize]| {
+        let mut gone = vec![0.0];
+        for pair in way.windows(2) {
+            gone.push(gone[gone.len() - 1] + norm(sub(at(pair[1]), at(pair[0]))));
+        }
+        let whole = gone[gone.len() - 1].max(f64::MIN_POSITIVE);
+        gone.into_iter().map(|gone| gone / whole).collect::<Vec<_>>()
+    };
+    let [first, second] = [shares(&one), shares(&other)];
+    let (mut i, mut j) = (0, 0);
+    let mut triangles = Vec::new();
+    while i + 1 < one.len() || j + 1 < other.len() {
+        let along = j + 1 >= other.len() || i + 1 < one.len() && first[i + 1] <= second[j + 1];
+        let corners = if along {
+            i += 1;
+            [one[i - 1], one[i], other[j]]
+        } else {
+            j += 1;
+            [one[i], other[j], other[j - 1]]
+        };
+        let [a, b, c] = corners.map(|corner| points[corner]);
+        if a != b && b != c && c != a {
+            triangles.push([a, b, c]);
+        }
+    }
+    (!triangles.is_empty()).then_some(triangles)
+}
+
 /// Whether a point at a place of a chart splits a triangle: it is in it or on a side that is
 /// no trim, and not at a corner.
 fn splits([a, b, c]: [Uv; 3], trims: [bool; 3], at: Uv) -> bool {
@@ -1286,7 +1352,19 @@ pub(super) fn finish_face<F: Clone, E>(
             }
         }
         if triangles.is_empty() {
-            return Err(failure("source face has no previewable interior"));
+            let Some(zipped) = zipped(loops, mesh, judge.chord) else {
+                return Err(failure("source face has no previewable interior"));
+            };
+            output.shared.add(&zipped);
+            mesh.triangles.extend(zipped.into_iter().map(|vertices| Triangle {
+                vertices,
+                face: output.name.clone(),
+            }));
+            mesh.faces.push(PreviewFace {
+                face: output.name.clone(),
+                triangles: start..mesh.triangles.len(),
+            });
+            return Ok(());
         }
         let fill = output.untied.iter().flat_map(|untied| &untied.fill);
         triangles.extend(fill.map(|vertices| (facing(*vertices, output.same_sense), None)));

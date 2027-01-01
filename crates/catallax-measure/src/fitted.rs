@@ -10,6 +10,7 @@
 use crate::weigh::{Measured, WITHIN, Weight, weigh_body};
 use crate::{Accuracy, Enclosure, InertiaTensor, MassProperties, VolumeAreaCentroid};
 use catallax_numbers::{Answer, BoundKind, Decider, Mark, MarkLog, Rational, Refusal};
+use catallax_shapes::Surface;
 use catallax_topology::{BodyId, BodyKind, Model};
 
 /// The mark of a weight that is measured and not proved.
@@ -21,14 +22,25 @@ pub(crate) struct Fitted<'a> {
     accuracy: &'a Accuracy,
 }
 
-/// Weighs a solid that stores a tolerance. Nothing for any other body.
+/// Whether a solid stores a tolerance, or has a face that is known by its parameters
+/// alone, which no proved integral reads.
+fn serves(model: &Model, body: BodyId) -> bool {
+    model.body(body).kind == BodyKind::Solid
+        && (model.largest_tolerance(body).is_some()
+            || model.faces_of_body(body).into_iter().any(|face| {
+                let surface = model.face(face).surface;
+                matches!(model.geom().surface(surface), Surface::Charted(_))
+            }))
+}
+
+/// Weighs a solid within a tolerance. Nothing for any other body.
 pub(crate) fn of<'a>(
     model: &Model,
     body: BodyId,
     accuracy: &'a Accuracy,
     dec: &mut Decider,
 ) -> Result<Option<Fitted<'a>>, Refusal> {
-    if model.body(body).kind != BodyKind::Solid || model.largest_tolerance(body).is_none() {
+    if !serves(model, body) {
         return Ok(None);
     }
     accuracy.validate();

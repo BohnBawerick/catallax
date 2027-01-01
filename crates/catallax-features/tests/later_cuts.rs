@@ -274,13 +274,13 @@ fn later_cuts_refuse_by_naming_what_is_missing() {
         (
             "k05 plane notch",
             include_str!("fixtures/p5-later-cuts/k05-plane-notch.json"),
-            "intersect.traced-pair-required",
+            "intersect.unsupported-pair",
             "fitted rolling-envelope spline with plane",
         ),
         (
             "k06 cylinder drill",
             include_str!("fixtures/p5-later-cuts/k06-cylinder-drill.json"),
-            "intersect.traced-pair-required",
+            "intersect.unsupported-pair",
             "fitted rolling-envelope spline with cylinder",
         ),
         (
@@ -298,19 +298,19 @@ fn later_cuts_refuse_by_naming_what_is_missing() {
         (
             "k09 ring groove",
             include_str!("fixtures/p5-later-cuts/k09-ring-groove.json"),
-            "intersect.traced-pair-required",
+            "intersect.unsupported-pair",
             "fitted rolling-envelope spline with torus",
         ),
         (
             "k10 axis section",
             include_str!("fixtures/p5-later-cuts/k10-axis-section.json"),
-            "intersect.traced-pair-required",
+            "intersect.unsupported-pair",
             "fitted rolling-envelope spline with plane",
         ),
         (
             "k11 offset section",
             include_str!("fixtures/p5-later-cuts/k11-offset-section.json"),
-            "intersect.traced-pair-required",
+            "intersect.unsupported-pair",
             "fitted rolling-envelope spline with plane",
         ),
     ];

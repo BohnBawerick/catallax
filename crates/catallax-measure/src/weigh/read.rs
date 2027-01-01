@@ -1,11 +1,12 @@
 //! The bodies of a model as faces and edges in binary64.
 
-use super::skins::{Bent, Meeting, NetSkin, RoundSkin, Straight, Threaded};
+use super::skins::{Bent, FormSkin, Meeting, NetSkin, RoundSkin, Straight, Threaded};
 use super::{Boundary, Carrier, Edge, Face, Jet, Path, Use, Uv, Way, refuse};
 use catallax_intersect::{CurveForm, curve_form};
 use catallax_numbers::{Decider, Real, Refusal};
+use catallax_shapes::binary64;
 use catallax_shapes::binary64::vector::{V, cross, length, sub, unit};
-use catallax_shapes::binary64::{Conic, Frame, Net, Round, Strand, Tube};
+use catallax_shapes::binary64::{Conic, Frame, Net, Round, Strand, SurfaceForm, Tube};
 use catallax_shapes::{ConicArc, Curve, Point3, Surface, Vector3};
 use catallax_topology::{BodyId, Loop, Model, Sense};
 use std::collections::BTreeMap;
@@ -105,7 +106,9 @@ fn skin(surface: &Surface, dec: &mut Decider) -> Result<(Skin, f64), Refusal> {
             let net = Net::read(s.carrier(), dec)?;
             return Ok((Arc::new(NetSkin::new(Arc::new(net))), off));
         }
-        _ => return Err(unread("a face has a surface that is not weighed yet")),
+        Surface::Charted(_) => {
+            return Ok((Arc::new(FormSkin::new(SurfaceForm::of(surface, dec)?)), 0.0));
+        }
     };
     Ok((Arc::new(RoundSkin { frame, round }), 0.0))
 }
@@ -123,6 +126,16 @@ struct Known {
 
 /// An edge, and whether its parameter grows from its start to its end.
 type Made = (Edge<'static>, bool);
+
+/// A curve by its form in binary64.
+struct Formed(binary64::CurveForm);
+
+impl Path for Formed {
+    fn at(&self, t: f64) -> [V; 2] {
+        let [p, d, _] = self.0.jet(t);
+        [p, d]
+    }
+}
 
 fn made(
     path: impl Path + 'static,
@@ -270,7 +283,12 @@ fn far(
 }
 
 /// An edge on a curve with a form of its own. `None` for one where surfaces meet.
-fn plain(curve: &Curve, known: &Known, dec: &mut Decider) -> Result<Option<Made>, Refusal> {
+fn plain(
+    curve: &Curve,
+    stored: Option<[f64; 2]>,
+    known: &Known,
+    dec: &mut Decider,
+) -> Result<Option<Made>, Refusal> {
     Ok(Some(match curve {
         Curve::Line(_) | Curve::Ray(_) => {
             let [from, to] = known
@@ -298,6 +316,14 @@ fn plain(curve: &Curve, known: &Known, dec: &mut Decider) -> Result<Option<Made>
             known,
         ),
         Curve::BSpline(c) => threaded(Strand::read(c, dec)?, known)?,
+        Curve::Charted(_) => {
+            let unreadable = || unread("an edge has a curve that is not weighed yet");
+            let own = binary64::CurveForm::of(curve, dec)?.ok_or_else(unreadable)?;
+            let range = stored.ok_or_else(unreadable)?;
+            let mut breaks = own.breaks(range);
+            breaks.retain(|t| range[0] < *t && *t < range[1]);
+            (made(Formed(own), range, breaks, known), known.same)
+        }
         _ => return Ok(None),
     }))
 }
@@ -359,6 +385,11 @@ pub(super) fn model(
         let curve = formed
             .as_ref()
             .unwrap_or_else(|| geometry.curve(edge.curve));
+        let stored = model.edge_range(*id).map(|range| {
+            range
+                .each_ref()
+                .map(catallax_numbers::Rational::to_f64_nearest)
+        });
         let own = match (edge.start, edge.end) {
             (Some(a), Some(b)) if a != b => {
                 let [a, b] = [a, b].map(|v| geometry.position(model.vertex(v).point));
@@ -369,7 +400,7 @@ pub(super) fn model(
         };
         let own = match own {
             Some(own) => Some(own),
-            None => plain(curve, known, dec)?,
+            None => plain(curve, stored, known, dec)?,
         };
         if let Some((edge, _)) = &own {
             let [from, to] = edge.range;

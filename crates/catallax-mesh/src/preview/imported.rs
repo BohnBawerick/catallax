@@ -814,6 +814,8 @@ enum Found {
     /// Wants a point at a place.
     Coarse(Uv),
     Drawn([usize; 3], Cover),
+    /// Drawn twice, as the boundary goes round it twice.
+    Twice([usize; 3], Cover),
 }
 
 const BREAKS_OFF: &str = "the surface breaks off between neighbouring points of the face";
@@ -1272,9 +1274,15 @@ pub(super) fn finish_face<F: Clone, E>(
         let mut triangles = Vec::new();
         let mut cover = Cover::default();
         for triangle in cdt.inner_faces() {
-            if let Some((_, Found::Drawn(vertices, share))) = filling.found[triangle.index()] {
-                cover.add(share);
-                triangles.push((vertices, Some(triangle.fix())));
+            let (vertices, share, twice) = match filling.found[triangle.index()] {
+                Some((_, Found::Drawn(vertices, share))) => (vertices, share, false),
+                Some((_, Found::Twice(vertices, share))) => (vertices, share, true),
+                _ => continue,
+            };
+            cover.add(share);
+            triangles.push((vertices, Some(triangle.fix())));
+            if twice {
+                triangles.push((vertices, None));
             }
         }
         if triangles.is_empty() {
@@ -1393,6 +1401,11 @@ impl Filling {
                         0 => Found::Nothing,
                         1 => judge.find(triangle, mesh, dec)?,
                         -1 => judge.flap(triangle, mesh, dec)?,
+                        // The flap of a hole, which the face covers twice.
+                        2 => match judge.flap(triangle, mesh, dec)? {
+                            Found::Drawn([a, b, c], cover) => Found::Twice([a, c, b], cover),
+                            found => found,
+                        },
                         _ => return Err(failure("the face's boundary crosses itself")),
                     }
                 }

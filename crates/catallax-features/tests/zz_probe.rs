@@ -87,31 +87,24 @@ fn probe_current_behavior() {
     let mut dec = Decider::default();
     let solid = EditSolid::of_model(&base.model, base.result, &mut dec).unwrap();
     let step = StepId::new("op").unwrap();
-    match solid.shell(&[], 7.03833, &step, &mut dec) {
-        Ok(r) => {
-            let (m, b) = r.to_model(&mut Decider::default()).unwrap();
-            let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
-                .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
-            println!("TOLERANT SHELL 7.03833: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
+    for w in [5.9_f64, 6.0, 6.01, 6.5, 7.0, 7.03833, 7.04, 7.1, 7.2, 7.245] {
+        match solid.shell(&[], w, &step, &mut dec) {
+            Ok(r) => {
+                let (m, b) = r.to_model(&mut Decider::default()).unwrap();
+                let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
+                    .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
+                println!("TOL SHELL {w}: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
+            }
+            Err(e) => println!("TOL SHELL {w}: refused {} | {}", e.code, e.detail),
         }
-        Err(e) => println!("TOLERANT SHELL 7.03833: refused {} | {}", e.code, e.detail),
-    }
-    match solid.offset(-7.03833, &step, &mut dec) {
-        Ok(r) => {
-            let (m, b) = r.to_model(&mut Decider::default()).unwrap();
-            let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
-                .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
-            println!("TOLERANT OFFSET -7.03833: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
+        match solid.offset(-w, &step, &mut dec) {
+            Ok(r) => {
+                let (m, b) = r.to_model(&mut Decider::default()).unwrap();
+                let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
+                    .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
+                println!("TOL OFFSET -{w}: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
+            }
+            Err(e) => println!("TOL OFFSET -{w}: refused {} | {}", e.code, e.detail),
         }
-        Err(e) => println!("TOLERANT OFFSET -7.03833: refused {} | {}", e.code, e.detail),
-    }
-    match solid.offset(-7.245, &step, &mut dec) {
-        Ok(r) => {
-            let (m, b) = r.to_model(&mut Decider::default()).unwrap();
-            let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
-                .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
-            println!("TOLERANT OFFSET -7.245: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
-        }
-        Err(e) => println!("TOLERANT OFFSET -7.245: refused {} | {}", e.code, e.detail),
     }
 }

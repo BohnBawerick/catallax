@@ -37,3 +37,14 @@ fn a_rounded_corner_marked_inward_beside_the_far_pole_of_its_ball_stays_round() 
     let found = volume(&plain);
     assert!((found - whole).abs() < 1e-3, "{found} {whole}");
 }
+
+/// A sliver left beside a round folds back on both faces it touches, as a face marked the
+/// wrong way does. It is the smaller part of its ring, so the file's word stands.
+#[test]
+fn a_sliver_beside_a_round_of_a_ring_weighs_as_written() {
+    // A quarter turn of the section between a square corner and its round: ring 2, round 1.
+    let pi = std::f64::consts::PI;
+    let whole = pi / 2.0 * (2.0 * (1.0 - pi / 4.0) + 1.0 / 6.0);
+    let found = volume(include_str!("fixtures/ring-sliver.step"));
+    assert!((found - whole).abs() < 1e-3, "{found} {whole}");
+}

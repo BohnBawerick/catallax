@@ -575,8 +575,10 @@ fn folded(read: &Read<'_>, edge: &Edge, pair: &[(usize, bool)]) -> Option<bool> 
 /// A face that is marked as what a round leaves of its ball or ring.
 ///
 /// A round is the part of a ball or ring that touches two faces or more, each along an
-/// edge, and runs on from each. The rest of it would fold back on all of them. No part is
-/// made so. A pocket in the end of a rod that is as round as the rod folds back on one.
+/// edge, and runs on from each. The rest of it would fold back on all of them. A pocket in
+/// the end of a rod that is as round as the rod folds back on one. A sliver left beside a
+/// round folds back on two as well, but it is the smaller part of its surface: a file that
+/// marks a round wrong gives the larger.
 fn all_but_a_round(read: &Read<'_>, regions: &[Region]) -> Option<usize> {
     let solid = read.solid;
     (0..regions.len())
@@ -601,7 +603,65 @@ fn all_but_a_round(read: &Read<'_>, regions: &[Region]) -> Option<usize> {
             beside
                 .iter()
                 .any(|(a, p)| beside.iter().any(|(b, q)| off(*a, *q) || off(*b, *p)))
+                && larger_part(read, *face)
         })
+}
+
+/// Places along each parameter that a face is looked for at.
+const LOOKS: usize = 12;
+
+/// Whether a face as it is marked covers more than half of its surface: of places spread
+/// over it, more are in the face than not. Along a parameter that does not close, the
+/// places are spread between those of its edges.
+fn larger_part(read: &Read<'_>, face: usize) -> bool {
+    let (solid, own) = (read.solid, &read.solid.faces[face]);
+    let uses: Vec<_> = own.loops.iter().flatten().collect();
+    let part: BTreeSet<Side> = uses
+        .iter()
+        .filter(|used| uses.iter().filter(|other| other.edge == used.edge).count() == 1)
+        .map(|used| (used.edge, used.forward))
+        .collect();
+    let along_edges: Vec<[f64; 2]> = uses
+        .iter()
+        .flat_map(|used| {
+            let edge = &solid.edges[used.edge];
+            let [from, to] = edge.range;
+            [0.0, 0.25, 0.5, 0.75, 1.0].map(|share| {
+                let p = edge.curve.point(from + share * (to - from));
+                own.surface.foot(p, None).uv
+            })
+        })
+        .collect();
+    let periods = own.surface.turns();
+    let range: [[f64; 2]; 2] = std::array::from_fn(|i| match periods[i] {
+        Some(period) => [0.0, period],
+        None if i == 1 && matches!(*own.surface, Surface::Sphere { .. }) => {
+            [-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2]
+        }
+        None => along_edges
+            .iter()
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], uv| {
+                [low.min(uv[i]), high.max(uv[i])]
+            }),
+    });
+    let chart = read.chart(face);
+    let near = solid.tolerance().max(1e-5);
+    let place = |i: usize, k: usize| {
+        let [low, high] = range[i];
+        low + (high - low) * (k as f64 + 0.5) / LOOKS as f64
+    };
+    let (mut inside, mut outside) = (0, 0);
+    for k in 0..LOOKS {
+        for j in 0..LOOKS {
+            let p = own.surface.point([place(0, k), place(1, j)]);
+            match chart.within(p, &part, near) {
+                Some(true) => inside += 1,
+                Some(false) => outside += 1,
+                None => {}
+            }
+        }
+    }
+    inside > outside
 }
 
 /// What the edges along which two faces touch smoothly say of a face that could be either

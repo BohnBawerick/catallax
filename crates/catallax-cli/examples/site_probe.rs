@@ -244,51 +244,77 @@ fn build_command(args: &[String]) -> Result<Value, String> {
     };
     let out_path = Path::new(out);
     fs::create_dir_all(out_path).map_err(|e| e.to_string())?;
-    let measure_start = Instant::now();
-    match measure_exact(&built.model, built.result) {
-        Ok(measured) => {
-            for (k, v) in measured.as_object().unwrap() {
-                record[k] = v.clone();
+    let want_measure = request["measure"].as_bool().unwrap_or(true);
+    let want_step = request["step"].as_bool().unwrap_or(true);
+    let want_iges = request["iges"].as_bool().unwrap_or(true);
+    if want_measure {
+        let measure_start = Instant::now();
+        match measure_exact(&built.model, built.result) {
+            Ok(measured) => {
+                for (k, v) in measured.as_object().unwrap() {
+                    record[k] = v.clone();
+                }
+            }
+            Err(error) => {
+                record["measurement_error"] = json!(error);
             }
         }
-        Err(error) => {
-            record["measurement_error"] = json!(error);
-        }
+        record["measure_ms"] = json!(measure_start.elapsed().as_secs_f64() * 1000.0);
     }
-    record["measure_ms"] = json!(measure_start.elapsed().as_secs_f64() * 1000.0);
-    let mut step_bytes = Vec::new();
-    let mut dec = Decider::default();
-    match write_step(
-        &built.model,
-        &[built.result],
-        &StepOptions::default(),
-        &mut dec,
-        &mut step_bytes,
-    ) {
-        Ok(_) => {
-            fs::write(out_path.join("part.step"), &step_bytes).map_err(|e| e.to_string())?;
-            record["step"] = json!("part.step");
+    if want_step {
+        let step_start = Instant::now();
+        let mut step_bytes = Vec::new();
+        let mut dec = Decider::default();
+        match write_step(
+            &built.model,
+            &[built.result],
+            &StepOptions::default(),
+            &mut dec,
+            &mut step_bytes,
+        ) {
+            Ok(_) => {
+                fs::write(out_path.join("part.step"), &step_bytes).map_err(|e| e.to_string())?;
+                record["step"] = json!("part.step");
+            }
+            Err(error) => {
+                record["step_error"] = json!(format!("{error:?}"));
+            }
         }
-        Err(error) => {
-            record["step_error"] = json!(format!("{error:?}"));
-        }
+        record["step_ms"] = json!(step_start.elapsed().as_secs_f64() * 1000.0);
     }
-    let mut dec = Decider::default();
-    let mut iges_bytes = Vec::new();
-    match write_iges(
-        &built.model,
-        &[built.result],
-        &IgesOptions::default(),
-        &mut dec,
-        &mut iges_bytes,
-    ) {
-        Ok(_) => {
-            fs::write(out_path.join("part.igs"), &iges_bytes).map_err(|e| e.to_string())?;
-            record["iges"] = json!("part.igs");
+    if want_iges {
+        let iges_start = Instant::now();
+        let mut dec = Decider::default();
+        let mut iges_bytes = Vec::new();
+        match write_iges(
+            &built.model,
+            &[built.result],
+            &IgesOptions::default(),
+            &mut dec,
+            &mut iges_bytes,
+        ) {
+            Ok(_) => {
+                fs::write(out_path.join("part.igs"), &iges_bytes).map_err(|e| e.to_string())?;
+                record["iges"] = json!("part.igs");
+            }
+            Err(error) => {
+                record["iges_error"] = json!(format!("{error:?}"));
+            }
         }
-        Err(error) => {
-            record["iges_error"] = json!(format!("{error:?}"));
-        }
+        record["iges_ms"] = json!(iges_start.elapsed().as_secs_f64() * 1000.0);
+    }
+    if let Some(edited) = request.get("edited_recipe") {
+        let edited_recipe = parse_recipe(edited)?;
+        let edit_start = Instant::now();
+        let (edit_built, edit_work) = with_operation_budget(u64::MAX, || {
+            evaluate(&edited_recipe, &mut Decider::default())
+        });
+        record["edit_build_ms"] = json!(edit_start.elapsed().as_secs_f64() * 1000.0);
+        record["edit_work"] = json!(edit_work.used);
+        record["edit_outcome"] = match edit_built {
+            Ok(_) => json!("built"),
+            Err(error) => json!(format!("{error:?}")),
+        };
     }
     Ok(record)
 }

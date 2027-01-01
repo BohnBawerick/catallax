@@ -9,7 +9,7 @@
 
 use catallax_app::queries::{SectionPlane, section_curves};
 use catallax_app::views::{DrawingCurve, Visibility, hidden_line_view, stroke_drawing};
-use catallax_features::evaluate;
+use catallax_features::{ImportFiles, evaluate_with_files};
 use catallax_iges::{IgesOptions, write_iges};
 use catallax_import::tolerant::edit::weigh_opened;
 use catallax_import::tolerant::opened::open_step;
@@ -21,6 +21,7 @@ use catallax_shapes::{RPoint3, RVector3};
 use catallax_step::{StepOptions, write_step};
 use catallax_topology::Model;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -216,6 +217,18 @@ fn parse_recipe(value: &Value) -> Result<Recipe, String> {
         .map_err(|e| format!("{e:?}"))
 }
 
+fn request_files(request: &Value) -> ImportFiles<'_> {
+    let mut files = BTreeMap::new();
+    if let Some(map) = request.get("files").and_then(|v| v.as_object()) {
+        for (sha, value) in map {
+            if let Some(text) = value.as_str() {
+                files.insert(sha.clone(), text.as_bytes());
+            }
+        }
+    }
+    files
+}
+
 fn build_command(args: &[String]) -> Result<Value, String> {
     let request_file = args.first().ok_or("build needs REQUEST.json")?;
     let out = args.get(1).ok_or("build needs OUT_DIR")?;
@@ -223,9 +236,11 @@ fn build_command(args: &[String]) -> Result<Value, String> {
         serde_json::from_slice(&fs::read(request_file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     let recipe = parse_recipe(&request["recipe"])?;
+    let files = request_files(&request);
     let started = Instant::now();
-    let (built, work) =
-        with_operation_budget(u64::MAX, || evaluate(&recipe, &mut Decider::default()));
+    let (built, work) = with_operation_budget(u64::MAX, || {
+        evaluate_with_files(&recipe, &files, &mut Decider::default())
+    });
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut record = json!({
         "outcome": "built",
@@ -305,7 +320,7 @@ fn build_command(args: &[String]) -> Result<Value, String> {
         let edited_recipe = parse_recipe(edited)?;
         let edit_start = Instant::now();
         let (edit_built, edit_work) = with_operation_budget(u64::MAX, || {
-            evaluate(&edited_recipe, &mut Decider::default())
+            evaluate_with_files(&edited_recipe, &files, &mut Decider::default())
         });
         record["edit_build_ms"] = json!(edit_start.elapsed().as_secs_f64() * 1000.0);
         record["edit_work"] = json!(edit_work.used);
@@ -324,7 +339,10 @@ fn views_command(args: &[String]) -> Result<Value, String> {
         serde_json::from_slice(&fs::read(request_file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     let recipe = parse_recipe(&request["recipe"])?;
-    let (built, _) = with_operation_budget(u64::MAX, || evaluate(&recipe, &mut Decider::default()));
+    let files = request_files(&request);
+    let (built, _) = with_operation_budget(u64::MAX, || {
+        evaluate_with_files(&recipe, &files, &mut Decider::default())
+    });
     let built = match built {
         Ok(built) => built,
         Err(error) => {

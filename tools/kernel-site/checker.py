@@ -80,6 +80,7 @@ def check_one(case, result):
     truth = case["truth"]
     expected = case["expected"]
     tol = tolerance(case)
+    params = case.get("params", {})
     if result.get("status") != "answered":
         return {
             "pass": False,
@@ -100,7 +101,7 @@ def check_one(case, result):
                     "expected": expected, "got": result.get("volume")}
         return {"pass": True, "reason": "formula inside stated interval",
                 "lo": lo, "hi": hi, "width": hi - lo}
-    if kind == "section":
+    if kind == "section" or (kind == "public_op" and params.get("op") == "section"):
         lengths = result.get("section_lengths")
         if not lengths:
             return {"pass": False, "reason": "no section length returned"}
@@ -109,9 +110,9 @@ def check_one(case, result):
             return {"pass": False, "reason": "section length differs",
                     "expected": expected, "got": got}
         return {"pass": True, "reason": "section length matches", "got": got}
-    if kind == "drawing":
-        ev = case["params"]["expected_visible"]
-        eh = case["params"]["expected_hidden"]
+    if kind == "drawing" or (kind == "public_op" and params.get("op") == "drawing"):
+        ev = params["expected_visible"]
+        eh = params["expected_hidden"]
         tol_draw = max(1e-3, max(ev, eh) * truth.get("tol_rel", 1e-3))
         vis = result.get("visible")
         hid = result.get("hidden")
@@ -123,6 +124,74 @@ def check_one(case, result):
                     "hidden": hid, "expected_hidden": eh}
         return {"pass": True, "reason": "visible and hidden lengths match",
                 "visible": vis, "hidden": hid}
+    if kind == "public_op" and params.get("op") == "hollow":
+        step = result.get("step")
+        if not step or not Path(step).exists():
+            return {"pass": False, "reason": "no STEP exported"}
+        try:
+            geo = geometry(step)
+        except Exception as error:
+            return {"pass": False, "reason": "STEP did not read", "detail": str(error)}
+        if geo["solids"] != 1 or not geo["valid"]:
+            return {"pass": False, "reason": "STEP invalid or not one solid",
+                    "valid": geo["valid"], "solids": geo["solids"]}
+        base = expected
+        got = geo["volume"]
+        if not (got < base * 0.999 and got > base * 0.05):
+            return {"pass": False, "reason": "hollow volume not reduced within bounds",
+                    "base": base, "got": got, "tol": tol}
+        eb = params.get("bbox")
+        if eb is not None:
+            dif = max(abs(a - b) for a, b in zip(geo["bbox"], eb))
+            if dif > 1e-2 + 1e-3 * max(eb[3]-eb[0], eb[4]-eb[1], eb[5]-eb[2]):
+                return {"pass": False, "reason": "hollow outer bounds changed",
+                        "bbox": geo["bbox"], "expected_bbox": eb, "max_diff": dif}
+        return {"pass": True, "reason": "valid single solid, volume reduced, bounds kept",
+                "measured_volume": got, "base_volume": base}
+    if kind == "hard_spring_plate":
+        step = result.get("step")
+        if not step or not Path(step).exists():
+            return {"pass": False, "reason": "no STEP exported"}
+        try:
+            geo = geometry(step)
+        except Exception as error:
+            return {"pass": False, "reason": "STEP did not read", "detail": str(error)}
+        allowed = params.get("allow_solids", [1, 2])
+        if not geo["valid"] or geo["solids"] not in allowed:
+            return {"pass": False, "reason": "STEP invalid or solid count differs",
+                    "valid": geo["valid"], "solids": geo["solids"], "allowed": allowed}
+        got = geo["volume"]
+        if abs(got - expected) > tol:
+            return {"pass": False, "reason": "outside volume differs",
+                    "expected": expected, "got": got, "tol": tol}
+        return {"pass": True, "reason": "outside volume matches",
+                "measured_volume": got, "expected": expected, "solids": geo["solids"]}
+    if kind.startswith("hard_"):
+        step = result.get("step")
+        if not step or not Path(step).exists():
+            return {"pass": False, "reason": "no STEP exported"}
+        try:
+            geo = geometry(step)
+        except Exception as error:
+            return {"pass": False, "reason": "STEP did not read", "detail": str(error)}
+        if geo["solids"] != 1 or not geo["valid"]:
+            return {"pass": False, "reason": "STEP invalid or not one solid",
+                    "valid": geo["valid"], "solids": geo["solids"]}
+        got = geo["volume"]
+        lo = params.get("vol_min")
+        hi = params.get("vol_max")
+        if lo is not None and got <= lo:
+            return {"pass": False, "reason": "volume below fixed bound", "got": got, "min": lo}
+        if hi is not None and got >= hi:
+            return {"pass": False, "reason": "volume not below fixed bound", "got": got, "max": hi}
+        eb = params.get("bbox")
+        if eb is not None:
+            dif = max(abs(a - b) for a, b in zip(geo["bbox"], eb))
+            if dif > 1e-2 + 1e-3 * max(eb[3]-eb[0], eb[4]-eb[1], eb[5]-eb[2]):
+                return {"pass": False, "reason": "outer bounds changed",
+                        "bbox": geo["bbox"], "expected_bbox": eb, "max_diff": dif}
+        return {"pass": True, "reason": "valid single solid in fixed volume interval",
+                "measured_volume": got, "bbox": geo["bbox"]}
     # Volume-based cases need the exported STEP read by OpenCASCADE.
     step = result.get("step")
     if not step:
@@ -142,12 +211,24 @@ def check_one(case, result):
         if (isinstance(cross, dict) and cross.get("bodies") == 1
                 and cross.get("volume") is not None
                 and abs(cross["volume"] - expected) <= tol):
+            if result.get("cross_required"):
+                return {"pass": True, "reason": "second program reads formula volume; OpenCASCADE reader differs",
+                        "expected": expected, "opencascade_volume": got,
+                        "second_program": "catallax", "second_volume": cross["volume"],
+                        "tol": tol}
             return {"pass": True, "reason": "second program reads formula volume; OpenCASCADE reader differs",
                     "expected": expected, "opencascade_volume": got,
                     "second_program": "catallax", "second_volume": cross["volume"],
                     "tol": tol}
         return {"pass": False, "reason": "outside volume differs",
                 "expected": expected, "got": got, "tol": tol}
+    if result.get("cross_required"):
+        cross = result.get("cross_read")
+        if not (isinstance(cross, dict) and cross.get("bodies") == 1
+                and cross.get("volume") is not None
+                and abs(cross["volume"] - expected) <= tol):
+            return {"pass": False, "reason": "second program could not open saved STEP",
+                    "cross_read": cross, "expected": expected}
     claimed = result.get("volume")
     if claimed is not None and kind != "open_file":
         if abs(claimed - expected) > tol:

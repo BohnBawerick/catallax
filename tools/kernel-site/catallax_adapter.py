@@ -7,6 +7,7 @@ not implement kernel geometry.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -117,12 +118,154 @@ def corpus_recipe(root, corpus_id):
     raise KeyError(corpus_id)
 
 
+def import_step(p):
+    return {"id": "part", "op": "import_step",
+            "file": {"name": p["model_id"] + ".step", "sha256": p["sha256"]},
+            "pose": pose()}
+
+
+def public_recipe(case):
+    p = case["params"]
+    op = p["op"]
+    steps = [import_step(p)]
+    result = "part"
+    if op == "drill":
+        steps.append({"id": "h", "op": "hole", "target": "part",
+                      "at": [{"id": "h0", "point": [q(v) for v in p["point"]],
+                              "direction": [q(v) for v in p["direction"]]}],
+                      "diameter": q(p["diameter"]), "depth": "through", "tip": "flat"})
+        result = "h"
+    elif op == "slot":
+        steps.append({"id": "tool", "op": "block",
+                      "size": [q(v) for v in p["size"]],
+                      "pose": pose(tuple(p["corner"]))})
+        steps.append({"id": "cut", "op": "boolean", "kind": "subtract",
+                      "target": "part", "tool": "tool"})
+        result = "cut"
+    elif op in ("round_edge", "round_rim"):
+        if op == "round_rim" and p.get("face_keys"):
+            refs = [{"step": "part", "role": {"imported": {"key": k}}} for k in p["face_keys"]]
+            edges = [{"between": refs}]
+        else:
+            edges = [{"between": [{"step": "part"}, {"step": "part"}],
+                      "near": [q(v) for v in p["point"]]}]
+        steps.append({"id": "round", "op": "fillet", "body": "part",
+                      "radius": q(1.0), "edges": edges})
+        result = "round"
+    elif op == "hollow":
+        steps.append({"id": "shell", "op": "shell", "body": "part",
+                      "thickness": q(p.get("thickness", 1.0)),
+                      "open": [{"near": [q(v) for v in p["point"]]}]})
+        result = "shell"
+    elif op == "mirror_unite":
+        steps.append({"id": "mirror", "op": "mirror", "body": "part",
+                      "plane": {"point": [q(v) for v in p["plane"]["point"]],
+                                "normal": [q(v) for v in p["plane"]["normal"]]},
+                      "keep_original": True})
+        result = "mirror"
+    return recipe("public_" + op, steps, result, 5)
+
+
+def hard_recipe(case):
+    kind = case["kind"]
+    p = case["params"]
+    if kind == "hard_corner_three_radii":
+        corner = {"faces": [{"step": "b", "role": "start"},
+                            {"step": "b", "role": {"side": {"segment": "x_min"}}},
+                            {"step": "b", "role": {"side": {"segment": "y_min"}}}]}
+        edges = [
+            {"edge": {"between": [{"step": "b", "role": "start"},
+                                  {"step": "b", "role": {"side": {"segment": "y_min"}}}],
+                      "near": ["10", "0", "0"]},
+             "from": corner, "radius": {"kind": "linear", "start": "1", "end": "1"}},
+            {"edge": {"between": [{"step": "b", "role": "start"},
+                                  {"step": "b", "role": {"side": {"segment": "x_min"}}}],
+                      "near": ["0", "10", "0"]},
+             "from": corner, "radius": {"kind": "linear", "start": "2", "end": "2"}},
+            {"edge": {"between": [{"step": "b", "role": {"side": {"segment": "x_min"}}},
+                                  {"step": "b", "role": {"side": {"segment": "y_min"}}}],
+                      "near": ["0", "0", "10"]},
+             "from": corner, "radius": {"kind": "linear", "start": "3", "end": "3"}},
+        ]
+        steps = [block([20, 20, 20], "b"),
+                 {"id": "f", "op": "fillet_variable", "body": "b", "edges": edges}]
+        return recipe("hard_corner", steps, "f", 5)
+    if kind == "hard_hollow_rounded":
+        edges = [{"between": [{"step": "b", "role": "end"},
+                              {"step": "b", "role": {"side": {"segment": seg}}}]}
+                 for seg in ("x_min", "x_max", "y_min", "y_max")]
+        steps = [
+            block([40, 30, 20], "b"),
+            {"id": "r", "op": "fillet", "body": "b", "radius": "2", "edges": edges},
+            {"id": "s", "op": "shell", "body": "r", "thickness": "1.5",
+             "open": [{"near": ["20", "15", "20"]}]},
+        ]
+        return recipe("hard_hollow", steps, "s", 5)
+    if kind == "hard_draft_after_round":
+        steps = [
+            block([30, 20, 10], "b"),
+            {"id": "r", "op": "fillet", "body": "b", "radius": "2",
+             "edges": [{"between": [{"step": "b", "role": "end"},
+                                     {"step": "b", "role": {"side": {"segment": "y_min"}}}],
+                        "near": ["15", "0", "10"]}]},
+            {"id": "d", "op": "draft", "body": "r",
+             "faces": [{"near": ["15", "0", "5"]}],
+             "pull": ["0", "0", "1"],
+             "neutral": {"point": ["0", "0", "0"], "normal": ["0", "0", "1"]},
+             "angle": "5"},
+        ]
+        return recipe("hard_draft", steps, "d", 5)
+    if kind == "hard_freeform_hole_round":
+        steps = [
+            {"id": "p", "op": "sketch", "plane": pose(),
+             "loops": [[
+                 {"kind": "line", "id": "bottom", "to": ["20", "0"]},
+                 {"kind": "bezier", "id": "arch",
+                  "controls": [["20", "10"], ["0", "10"]], "to": ["0", "0"]},
+             ]]},
+            {"id": "e", "op": "extrude", "profile": "p", "distance": "10"},
+            {"id": "h", "op": "hole", "target": "e",
+             "at": [{"id": "h0", "point": ["10", "3", "10"],
+                     "direction": ["0", "0", "-1"]}],
+             "diameter": "4", "depth": "through", "tip": "flat"},
+            {"id": "f", "op": "fillet", "body": "h", "radius": "1",
+             "edges": [{"between": [{"step": "e"}, {"step": "e"}],
+                        "near": ["0", "0", "5"]}]},
+        ]
+        return recipe("hard_freeform", steps, "f", 5)
+    if kind == "hard_spring_plate":
+        steps = [
+            block([60, 60, 4], "plate", (-30, -30, 0)),
+            cylinder(11, 6, "tool", (0, 0, -1)),
+            {"id": "hole", "op": "boolean", "kind": "subtract",
+             "target": "plate", "tool": "tool"},
+            {"id": "profile", "op": "sketch",
+             "plane": {"rotation": ["1", "1", "0", "0"], "translation": ["0", "0", "0"]},
+             "loops": [[{"kind": "circle", "id": "wire",
+                          "centre": ["8", "-6"], "radius": "1.5"}]]},
+            {"id": "path", "op": "path", "start": ["8", "0", "-6"],
+             "segments": [{"kind": "helix", "id": "coil",
+                           "centre": ["0", "0", "-6"], "axis": ["0", "0", "1"],
+                           "angle": q(360 * 4), "rise": q(4 * 4)}]},
+            {"id": "spring", "op": "sweep", "profile": "profile", "path": "path",
+             "orientation": "rotation_minimising"},
+            {"id": "all", "op": "boolean", "kind": "union",
+             "target": "hole", "tool": "spring"},
+        ]
+        return recipe("hard_spring_plate", steps, "all", 5)
+    raise ValueError(kind)
+
+
 def build_recipe(case, root):
     cid = case["id"]
     kind = case["kind"]
     p = case["params"]
     if cid in CORPUS_IDS:
         return corpus_recipe(root, CORPUS_IDS[cid])
+    if kind == "public_op":
+        return public_recipe(case)
+    if kind.startswith("hard_"):
+        return hard_recipe(case)
     if kind == "boolean_cut":
         base = primitive(p["base"], "b")
         tool = primitive(p["tool"], "t")
@@ -404,13 +547,17 @@ def run_subprocess(cmd, timeout=180, input_text=None, env=None, prefix=None):
     return {"status": "ok", "ms": wall_ms, "stdout": proc.stdout, "stderr": proc.stderr}
 
 
-def run_verify_recipe(case, recipe_obj, outdir, tools):
+def run_verify_recipe(case, recipe_obj, outdir, tools, files_text=None, file_sha=None):
     out = Path(outdir) / "verify"
     out.mkdir(parents=True, exist_ok=True)
+    problem = recipe_obj
+    if files_text is not None:
+        problem = {"format": "catallax-import-recipe/1", "recipe": recipe_obj,
+                   "files": {file_sha: files_text}}
     request = {
         "format": "catallax-request/1",
         "source": "recipe",
-        "problem": recipe_obj,
+        "problem": problem,
         "out": str(out),
         "max_work": 100000000,
     }
@@ -442,6 +589,101 @@ def run_verify_recipe(case, recipe_obj, outdir, tools):
     return record
 
 
+def read_public_text(p):
+    data = Path(p["file"]).read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    if sha != p["sha256"]:
+        raise ValueError(f"public file sha256 mismatch: {sha} != {p['sha256']}")
+    return data.decode("utf-8"), sha
+
+
+def run_public_catallax(case, outdir, tools):
+    p = case["params"]
+    op = p["op"]
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    timeout = tools.get("timeout", 180)
+    if op == "open":
+        target = out / "open"
+        res = run_subprocess([tools["site_probe"], "open", p["file"], str(target)],
+                             timeout=timeout, prefix=tools.get("prefix"))
+        if res["status"] != "ok":
+            return res
+        lines = parse_json_lines(res["stdout"])
+        if not lines:
+            return {"status": "failed", "error": "site_probe open printed no JSON"}
+        record = lines[-1]
+        record["ms"] = res["ms"]
+        record["status"] = "answered" if record.get("outcome") == "opened" else "refused"
+        if "step" in record:
+            record["step"] = str(target / record["step"])
+        return record
+    if op == "move_face":
+        saves = out / "saved"
+        saves.mkdir(parents=True, exist_ok=True)
+        job = {"file": p["file"], "saves": str(saves),
+               "steps": {"open": None,
+                         "move": {"body": 0, "by": "1", "face": p["face_key"]}}}
+        job_path = out / "job.json"
+        job_path.write_text(json.dumps(job))
+        res = run_subprocess([tools["guard_probe"], str(job_path)], timeout=timeout,
+                             prefix=tools.get("prefix"))
+        if res["status"] != "ok":
+            return res
+        answers = {item.get("step"): item.get("answer", {}) for item in parse_json_lines(res["stdout"])}
+        answer = answers.get("move") or {}
+        if answer.get("is") == "refused" or "volume" not in answer:
+            return {"status": "refused", "ms": res["ms"],
+                    "error": json.dumps(answer)[:800], "detail": answer}
+        files = answer.get("files") or []
+        record = {"status": "answered", "volume": answer.get("volume"),
+                  "volume_error": answer.get("within"), "ms": res["ms"],
+                  "guard_detail": {k: v for k, v in answer.items() if k != "files"}}
+        if files:
+            record["step"] = files[0]
+        return record
+    if op in ("section", "drawing"):
+        recipe_obj = import_recipe(p)
+        text, sha = read_public_text(p)
+        request = {"recipe": recipe_obj, "files": {sha: text}}
+        if op == "section":
+            request["sections"] = [p["plane"]]
+            request["views"] = []
+        else:
+            request["sections"] = []
+            request["views"] = [{"direction": p["direction"]}]
+        req = out / "views.json"
+        req.write_text(json.dumps(request))
+        res = run_subprocess([tools["site_probe"], "views", str(req), str(out)],
+                             timeout=timeout, prefix=tools.get("prefix"))
+        if res["status"] != "ok":
+            return res
+        lines = parse_json_lines(res["stdout"])
+        if not lines:
+            return {"status": "failed", "error": "site_probe views printed no JSON"}
+        record = lines[-1]
+        record["ms"] = res["ms"]
+        if record.get("outcome") != "built":
+            record["status"] = "refused"
+            return record
+        record["status"] = "answered"
+        if op == "section":
+            record["section_lengths"] = [s.get("length") for s in record.get("sections", [])]
+        else:
+            view = (record.get("views") or [{}])[0]
+            record["visible"] = view.get("visible")
+            record["hidden"] = view.get("hidden")
+            record["uncertain"] = view.get("uncertain")
+        return record
+    recipe_obj = build_recipe(case, tools["root"])
+    text, sha = read_public_text(p)
+    return run_verify_recipe(case, recipe_obj, outdir, tools, files_text=text, file_sha=sha)
+
+
+def import_recipe(p):
+    return recipe("import_" + p["model_id"], [import_step(p)], "part", 4)
+
+
 def run_catallax(case, outdir, tools):
     root = tools["root"]
     cid = case["id"]
@@ -450,6 +692,11 @@ def run_catallax(case, outdir, tools):
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
     timeout = tools.get("timeout", 180)
+    if kind == "public_op":
+        return run_public_catallax(case, outdir, tools)
+    if kind.startswith("hard_"):
+        recipe_obj = build_recipe(case, root)
+        return run_verify_recipe(case, recipe_obj, outdir, tools)
     if kind == "open_file":
         src = resolve_path(p["source"], root)
         target = out / "open"

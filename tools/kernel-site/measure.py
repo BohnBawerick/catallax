@@ -117,9 +117,15 @@ def resolve_value(value, root, public_cache):
     return value
 
 
-def resolved_case(case, root, public_cache):
+def resolved_case(case, root, public_cache, open_dir=None):
     result = copy.deepcopy(case)
     result["params"] = resolve_value(result["params"], root, public_cache)
+    if result["params"].get("op") in ("open", "save", "move_face", "drill", "slot",
+                                      "mirror_unite", "round_edge", "round_rim",
+                                      "hollow", "section", "drawing"):
+        model_id = result["params"].get("model_id")
+        if model_id and open_dir is not None:
+            result["params"]["file"] = str(Path(open_dir) / (model_id + ".step"))
     return result
 
 
@@ -199,7 +205,7 @@ def run_capability(args, out, state):
             key = case["id"] + "/" + kernel
             if key in results and results[key].get("result", {}).get("status") in ("answered", "refused", "not_expressible"):
                 continue
-            resolved = resolved_case(case, args.root, public_cache)
+            resolved = resolved_case(case, args.root, public_cache, Path(args.open_dir))
             outdir = out / "capability" / kernel / case["id"]
             outdir.mkdir(parents=True, exist_ok=True)
             log(f"capability {kernel} {case['id']}")
@@ -235,15 +241,21 @@ def run_capability(args, out, state):
     # SolidCraft, so a file both programs can read is not failed on one
     # reader's disagreement with the formula.
     for key, value in results.items():
-        if value["kernel"] != "solidcraft":
-            continue
+        kernel = value["kernel"]
+        case = value["case"]
         r = value["result"]
+        if kernel == "occt" and case["kind"] == "public_op" and case["params"].get("op") in ("open", "save"):
+            r["cross_required"] = True
+        if kernel not in ("solidcraft", "occt"):
+            continue
         if r.get("status") != "answered" or not r.get("step"):
+            continue
+        if kernel == "occt" and not r.get("cross_required"):
             continue
         step_path = Path(r["step"])
         if not step_path.exists():
             continue
-        outdir = out / "cross" / "solidcraft" / value["case"]["id"]
+        outdir = out / "cross" / kernel / case["id"]
         outdir.mkdir(parents=True, exist_ok=True)
         res = run_cmd([args.site_probe, "open", str(step_path), str(outdir)],
                       timeout=args.timeout, env=dict(os.environ, **THREAD_ENV))

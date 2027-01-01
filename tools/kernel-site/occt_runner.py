@@ -34,6 +34,7 @@ from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Mode
+from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
 from OCP.BRepOffsetAPI import (
     BRepOffsetAPI_MakeThickSolid,
     BRepOffsetAPI_MakePipeShell,
@@ -61,7 +62,7 @@ from OCP.IFSelect import IFSelect_RetDone
 from OCP.Message import Message, Message_Printer
 from OCP.STEPControl import STEPControl_Reader, STEPControl_Writer, STEPControl_AsIs
 from OCP.OCP.collections import Array1_gp_Pnt as TColgp_Array1OfPnt, HArray1_gp_Pnt as TColgp_HArray1OfPnt
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 
@@ -422,6 +423,236 @@ def shape_volume_and_bbox(shape):
     }
 
 
+def nearest_edge(shape, point, circular_only=False):
+    target = gp_Pnt(*[float(v) for v in point])
+    best = None
+    best_d = float("inf")
+    for edge in walk(shape, "edge"):
+        try:
+            c = BRepAdaptor_Curve(edge)
+            if circular_only and not str(c.GetType()).endswith("Circle"):
+                continue
+            a, b = c.FirstParameter(), c.LastParameter()
+            for i in range(9):
+                t = a + (b - a) * i / 8.0
+                d = target.Distance(c.Value(t))
+                if d < best_d:
+                    best_d = d
+                    best = edge
+        except Exception:
+            continue
+    if best is None or best_d > 2.0:
+        raise RuntimeError(f"no edge near {point} (nearest {best_d})")
+    return best
+
+
+def face_plane_info(face):
+    surf = BRepAdaptor_Surface(face)
+    if surf.GetType() != GeomAbs_Plane:
+        return None
+    pl = surf.Plane()
+    ax = pl.Axis()
+    d = ax.Direction()
+    n = [d.X(), d.Y(), d.Z()]
+    if face.Orientation() == TopAbs_REVERSED:
+        n = [-x for x in n]
+    p = pl.Location()
+    return [p.X(), p.Y(), p.Z()], n
+
+
+def find_planar_face(shape, point, normal):
+    target = [float(v) for v in point]
+    want = [float(v) for v in normal]
+    best = None
+    best_dist = float("inf")
+    for face in walk(shape, "face"):
+        info = face_plane_info(face)
+        if info is None:
+            continue
+        p0, n = info
+        if sum(n[i] * want[i] for i in range(3)) < 0.999:
+            continue
+        dist = abs(sum((target[i] - p0[i]) * n[i] for i in range(3)))
+        if dist < best_dist:
+            best_dist = dist
+            best = face
+    if best is None or best_dist > 1e-2:
+        raise RuntimeError("no matching planar face")
+    return best
+
+
+def make_helix_solid(R, r, turns, pitch, z0):
+    total = 2 * PI * turns
+    k = pitch / (2 * PI)
+    steps = 48 * turns
+    pts = []
+    for i in range(steps + 1):
+        t = total * i / steps
+        pts.append((R * math.cos(t), R * math.sin(t), z0 + k * t))
+    tangent = (0.0, R * total, k * total)
+    return pipe_along(pts, r, pts[0], tangent)
+
+
+def public_occt(case, outdir):
+    p = case["params"]
+    op = p["op"]
+    out = Path(outdir)
+    shape = read_file(p["file"])
+    started = time.perf_counter()
+    result = {"status": "answered"}
+    def finish(made, measure_shape=None, with_step=True):
+        if with_step:
+            maybe_write_step(made, out / "part.step")
+            if _WRITE_STEP:
+                result["step"] = str(out / "part.step")
+        result.update(shape_volume_and_bbox(measure_shape if measure_shape is not None else made))
+        result["ms"] = (time.perf_counter() - started) * 1000.0
+        return result, result["ms"]
+    if op in ("open", "save"):
+        return finish(shape)
+    if op == "drill":
+        d = [float(v) for v in p["direction"]]
+        base = [float(p["point"][i]) - d[i] * 1.0 for i in range(3)]
+        tool = BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(*base), gp_Dir(*d)),
+            float(p["diameter"]) / 2.0, float(p["thickness"]) + 2.0).Shape()
+        made = boolean(shape, tool, "cut")
+        return finish(made)
+    if op == "slot":
+        tool = BRepPrimAPI_MakeBox(gp_Pnt(*[float(v) for v in p["corner"]]),
+                                   *[float(v) for v in p["size"]]).Shape()
+        made = boolean(shape, tool, "cut")
+        return finish(made)
+    if op == "move_face":
+        face = find_planar_face(shape, p["point"], p["normal"])
+        n = [float(v) for v in p["normal"]]
+        prism = BRepPrimAPI_MakePrism(face, gp_Vec(n[0], n[1], n[2])).Shape()
+        made = boolean(shape, prism, "union")
+        return finish(made)
+    if op in ("round_edge", "round_rim"):
+        edge = nearest_edge(shape, p["point"], circular_only=(op == "round_rim"))
+        made = fillet(shape, [edge], "constant", 1.0)
+        return finish(made)
+    if op == "hollow":
+        face = find_planar_face(shape, p["point"], p["normal"])
+        from OCP.OCP.collections import List_TopoDS_Shape
+        lst = List_TopoDS_Shape(); lst.Append(face)
+        maker = BRepOffsetAPI_MakeThickSolid()
+        maker.MakeThickSolidByJoin(shape, lst, -float(p.get("thickness", 1.0)), 1e-5,
+                                   BRepOffset_Mode.BRepOffset_Skin, False, False, GeomAbs_Arc)
+        if not maker.IsDone():
+            raise RuntimeError("shell not done")
+        made = maker.Shape()
+        if made.ShapeType() != 5:
+            sols = walk(made, "solid")
+            if sols:
+                made = sols[0]
+        return finish(made)
+    if op == "mirror_unite":
+        plane_point = gp_Pnt(*[float(v) for v in p["plane"]["point"]])
+        plane_n = gp_Dir(*[float(v) for v in p["plane"]["normal"]])
+        trsf = gp_Trsf()
+        trsf.SetMirror(gp_Ax2(plane_point, plane_n))
+        mirrored = BRepBuilderAPI_Transform(shape, trsf, True).Shape()
+        fuse = BRepAlgoAPI_Fuse(shape, mirrored); fuse.Build()
+        if not fuse.IsDone():
+            raise RuntimeError("mirror union failed")
+        made = fuse.Shape()
+        return finish(made)
+    if op == "section":
+        length, _ = section_length(shape, p["plane"]["origin"], p["plane"]["normal"])
+        result["status"] = "answered"
+        result["section_lengths"] = [length]
+        result["ms"] = (time.perf_counter() - started) * 1000.0
+        return result, result["ms"]
+    if op == "drawing":
+        vis, hid = hidden_line_lengths(shape, p["direction"])
+        result["status"] = "answered"
+        result["visible"] = vis
+        result["hidden"] = hid
+        result["ms"] = (time.perf_counter() - started) * 1000.0
+        return result, result["ms"]
+    raise ValueError("unknown public op " + op)
+
+
+def hard_occt(case, outdir):
+    kind = case["kind"]
+    out = Path(outdir)
+    started = time.perf_counter()
+    result = {"status": "answered"}
+    def finish(made):
+        maybe_write_step(made, out / "part.step")
+        if _WRITE_STEP:
+            result["step"] = str(out / "part.step")
+        result.update(shape_volume_and_bbox(made))
+        result["ms"] = (time.perf_counter() - started) * 1000.0
+        return result, result["ms"]
+    if kind == "hard_corner_three_radii":
+        shape = build_primitive({"type": "box", "size": [20, 20, 20]})
+        edges = [nearest_edge(shape, [10, 0, 0]),
+                 nearest_edge(shape, [0, 10, 0]),
+                 nearest_edge(shape, [0, 0, 10])]
+        maker = BRepFilletAPI_MakeFillet(shape)
+        for radius, edge in zip((1.0, 2.0, 3.0), edges):
+            maker.Add(radius, edge)
+        maker.Build()
+        if not maker.IsDone():
+            raise RuntimeError("fillet not done")
+        return finish(maker.Shape())
+    if kind == "hard_hollow_rounded":
+        shape = build_primitive({"type": "box", "size": [40, 30, 20]})
+        edges = [nearest_edge(shape, pt) for pt in ([20, 0, 20], [20, 30, 20], [0, 15, 20], [40, 15, 20])]
+        shape = fillet(shape, edges, "constant", 2.0)
+        face = find_planar_face(shape, [20, 15, 20], [0, 0, 1])
+        from OCP.OCP.collections import List_TopoDS_Shape
+        lst = List_TopoDS_Shape(); lst.Append(face)
+        maker = BRepOffsetAPI_MakeThickSolid()
+        maker.MakeThickSolidByJoin(shape, lst, -1.5, 1e-5, BRepOffset_Mode.BRepOffset_Skin,
+                                   False, False, GeomAbs_Arc)
+        if not maker.IsDone():
+            raise RuntimeError("shell not done")
+        made = maker.Shape()
+        if made.ShapeType() != 5:
+            sols = walk(made, "solid")
+            if sols:
+                made = sols[0]
+        return finish(made)
+    if kind == "hard_draft_after_round":
+        shape = build_primitive({"type": "box", "size": [30, 20, 10]})
+        shape = fillet(shape, [nearest_edge(shape, [15, 0, 10])], "constant", 2.0)
+        face = find_planar_face(shape, [15, 0, 5], [0, -1, 0])
+        maker = BRepOffsetAPI_DraftAngle(shape)
+        maker.Add(face, gp_Dir(0, 0, 1), math.radians(5.0),
+                  gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), True)
+        maker.Build()
+        if not maker.IsDone():
+            raise RuntimeError("draft not done")
+        return finish(maker.Shape())
+    if kind == "hard_freeform_hole_round":
+        ctrl = [(20.0, 0.0), (20.0, 10.0), (0.0, 10.0), (0.0, 0.0)]
+        bez = make_bezier_edge(ctrl)
+        bottom = BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(20, 0, 0)).Edge()
+        wire = BRepBuilderAPI_MakeWire(bottom, bez).Wire()
+        face = BRepBuilderAPI_MakeFace(wire).Face()
+        shape = BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, 10)).Shape()
+        tool = build_primitive({"type": "cylinder", "radius": 2.0, "height": 12.0,
+                                "base": [10, 3, -1]})
+        shape = boolean(shape, tool, "cut")
+        shape = fillet(shape, [nearest_edge(shape, [0, 0, 5])], "constant", 1.0)
+        return finish(shape)
+    if kind == "hard_spring_plate":
+        shape = build_primitive({"type": "box", "size": [60, 60, 4], "base": [-30, -30, 0]})
+        tool = build_primitive({"type": "cylinder", "radius": 11.0, "height": 6.0,
+                                "base": [0, 0, -1]})
+        plate = boolean(shape, tool, "cut")
+        spring = make_helix_solid(8.0, 1.5, 4, 4.0, -6.0)
+        fuse = BRepAlgoAPI_Fuse(plate, spring); fuse.Build()
+        if not fuse.IsDone():
+            raise RuntimeError("spring union failed")
+        return finish(fuse.Shape())
+    raise ValueError(kind)
+
+
 def run_case(spec, outdir):
     """Execute one capability/timing case spec. Returns (result, seconds)."""
     global _WRITE_STEP
@@ -431,6 +662,10 @@ def run_case(spec, outdir):
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
+    if kind == "public_op":
+        return public_occt(spec, outdir)
+    if kind.startswith("hard_"):
+        return hard_occt(spec, outdir)
     result = {"status": "answered"}
 
     if kind == "open_file":

@@ -170,7 +170,7 @@ def run_open_preview(src, outdir, home, timeout):
     return res, names
 
 
-def parse_dxf_view(path, cx, cy, radius):
+def parse_dxf_view(path, cx, cy, radius=None):
     """Sum visible and hidden line lengths of one DXF view near (cx, cy)."""
     raw = Path(path).read_text().splitlines()
     pairs = []
@@ -225,7 +225,7 @@ def parse_dxf_view(path, cx, cy, radius):
                 pts = [(x0, y0), (x1, y1)]
         if len(pts) < 2:
             continue
-        if any(abs(px - cx) > radius or abs(py - cy) > radius for px, py in pts):
+        if radius is not None and any(abs(px - cx) > radius or abs(py - cy) > radius for px, py in pts):
             continue
         length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
         if layer in ("VISIBLE", "THIN", "OUTLINE"):
@@ -235,6 +235,187 @@ def parse_dxf_view(path, cx, cy, radius):
     return vis, hid
 
 
+def run_public(spec, out, home, timeout, export_step, measure):
+    p = spec["params"]
+    op = p["op"]
+    src = p["file"]
+    if op in ("section", "drawing"):
+        prev, names = run_open_preview(src, out, home, timeout)
+        if prev.get("status") != "answered":
+            return prev
+        body = names[0] if names else None
+    else:
+        prev, names = run_open_preview(src, out, home, timeout)
+        if prev.get("status") != "answered":
+            return prev
+        body = names[0] if names else "Body1"
+    cmds = [{"command": "file.insert_step", "params": {"path": src}}]
+    if op in ("open", "save"):
+        if measure:
+            cmds.append({"command": "inspect.measure", "params": {}})
+        res = run_script(cmds, outdir=out, home=home, timeout=timeout,
+                         export_step=export_step, script_name="public_open.json")
+        if res["status"] == "answered":
+            vol = measured_volume(res.get("results", []))
+            if vol is not None:
+                res["volume"] = vol
+            if export_step:
+                res["step"] = str(out / "part.step")
+        return res
+    if op == "drill":
+        cmds.append({"command": "solid.hole",
+                     "params": {"position": p["point"], "diameter": p["diameter"], "body": body}})
+    elif op == "slot":
+        cmds.append({"command": "solid.box",
+                     "params": {"length": p["size"][0], "width": p["size"][1],
+                                "height": p["size"][2], "corner": p["corner"], "body_name": "Tool"}})
+        cmds.append({"command": "solid.combine",
+                     "params": {"target": body, "tools": ["Tool"], "operation": "cut"}})
+    elif op == "move_face":
+        cmds.append({"command": "solid.offset_face",
+                     "params": {"faces": [p["point"]], "distance": 1.0, "body": body}})
+    elif op in ("round_edge", "round_rim"):
+        cmds.append({"command": "solid.fillet",
+                     "params": {"edges": [p["point"]], "radius": 1.0, "body": body}})
+    elif op == "hollow":
+        cmds.append({"command": "solid.shell",
+                     "params": {"body": body, "faces": [p["point"]],
+                                "thickness": float(p.get("thickness", 1.0))}})
+    elif op == "mirror_unite":
+        cmds.append({"command": "solid.mirror",
+                     "params": {"bodies": [body], "combine": True,
+                                "plane": {"origin": p["plane"]["point"],
+                                          "normal": p["plane"]["normal"]}}})
+    elif op == "section":
+        planes = [{"plane": p["plane"]}]
+        cmds.append({"command": "inspect.section.curves",
+                     "params": {"bodies": [body], "planes": planes}})
+        res = run_script(cmds, outdir=out, home=home, timeout=timeout, script_name="public_section.json")
+        if res["status"] == "answered":
+            def loop_length(loop):
+                total = 0.0
+                for seg in loop.get("segments", []):
+                    pts = seg.get("polyline")
+                    if pts and len(pts) > 1:
+                        total += sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+                    elif "a" in seg and "b" in seg:
+                        total += math.dist(seg["a"], seg["b"])
+                return total
+            lengths = []
+            for item in res.get("results", []):
+                if isinstance(item, dict) and "bodies" in item:
+                    for b in item["bodies"]:
+                        if isinstance(b, dict):
+                            for pl in b.get("planes", []):
+                                total = 0.0
+                                for region in pl.get("regions", []):
+                                    total += loop_length(region.get("outer", {}))
+                                    for hole in region.get("holes", []):
+                                        total += loop_length(hole)
+                                lengths.append(total)
+            if lengths:
+                res["section_lengths"] = lengths
+        return res
+    elif op == "drawing":
+        dxf_path = out / "drawing.dxf"
+        cmds += [
+            {"command": "drawing.create",
+             "params": {"name": "Drawing", "standard_views": False,
+                        "omit_first_sheet_title_block": True}},
+            {"command": "drawing.view.base",
+             "params": {"sheet": "Sheet 1", "view": "iso", "position_mm": [100, 100],
+                        "scale": "1:1", "visual_style": "visible_hidden"}},
+            {"command": "drawing.export",
+             "params": {"sheet": "Sheet 1", "format": "dxf", "path": str(dxf_path)}},
+        ]
+        res = run_script(cmds, outdir=out, home=home, timeout=timeout, script_name="public_drawing.json")
+        if res["status"] == "answered" and dxf_path.exists():
+            vis, hid = parse_dxf_view(dxf_path, 0.0, 0.0, None)
+            res["visible"] = vis
+            res["hidden"] = hid
+        return res
+    else:
+        return {"status": "failed", "error": "unknown public op " + op}
+    if measure:
+        cmds.append({"command": "inspect.measure", "params": {}})
+    res = run_script(cmds, outdir=out, home=home, timeout=timeout,
+                     export_step=export_step, script_name="public_" + op + ".json")
+    if res["status"] == "answered":
+        vol = measured_volume(res.get("results", []))
+        if vol is not None:
+            res["volume"] = vol
+        if export_step:
+            res["step"] = str(out / "part.step")
+    return res
+
+
+def run_hard(spec, out, home, timeout, export_step, measure):
+    kind = spec["kind"]
+    p = spec.get("params", {})
+    cmds = []
+    if kind == "hard_corner_three_radii":
+        cmds.append({"command": "solid.box", "params": {"length": 20, "width": 20, "height": 20,
+                                                       "corner": [0, 0, 0], "body_name": "Body1"}})
+        cmds.append({"command": "solid.fillet",
+                     "params": {"edges": [[10, 0, 0], [0, 10, 0], [0, 0, 10]],
+                                "radius": 1.0, "edge_radii": [1.0, 2.0, 3.0],
+                                "tangent_chain": False, "body": "Body1"}})
+    elif kind == "hard_hollow_rounded":
+        cmds.append({"command": "solid.box", "params": {"length": 40, "width": 30, "height": 20,
+                                                       "corner": [0, 0, 0], "body_name": "Body1"}})
+        cmds.append({"command": "solid.fillet",
+                     "params": {"edges": [[20, 0, 20], [20, 30, 20], [0, 15, 20], [40, 15, 20]],
+                                "radius": 2.0, "body": "Body1"}})
+        cmds.append({"command": "solid.shell",
+                     "params": {"body": "Body1", "faces": [[20, 15, 20]], "thickness": 1.5}})
+    elif kind == "hard_draft_after_round":
+        cmds.append({"command": "solid.box", "params": {"length": 30, "width": 20, "height": 10,
+                                                       "corner": [0, 0, 0], "body_name": "Body1"}})
+        cmds.append({"command": "solid.fillet",
+                     "params": {"edges": [[15, 0, 10]], "radius": 2.0, "body": "Body1"}})
+        cmds.append({"command": "solid.draft",
+                     "params": {"body": "Body1", "faces": [[15, 0, 5]], "pull": [0, 0, 1],
+                                "neutral": {"origin": [0, 0, 0], "normal": [0, 0, 1]},
+                                "angle": 5.0}})
+    elif kind == "hard_freeform_hole_round":
+        cmds += [
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [20, 0]]}},
+            {"command": "sketch.spline.control_point",
+             "params": {"points": [[20, 0], [20, 10], [0, 10], [0, 0]], "degree": 3}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"sketch": "Profile", "distance": 10}},
+            {"command": "solid.hole", "params": {"position": [10, 3, 10], "diameter": 4, "body": "Body1"}},
+            {"command": "solid.fillet", "params": {"edges": [[0, 0, 5]], "radius": 1.0, "body": "Body1"}},
+        ]
+    elif kind == "hard_spring_plate":
+        cmds += [
+            {"command": "solid.box", "params": {"length": 60, "width": 60, "height": 4,
+                                                "corner": [-30, -30, 0], "body_name": "Plate"}},
+            {"command": "solid.cylinder", "params": {"radius": 11, "height": 6,
+                                                     "base": [0, 0, -1], "body_name": "Tool"}},
+            {"command": "solid.combine", "params": {"target": "Plate", "tools": ["Tool"], "operation": "cut"}},
+            {"command": "solid.coil",
+             "params": {"diameter": 16, "turns": 4, "pitch": 4, "section": "circular",
+                        "section_size": 3.0, "end_cut": "square", "base": [0, 0, -6],
+                        "axis": "Z", "body_name": "Spring"}},
+            {"command": "solid.combine", "params": {"target": "Plate", "tools": ["Spring"], "operation": "join"}},
+        ]
+    else:
+        return {"status": "failed", "error": "unknown hard kind " + kind}
+    if measure:
+        cmds.append({"command": "inspect.measure", "params": {}})
+    res = run_script(cmds, outdir=out, home=home, timeout=timeout,
+                     export_step=export_step, script_name=kind + ".json")
+    if res["status"] == "answered":
+        vol = measured_volume(res.get("results", []))
+        if vol is not None:
+            res["volume"] = vol
+        if export_step:
+            res["step"] = str(out / "part.step")
+    return res
+
+
 def run_case(spec, outdir, home, timeout=180):
     kind = spec["kind"]
     p = spec.get("params", {})
@@ -242,6 +423,10 @@ def run_case(spec, outdir, home, timeout=180):
     out.mkdir(parents=True, exist_ok=True)
     export_step = bool(spec.get("_export_step"))
     measure = bool(spec.get("_measure"))
+    if kind == "public_op":
+        return run_public(spec, out, home, timeout, export_step, measure)
+    if kind.startswith("hard_"):
+        return run_hard(spec, out, home, timeout, export_step, measure)
     cmds = []
 
     if kind == "open_timer":

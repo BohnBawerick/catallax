@@ -9,8 +9,10 @@ adapters in measure.py only translate these fixed definitions to each tool.
 """
 from __future__ import annotations
 
+import json
 import math
 from fractions import Fraction
+from pathlib import Path
 
 PI = math.pi
 
@@ -628,6 +630,122 @@ weight_solids = [
 for id, title, spec, vol, method in weight_solids:
     CASES.append(case(id, L13, title, "weight", {"solid": spec}, vol, method=method, tol_rel=1e-6))
 
+
+# ------------------------------------------------- new fixed cases (before run)
+# 20 public STEP picks per listed operation, fixed by select_public.py before
+# any kernel is run.  Truths are formula differences or reference values
+# computed from the input geometry, never from a kernel result.
+_PICKS = json.loads((Path(__file__).with_name("public-picks.json")).read_text())["groups"]
+
+_PUBLIC_LINE = {
+    "open": L1,
+    "save": L2,
+    "move_face": L3,
+    "drill": L4,
+    "slot": L4,
+    "mirror_unite": L4,
+    "round_edge": L5,
+    "round_rim": L5,
+    "hollow": L7,
+    "section": L12,
+    "drawing": L12,
+}
+_PUBLIC_TITLE = {
+    "open": "Open a public STEP part {id}",
+    "save": "Save a public STEP part {id} and reopen it in another program",
+    "move_face": "Move a flat face of public part {id} out by 1 mm",
+    "drill": "Drill a 4 mm through hole in public part {id}",
+    "slot": "Cut a 10 x 4 mm slot through public part {id}",
+    "mirror_unite": "Mirror public part {id} at its end face and unite",
+    "round_edge": "Round one straight edge of public part {id} at r1",
+    "round_rim": "Round a circular rim of public part {id} at r1",
+    "hollow": "Hollow public part {id} inward 1 mm through a flat face",
+    "section": "Section public part {id} at its mid plane",
+    "drawing": "Draw public part {id} in isometric with hidden lines",
+}
+_PUBLIC_METHOD = {
+    "open": "OpenCASCADE reference volume of the public input; exported STEP read by an outside reader",
+    "save": "input volume; saved STEP reopened by a second program",
+    "move_face": "base volume + planar face area x 1 mm",
+    "drill": "base volume - pi x 2^2 x through thickness",
+    "slot": "base volume - 10 x 4 x through thickness",
+    "mirror_unite": "2 x base volume; mirrored copy touches the end face",
+    "round_edge": "base volume - edge length x 1^2 x (1 - pi/4)",
+    "round_rim": "base volume - 2 x pi x ((R - 1) x 1^2 x (1 - pi/4) + 1/6)",
+    "hollow": "valid single solid; volume reduced; outer bounds unchanged; second program reads STEP",
+    "section": "OpenCASCADE section perimeter of the public input at the fixed plane, measured before the run",
+    "drawing": "OpenCASCADE hidden-line lengths of the public input from the fixed iso view, measured before the run",
+}
+for _op, _items in _PICKS.items():
+    _line = _PUBLIC_LINE[_op]
+    for _item in _items:
+        _mid = _item["model_id"]
+        if _op == "hollow":
+            _expected = _item["base_volume"]
+            _tol = 0.0
+        elif _op == "section":
+            _expected = _item["expected_length"]
+            _tol = 0.02
+        elif _op == "drawing":
+            _expected = _item["expected_visible"]
+            _tol = 0.05
+        elif _op in ("open", "save"):
+            _expected = _item["base_volume"]
+            _tol = 1e-4
+        else:
+            _expected = _item["expected"]
+            _tol = 1e-3
+        CASES.append(case(
+            "pub-" + _op.replace("_", "-") + "-" + _mid,
+            _line, _PUBLIC_TITLE[_op].format(id=_mid), "public_op",
+            dict(_item), _expected, method=_PUBLIC_METHOD[_op], tol_rel=_tol))
+
+# Harder own shapes.  The volumes without a closed form are checked by valid
+# STEP, a second program and a fixed volume interval; the interval is part of
+# the case definition before any run.
+_HARD_SPRING_PLATE = (
+    60.0 * 60.0 * 4.0 - PI * 11.0 ** 2 * 4.0
+    + PI * 1.5 ** 2 * (4.0 * math.hypot(2 * PI * 8.0, 4.0))
+)
+CASES += [
+    case("hard-corner-three-radii", L6,
+         "Round three edges meeting at one corner with radii 1, 2 and 3 mm",
+         "hard_corner_three_radii",
+         {"base_volume": 8000.0, "vol_min": 6000.0, "vol_max": 8000.0,
+          "radii": [1.0, 2.0, 3.0]},
+         8000.0,
+         method="valid single solid, volume in [6000, 8000) mm3; second program reads STEP",
+         tol_rel=0.0),
+    case("hard-hollow-rounded", L7,
+         "Hollow a 40 x 30 x 20 block with its top edges rounded r2",
+         "hard_hollow_rounded",
+         {"base_volume": 24000.0, "vol_min": 1000.0, "vol_max": 20000.0,
+          "bbox": [0.0, 0.0, 0.0, 40.0, 30.0, 20.0]},
+         24000.0,
+         method="valid single solid inside the original bounds, rounded top loop r2 then shell 1.5 mm, volume in [1000, 20000); second program reads STEP",
+         tol_rel=0.0),
+    case("hard-draft-after-round", L8,
+         "Draft a side face 5 degrees after rounding its top edge r2",
+         "hard_draft_after_round",
+         {"base_volume": 6000.0, "vol_min": 3000.0, "vol_max": 6000.0},
+         6000.0,
+         method="valid single solid, volume in [3000, 6000) mm3 after r2 edge round then 5 degree draft; second program reads STEP",
+         tol_rel=0.0),
+    case("hard-freeform-hole-round", L11,
+         "Bezier arch body with a 4 mm through hole and one rounded edge",
+         "hard_freeform_hole_round",
+         {"base_volume": 1200.0, "vol_min": 800.0,
+          "vol_max": 1200.0 - PI * 2.0 ** 2 * 10.0},
+         1200.0 - PI * 2.0 ** 2 * 10.0,
+         method="valid single solid; volume below Bezier arch 1200 less a 4 mm through hole and one r1 edge; second program reads STEP",
+         tol_rel=0.0),
+    case("hard-spring-plate", L10,
+         "A helical spring passes through a hole in a plate",
+         "hard_spring_plate",
+         {"allow_solids": [1, 2]}, _HARD_SPRING_PLATE,
+         method="plate 60 x 60 x 4 less r11 hole plus spring R8 wire r1.5, 4 turns pitch 4: 60*60*4 - pi*11^2*4 + pi*1.5^2*4*hypot(2*pi*8,4)",
+         tol_rel=0.02),
+]
 
 # ------------------------------------------------------------ timing jobs
 TIMING_JOBS = [

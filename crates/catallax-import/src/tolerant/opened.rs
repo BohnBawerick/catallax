@@ -333,11 +333,7 @@ impl OpenedStep {
     ///
     /// Opening it is the work that opening this file was, and is not charged again: the
     /// deadline still stops it.
-    pub(super) fn home(
-        &self,
-        index: usize,
-        dec: &mut Decider,
-    ) -> Result<Option<Home>, Refusal> {
+    pub(super) fn home(&self, index: usize, dec: &mut Decider) -> Result<Option<Home>, Refusal> {
         let (parsed, scale) = (&self.file.parsed, self.source().mm_per_unit());
         let far = self.homes.far.get_or_init(|| {
             let ends = parsed.corner_box(None);

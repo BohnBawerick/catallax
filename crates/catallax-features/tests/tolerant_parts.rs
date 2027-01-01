@@ -3031,6 +3031,7 @@ fn block_blended(rim: bool, blend: Blend, p: [f64; 3]) -> f64 {
         Blend::Bevel([a, b]) => (in_wall / a + below / b - 1.0) * a.min(b) * 0.5f64.sqrt(),
         Blend::Round(r) if in_wall < r && below < r => r - (r - in_wall).hypot(r - below),
         Blend::Round(_) => f64::MAX,
+        Blend::Curvature { .. } => unreachable!("only rounds and bevels are asked"),
     };
     bored.min(strip)
 }
@@ -4894,6 +4895,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         let size = match blend {
             Blend::Round(r) => r,
             Blend::Bevel([a, b]) => a.max(b),
+            Blend::Curvature { .. } => unreachable!("only rounds and bevels are asked"),
         };
         let fill = if dx <= 0.0 || dy <= 0.0 || dx > size || dy > size {
             -1.0
@@ -4901,6 +4903,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
             match blend {
                 Blend::Round(r) => (r - dx).hypot(r - dy) - r,
                 Blend::Bevel([a, _]) => (a - dx - dy) / std::f64::consts::SQRT_2,
+                Blend::Curvature { .. } => unreachable!("only rounds and bevels are asked"),
             }
         };
         flat([0.0, 0.0], [40.0, 10.0])
@@ -6115,7 +6118,7 @@ fn a_strip_wider_than_the_wall_beside_its_edge_is_refused() {
         for blend in [Blend::Round(size), Blend::Bevel([size, size])] {
             let made = body.blend(&edges, blend, false, &step, dec);
             let code = match blend {
-                Blend::Round(_) => "fillet.radius-too-large",
+                Blend::Round(_) | Blend::Curvature { .. } => "fillet.radius-too-large",
                 Blend::Bevel(_) => "chamfer.tolerant-clearance",
             };
             match made {
@@ -6580,6 +6583,7 @@ fn a_strip_takes_in_the_hole_it_reaches() {
         Blend::Bevel([d, _]) => (a + b - d) * 0.5f64.sqrt(),
         Blend::Round(r) if a < r && b < r => r - (r - a).hypot(r - b),
         Blend::Round(_) => f64::MAX,
+        Blend::Curvature { .. } => unreachable!("only rounds and bevels are asked"),
     };
     let mut wrong = Vec::new();
     let mut judge = |name: String,

@@ -39,581 +39,19 @@
 //!    the samples left unresolved. Nothing is escalated to higher precision
 //!    here.
 //!
-//! Step 2 of section 4.2, imports whose copies run at different speeds, is
-//! outside this search: `geometric.rs` reads the geometric gap of an edge use
-//! both ways, `refit.rs` gives a face copy the parameter of its 3D curve, and
-//! `numerical::admit_import` decides between them (decision Q9). The search
-//! above then measures the copy that is kept. All of that draws on the one
-//! work allowance of the use's edge ([`Limits`]).
-//!
-//! A carrier with no kernel form, such as an imported surface a reader holds
-//! in the file's own terms, is read through its own binary64 evaluator
-//! ([`SampledCurve`], [`SampledSurface`]). The search is the same: the
-//! carrier states its breaks and its degree, and where it has no degree the
-//! least count of step 4 is taken and step 5 adds points.
-//!
 //! All arithmetic is IEEE basic operations in one thread, so the result is
 //! the same bits on every machine and at any thread count.
 
-use std::sync::Arc;
-
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_shapes::binary64::{
-    Jet, Knot, UNIT_ROUNDOFF, climb, roundings,
-    vector::{scaled, sub},
-};
+use catallax_shapes::binary64::{Knot, UNIT_ROUNDOFF, roundings};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Surface};
 
-mod geometric;
 mod lift;
 mod numeric;
-/// New face copies of an edge use: a refit from its 3D curve (rules T3 and T7)
-/// and a change of parameter of the copy it has (decision Q9).
-pub mod refit;
 
-pub(in crate::numerical) use geometric::measure_geometric_counted;
-pub use geometric::{GeometricMeasure, measure_geometric};
-
-use lift::{Curve64, Face64, Lifted, MOVE_ROUNDINGS, Revolved, Surface64};
+use lift::{Curve64, Face64, Lifted, Revolved, Surface64};
 
 pub(in crate::numerical) use lift::defining_points;
-#[cfg(test)]
-pub(in crate::numerical) use lift::nearest_within;
-pub(in crate::numerical) use numeric::{chebyshev_shares, try_brent_maximum};
-
-/// A face's surface in binary64, in a frame a whole body shares (rule T1),
-/// with its parameters unshifted, for the distance readings of the
-/// tolerance rules.
-pub(in crate::numerical) struct FramedSurface {
-    surface: Surface64,
-    /// The period of u on a surface of revolution.
-    pub period_u: Option<f64>,
-}
-
-impl FramedSurface {
-    /// Rounds `surface` in the frame shifted to `origin`.
-    pub(in crate::numerical) fn new(
-        surface: &Surface,
-        origin: &[Rational; 3],
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let surface = lift::framed_surface(surface, origin, dec)?;
-        let period_u =
-            matches!(surface, Surface64::Revolved { .. }).then_some(std::f64::consts::TAU);
-        Ok(Self { surface, period_u })
-    }
-
-    /// The point at `uv`.
-    pub(in crate::numerical) fn point(&mut self, uv: [f64; 2]) -> [f64; 3] {
-        self.surface.point(uv).value
-    }
-
-    /// A bound of the binary64 rounding of a point of this surface over a
-    /// parameter rectangle, as a length: the largest bound its evaluation
-    /// states for a coordinate at the rectangle's four corners and its
-    /// middle, times [`COORDINATES`]. Five readings.
-    pub(in crate::numerical) fn rounding(&mut self, rect: [[f64; 2]; 2]) -> f64 {
-        let [u, v] = rect;
-        COORDINATES
-            * [
-                [u[0], v[0]],
-                [u[0], v[1]],
-                [u[1], v[0]],
-                [u[1], v[1]],
-                [u[0] / 2.0 + u[1] / 2.0, v[0] / 2.0 + v[1] / 2.0],
-            ]
-            .into_iter()
-            .map(|uv| self.surface.point(uv).error)
-            .fold(0.0, f64::max)
-    }
-
-    /// The foot of `target` from a seed. `spend` is asked before each
-    /// evaluation of the surface. Where it gives `None` that evaluation is
-    /// not made, nor any after it, and the search gives `None`.
-    pub(in crate::numerical) fn foot_spending(
-        &mut self,
-        target: &[f64; 3],
-        seed: [f64; 2],
-        spend: impl FnMut() -> Option<()>,
-    ) -> Option<[f64; 2]> {
-        self.surface.foot_spending(target, seed, spend)
-    }
-
-    /// The u/v of the foot of `point` on a plane, by the plane's own frame:
-    /// the chart `origin + u e1 + v e2` read backwards. `None` for any other
-    /// surface.
-    pub(in crate::numerical) fn plane_parameters(&self, point: &[f64; 3]) -> Option<[f64; 2]> {
-        let Surface64::Plane { origin, frame } = &self.surface else {
-            return None;
-        };
-        let offset: [f64; 3] = std::array::from_fn(|axis| point[axis] - origin[axis]);
-        Some([lift::dot(&offset, &frame[0]), lift::dot(&offset, &frame[1])])
-    }
-
-    /// Parameter rectangles that cover `rect` and that [`Self::hull`] takes.
-    pub(in crate::numerical) fn cells(&self, rect: [[f64; 2]; 2]) -> Vec<[[f64; 2]; 2]> {
-        self.surface.cells(rect)
-    }
-
-    /// Points whose convex hull holds the surface over `rect`, a part of one
-    /// of [`Self::cells`], row by row of v.
-    pub(in crate::numerical) fn hull(&self, rect: [[f64; 2]; 2]) -> Vec<Vec<[f64; 3]>> {
-        self.surface.hull(rect)
-    }
-
-    /// Points whose hull holds the surface over the u/v rectangle `rect`, where
-    /// it is a spline: the controls that its box is read from.
-    pub(in crate::numerical) fn holding(&self, rect: [[f64; 2]; 2]) -> Option<Vec<[f64; 3]>> {
-        let Surface64::Spline(net) = &self.surface else {
-            return None;
-        };
-        let controls = net.controls_over(rect).into_iter();
-        Some(controls.map(|[x, y, z, w]| [x / w, y / w, z / w]).collect())
-    }
-
-    /// A box that holds the surface over the u/v rectangle `rect`, or `None`
-    /// for a plane, whose faces lie inside the box of their edges. A surface
-    /// of revolution is held by the box of its local frame's extent: its
-    /// largest radius over the v range, turned through the u range. A
-    /// spline is held by the controls whose basis functions are nonzero on
-    /// the rectangle (Piegl and Tiller, "The NURBS Book", section 4.4, and the
-    /// local support of section 2.2; positive weights).
-    pub(in crate::numerical) fn bounding_box(&self, rect: [[f64; 2]; 2]) -> Option<[[f64; 2]; 3]> {
-        let v_range = rect[1];
-        let mut low = [f64::INFINITY; 3];
-        let mut high = [f64::NEG_INFINITY; 3];
-        let mut take = |p: [f64; 3]| {
-            for axis in 0..3 {
-                low[axis] = low[axis].min(p[axis]);
-                high[axis] = high[axis].max(p[axis]);
-            }
-        };
-        match &self.surface {
-            Surface64::Plane { .. } => return None,
-            Surface64::Sampled(_) => {
-                unreachable!("a framed surface is rounded from a kernel surface")
-            }
-            Surface64::Spline(net) => {
-                for control in net.controls_over(rect) {
-                    let w = control[3];
-                    take([control[0] / w, control[1] / w, control[2] / w]);
-                }
-            }
-            Surface64::Revolved {
-                kind,
-                origin,
-                frame,
-                sizes,
-            } => {
-                let [v0, v1] = v_range;
-                let [cosine, sine] = turned(rect[0]);
-                // The turn's own extent where the wall keeps one radius, and
-                // from the axis outwards where the radius varies along it.
-                let wall = |turn: [f64; 2], r: f64| turn.map(|share| share * r);
-                let solid = |turn: [f64; 2], r: f64| [turn[0].min(0.0) * r, turn[1].max(0.0) * r];
-                let local: [[f64; 2]; 3] = match kind {
-                    Revolved::Cylinder => [wall(cosine, sizes[0]), wall(sine, sizes[0]), [v0, v1]],
-                    Revolved::EllipticCylinder => {
-                        [wall(cosine, sizes[0]), wall(sine, sizes[1]), [v0, v1]]
-                    }
-                    Revolved::Cone => {
-                        let r = v0.abs().max(v1.abs()) * sizes[0].abs();
-                        if v0.min(v1) >= 0.0 {
-                            [solid(cosine, r), solid(sine, r), [v0, v1]]
-                        } else {
-                            [[-r, r], [-r, r], [v0, v1]]
-                        }
-                    }
-                    Revolved::Sphere => {
-                        let r = sizes[0];
-                        [solid(cosine, r), solid(sine, r), [-r, r]]
-                    }
-                    Revolved::Torus => {
-                        let r = sizes[0].abs() + sizes[1].abs();
-                        let tube = sizes[1].abs();
-                        [solid(cosine, r), solid(sine, r), [-tube, tube]]
-                    }
-                };
-                for a in local[0] {
-                    for b in local[1] {
-                        for c in local[2] {
-                            take(std::array::from_fn(|k| {
-                                origin[k] + a * frame[0][k] + b * frame[1][k] + c * frame[2][k]
-                            }));
-                        }
-                    }
-                }
-            }
-        }
-        Some(std::array::from_fn(|axis| {
-            let slack = BOX_ROUNDINGS
-                * UNIT_ROUNDOFF
-                * low[axis].abs().max(high[axis].abs()).max(f64::MIN_POSITIVE);
-            [low[axis] - slack, high[axis] + slack]
-        }))
-    }
-}
-
-/// A retained u/v curve in binary64, for the tolerance rules' reading of a
-/// face's boundary in its parameters.
-pub(in crate::numerical) struct FramedUvCurve {
-    curve: lift::Spline<3>,
-}
-
-impl FramedUvCurve {
-    /// Rounds `source`.
-    pub(in crate::numerical) fn new(
-        source: &BSplineCurve,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        Ok(Self {
-            curve: lift::uv_curve(source, dec)?,
-        })
-    }
-
-    /// The controls in u/v: their hull holds the curve (Piegl and Tiller,
-    /// "The NURBS Book", section 4.2; positive weights).
-    pub(in crate::numerical) fn controls(&self) -> Vec<[f64; 2]> {
-        self.curve
-            .controls
-            .iter()
-            .map(|c| [c[0] / c[2], c[1] / c[2]])
-            .collect()
-    }
-
-    /// The u/v at `t`.
-    pub(in crate::numerical) fn point(&mut self, t: f64) -> [f64; 2] {
-        let value = self.curve.point(t).value;
-        [value[0], value[1]]
-    }
-}
-
-/// Source: the Euclidean norm of three coordinates. A point moves by at
-/// most the square root of three times the largest error of one of its
-/// coordinates, and this is that factor rounded up.
-const COORDINATES: f64 = 2.0;
-
-/// A bound of the rounding of a point read from rationals into binary64, as
-/// a length: one unit roundoff of its largest coordinate (Higham, "Accuracy
-/// and Stability of Numerical Algorithms", 2nd ed., section 2.1), times
-/// [`COORDINATES`].
-pub(in crate::numerical) fn point_rounding(point: &[f64; 3]) -> f64 {
-    COORDINATES * UNIT_ROUNDOFF * point.iter().fold(0.0_f64, |most, c| most.max(c.abs()))
-}
-
-/// Source: the allowance `lift.rs` gives a domain border, sixteen roundings
-/// of the largest coordinate, here for the corners of a box.
-const BOX_ROUNDINGS: f64 = 16.0;
-
-/// Source: judgement. A share of a unit circle far above the rounding of an
-/// angle of a few turns and of its sine and cosine, and far below any reach a
-/// box is read with.
-const TURN_SLACK: f64 = 1e-12;
-
-/// Source: judgement. Ten turns: a file's arcs stay well inside them, and an
-/// angle there is rounded by far less than [`TURN_SLACK`].
-const MOST_TURN: f64 = 64.0;
-
-/// The extents of the cosine and the sine over a range of angles: at its two
-/// ends and at each quarter turn inside it.
-fn turned([a, b]: [f64; 2]) -> [[f64; 2]; 2] {
-    let whole = [[-1.0, 1.0]; 2];
-    let (from, to) = (a.min(b), a.max(b));
-    let quarter = std::f64::consts::FRAC_PI_2;
-    let first = (from / quarter - TURN_SLACK).ceil();
-    let last = (to / quarter + TURN_SLACK).floor();
-    if !a.is_finite() || !b.is_finite() || from.abs().max(to.abs()) >= MOST_TURN {
-        return whole;
-    }
-    let mut extent = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-    let mut take = |at: [f64; 2]| {
-        for (side, value) in extent.iter_mut().zip(at) {
-            *side = [side[0].min(value), side[1].max(value)];
-        }
-    };
-    for angle in [from, to] {
-        let (sine, cosine) = numeric::sin_cos(angle);
-        take([cosine, sine]);
-    }
-    let mut at = first;
-    while at <= last {
-        take(match (at as i64).rem_euclid(4) {
-            0 => [1.0, 0.0],
-            1 => [0.0, 1.0],
-            2 => [-1.0, 0.0],
-            _ => [0.0, -1.0],
-        });
-        at += 1.0;
-    }
-    extent.map(|[low, high]| [low - TURN_SLACK, high + TURN_SLACK])
-}
-
-/// Source: the halvings that locate a crossing in the edge-gap checker's
-/// plan (`numeric::ROOT_DEPTH`). The tolerance rules follow a change of
-/// side to its crossing by the same count.
-pub(super) const ROOT_DEPTH: u32 = numeric::ROOT_DEPTH;
-
-/// An edge's 3D curve in binary64, in a frame a whole body shares (rule T1),
-/// for the distance readings of the tolerance rules.
-pub(in crate::numerical) struct FramedCurve {
-    curve: Curve64,
-    /// The parameter range, low end first.
-    pub range: [f64; 2],
-    /// The low end, every distinct knot strictly inside the range, and the
-    /// high end.
-    pub breaks: Vec<f64>,
-    /// The polynomial degree of the pieces between breaks.
-    pub degree: usize,
-}
-
-impl FramedCurve {
-    /// Rounds `curve` between `parameters` in the frame shifted to `origin`.
-    pub(in crate::numerical) fn new(
-        curve: &Curve,
-        parameters: [&Rational; 2],
-        origin: &[Rational; 3],
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let curve = lift::framed_curve(curve, origin, dec)?;
-        let ends = parameters.map(Rational::to_f64_nearest);
-        let range = [ends[0].min(ends[1]), ends[0].max(ends[1])];
-        let mut breaks = vec![range[0]];
-        let degree = match &curve {
-            Curve64::Line { .. } => 1,
-            Curve64::Conic { .. } => 2,
-            Curve64::Sampled(_) => unreachable!("a framed curve is rounded from a kernel curve"),
-            Curve64::Spline(spline) => {
-                for knot in &spline.knots {
-                    if *knot > range[0] && *knot < range[1] && breaks.last() != Some(knot) {
-                        breaks.push(*knot);
-                    }
-                }
-                spline.degree
-            }
-        };
-        breaks.push(range[1]);
-        Ok(Self {
-            curve,
-            range,
-            breaks,
-            degree,
-        })
-    }
-
-    /// The point at `t`.
-    pub(in crate::numerical) fn point(&mut self, t: f64) -> [f64; 3] {
-        self.curve.point(t).value
-    }
-
-    /// A bound of the binary64 rounding of a point of this curve, as a
-    /// length: the largest bound its evaluation states for a coordinate at
-    /// its two ends and its middle, times [`COORDINATES`]. Three readings.
-    pub(in crate::numerical) fn rounding(&mut self) -> f64 {
-        let [low, high] = self.range;
-        COORDINATES
-            * [low, low / 2.0 + high / 2.0, high]
-                .into_iter()
-                .map(|t| self.curve.point(t).error)
-                .fold(0.0, f64::max)
-    }
-
-    /// Points whose hull holds the curve over its range: the two ends of a line
-    /// or the controls of a spline. `None` for a conic.
-    pub(in crate::numerical) fn holding(&mut self) -> Option<Vec<[f64; 3]>> {
-        match &self.curve {
-            Curve64::Line { .. } => Some(self.range.map(|t| self.point(t)).to_vec()),
-            Curve64::Spline(spline) => {
-                let controls = spline.controls.iter();
-                Some(controls.map(|[x, y, z, w]| [x / w, y / w, z / w]).collect())
-            }
-            Curve64::Conic { .. } | Curve64::Sampled(_) => None,
-        }
-    }
-
-    /// A box that holds the curve over its range: the two ends of a line,
-    /// a conic's centre and its two semi-axes over its turn, or the controls of a
-    /// spline (Piegl and Tiller, "The NURBS Book", section 4.2; positive weights). It is
-    /// widened by the binary64 rounding of its own corners.
-    pub(in crate::numerical) fn bounding_box(&mut self) -> [[f64; 2]; 3] {
-        let mut low = [f64::INFINITY; 3];
-        let mut high = [f64::NEG_INFINITY; 3];
-        let mut take = |point: [f64; 3], reach: [f64; 3]| {
-            for axis in 0..3 {
-                low[axis] = low[axis].min(point[axis] - reach[axis]);
-                high[axis] = high[axis].max(point[axis] + reach[axis]);
-            }
-        };
-        match &self.curve {
-            Curve64::Line { .. } => {
-                let ends = self.range;
-                for t in ends {
-                    let p = self.curve.point(t).value;
-                    take(p, [0.0; 3]);
-                }
-            }
-            Curve64::Conic {
-                center,
-                major,
-                minor,
-            } => {
-                let [cosine, sine] = turned(self.range);
-                for c in cosine {
-                    for s in sine {
-                        take(
-                            std::array::from_fn(|axis| {
-                                center[axis] + c * major[axis] + s * minor[axis]
-                            }),
-                            [0.0; 3],
-                        );
-                    }
-                }
-            }
-            Curve64::Spline(spline) => {
-                for control in &spline.controls {
-                    let w = control[3];
-                    take([control[0] / w, control[1] / w, control[2] / w], [0.0; 3]);
-                }
-            }
-            Curve64::Sampled(_) => unreachable!("a framed curve is rounded from a kernel curve"),
-        }
-        std::array::from_fn(|axis| {
-            let slack = BOX_ROUNDINGS
-                * UNIT_ROUNDOFF
-                * low[axis].abs().max(high[axis].abs()).max(f64::MIN_POSITIVE);
-            [low[axis] - slack, high[axis] + slack]
-        })
-    }
-}
-
-/// The parameters at which two framed curves are nearest each other, from a
-/// seed: Newton's method on the two conditions that the offset from one curve
-/// to the other is at right angles to both. OpenCASCADE's
-/// `Extrema_GenLocateExtCC` and SMLib's `SmCurve::LocalCurveSolve` refine a
-/// seed the same way. The parameters are not held to either curve's range.
-/// `spend` is asked three times before each reading of the two curves, once for
-/// the points and once for each order of their derivatives. Where it gives
-/// `None` that reading is not made, nor any after it, and the search gives
-/// `None`.
-pub(in crate::numerical) fn nearest_on_curves(
-    a: &mut FramedCurve,
-    b: &mut FramedCurve,
-    seed: [f64; 2],
-    mut spend: impl FnMut() -> Option<()>,
-) -> Option<[f64; 2]> {
-    let size = [a.bounding_box(), b.bounding_box()]
-        .iter()
-        .flatten()
-        .flatten()
-        .fold(0.0_f64, |most, x| most.max(x.abs()));
-    let found = climb(
-        |at| {
-            for _ in 0..3 {
-                spend()?;
-            }
-            let ([p, dp, ddp], [q, dq, ddq]) = (a.curve.jet(at[0]), b.curve.jet(at[1]));
-            Some(Jet {
-                p: sub(p, q),
-                d: [dp, scaled(dq, -1.0)],
-                dd: [ddp, [0.0; 3], scaled(ddq, -1.0)],
-            })
-        },
-        [0.0; 3],
-        seed,
-        [None; 2],
-        [false; 2],
-        MOVE_ROUNDINGS * UNIT_ROUNDOFF * size,
-    )?;
-    Some(found.uv)
-}
-
-/// The binary64 evaluator of a 3D curve with no kernel form: the point at a
-/// parameter, and a bound on the rounding error of that point.
-pub type CurveEvaluator = Arc<dyn Fn(f64) -> ([f64; 3], f64) + Send + Sync>;
-
-/// The binary64 evaluator of a surface with no kernel form: the point at a
-/// u/v, and a bound on the rounding error of that point. It answers at every
-/// u/v it is asked, continuing past its own borders as it sees fit.
-pub type SurfaceEvaluator = Arc<dyn Fn([f64; 2]) -> ([f64; 3], f64) + Send + Sync>;
-
-/// A 3D curve read through its own evaluator.
-///
-/// A reader of a foreign file holds carriers the kernel has no form for: an
-/// offset curve, a curve on a swept surface, a curve in the file's own
-/// parameter units. The checker reads such a curve at the points it chooses,
-/// as it reads a kernel curve. What it needs of the shape is stated here, so
-/// the point count still depends on the shape alone (decision Q22, guard 2).
-///
-/// The evaluator gives points in a frame of its owner's choice. The surface
-/// of the same edge use is then a [`SampledSurface`] in the same frame: the
-/// checker cannot shift an evaluator to a local frame of its own (rule T1).
-#[derive(Clone)]
-pub struct SampledCurve {
-    /// The point at a parameter and its rounding bound.
-    pub point: CurveEvaluator,
-    /// Parameters at which the curve changes piece: its knots, the borders
-    /// of its charts, the joints of a traced curve. In any order; those
-    /// outside the edge are not used.
-    pub breaks: Vec<f64>,
-    /// The polynomial degree of its pieces. Zero for a curve that has none,
-    /// as for a circle.
-    pub degree: usize,
-    /// The work one evaluation counts against the edge's allowance, on top
-    /// of the checker's own unit. The checker takes it from the allowance
-    /// before each evaluation and charges it to the operation, so the hard
-    /// work cap of the edge covers it (section 4.2 step 8). Zero for an
-    /// evaluator that costs what a kernel curve does.
-    pub work: u64,
-}
-
-impl std::fmt::Debug for SampledCurve {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.debug_struct("SampledCurve")
-            .field("breaks", &self.breaks)
-            .field("degree", &self.degree)
-            .field("work", &self.work)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A surface read through its own evaluator. See [`SampledCurve`].
-#[derive(Clone)]
-pub struct SampledSurface {
-    /// The point at a u/v and its rounding bound.
-    pub point: SurfaceEvaluator,
-    /// The values of u, then of v, at which the surface changes piece: its
-    /// knot lines, the borders of its charts and its pole lines. A face copy
-    /// is cut where it crosses one (section 4.2 step 3).
-    pub lines: [Vec<f64>; 2],
-    /// The period of u, then of v, where the surface closes on itself. Every
-    /// whole number of periods is a seam, and a face copy is cut there too.
-    pub periods: [Option<f64>; 2],
-    /// The sum of its two polynomial degrees. Zero for a surface that has
-    /// none, as for a cylinder.
-    pub degree: usize,
-    /// The work one evaluation counts against the edge's allowance, on top
-    /// of the checker's own unit. See [`SampledCurve::work`].
-    pub work: u64,
-}
-
-impl std::fmt::Debug for SampledSurface {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.debug_struct("SampledSurface")
-            .field("lines", &self.lines)
-            .field("periods", &self.periods)
-            .field("degree", &self.degree)
-            .field("work", &self.work)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The 3D copy of an edge.
-#[derive(Clone, Copy, Debug)]
-pub enum GapCurve<'a> {
-    /// A kernel curve: a line, a circle, an ellipse or a B-spline.
-    Kernel(&'a Curve),
-    /// A curve read through its own evaluator.
-    Sampled(&'a SampledCurve),
-}
 
 /// The surface a face copy is lifted through.
 #[derive(Clone, Copy, Debug)]
@@ -622,8 +60,6 @@ pub enum GapSurface<'a> {
     Kernel(&'a Surface),
     /// A spline carrier on its own.
     Carrier(&'a BSplineSurface),
-    /// A surface read through its own evaluator.
-    Sampled(&'a SampledSurface),
 }
 
 /// The copy of an edge in a face's parameters.
@@ -642,7 +78,7 @@ pub enum FaceCopyRef<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct EdgeCopies<'a> {
     /// The 3D copy.
-    pub curve: GapCurve<'a>,
+    pub curve: &'a Curve,
     /// Edge parameters in traversal order.
     pub parameters: [&'a Rational; 2],
     /// The surface of the face.
@@ -684,8 +120,8 @@ pub struct Limits {
 /// "A hard per-edge work cap refuses by name"). One measurement reads one
 /// use of an edge, its 3D curve against its copy on one face, and is given
 /// what the edge has left as its [`Limits`]. An edge between two faces is
-/// read twice, and the second reading draws on what the first left. An
-/// admission keeps the allowances and takes each reading's work off its
+/// read twice, and the second reading draws on what the first left. A body's
+/// measurement keeps the allowances and takes each reading's work off its
 /// edge's.
 pub const EDGE_WORK: u64 = crate::numerical::DEFAULT_WORK / 20;
 
@@ -704,8 +140,6 @@ pub enum Method {
     ConicResidual,
     /// A polynomial residual, read at its ends and its stationary points.
     PolynomialResidual,
-    /// The two ends alone, by request.
-    EndsOnly,
     /// Cut, sampled, refined and polished.
     Sampled,
 }
@@ -842,7 +276,6 @@ fn shape(lifted: &Lifted) -> PieceShape {
         Curve64::Line { .. } => 1,
         Curve64::Conic { .. } => 0,
         Curve64::Spline(spline) => spline.degree,
-        Curve64::Sampled(sampled) => sampled.degree,
     };
     PieceShape {
         curve,
@@ -856,7 +289,6 @@ fn shape(lifted: &Lifted) -> PieceShape {
             Surface64::Plane { .. } => 1,
             Surface64::Revolved { .. } => 0,
             Surface64::Spline(net) => net.degrees[0] + net.degrees[1],
-            Surface64::Sampled(sampled) => sampled.degree,
         },
     }
 }
@@ -890,8 +322,7 @@ fn seams(turn: f64, range: [f64; 2], most: u64, out: &mut Vec<f64>) -> Result<()
 
 /// The values of one surface parameter, within `range`, at which the lifted
 /// curve is cut: knot lines and domain borders of a spline surface, the seam
-/// of a periodic chart, and the pole lines of a sphere or a cone. A sampled
-/// surface states its own lines and periods.
+/// of a periodic chart, and the pole lines of a sphere or a cone.
 fn cut_lines(
     surface: &Surface64,
     axis: usize,
@@ -919,20 +350,6 @@ fn cut_lines(
                     _ => &[],
                 };
                 out.extend(poles.iter().copied().filter(|pole| within(*pole)));
-            }
-        }
-        Surface64::Sampled(sampled) => {
-            out.extend(
-                sampled.lines[axis]
-                    .iter()
-                    .copied()
-                    .filter(|line| within(*line)),
-            );
-            if let Some(turn) = sampled.periods[axis] {
-                if !(turn.is_finite() && turn > 0.0) {
-                    return Err(unsupported("a sampled surface has no finite period"));
-                }
-                seams(turn, range, most, out)?;
             }
         }
     }
@@ -1042,7 +459,6 @@ fn breaks(search: &mut Search<'_>, hints: &Hints, dec: &mut Decider) -> Result<V
     let mut cuts = vec![lo, hi];
     match &lifted.curve {
         Curve64::Spline(spline) => cuts.extend(spline.knots.iter().copied().filter(inside)),
-        Curve64::Sampled(sampled) => cuts.extend(sampled.breaks.iter().copied().filter(inside)),
         Curve64::Line { .. } | Curve64::Conic { .. } => (),
     }
     if let Face64::Native(spline) = &lifted.face {
@@ -1142,16 +558,12 @@ impl Search<'_> {
     }
 
     fn sample(&mut self, t: f64) -> Result<Sample, Refusal> {
-        // The evaluation's own unit and what a sampled carrier states for
-        // it, taken before the evaluation is made.
-        let stated = self.lifted.sample_work() - 1;
-        if self.spent() >= self.limit || stated > self.limit - self.spent() - 1 {
+        if self.spent() >= self.limit {
             return Err(work_cap(
                 "an edge spent its work allowance before its gap was resolved",
             ));
         }
         self.evaluations += 1;
-        self.other += stated;
         let lift::Bounded { value, error } = self.lifted.residual(t);
         Ok(Sample {
             t,
@@ -1278,7 +690,7 @@ fn under_allowance<T>(
     let lifted = lift::lift(copies, dec)?;
     // The closing probes of the rounding allowance count inside the same cap,
     // so they are set aside before the first sample.
-    let Some(limit) = limits.work.checked_sub(lifted.closing_work()) else {
+    let Some(limit) = limits.work.checked_sub(lift::ALLOWANCE_EVALUATIONS) else {
         return Err(work_cap(
             "the work allowance of an edge is smaller than its closing probes",
         ));
@@ -1362,10 +774,8 @@ fn search_edge(
     // planning left of the allowance: its samples, the first tail transform
     // of each piece and, on a spline surface, one domain probe per piece.
     let probes = u64::from(matches!(lifted.surface, Surface64::Spline(_)));
-    // Each sample counts its own unit and what a sampled carrier states.
-    let each = lifted.sample_work();
-    let planned_work = plan.iter().fold(each, |sum, piece| {
-        sum.saturating_add((piece.points as u64 + 1).saturating_mul(each))
+    let planned_work = plan.iter().fold(1, |sum: u64, piece| {
+        sum.saturating_add(piece.points as u64 + 1)
             .saturating_add(numeric::chebyshev_tail_pairs(piece.points) + probes)
     });
     if planned_work > search.left() {
@@ -1566,46 +976,6 @@ fn polish<S: Peak>(
     Ok(best)
 }
 
-/// The gap at the two ends of an edge alone, for a face copy that is
-/// declared only there.
-///
-/// `limits` is what the use's edge has left of its one allowance when another
-/// measurement of the same use came first. The two end samples and the
-/// closing probes draw on it, and it refuses by name like [`measure`].
-pub fn measure_ends(
-    copies: &EdgeCopies<'_>,
-    limits: Limits,
-    dec: &mut Decider,
-) -> Result<GapMeasure, Refusal> {
-    measure_ends_counted(copies, limits, &mut 0, dec)
-}
-
-/// [`measure_ends`], with the work counted added to `spent` whether or not
-/// the reading finished.
-pub(in crate::numerical) fn measure_ends_counted(
-    copies: &EdgeCopies<'_>,
-    limits: Limits,
-    spent: &mut u64,
-    dec: &mut Decider,
-) -> Result<GapMeasure, Refusal> {
-    under_allowance(copies, limits, spent, dec, |search, dec| {
-        let [first, last] = search.lifted.parameters;
-        let ends = [search.sample(first)?, search.sample(last)?];
-        let best = if ends[1].squared > ends[0].squared {
-            ends[1]
-        } else {
-            ends[0]
-        };
-        finish(
-            search,
-            best,
-            (0.0, None, Method::EndsOnly),
-            (Vec::new(), Vec::new()),
-            dec,
-        )
-    })
-}
-
 fn finish(
     search: &mut Search<'_>,
     best: Sample,
@@ -1626,8 +996,6 @@ fn finish(
     let (allowance, evaluations) = search.lifted.allowance(best.t, reach);
     debug_assert!(evaluations <= lift::ALLOWANCE_EVALUATIONS);
     search.evaluations += evaluations;
-    // What the sampled carriers state for the points those probes read.
-    search.other += search.lifted.closing_work() - lift::ALLOWANCE_EVALUATIONS;
     search.settle(dec)?;
     Ok(GapMeasure {
         raw_mm: best.squared.sqrt(),
@@ -1771,7 +1139,7 @@ fn polynomial_residual(lifted: &Lifted) -> Option<usize> {
     let curve = match &lifted.curve {
         Curve64::Line { .. } => true,
         Curve64::Spline(spline) => spline.even(),
-        Curve64::Conic { .. } | Curve64::Sampled(_) => false,
+        Curve64::Conic { .. } => false,
     };
     let face = match &lifted.face {
         Face64::Native(spline) => spline.even(),
@@ -1780,7 +1148,7 @@ fn polynomial_residual(lifted: &Lifted) -> Option<usize> {
     let surface = match &lifted.surface {
         Surface64::Plane { .. } => true,
         Surface64::Spline(net) => net.even(),
-        Surface64::Revolved { .. } | Surface64::Sampled(_) => false,
+        Surface64::Revolved { .. } => false,
     };
     let degree = shape(lifted).composed_degree();
     (curve && face && surface && (1..=MOST_POLYNOMIAL_DEGREE).contains(&degree)).then_some(degree)

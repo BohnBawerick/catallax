@@ -19,12 +19,8 @@ use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineBoundary, SplineSupport,
     Surface,
 };
-use catallax_topology::Sense;
-use catallax_topology::numerical::{
-    CopyRule, CopySource, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace,
-    NumericalNativeTrim, NumericalOptions, NumericalTrim, NumericalVertex, tolerance,
-};
-use std::collections::BTreeMap;
+use catallax_topology::numerical::{CopyRule, CopySource, CopyTag, NumericalOptions, tolerance};
+use catallax_topology::{BodyEdit, EdgeUse, Sense, UseCopy};
 use std::sync::Arc;
 
 /// Reads a cage and checks that it is legal.
@@ -203,24 +199,13 @@ pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<Hel
         .iter()
         .map(|face| support(face, dec))
         .collect::<Result<Vec<_>, _>>()?;
-    let vertices: Vec<NumericalVertex> = cage
-        .fans()
-        .iter()
-        .zip(cage.point_ids())
-        .map(|(fan, id)| {
-            let [f, corner] = fan[0];
-            let (n, controls) = (exact[f].count, &exact[f].controls);
-            NumericalVertex {
-                key: format!("{step}/point/{id}"),
-                position: controls[[0, n * (n - 1), n * n - 1, n - 1][corner]].clone(),
-            }
-        })
-        .collect();
-    let keys: Vec<String> = exact
-        .iter()
-        .map(|face| format!("{step}/face/{}", face.id))
-        .collect();
-    let mut edges = Vec::with_capacity(cage.edges().len());
+    let mut edit = BodyEdit::new();
+    for (fan, id) in cage.fans().iter().zip(cage.point_ids()) {
+        let [f, corner] = fan[0];
+        let (n, controls) = (exact[f].count, &exact[f].controls);
+        let place = [0, n * (n - 1), n * n - 1, n - 1][corner];
+        edit.add_vertex(&format!("{step}/point/{id}"), controls[place].clone());
+    }
     let mut uses = vec![[None; 4]; exact.len()];
     for (index, edge) in cage.edges().iter().enumerate() {
         // The face cut into more pieces gives the curve. Sides two and three
@@ -243,12 +228,12 @@ pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<Hel
         // By the lesser number first, whatever order the cage lists them in.
         let mut beside = edge.faces.map(|f| exact[f].id);
         beside.sort_unstable();
-        edges.push(NumericalEdge {
-            key: format!("{step}/edge/{}/{}", beside[0], beside[1]),
-            curve: Curve::BSpline(BSplineCurve::boundary(atlases[face].source(), boundary)),
-            vertices: ends,
-            parameters: [Rational::zero(), Rational::one()],
-        });
+        edit.add_edge(
+            &format!("{step}/edge/{}/{}", beside[0], beside[1]),
+            Curve::BSpline(BSplineCurve::boundary(atlases[face].source(), boundary)),
+            ends,
+            [Rational::zero(), Rational::one()],
+        )?;
         for k in 0..2 {
             uses[edge.faces[k]][edge.sides[k]] = Some((index, (k == owner) == forward, k == owner));
         }
@@ -257,10 +242,7 @@ pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<Hel
         let at = |x: bool| if x { Rational::one() } else { Rational::zero() };
         [at(k == 1 || k == 2), at(k >= 2)]
     };
-    let mut faces = Vec::with_capacity(exact.len());
-    let mut native = Vec::with_capacity(4 * exact.len());
-    let mut origins = BTreeMap::new();
-    for ((face, atlas), (key, uses)) in exact.iter().zip(atlases).zip(keys.iter().zip(uses)) {
+    for ((face, atlas), uses) in exact.iter().zip(atlases).zip(uses) {
         let mut row = Vec::with_capacity(4);
         for (side, used) in uses.into_iter().enumerate() {
             let (edge, same, own) = used.expect("every side of a legal cage is an edge");
@@ -283,56 +265,39 @@ pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<Hel
                 let [u, v] = uv.clone().map(Real::from);
                 Point3::new(u, v, Real::zero())
             };
-            native.push(NumericalNativeTrim {
-                face: key.clone(),
-                boundary: 0,
-                use_index: side,
-                edge: edges[edge].key.clone(),
-                curve: BSplineCurve::new(
-                    1,
-                    [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
-                    vec![place(start), place(end)],
-                    vec![Real::one(); 2],
-                    dec,
-                )?,
-                tag: tag.clone(),
-            });
-            row.push(NumericalTrim {
+            let copy = BSplineCurve::new(
+                1,
+                [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+                vec![place(start), place(end)],
+                vec![Real::one(); 2],
+                dec,
+            )?;
+            row.push(EdgeUse {
                 edge,
                 sense: if same { Sense::Same } else { Sense::Reversed },
-                uv,
+                copy: UseCopy::Curve(copy),
                 tag,
             });
         }
-        origins.insert(
-            key.clone(),
-            vec![Origin {
-                step: step.clone(),
-                role: Role::Form { face: face.id },
-            }],
-        );
-        faces.push(NumericalFace {
-            key: key.clone(),
-            surface: Surface::BSpline(SplineSupport::RationalAtlas(atlas)),
-            sense: Sense::Same,
-            loops: vec![row],
-        });
+        let origin = Origin {
+            step: step.clone(),
+            role: Role::Form { face: face.id },
+        };
+        edit.add_face(
+            &format!("{step}/face/{}", face.id),
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)),
+            Sense::Same,
+            &[row],
+            vec![origin],
+        )?;
     }
-    let positions: Vec<[Rational; 3]> = vertices.iter().map(|v| v.position.clone()).collect();
-    let floor = tolerance::BodyFrame::of_points(&positions).floor_mm();
+    let floor = model_body::floor_mm(&edit)?;
     let options = NumericalOptions {
         tolerance_mm: tolerance::own_fitted(&floor, None).cap_mm,
         vertex_tolerance_mm: None,
     };
-    let definition = NumericalDefinition {
-        name: step.to_string(),
-        vertices,
-        edges,
-        faces,
-    };
-    let shells = model_body::one_shell(&definition);
-    let built = model_body::build(&definition, &native, &shells, &origins)?;
-    let held = built.admit(&definition, floor, options, Apart::Proved, dec)?;
+    let shells = edit.one_shell();
+    let held = model_body::admit(edit, &shells, floor, options, Apart::Proved, dec)?;
     // A wall that thin may be one that a file cannot say. Such a form is
     // refused here, and not when it is saved.
     if thin_walled(&drawn(&cage, &layout)) {

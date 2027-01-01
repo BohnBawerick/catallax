@@ -20,16 +20,16 @@ fn unit(vector: &catallax_shapes::Vector3, dec: &Decider) -> Result<[f64; 3], Re
 }
 
 fn area(
-    face: &NumericalFace,
-    boundary: &[NumericalTrim],
-    edges: &[NumericalEdge],
+    surface: &Surface,
+    boundary: &[EdgeUse],
+    edit: &BodyEdit,
     normal: [f64; 3],
     dec: &mut Decider,
 ) -> Result<f64, Refusal> {
     let Some(first) = boundary.first() else {
         return Ok(0.0);
     };
-    let origin = &first.uv[0];
+    let origin = &ends(first)[0];
     let relative = |uv: &[Rational; 2]| {
         std::array::from_fn::<_, 2, _>(|i| (&uv[i] - &origin[i]).to_f64_nearest())
     };
@@ -37,14 +37,12 @@ fn area(
     let mut area = 0.0;
     for trim in boundary {
         dec.charge_work(1)?;
-        let edge = &edges[trim.edge];
-        let mut parameters = edge.parameters.each_ref();
+        let mut parameters = edit.parameters(trim.edge);
         if trim.sense == Sense::Reversed {
             parameters.reverse();
         }
-        let a = relative(&trim.uv[0]);
-        let b = relative(&trim.uv[1]);
-        match &edge.curve {
+        let [a, b] = ends(trim).each_ref().map(relative);
+        match edit.curve(trim.edge) {
             Curve::Circle(circle) => {
                 let angle = (parameters[1] - parameters[0]).to_f64_nearest();
                 let projection = dot(normal, unit(&circle.normal, dec)?);
@@ -76,7 +74,7 @@ fn area(
                             b
                         } else {
                             let point = curve.sample(&t, BITS, dec)?;
-                            let uv = face.surface.parameters_of(&point, dec)?.ok_or_else(|| {
+                            let uv = surface.parameters_of(&point, dec)?.ok_or_else(|| {
                                 fit_failure("a planar boundary has no finite parameter projection")
                             })?;
                             relative(&uv.map(|v| v.mid()))
@@ -107,25 +105,26 @@ fn area(
 }
 
 pub(super) fn outer_first(
-    face: &mut NumericalFace,
-    edges: &[NumericalEdge],
+    surface: &Surface,
+    loops: &mut [Vec<EdgeUse>],
+    edit: &BodyEdit,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    let Surface::Plane(plane) = &face.surface else {
+    let Surface::Plane(plane) = surface else {
         return Ok(());
     };
-    if face.loops.len() < 2 {
+    if loops.len() < 2 {
         return Ok(());
     }
     let normal = unit(&plane.normal, dec)?;
     let mut largest = (0, -1.0);
-    for (index, boundary) in face.loops.iter().enumerate() {
-        let magnitude = area(face, boundary, edges, normal, dec)?.abs();
+    for (index, boundary) in loops.iter().enumerate() {
+        let magnitude = area(surface, boundary, edit, normal, dec)?.abs();
         if magnitude > largest.1 {
             largest = (index, magnitude);
         }
     }
-    face.loops.swap(0, largest.0);
+    loops.swap(0, largest.0);
     Ok(())
 }
 
@@ -150,62 +149,34 @@ mod tests {
         };
         let half = Ball::pi(BITS).mid();
         let turn = half.mul_pow2(1);
-        let edges = vec![
-            NumericalEdge {
-                key: "inner".into(),
-                curve: circle(1),
-                parameters: [q(0), turn.clone()],
-                vertices: [0, 0],
-            },
-            NumericalEdge {
-                key: "outer-first-half".into(),
-                curve: circle(3),
-                parameters: [q(0), half.clone()],
-                vertices: [1, 2],
-            },
-            NumericalEdge {
-                key: "outer-second-half".into(),
-                curve: circle(3),
-                parameters: [half, turn],
-                vertices: [2, 1],
-            },
-        ];
+        let mut edit = BodyEdit::new();
+        for x in [1, 3, -3] {
+            edit.add_vertex("", [q(x), q(0), q(0)]);
+        }
+        for (radius, ends, parameters) in [
+            (1, [0, 0], [q(0), turn.clone()]),
+            (3, [1, 2], [q(0), half.clone()]),
+            (3, [2, 1], [half, turn]),
+        ] {
+            edit.add_edge("", circle(radius), ends, parameters).unwrap();
+        }
         let point = |x: i64| [q(x), q(0)];
-        let mut face = NumericalFace {
-            key: "unordered-annulus".into(),
-            surface: Surface::Plane(Plane {
-                origin: center,
-                normal,
-                ref_dir: reference,
-            }),
-            sense: Sense::Same,
-            loops: vec![
-                vec![NumericalTrim {
-                    tag: catallax_topology::numerical::CopyTag::Independent,
-                    edge: 0,
-                    sense: Sense::Reversed,
-                    uv: [point(1), point(1)],
-                }],
-                vec![
-                    NumericalTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        edge: 1,
-                        sense: Sense::Same,
-                        uv: [point(3), point(-3)],
-                    },
-                    NumericalTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        edge: 2,
-                        sense: Sense::Same,
-                        uv: [point(-3), point(3)],
-                    },
-                ],
-            ],
+        let own = |edge: usize, sense: Sense, [a, b]: [i64; 2]| {
+            EdgeUse::new(edge, sense, UseCopy::Straight([point(a), point(b)]))
         };
+        let surface = Surface::Plane(Plane {
+            origin: center,
+            normal,
+            ref_dir: reference,
+        });
+        let mut loops = vec![
+            vec![own(0, Sense::Reversed, [1, 1])],
+            vec![own(1, Sense::Same, [3, -3]), own(2, Sense::Same, [-3, 3])],
+        ];
         let mut dec = Decider::default();
-        outer_first(&mut face, &edges, &mut dec).unwrap();
-        let outer = area(&face, &face.loops[0], &edges, [0.0, 0.0, 1.0], &mut dec).unwrap();
-        let inner = area(&face, &face.loops[1], &edges, [0.0, 0.0, 1.0], &mut dec).unwrap();
+        outer_first(&surface, &mut loops, &edit, &mut dec).unwrap();
+        let outer = area(&surface, &loops[0], &edit, [0.0, 0.0, 1.0], &mut dec).unwrap();
+        let inner = area(&surface, &loops[1], &edit, [0.0, 0.0, 1.0], &mut dec).unwrap();
         assert!((outer - 18.0 * std::f64::consts::PI).abs() < 1e-12);
         assert!((inner + 2.0 * std::f64::consts::PI).abs() < 1e-12);
     }

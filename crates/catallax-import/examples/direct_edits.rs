@@ -162,7 +162,8 @@ fn main() {
         let mut files = Vec::new();
         for (name, solid) in [("before.step", &before), ("after.step", &after)] {
             let bytes = if let Some(fitted) = solid.admission() {
-                write_fitted(fitted.body(), None, &mut dec)?.bytes
+                let body = fitted.body();
+                write_fitted(&body.model, body.body, &body.options.tolerance_mm, &mut dec)?.bytes
             } else if let Some(stated) = solid.stated() {
                 stated.bytes.clone()
             } else if let Some((model, body)) = opened.exact(0) {
@@ -187,7 +188,7 @@ fn main() {
     save(
         "report.json",
         &json!({"outcome":"exported","authority":"numerical","source_sha256":after.source_sha256(),
-        "tolerance_mm":admission.body().options().tolerance_mm.to_string(),"work_limit":100_000_000,
+        "tolerance_mm":admission.body().options.tolerance_mm.to_string(),"work_limit":100_000_000,
         "open_work":open_work.used,"prepare_work":prepare_work,"edit_total_work":edit_work.used,
         "export_work":export_work.used,"exhausted":edit_work.exhausted||export_work.exhausted,
         "before_faces":before.faces().len(),"after_faces":after.faces().len(),

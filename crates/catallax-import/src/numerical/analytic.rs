@@ -2,7 +2,8 @@
 
 use super::*;
 use catallax_numbers::Ball;
-use catallax_shapes::{Circle, Cylinder};
+use catallax_shapes::{BSplineCurve, Circle, Cylinder};
+use catallax_topology::{BodyEdit, EdgeUse, UseCopy, UseEnds};
 mod arcs;
 pub(super) mod constructed;
 mod ellipses;
@@ -140,27 +141,79 @@ fn parameters(
     })
 }
 
+/// A use of an edge while a face is laid out, with the places where it starts and ends
+/// and its own curve where it is not straight between them.
+#[derive(Clone)]
+struct Placed {
+    edge: usize,
+    sense: Sense,
+    uv: UseEnds,
+    curve: Option<BSplineCurve>,
+}
+
+impl Placed {
+    fn straight(edge: usize, sense: Sense, uv: UseEnds) -> Self {
+        Self {
+            edge,
+            sense,
+            uv,
+            curve: None,
+        }
+    }
+
+    /// Moves the use along one axis of the face's parameters.
+    fn shift(&mut self, axis: usize, by: &Rational, dec: &mut Decider) -> Result<(), ImportError> {
+        for uv in &mut self.uv {
+            uv[axis] = &uv[axis] + by;
+        }
+        if let Some(curve) = &mut self.curve
+            && !by.is_zero()
+        {
+            let by = Real::from(by.clone());
+            let controls = curve.controls().map(|p| {
+                let [mut u, mut v] = [p.x.clone(), p.y.clone()];
+                let moved = if axis == 0 { &mut u } else { &mut v };
+                *moved = &*moved + &by;
+                catallax_shapes::Point3::new(u, v, p.z.clone())
+            });
+            *curve = BSplineCurve::new(
+                curve.degree(),
+                curve.knots().to_vec(),
+                controls.collect(),
+                curve.weights().cloned().collect(),
+                dec,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn used(self, flat: bool) -> EdgeUse {
+        let copy = match self.curve {
+            _ if flat => UseCopy::Foot,
+            Some(curve) => UseCopy::Curve(curve),
+            None => UseCopy::Straight(self.uv),
+        };
+        EdgeUse::new(self.edge, self.sense, copy)
+    }
+}
+
 fn add_vertex(
-    definition: &mut n::NumericalDefinition,
+    edit: &mut BodyEdit,
     indices: &mut BTreeMap<String, usize>,
     source: &crate::Vertex,
     dec: &mut Decider,
 ) -> Result<usize, ImportError> {
     dec.charge_work(1)?;
     if let Some(index) = indices.get(&source.name) {
-        if definition.vertices[*index].position != source.point {
+        if edit.position(*index)? != source.point {
             return Err(unsupported(
                 "one source vertex has inconsistent definitions",
             ));
         }
         return Ok(*index);
     }
-    let index = definition.vertices.len();
+    let index = edit.add_vertex(&source.name, source.point.clone());
     indices.insert(source.name.clone(), index);
-    definition.vertices.push(n::NumericalVertex {
-        key: source.name.clone(),
-        position: source.point.clone(),
-    });
     Ok(index)
 }
 
@@ -223,19 +276,14 @@ fn curve(
     }
 }
 
-fn definition(
+/// The faces of a solid laid out. An elliptic arc on a cylinder gets a fitted u/v curve.
+fn laid_out(
     solid: &Solid,
     repairs: &mut Vec<NumericalTopologyRepair>,
-    fitted: &mut Vec<n::NumericalNativeTrim>,
     options: &n::NumericalOptions,
     dec: &mut Decider,
-) -> Result<n::NumericalDefinition, ImportError> {
-    let mut result = n::NumericalDefinition {
-        name: solid.name.clone(),
-        vertices: Vec::new(),
-        edges: Vec::new(),
-        faces: Vec::new(),
-    };
+) -> Result<BodyEdit, ImportError> {
+    let mut result = BodyEdit::new();
     let mut vertices = BTreeMap::new();
     let mut edges = BTreeMap::<String, usize>::new();
     let mut source_curves = BTreeMap::new();
@@ -262,7 +310,7 @@ fn definition(
         // again with each loop starting one turn up.
         let lifted = std::cell::Cell::new(false);
         let start_u = |uv: &mut [Rational; 2],
-                       previous: Option<&n::NumericalTrim>,
+                       previous: Option<&Placed>,
                        dec: &mut Decider|
          -> Result<(), ImportError> {
             if let Some(previous) = previous {
@@ -277,7 +325,6 @@ fn definition(
             }
             Ok(())
         };
-        let natives = fitted.len();
         let mut loops;
         loop {
             loops = Vec::new();
@@ -288,7 +335,7 @@ fn definition(
                     ));
                 }
                 for chain in crate::build::chains(&face.name, bound.orientation, &bound.edges)? {
-                    let mut trims = Vec::<n::NumericalTrim>::new();
+                    let mut trims = Vec::<Placed>::new();
                     for (source, forward) in chain {
                         let ends = [
                             add_vertex(&mut result, &mut vertices, &source.start, dec)?,
@@ -296,9 +343,8 @@ fn definition(
                         ];
                         let (curve, ts) = curve(source, dec)?;
                         let index = if let Some(index) = edges.get(&source.edge) {
-                            let prior = &result.edges[*index];
-                            if prior.vertices != ends
-                                || prior.parameters != ts
+                            if result.edge_ends(*index) != ends
+                                || result.parameters(*index) != ts.each_ref()
                                 || source_curves.get(&source.edge) != Some(&source.curve)
                             {
                                 return Err(unsupported(
@@ -307,13 +353,7 @@ fn definition(
                             }
                             *index
                         } else {
-                            let index = result.edges.len();
-                            result.edges.push(n::NumericalEdge {
-                                key: source.edge.clone(),
-                                curve,
-                                vertices: ends,
-                                parameters: ts,
-                            });
+                            let index = result.add_edge(&source.edge, curve, ends, ts)?;
                             edges.insert(source.edge.clone(), index);
                             source_curves.insert(source.edge.clone(), source.curve.clone());
                             index
@@ -339,23 +379,13 @@ fn definition(
                                     start_u(&mut start, trims.last(), dec)?;
                                     let end = parameters(b, face, dec)?;
                                     fits_an_arc = true;
-                                    let uv = arcs::CylinderChart::new(frame, radius)?.trim(
-                                        face,
-                                        loops.len(),
-                                        trims.len(),
-                                        &result.edges[index],
-                                        [start, end],
-                                        sense,
-                                        options,
-                                        fitted,
-                                        dec,
-                                    )?;
-                                    trims.push(n::NumericalTrim {
-                                        tag: catallax_topology::numerical::CopyTag::Independent,
-                                        edge: index,
-                                        sense,
-                                        uv,
-                                    });
+                                    let chart = arcs::CylinderChart::new(frame, radius)?;
+                                    let ends = [start, end];
+                                    trims.push(
+                                        chart.trim(
+                                            face, &result, index, ends, sense, options, dec,
+                                        )?,
+                                    );
                                     continue;
                                 }
                                 crate::Surface::Plane(_) => {}
@@ -376,48 +406,31 @@ fn definition(
                                 }
                             }
                             end = toroids::unwrap_end(
-                                &result.edges[index],
-                                face,
-                                forward,
-                                &start,
-                                end,
-                                dec,
+                                &result, index, face, forward, &start, end, dec,
                             )?;
                         } else if matches!(
                             face.surface,
                             crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
                         ) {
                             start_u(&mut start, trims.last(), dec)?;
-                            let edge = &result.edges[index];
-                            if edge.vertices[0] == edge.vertices[1] {
+                            if ends[0] == ends[1] {
                                 let delta =
                                     rim_delta(source, face, forward, &options.tolerance_mm, dec)?;
                                 end[0] = &start[0] + &delta;
                             } else {
-                                let t = (&edge.parameters[0] + &edge.parameters[1])
-                                    / Rational::from_i64(2);
-                                let p = edge
-                                    .curve
+                                let [from, to] = result.parameters(index);
+                                let t = (from + to) / Rational::from_i64(2);
+                                let p = result
+                                    .curve(index)
                                     .evaluate(&Ball::from_rational(&t, BITS), dec)?
-                                    .ok_or_else(|| {
-                                    unsupported("analytic edge has no evaluator")
-                                })?;
+                                    .ok_or_else(|| unsupported("analytic edge has no evaluator"))?;
                                 let p = p.each_ref().map(Ball::mid);
                                 let middle =
                                     near(parameters(&p, face, dec)?[0].clone(), &start[0], dec)?;
                                 end[0] = near(end[0].clone(), &middle, dec)?;
                             }
                         }
-                        trims.push(n::NumericalTrim {
-                            tag: catallax_topology::numerical::CopyTag::Independent,
-                            edge: index,
-                            sense: if forward {
-                                Sense::Same
-                            } else {
-                                Sense::Reversed
-                            },
-                            uv: [start, end],
-                        });
+                        trims.push(Placed::straight(index, sense, [start, end]));
                     }
                     loops.push(trims);
                 }
@@ -430,11 +443,10 @@ fn definition(
                 && !loops
                     .iter()
                     .flatten()
-                    .flat_map(|trim: &n::NumericalTrim| &trim.uv)
+                    .flat_map(|trim: &Placed| &trim.uv)
                     .any(|point| point[0].sign() == Sign::Positive)
             {
                 lifted.set(true);
-                fitted.truncate(natives);
                 continue;
             }
             break;
@@ -471,16 +483,17 @@ fn definition(
         ));
     }
     for (face, surface, loops) in built {
-        result.faces.push(n::NumericalFace {
-            key: face.name.clone(),
-            surface,
-            sense: if face.same_sense {
-                Sense::Same
-            } else {
-                Sense::Reversed
-            },
-            loops,
-        });
+        let sense = if face.same_sense {
+            Sense::Same
+        } else {
+            Sense::Reversed
+        };
+        let flat = matches!(surface, Surface::Plane(_));
+        let loops: Vec<Vec<_>> = loops
+            .into_iter()
+            .map(|row| row.into_iter().map(|own| own.used(flat)).collect())
+            .collect();
+        result.add_face(&face.name, surface, sense, &loops, Vec::new())?;
     }
     Ok(result)
 }
@@ -550,8 +563,8 @@ fn rim_delta(
 /// decimals leave. Numerical admission measures the seam's actual gap.
 #[allow(clippy::too_many_arguments)]
 fn join_rims(
-    definition: &mut n::NumericalDefinition,
-    loops: &mut Vec<Vec<n::NumericalTrim>>,
+    edit: &mut BodyEdit,
+    loops: &mut Vec<Vec<Placed>>,
     solid: &Solid,
     face: &crate::Face,
     tolerance: &Rational,
@@ -561,12 +574,12 @@ fn join_rims(
     use crate::planar_arithmetic as a;
     // A band's two complete rims, each a whole bound of one closed conic. Any
     // other bound is a hole in the band, such as a recess cut into a bar.
-    let rim = |boundary: &Vec<n::NumericalTrim>| {
+    let rim = |boundary: &Vec<Placed>| {
         let [trim] = boundary.as_slice() else {
             return false;
         };
-        let e = &definition.edges[trim.edge];
-        e.vertices[0] == e.vertices[1] && matches!(e.curve, Curve::Circle(_))
+        let [start, end] = edit.edge_ends(trim.edge);
+        start == end && matches!(edit.curve(trim.edge), Curve::Circle(_))
     };
     let found: Vec<usize> = (0..loops.len()).filter(|&i| rim(&loops[i])).collect();
     let [lower, upper] = found[..] else {
@@ -578,13 +591,10 @@ fn join_rims(
     dec.charge_work(1)?;
     let first = loops[lower][0].clone();
     let mut second = loops[upper][0].clone();
-    let rims = [
-        &definition.edges[first.edge],
-        &definition.edges[second.edge],
-    ];
-    let vertices = [rims[0].vertices[0], rims[1].vertices[0]];
-    let start = &definition.vertices[vertices[0]].position;
-    let end = &definition.vertices[vertices[1]].position;
+    let rims = [first.edge, second.edge];
+    let vertices = rims.map(|edge| edit.edge_ends(edge)[0]);
+    let start = &edit.position(vertices[0])?;
+    let end = &edit.position(vertices[1])?;
     let delta = a::sub(end, start, dec)?;
     let same_generator = match &face.surface {
         crate::Surface::Cylinder(frame, _) => {
@@ -609,16 +619,13 @@ fn join_rims(
         ));
     }
     let shift = &first.uv[1][0] - &second.uv[0][0];
-    for uv in &mut second.uv {
-        uv[0] = &uv[0] + &shift;
-    }
-    let seam = definition.edges.len();
+    second.shift(0, &shift, dec)?;
     let key = format!("derived:{}:periodic-seam", face.name);
     repairs.push(NumericalTopologyRepair {
         solid: solid.name.clone(),
         face: face.name.clone(),
-        source_rim_edges: rims.map(|edge| edge.key.clone()),
-        source_vertices: vertices.map(|v| definition.vertices[v].key.clone()),
+        source_rim_edges: rims.map(|edge| edit.edge_key(edge).to_owned()),
+        source_vertices: vertices.map(|v| edit.vertex_key(v).to_owned()),
         derived_seam_edge: key.clone(),
         method: if matches!(face.surface, crate::Surface::Cone(..)) {
             "paired_cone_generatrix/1"
@@ -627,15 +634,11 @@ fn join_rims(
         }
         .into(),
     });
-    definition.edges.push(n::NumericalEdge {
-        key,
-        curve: Curve::Line(Line {
-            origin: point(start),
-            dir: vector(&delta),
-        }),
-        parameters: [Rational::zero(), Rational::one()],
-        vertices,
+    let line = Curve::Line(Line {
+        origin: point(start),
+        dir: vector(&delta),
     });
+    let seam = edit.add_edge(&key, line, vertices, [Rational::zero(), Rational::one()])?;
     // Each hole moves by whole turns to lie strictly inside the cell between
     // the seam's two uses. A hole the seam crosses stays where it is, and the
     // admitted cell refuses it.
@@ -663,27 +666,19 @@ fn join_rims(
                 .map(|turns| turn() * Rational::from_i64(turns))
                 .find(|shift| &lo + shift > low && &hi + shift < high)
         {
-            for uv in boundary.iter_mut().flat_map(|trim| &mut trim.uv) {
-                uv[0] = &uv[0] + &shift;
+            for own in &mut boundary {
+                own.shift(0, &shift, dec)?;
             }
         }
         holes.push(boundary);
     }
+    let up = [first.uv[1].clone(), second.uv[0].clone()];
+    let down = [second.uv[1].clone(), first.uv[0].clone()];
     *loops = vec![vec![
-        first.clone(),
-        n::NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            edge: seam,
-            sense: Sense::Same,
-            uv: [first.uv[1].clone(), second.uv[0].clone()],
-        },
-        second.clone(),
-        n::NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            edge: seam,
-            sense: Sense::Reversed,
-            uv: [second.uv[1].clone(), first.uv[0].clone()],
-        },
+        first,
+        Placed::straight(seam, Sense::Same, up),
+        second,
+        Placed::straight(seam, Sense::Reversed, down),
     ]];
     loops.extend(holes);
     Ok(())

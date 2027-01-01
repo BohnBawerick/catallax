@@ -32,7 +32,7 @@ use catallax_shapes::binary64::{CurveForm, Round, SurfaceForm};
 
 use crate::crossing::meeting;
 use crate::lines::{Hit, Lines, Skin};
-use crate::numerical::tolerance::{PAIR_ERROR_DIVISOR, PairVerdict, pair_verdict};
+use crate::numerical::tolerance::{PAIR_ERROR_DIVISOR, too_close};
 use crate::pieces::{Piece, Shape, Tree, chords, clipped, middle, seen, tiles};
 use crate::region::{Region, STEPS_PER_UNIT, Side, Unread};
 use crate::trace::TraceForm;
@@ -199,6 +199,45 @@ impl Model {
             self.record_check(body, BodyCheck::Tolerances);
         }
         Ok(out)
+    }
+
+    /// The least distance between two vertices, edges or faces of a body that share no
+    /// topology, of which one is not a face, where that is within `reach` millimetres:
+    /// the smallest thing on the body. A short edge shows as its two ends, and a sliver
+    /// as two of its edges.
+    pub fn least_distance_within(
+        &self,
+        body: BodyId,
+        reach: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<f64>, Refusal> {
+        let read = Read::new(self, body, 1, dec)?;
+        let (entities, pieces) = read.pieces(0.5 * reach / PAIR_ERROR_DIVISOR, dec)?;
+        let mut looked = 0;
+        let mut near = Vec::new();
+        Tree::new(&pieces).pairs(&pieces, &mut looked, &mut |i, j| {
+            let [i, j] = if pieces[i].of < pieces[j].of {
+                [i, j]
+            } else {
+                [j, i]
+            };
+            let (one, two) = (&entities[pieces[i].of], &entities[pieces[j].of]);
+            let faces = matches!((&one.what, &two.what), (What::Face(..), What::Face(..)));
+            if !faces && !one.touches(two) && !pieces[i].clear(&pieces[j], reach) {
+                near.push((i, j));
+            }
+        });
+        dec.charge_work(looked / STEPS_PER_UNIT + near.len() as u64)?;
+        let mut least: Option<f64> = None;
+        for (i, j) in near {
+            let (one, two) = (&entities[pieces[i].of], &entities[pieces[j].of]);
+            let found = read.gap(one, &pieces[i], two, &pieces[j], reach, dec);
+            dec.check_deadline_if_set()?;
+            if let Some((gap, _)) = found.filter(|(gap, _)| *gap <= reach) {
+                least = Some(least.map_or(gap, |least| least.min(gap)));
+            }
+        }
+        Ok(least)
     }
 
     /// The volume and the area of each shell of a solid, by its faces, or
@@ -457,6 +496,7 @@ impl<'a> Read<'a> {
         let mut widest = tolerance;
         // The tolerance of a vertex counts for how a loop goes on.
         let mut same = SAME_MM;
+        let mut corner = 0.0f64;
         let mut loops = Vec::new();
         for boundary in &stored.loops {
             let Loop::Coedges(coedges) = self.model.loop_(*boundary) else {
@@ -471,7 +511,7 @@ impl<'a> Read<'a> {
                 };
                 widest = widest.max(mm(edge.tolerance.as_ref()));
                 for vertex in [edge.start, edge.end].into_iter().flatten() {
-                    same = same.max(4.0 * mm(self.model.vertex(vertex).tolerance.as_ref()));
+                    corner = corner.max(mm(self.model.vertex(vertex).tolerance.as_ref()));
                 }
                 let trace = match self.model.trace(*coedge) {
                     Some(trace) => Some(TraceForm::of(trace, range, dec)?),
@@ -503,7 +543,10 @@ impl<'a> Read<'a> {
             }
             loops.push(sides);
         }
-        let room = same.max(2.0 * widest);
+        same = same.max(4.0 * corner);
+        // Two faces may put an edge this far apart at most. The pair rule leaves more
+        // than that on either side of the middle of a narrow face.
+        let room = SAME_MM.max(2.0 * widest.max(corner));
         Ok(
             Region::new(surface, along, loops, same, steps, dec)?.map(|region| Read64 {
                 region,
@@ -736,8 +779,7 @@ impl<'a> Read<'a> {
             let Some((gap, rounding)) = least else {
                 continue;
             };
-            let verdict = pair_verdict(one.tolerance, two.tolerance, gap, rounding);
-            if matches!(verdict, PairVerdict::Error | PairVerdict::Unresolved) {
+            if too_close(one.tolerance, two.tolerance, gap, rounding) {
                 faults.push(TopologyFault {
                     code: "topology.zones-touch",
                     detail: format!(
@@ -839,7 +881,7 @@ impl<'a> Read<'a> {
 
     /// Everything in pieces, with the faces as lines meet them.
     fn parts(&self, dec: &mut Decider) -> Result<Parts<'_>, Refusal> {
-        let (entities, pieces) = self.pieces(dec)?;
+        let (entities, pieces) = self.pieces(0.0, dec)?;
         let walls = self.walls();
         let places: BTreeMap<FaceId, usize> = walls
             .iter()
@@ -863,12 +905,22 @@ impl<'a> Read<'a> {
         })
     }
 
-    fn pieces(&self, dec: &mut Decider) -> Result<(Vec<Entity<'_>>, Vec<Piece>), Refusal> {
+    /// Every vertex, edge and face in pieces. The box of a piece is wider than it by the
+    /// tolerance there, or by `least` where that is more.
+    fn pieces(
+        &self,
+        least: f64,
+        dec: &mut Decider,
+    ) -> Result<(Vec<Entity<'_>>, Vec<Piece>), Refusal> {
         let mut entities = Vec::new();
         let mut pieces = Vec::new();
         for (vertex, p) in &self.points {
             let tolerance = mm(self.model.vertex(*vertex).tolerance.as_ref());
-            pieces.push(Piece::new(entities.len(), Shape::Point(*p), tolerance));
+            pieces.push(Piece::new(
+                entities.len(),
+                Shape::Point(*p),
+                tolerance.max(least),
+            ));
             entities.push(Entity {
                 what: What::Vertex(*vertex),
                 tolerance,
@@ -885,7 +937,7 @@ impl<'a> Read<'a> {
             let before = pieces.len();
             for part in curve.breaks(*range).windows(2) {
                 chords(curve, [part[0], part[1]], 0, &mut |shape| {
-                    pieces.push(Piece::new(entities.len(), shape, tolerance));
+                    pieces.push(Piece::new(entities.len(), shape, tolerance.max(least)));
                 });
             }
             dec.charge_work(1 + (pieces.len() - before) as u64 / 16)?;
@@ -926,7 +978,11 @@ impl<'a> Read<'a> {
                         [[u[0], u[1]], [v[0], v[1]]],
                         0,
                         &mut |shape| {
-                            pieces.push(Piece::new(entities.len(), shape, read.tolerance));
+                            pieces.push(Piece::new(
+                                entities.len(),
+                                shape,
+                                read.tolerance.max(least),
+                            ));
                         },
                     );
                 }

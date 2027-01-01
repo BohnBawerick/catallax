@@ -10,6 +10,10 @@
 // which name the crate from outside.
 #[cfg(test)]
 extern crate self as catallax_topology;
+/// A body as plain tables, for the tests here and under `tests/`.
+#[cfg(test)]
+#[path = "../tests/common/parts.rs"]
+mod parts;
 
 mod bezier_extrusion;
 mod build;

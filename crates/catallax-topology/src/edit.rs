@@ -9,14 +9,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use catallax_numbers::{Ball, Decider, MarkLog, Rational, Refusal};
+use catallax_numbers::{Ball, Decider, MarkLog, Rational, Real, Refusal};
 use catallax_recipe::Origin;
 use catallax_shapes::{BSplineCurve, Curve, Point3, PointDef, Surface};
 
 use crate::numerical::CopyTag;
 use crate::{
     Body, BodyId, BodyKind, Coedge, CoedgeId, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Sense,
-    Shell, Trace, TracePath, Vertex, VertexId,
+    Shell, Tolerance, Trace, TracePath, Vertex, VertexId,
 };
 
 /// The two places in the parameters of a face where a use of an edge starts and ends,
@@ -25,6 +25,7 @@ pub type UseEnds = [[Rational; 2]; 2];
 
 /// An edge's copy on a face.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // Most uses on a curved face have a curve.
 pub enum UseCopy {
     /// The foot of the edge itself, on a plane.
     Foot,
@@ -220,7 +221,7 @@ impl BodyEdit {
         origins: Vec<Origin>,
     ) -> Result<usize, Refusal> {
         let surface = self.model.geom_mut().add_surface(surface);
-        let id = self.new_face(surface, sense, loops, origins)?;
+        let id = self.new_face(surface, sense, loops, origins, None)?;
         self.model.set_face_key(id, key);
         self.faces.push(id);
         Ok(self.faces.len() - 1)
@@ -232,6 +233,7 @@ impl BodyEdit {
         sense: Sense,
         loops: &[Vec<EdgeUse>],
         origins: Vec<Origin>,
+        tolerance: Option<Tolerance>,
     ) -> Result<FaceId, Refusal> {
         let mut rows = Vec::with_capacity(loops.len());
         for row in loops {
@@ -245,7 +247,7 @@ impl BodyEdit {
             surface,
             sense,
             loops: rows,
-            tolerance: None,
+            tolerance,
         };
         Ok(self.model.add_named_face(face, origins))
     }
@@ -326,6 +328,207 @@ impl BodyEdit {
         }
     }
 
+    /// Where a vertex is. Its maker gave it as fractions.
+    pub fn position(&self, vertex: usize) -> Result<[Rational; 3], Refusal> {
+        let own = self.model.vertex(self.vertices[vertex]).point;
+        let at = self.model.geom().position(own);
+        let number = |value: &Real| {
+            let value = value.as_rational().or_else(|| value.plain_rational());
+            value.ok_or_else(|| missing("a coordinate of a vertex is not a fraction"))
+        };
+        Ok([number(&at.x)?, number(&at.y)?, number(&at.z)?])
+    }
+
+    /// The name of a vertex, empty where it has none.
+    pub fn vertex_key(&self, vertex: usize) -> &str {
+        let key = self.model.vertex_key(self.vertices[vertex]);
+        key.unwrap_or_default()
+    }
+
+    /// The name of an edge, empty where it has none.
+    pub fn edge_key(&self, edge: usize) -> &str {
+        self.model.edge_key(self.edges[edge]).unwrap_or_default()
+    }
+
+    /// The name of a face, empty where it has none.
+    pub fn face_key(&self, face: usize) -> &str {
+        self.model.face_key(self.faces[face]).unwrap_or_default()
+    }
+
+    /// The curve of an edge.
+    pub fn curve(&self, edge: usize) -> &Curve {
+        let own = self.model.edge(self.edges[edge]).curve;
+        self.model.geom().curve(own)
+    }
+
+    /// The surface of a face.
+    pub fn surface(&self, face: usize) -> &Surface {
+        let own = self.model.face(self.faces[face]).surface;
+        self.model.geom().surface(own)
+    }
+
+    /// The side of its surface that a face looks out of.
+    pub fn sense(&self, face: usize) -> Sense {
+        self.model.face(self.faces[face]).sense
+    }
+
+    /// Which recipe steps a face comes from.
+    pub fn origins(&self, face: usize) -> &[Origin] {
+        self.model.face_origins(self.faces[face])
+    }
+
+    /// Names the recipe steps that a face comes from.
+    pub fn set_origins(&mut self, face: usize, origins: Vec<Origin>) {
+        self.model.set_face_origins(self.faces[face], origins);
+    }
+
+    /// Every face in one shell.
+    pub fn one_shell(&self) -> Shells {
+        vec![vec![(0..self.faces.len()).collect()]]
+    }
+
+    /// The shells of the solid that the faces bound, told apart by where they lie: what
+    /// shared edges join is one shell, one that looks out is the outer shell of a lump, and
+    /// one that looks in is a hollow of the lump round it.
+    pub fn solid_shells(&self, dec: &mut Decider) -> Result<Shells, Refusal> {
+        let mut edges = Vec::with_capacity(self.faces.len());
+        for face in 0..self.faces.len() {
+            let uses = self.uses(face)?.into_iter().flatten();
+            edges.push(uses.map(|own| own.edge).collect::<Vec<_>>());
+        }
+        let shells = crate::numerical::joined_by_edges(edges.len(), |face| edges[face].clone());
+        if shells.len() < 2 {
+            return Ok(vec![shells]);
+        }
+        let wrong = |detail: &str| Refusal::new("numerical.shell-nesting", detail);
+        let trial = vec![shells.clone()];
+        let (model, body) = self.clone().finish(BodyKind::Solid, &trial)?;
+        let ids = &model.lump(model.body(body).lumps[0]).shells;
+        let places = model.shell_places(body, dec)?;
+        let places: Option<Vec<_>> = places.into_iter().collect();
+        let places = places.ok_or_else(|| {
+            wrong("no line says where one shell of the body lies among the others")
+        })?;
+        for place in &places {
+            if place.outward != (place.within.len() % 2 == 0) {
+                return Err(wrong(if place.outward {
+                    "one piece of the body lies in the material of another"
+                } else {
+                    "a hollow of the body does not lie in its material"
+                }));
+            }
+        }
+        let outer = (0..shells.len()).filter(|shell| places[*shell].outward);
+        let mut lumps: Vec<Vec<usize>> = outer.map(|shell| vec![shell]).collect();
+        for hollow in (0..shells.len()).filter(|shell| !places[*shell].outward) {
+            let round = lumps
+                .iter_mut()
+                .filter(|lump| places[hollow].within.contains(&ids[lump[0]]))
+                .max_by_key(|lump| places[lump[0]].within.len());
+            round
+                .ok_or_else(|| wrong("a hollow of the body does not lie in its material"))?
+                .push(hollow);
+        }
+        let lumps = lumps.into_iter();
+        let faces = |lump: Vec<usize>| lump.into_iter().map(|shell| shells[shell].clone());
+        Ok(lumps.map(|lump| faces(lump).collect()).collect())
+    }
+
+    /// The shells of a body that this is an edit of.
+    pub fn shells_of(&self, body: BodyId) -> Result<Shells, Refusal> {
+        self.model.shells_by_place(body, &self.faces)
+    }
+
+    /// These shells with the faces that came later: each goes into the shell that it
+    /// shares an edge with.
+    pub fn shells_with_new(&self, mut shells: Shells) -> Result<Shells, Refusal> {
+        let edges = |face: usize| -> Result<Vec<usize>, Refusal> {
+            Ok(self
+                .uses(face)?
+                .iter()
+                .flatten()
+                .map(|own| own.edge)
+                .collect())
+        };
+        // By edge, the lump and the shell it is in.
+        let mut of: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
+        let mut known = vec![false; self.faces.len()];
+        for (lump, own) in shells.iter().enumerate() {
+            for (shell, faces) in own.iter().enumerate() {
+                for face in faces {
+                    known[*face] = true;
+                    of.extend(edges(*face)?.into_iter().map(|edge| (edge, [lump, shell])));
+                }
+            }
+        }
+        let mut open: Vec<usize> = (0..known.len()).filter(|face| !known[*face]).collect();
+        while !open.is_empty() {
+            let before = open.len();
+            let mut left = Vec::new();
+            for face in open {
+                let own = edges(face)?;
+                let Some(at) = own.iter().find_map(|edge| of.get(edge).copied()) else {
+                    left.push(face);
+                    continue;
+                };
+                shells[at[0]][at[1]].push(face);
+                of.extend(own.into_iter().map(|edge| (edge, at)));
+            }
+            if left.len() == before {
+                return Err(missing("a new face shares no edge with the body"));
+            }
+            open = left;
+        }
+        Ok(shells)
+    }
+
+    /// Gives every vertex, edge and face the tolerance of the one in its place in
+    /// another edit.
+    pub fn take_tolerances(&mut self, from: &Self) -> Result<(), Refusal> {
+        if [self.vertices.len(), self.edges.len(), self.faces.len()]
+            != [from.vertices.len(), from.edges.len(), from.faces.len()]
+        {
+            return Err(missing("two edits have not the same parts"));
+        }
+        for (place, other) in from.vertices.iter().enumerate() {
+            let old = self.vertices[place];
+            let tolerance = from.model.vertex(*other).tolerance.clone();
+            let point = self.model.vertex(old).point;
+            let id = self.model.add_vertex(Vertex { point, tolerance });
+            self.model.copy_vertex_key(old, id);
+            self.vertices[place] = id;
+            self.vertex_at.insert(id, place);
+        }
+        for (place, other) in from.edges.iter().enumerate() {
+            let old = self.edges[place];
+            let [start, end] = self.edge_ends(place).map(|at| Some(self.vertices[at]));
+            let range = self
+                .model
+                .edge_range(old)
+                .expect("an edge of an edit")
+                .clone();
+            let edge = Edge {
+                start,
+                end,
+                tolerance: from.model.edge(*other).tolerance.clone(),
+                ..self.model.edge(old).clone()
+            };
+            let id = self.model.add_ranged_edge(edge, range);
+            self.model.copy_edge_key(old, id);
+            self.edges[place] = id;
+            self.edge_at.insert(id, place);
+        }
+        for (place, other) in from.faces.iter().enumerate() {
+            let tolerance = from.model.face(*other).tolerance.clone();
+            let (surface, loops) = (
+                self.model.face(self.faces[place]).surface,
+                self.uses(place)?,
+            );
+            self.replace_face(place, surface, &loops, tolerance)?;
+        }
+        Ok(())
+    }
+
     /// Where a use starts and ends in the parameters of a surface. The ends of a curve
     /// are read off it at the ends of its edge, and those of a foot off the edge's two
     /// vertices.
@@ -388,10 +591,28 @@ impl BodyEdit {
         Ok(())
     }
 
+    /// Gives an edge another curve between the same vertices, with its parameters there.
+    /// A copy by a curve is then out of date, until [`Self::set_uses`] gives a new one.
+    pub fn set_curve(
+        &mut self,
+        edge: usize,
+        curve: Curve,
+        parameters: [Rational; 2],
+    ) -> Result<(), Refusal> {
+        let (ends, old) = (self.edge_ends(edge), self.edges[edge]);
+        let curve = self.model.geom_mut().add_curve(curve);
+        let id = self.new_edge(curve, ends, parameters)?;
+        self.model.copy_edge_key(old, id);
+        self.edges[edge] = id;
+        self.edge_at.insert(id, edge);
+        Ok(())
+    }
+
     /// Gives a face other boundaries.
     pub fn set_uses(&mut self, face: usize, loops: &[Vec<EdgeUse>]) -> Result<(), Refusal> {
         let surface = self.model.face(self.faces[face]).surface;
-        self.replace_face(face, surface, loops)
+        let tolerance = self.model.face(self.faces[face]).tolerance.clone();
+        self.replace_face(face, surface, loops, tolerance)
     }
 
     /// Puts a face on another surface. Nothing says any more that one copy of its
@@ -402,7 +623,8 @@ impl BodyEdit {
             own.tag = CopyTag::Independent;
         }
         let surface = self.model.geom_mut().add_surface(surface);
-        self.replace_face(face, surface, &loops)
+        let tolerance = self.model.face(self.faces[face]).tolerance.clone();
+        self.replace_face(face, surface, &loops, tolerance)
     }
 
     fn replace_face(
@@ -410,10 +632,17 @@ impl BodyEdit {
         face: usize,
         surface: catallax_shapes::SurfaceId,
         loops: &[Vec<EdgeUse>],
+        tolerance: Option<Tolerance>,
     ) -> Result<(), Refusal> {
         let old = self.faces[face];
         let origins = self.model.face_origins(old).to_vec();
-        let id = self.new_face(surface, self.model.face(old).sense, loops, origins)?;
+        let id = self.new_face(
+            surface,
+            self.model.face(old).sense,
+            loops,
+            origins,
+            tolerance,
+        )?;
         self.model.copy_face_key(old, id);
         self.faces[face] = id;
         Ok(())
@@ -464,6 +693,25 @@ impl BodyEdit {
 }
 
 impl Model {
+    /// The shells of a body, each face by its place among `faces`.
+    pub fn shells_by_place(&self, body: BodyId, faces: &[FaceId]) -> Result<Shells, Refusal> {
+        let at: BTreeMap<FaceId, usize> = faces.iter().copied().zip(0..).collect();
+        let place = |face: &FaceId| at.get(face).copied();
+        let lumps = self.body(body).lumps.iter();
+        lumps
+            .map(|lump| {
+                let shells = self.lump(*lump).shells.iter();
+                shells
+                    .map(|shell| {
+                        let faces = self.shell(*shell).faces.iter().map(place);
+                        let faces: Option<Vec<_>> = faces.collect();
+                        faces.ok_or_else(|| missing("a shell has a face without a place"))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Names a vertex for reports and for finding it again in another build.
     pub fn set_vertex_key(&mut self, vertex: VertexId, key: &str) {
         self.note(|| crate::model::TopoOp::VertexKey(vertex, key.into()));
@@ -501,6 +749,12 @@ impl Model {
     pub fn face_key(&self, face: FaceId) -> Option<&str> {
         self.face(face);
         self.face_keys.get(&face).map(|key| key.as_str())
+    }
+
+    fn copy_vertex_key(&mut self, from: VertexId, to: VertexId) {
+        if let Some(key) = self.vertex_keys.get(&from).cloned() {
+            self.set_vertex_key(to, &key);
+        }
     }
 
     fn copy_edge_key(&mut self, from: EdgeId, to: EdgeId) {

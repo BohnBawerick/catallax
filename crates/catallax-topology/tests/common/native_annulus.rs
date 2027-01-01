@@ -1,6 +1,8 @@
 use super::{fixture, unit_circle};
+use crate::parts::PartCopy;
 use catallax_numbers::Decider;
-use catallax_topology::numerical::{self as n, NumericalOptions};
+use catallax_topology::numerical::CopyTag;
+use catallax_topology::numerical::FittedBody;
 
 /// An annulus on a flat rational support, inner radius 1 and the given outer
 /// radius, each rim a cubic u/v approximation of its circle. The cubic is
@@ -8,7 +10,7 @@ use catallax_topology::numerical::{self as n, NumericalOptions};
 pub fn native_annulus(
     outer: &str,
     use_atlas: bool,
-) -> Result<n::Admission, catallax_numbers::Refusal> {
+) -> Result<FittedBody, catallax_numbers::Refusal> {
     use catallax_numbers::Real;
     use catallax_shapes::{
         BSplineCurve, BSplineSurface, Point3, RationalAtlas, RationalPatch, SplineSupport, Surface,
@@ -69,8 +71,8 @@ pub fn native_annulus(
                 )
             })
             .collect();
-        bindings.push(n::NumericalNativeTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
+        bindings.push(PartCopy {
+            tag: CopyTag::Independent,
             face: definition.faces[0].key.clone(),
             boundary,
             use_index: 0,
@@ -81,5 +83,7 @@ pub fn native_annulus(
                 .unwrap(),
         });
     }
-    n::build_with_native_trims(definition, bindings, NumericalOptions::default(), &mut dec)
+    definition
+        .with(bindings)
+        .solid(Default::default(), &mut dec)
 }

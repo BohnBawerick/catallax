@@ -124,11 +124,6 @@ impl numerical_fillet::Context {
             };
             return body.load(dec).map(Arc::new);
         }
-        if let Some(source) = self.bodies.get(id) {
-            let origins = |face: &str| source.face_origins().get(face).cloned().unwrap_or_default();
-            let solid = EditSolid::of_numerical(source.body(), &origins, dec)?;
-            return Ok(Arc::new(solid.named(&self.name)));
-        }
         if let Some(held) = self.held.get(id) {
             let solid = EditSolid::of_model(&held.model, held.body, dec)?;
             return Ok(Arc::new(solid.named(&self.name)));

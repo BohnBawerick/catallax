@@ -545,26 +545,6 @@ impl Model {
         self.bodies.get(id)
     }
 
-    /// Every vertex of the model, in creation order.
-    pub(crate) fn vertex_handles(&self) -> Vec<VertexId> {
-        self.vertices.handles()
-    }
-
-    /// Every face of the model, in creation order.
-    pub(crate) fn face_handles(&self) -> Vec<FaceId> {
-        self.faces.handles()
-    }
-
-    /// Every edge of the model, in creation order.
-    pub(crate) fn edge_handles(&self) -> Vec<EdgeId> {
-        self.edges.handles()
-    }
-
-    /// Every coedge of the model, in creation order.
-    pub(crate) fn coedge_handles(&self) -> Vec<CoedgeId> {
-        self.coedges.handles()
-    }
-
     /// Every coedge that uses `e`, in creation order.
     pub fn coedges_of_edge(&self, e: EdgeId) -> Vec<CoedgeId> {
         self.edge(e);

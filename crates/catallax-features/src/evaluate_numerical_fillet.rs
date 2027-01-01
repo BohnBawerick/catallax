@@ -5,8 +5,8 @@ use super::*;
 use crate::model_body::{self, Apart, HeldModel, ModelBody};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
 use catallax_topology::{
-    EdgeId, FaceId,
-    numerical::{Admission, CopyTag, NumericalOptions, tolerance},
+    BodyEdit, BodyKind, EdgeId, FaceId, Shells,
+    numerical::{NumericalOptions, tolerance},
 };
 
 /// Rule T1's floor for own fitted geometry built from an exact body: the
@@ -26,25 +26,50 @@ fn exact_floor(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Rationa
 }
 
 /// Rule T2's tightening near small features: the smallest distance between
-/// two entities of `source` that share no topology, `L`, tightens the fit
+/// two parts of a laid-out body that share no topology, `L`, tightens the fit
 /// target to `L/100` where that is under the target.
 fn near_small_features(
-    source: &Admission,
+    source: &BodyEdit,
+    shells: &Shells,
     eps: &Rational,
     target: Rational,
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
-    let reach = tolerance::fitted_feature_reach_mm(eps);
-    let smallest = tolerance::features_within(source, &reach, dec)?
-        .into_iter()
-        .map(|pair| pair.distance_mm)
-        .min();
-    Ok(match smallest {
-        Some(size) => tolerance::own_fitted(eps, Some(&size))
-            .target_mm
-            .min(target),
-        None => target,
-    })
+    let reach = tolerance::fitted_feature_reach_mm(eps).to_f64_nearest();
+    let (model, body) = source.clone().finish(BodyKind::Solid, shells)?;
+    let Some(size) = model.least_distance_within(body, reach, dec)? else {
+        return Ok(target);
+    };
+    let size = Rational::from_f64_exact(size)
+        .ok_or_else(|| Refusal::new("features.numerical-fillet-source", "a distance is lost"))?;
+    Ok(tolerance::own_fitted(eps, Some(&size))
+        .target_mm
+        .min(target))
+}
+
+/// Measures a body that a round was cut into, which had these shells before. `named` are
+/// the origins of the faces of the round, by their keys.
+fn rounded(
+    mut edit: BodyEdit,
+    before: Shells,
+    mut named: BTreeMap<String, Vec<Origin>>,
+    cap: NumericalOptions,
+    dec: &mut Decider,
+) -> Result<HeldModel, Refusal> {
+    let shells = edit.shells_with_new(before)?;
+    for face in 0..edit.faces().len() {
+        if let Some(origins) = named.remove(edit.face_key(face)) {
+            edit.set_origins(face, origins);
+        }
+    }
+    if let Some(key) = named.keys().next() {
+        return Err(Refusal::new(
+            "features.numerical-fillet-name",
+            format!("the round has no face {key}"),
+        ));
+    }
+    let floor = model_body::floor_mm(&edit)?;
+    model_body::admit(edit, &shells, floor, cap, Apart::Unknown, dec)
 }
 
 /// What a recipe makes. Every result is one body of a model, exact or within a stated
@@ -55,44 +80,11 @@ pub enum EvaluationOutcome {
     Model(Arc<crate::model_body::ModelBody>),
 }
 
-/// A fitted result while later steps of the recipe may still read it: its
-/// authored controls, admitted geometry and canonical face origins.
-#[derive(Clone, Debug)]
-pub(crate) struct NumericalFilletEvaluation {
-    recipe: Arc<Recipe>,
-    body: Admission,
-    origins: BTreeMap<String, Vec<Origin>>,
-}
-impl NumericalFilletEvaluation {
-    /// Canonical origins keyed by the definition's stable face keys.
-    pub(crate) fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
-        &self.origins
-    }
-    /// The admitted geometry, native trims and declared tolerance.
-    pub(crate) fn body(&self) -> &Admission {
-        &self.body
-    }
-    /// The result as one body of the model: the admitted body as the model
-    /// holds it, with its checks and rolled strips. Nothing is measured again.
-    pub(crate) fn into_model(self) -> ModelBody {
-        let admitted = &self.body;
-        let held = HeldModel::adopted(
-            admitted.solid(),
-            admitted.definition(),
-            admitted.tolerances().floor_mm.clone(),
-            admitted.options().clone(),
-            &self.origins,
-        );
-        ModelBody::new(self.recipe, held).proved(self.body)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Context {
     /// What the recipe calls its result.
     pub(super) name: String,
-    pub(super) bodies: BTreeMap<StepId, Arc<NumericalFilletEvaluation>>,
-    /// Forms, bends and twists, held as one body of the model.
+    /// Fitted bodies that later steps may still read, held as one body of the model.
     pub(super) held: BTreeMap<StepId, Arc<HeldModel>>,
     /// Bodies held as solids with stored tolerances (`tolerant`).
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
@@ -113,12 +105,11 @@ impl Context {
     /// construction of its own that decides against the tolerances. The
     /// step dispatcher handles those constructions before this guard.
     pub(super) fn exact_inputs(&self, step: &Step) -> Result<(), Refusal> {
-        if self.bodies.is_empty() && self.edits.is_empty() && self.held.is_empty() {
+        if self.edits.is_empty() && self.held.is_empty() {
             return Ok(());
         }
-        if let Some((input, _)) = step.op.inputs().into_iter().find(|(id, _)| {
-            self.bodies.contains_key(*id) || self.has_edited(id) || self.held.contains_key(*id)
-        }) {
+        let mut inputs = step.op.inputs().into_iter();
+        if let Some((input, _)) = inputs.find(|(id, _)| self.has_edited(id) || self.has(id)) {
             return Err(Refusal::new(
                 "features.tolerant-input",
                 format!(
@@ -132,7 +123,7 @@ impl Context {
 
     /// Whether `step` built a body with tolerant entities.
     pub(super) fn has(&self, step: &StepId) -> bool {
-        self.bodies.contains_key(step) || self.held.contains_key(step)
+        self.held.contains_key(step)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -211,64 +202,38 @@ impl Context {
                         format!("selected edge {edge:?} has no canonical recipe name"),
                     )
                 })?;
-                let embedded = crate::numerical_embedding::definition_keeping_edges(
+                let embedded = crate::numerical_embedding::embedded_keeping(
                     model,
                     target.body,
-                    recipe.name.clone(),
                     &tolerance,
                     &BTreeSet::from([*edge]),
                     dec,
                 )?;
-                let source = catallax_topology::numerical::build_with_native_trims(
-                    embedded.definition,
-                    embedded.trims,
-                    cap.clone(),
-                    dec,
-                )?;
-                let tolerance = near_small_features(&source, &eps, tolerance, dec)?;
+                let (source, shells) = (embedded.edit, embedded.shells);
+                let tolerance = near_small_features(&source, &shells, &eps, tolerance, dec)?;
                 let edge_key = format!("{edge:?}");
-                let mut origins: BTreeMap<_, _> = model
-                    .faces_of_body(target.body)
-                    .into_iter()
-                    .map(|face| (format!("{face:?}"), model.face_origins(face).to_vec()))
-                    .collect();
-                origins.insert(
+                let named = BTreeMap::from([(
                     format!("{step}/blend/{edge_key}"),
                     vec![Origin {
                         step: step.clone(),
                         role: Role::Blend { edge: name },
                     }],
-                );
+                )]);
                 let built = crate::fillet::numerical::build(
-                    source,
+                    &source,
                     &edge_key,
                     step.as_str(),
-                    radius.clone(),
-                    tolerance,
+                    radius,
+                    &tolerance,
+                    &cap.tolerance_mm,
                     dec,
                 )?;
-                let body = built.into_body();
-                let origins = body
-                    .definition()
-                    .faces
-                    .iter()
-                    .map(|face| {
-                        origins
-                            .remove(&face.key)
-                            .map(|origins| (face.key.clone(), origins))
-                            .ok_or_else(|| {
-                                Refusal::new(
-                                    "features.numerical-fillet-name",
-                                    format!("output face {} lost its canonical origins", face.key),
-                                )
-                            })
-                    })
-                    .collect::<Result<_, _>>()?;
-                return Ok(NumericalFilletEvaluation {
-                    recipe: Arc::new(recipe.clone()),
-                    body,
-                    origins,
-                });
+                // Such a round is held to the target of its fit.
+                let cap = NumericalOptions {
+                    tolerance_mm: tolerance.min(cap.tolerance_mm),
+                    ..cap
+                };
+                return rounded(built.edit, shells, named, cap, dec);
             }
 
             // A corner verdict belongs to the selected edges, not to the
@@ -304,23 +269,17 @@ impl Context {
             )?;
             // The native strips are circular sections of one radius.
             if ball
-                && let Some((body, origins)) = crate::fillet::numerical::native::build(
+                && let Some((edit, shells)) = crate::fillet::numerical::native::build(
                     model,
                     target.body,
                     &selected,
                     radius,
                     step,
-                    recipe.name.clone(),
                     &tolerance,
-                    &cap,
                     dec,
                 )?
             {
-                return Ok(NumericalFilletEvaluation {
-                    recipe: Arc::new(recipe.clone()),
-                    body,
-                    origins,
-                });
+                return rounded(edit, shells, BTreeMap::new(), cap, dec);
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
             // A law or a curvature-continuous section builds one open strip,
@@ -364,10 +323,9 @@ impl Context {
             // are published on the edges as they were selected.
             let keep: BTreeSet<_> = selected.iter().copied().collect();
             let embed = |dec: &mut Decider| {
-                crate::numerical_embedding::definition_keeping_edges(
+                crate::numerical_embedding::embedded_keeping(
                     model,
                     target.body,
-                    recipe.name.clone(),
                     &tolerance,
                     &keep,
                     dec,
@@ -415,7 +373,7 @@ impl Context {
             let embedded = embed(dec)?;
             let starts;
             if embedded.moved_seam && let Some(original) = &ring_starts {
-                starts = crate::numerical_embedding::ring_vertices_in(&embedded.definition, &selected);
+                starts = crate::numerical_embedding::ring_vertices_in(&embedded.edit, &selected)?;
                 if starts.iter().any(|(edge, at)| original.positions.get(edge) != Some(at)) {
                     profile.ring_starts = Some(&starts);
                     chains = None;
@@ -425,15 +383,8 @@ impl Context {
                 Some(chains) => chains,
                 None => walk(&profile, dec)?,
             };
-            let source = catallax_topology::numerical::build_with_native_trims(
-                embedded.definition, embedded.trims, cap, dec,
-            )?;
-
-            let mut source_origins: BTreeMap<_, _> = model
-                .faces_of_body(target.body)
-                .into_iter()
-                .map(|face| (format!("{face:?}"), model.face_origins(face).to_vec()))
-                .collect();
+            let (source, shells) = (embedded.edit, embedded.shells);
+            let mut named = BTreeMap::new();
             for strip in chains.iter().flat_map(|chain| &chain.strips) {
                 let edge = strip.source.edge;
                 let name = model.edge_name(target.body, edge).ok_or_else(|| {
@@ -442,7 +393,7 @@ impl Context {
                         format!("rolled edge {edge:?} has no canonical recipe name"),
                     )
                 })?;
-                source_origins.insert(
+                named.insert(
                     format!("{step}/blend/{edge:?}"),
                     vec![Origin {
                         step: step.clone(),
@@ -453,18 +404,18 @@ impl Context {
             // Closed rings each publish their strip round the ring: a ball's
             // strip beside a closed spline band starts at that band's seam
             // ([`crate::fillet::numerical::rolling`]).
-            let body = if ring_starts.is_some() || (ball && rings) {
-                let mut body = source;
+            let edit = if ring_starts.is_some() || (ball && rings) {
+                let mut edit = source;
                 for chain in &chains {
-                    body = crate::fillet::numerical::ring::cap_ring(
-                        &body,
+                    edit = crate::fillet::numerical::ring::cap_ring(
+                        &edit,
                         &chain.strips[0],
                         step.as_str(),
                         &tolerance,
                         dec,
                     )?;
                 }
-                body
+                edit
             } else if chains.len() == 1 && chains[0].strips.len() == 1 && !chains[0].closed {
                 crate::fillet::numerical::body::cap_strip(
                     &source,
@@ -485,7 +436,7 @@ impl Context {
                         format!("corner {corner:?} has no canonical recipe name"),
                     )
                 })?;
-                source_origins.insert(
+                named.insert(
                     format!("{step}/corner/{corner:?}"),
                     vec![Origin {
                         step: step.clone(),
@@ -521,7 +472,7 @@ impl Context {
                                     ),
                                 )
                             })?;
-                    source_origins.insert(
+                    named.insert(
                         format!("{step}/corner/{:?}", corner.source),
                         vec![Origin {
                             step: step.clone(),
@@ -539,27 +490,7 @@ impl Context {
                     dec,
                 )?
             };
-            let origins = body
-                .definition()
-                .faces
-                .iter()
-                .map(|face| {
-                    source_origins
-                        .remove(&face.key)
-                        .map(|origins| (face.key.clone(), origins))
-                        .ok_or_else(|| {
-                            Refusal::new(
-                                "features.numerical-fillet-name",
-                                format!("output face {} lost its canonical origins", face.key),
-                            )
-                        })
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(NumericalFilletEvaluation {
-                recipe: Arc::new(recipe.clone()),
-                body,
-                origins,
-            })
+            rounded(edit, shells, named, cap, dec)
         })()
         .map_err(|refusal: Refusal| {
             if corner_gate.get() {
@@ -568,7 +499,7 @@ impl Context {
                 both_refusals(exact_refusal, refusal)
             }
         })?;
-        self.bodies.insert(step.clone(), Arc::new(result));
+        self.held.insert(step.clone(), Arc::new(result));
         Ok(())
     }
 
@@ -586,7 +517,6 @@ impl Context {
         warp: &crate::deform::Warp,
         bounds: &crate::deform::WarpBounds,
         step: &StepId,
-        recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let faults = model.check(target.body);
@@ -598,41 +528,9 @@ impl Context {
         }
         let eps = exact_floor(model, target.body, dec)?;
         let fitted = tolerance::own_fitted(&eps, None);
-        let (source, trims) = crate::numerical_embedding::definition_from_exact_model(
-            model,
-            target.body,
-            recipe.name.clone(),
-            &fitted.target_mm,
-            dec,
-        )?;
-        let origins: BTreeMap<_, _> = model
-            .faces_of_body(target.body)
-            .into_iter()
-            .map(|face| (format!("{face:?}"), model.face_origins(face).to_vec()))
-            .collect();
-        let places: BTreeMap<_, _> = source
-            .faces
-            .iter()
-            .enumerate()
-            .map(|(place, face)| (face.key.as_str(), place))
-            .collect();
-        let lumps = model_body::lumps_of(model, target.body, &|face| {
-            places.get(format!("{face:?}").as_str()).copied()
-        })?;
-        self.admit_warp(
-            &model_body::Source {
-                definition: source,
-                native: trims,
-                lumps,
-                origins,
-            },
-            (warp, bounds),
-            (&eps, None),
-            // An embedded exact body states no gaps; they are proved.
-            &|_, _, _| None,
-            step,
-            dec,
-        )
+        let (source, shells) =
+            crate::numerical_embedding::embedded(model, target.body, &fitted.target_mm, dec)?;
+        self.admit_warp(&source, &shells, (warp, bounds), (&eps, None), step, dec)
     }
 
     /// Builds the solid of a cage.
@@ -640,7 +538,6 @@ impl Context {
         &mut self,
         cage: &catallax_recipe::Cage,
         step: &StepId,
-        _recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let held = crate::form::admit(cage, step, dec)?;
@@ -659,67 +556,10 @@ impl Context {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let held = Arc::clone(&self.held[target]);
-        let source = held.source()?;
-        let stated: Vec<Vec<Vec<Option<Rational>>>> = source
-            .definition
-            .faces
-            .iter()
-            .map(|face| {
-                face.loops
-                    .iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|trim| match &trim.tag {
-                                CopyTag::Derived { bound, .. } => Some(bound.clone()),
-                                _ => None,
-                            })
-                            .collect()
-                    })
-                    .collect()
-            })
-            .collect();
-        self.admit_warp(
-            &source,
-            (warp, bounds),
-            (&held.floor_mm, Some(&held.options)),
-            &|face, boundary, use_index| stated[face][boundary][use_index].clone(),
-            step,
-            dec,
-        )
-    }
-
-    /// Bends or twists a body with tolerant entities: the body's own
-    /// definition is the source of the refit, and its faces keep their keys
-    /// and origins.
-    pub(super) fn deform_numerical(
-        &mut self,
-        target: &StepId,
-        warp: &crate::deform::Warp,
-        bounds: &crate::deform::WarpBounds,
-        step: &StepId,
-        dec: &mut Decider,
-    ) -> Result<(), Refusal> {
-        let body = Arc::clone(&self.bodies[target]);
-        let stated = crate::deform::stated_gaps(&body.body);
-        // The model's faces are in the order of the definition's.
-        let (model, id) = body.body.solid();
-        let mut faces = model.faces_of_body(id);
-        faces.sort_unstable();
-        let places: BTreeMap<_, _> = faces.into_iter().zip(0..).collect();
-        let source = model_body::Source {
-            definition: body.body.definition().clone(),
-            native: body.body.native_trims().to_vec(),
-            lumps: model_body::lumps_of(model, id, &|face| places.get(&face).copied())?,
-            origins: body.origins.clone(),
-        };
-        self.admit_warp(
-            &source,
-            (warp, bounds),
-            (&body.body.tolerances().floor_mm, Some(body.body.options())),
-            &|face, boundary, use_index| stated[face][boundary][use_index].clone(),
-            step,
-            dec,
-        )
+        let source = BodyEdit::of(&held.model, held.body)?;
+        let shells = source.shells_of(held.body)?;
+        let limits = (&held.floor_mm, Some(&held.options));
+        self.admit_warp(&source, &shells, (warp, bounds), limits, step, dec)
     }
 
     /// Shells or insets a convex spline prism with fitted walls
@@ -735,7 +575,6 @@ impl Context {
         request: crate::distance_build::spline_prism::Request<'_>,
         distance: &Rational,
         step: &StepId,
-        recipe: &Recipe,
         exact_refusal: Refusal,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
@@ -756,20 +595,19 @@ impl Context {
             else {
                 return Ok(None);
             };
-            let (mut definition, trims) = crate::numerical_embedding::definition_from_exact_model(
+            let (mut edit, shells) = crate::numerical_embedding::embedded(
                 &built.model,
                 built.body,
-                recipe.name.clone(),
                 &fitted.target_mm,
                 dec,
             )?;
             // A kept Bezier side is written as an atlas of its own carrier:
-            // the same surface in the same parameters, so the trims and every
-            // stated gap stay as they are.
-            for face in &mut definition.faces {
+            // the same surface in the same parameters, so the copies and every
+            // gap stay as they are.
+            for face in 0..edit.faces().len() {
                 if let catallax_shapes::Surface::BSpline(
                     catallax_shapes::SplineSupport::BezierExtrusion(support),
-                ) = &face.surface
+                ) = edit.surface(face)
                 {
                     let [atlas] = <[_; 1]>::try_from(
                         catallax_shapes::RationalAtlas::partition_with_polynomial_bounds(
@@ -784,44 +622,27 @@ impl Context {
                             "a kept Bezier side does not form one regular face",
                         )
                     })?;
-                    face.surface = catallax_shapes::Surface::BSpline(
+                    let surface = catallax_shapes::Surface::BSpline(
                         catallax_shapes::SplineSupport::RationalAtlas(atlas),
                     );
+                    edit.set_surface(face, surface)?;
                 }
             }
-            Ok(Some((built, definition, trims, eps, fitted.cap_mm)))
+            let mut bounds = crate::OffsetBounds::default();
+            for face in 0..edit.faces().len() {
+                let own = edit.origins(face);
+                if let Some((_, bound)) = built.walls.iter().find(|(wall, _)| wall == own) {
+                    let key = edit.face_key(face).to_owned();
+                    bounds.faces.insert(key, bound.clone());
+                }
+            }
+            Ok(Some((edit, shells, bounds, eps, fitted.cap_mm)))
         })()
         .map_err(|refusal: Refusal| both_refusals(exact_refusal.clone(), refusal))?;
-        let Some((built, definition, trims, eps, cap)) = built else {
+        let Some((edit, shells, bounds, eps, cap)) = built else {
             return Err(exact_refusal);
         };
-        let named: BTreeMap<_, _> = built
-            .model
-            .faces_of_body(built.body)
-            .into_iter()
-            .map(|face| (format!("{face:?}"), built.model.face_origins(face).to_vec()))
-            .collect();
-        let mut origins = BTreeMap::new();
-        let mut bounds = crate::OffsetBounds::default();
-        for face in &definition.faces {
-            let found = named.get(&face.key).ok_or_else(|| {
-                Refusal::new(
-                    "features.numerical-shell-name",
-                    format!("output face {} lost its canonical origins", face.key),
-                )
-            })?;
-            if let Some((_, bound)) = built.walls.iter().find(|(wall, _)| wall == found) {
-                bounds.faces.insert(face.key.clone(), bound.clone());
-            }
-            origins.insert(face.key.clone(), found.clone());
-        }
-        let source = model_body::Source {
-            lumps: model_body::one_shell(&definition),
-            definition,
-            native: trims,
-            origins,
-        };
-        self.admit_offset(&source, bounds, eps, cap, step, dec)
+        self.admit_offset((edit, &shells), bounds, eps, cap, step, dec)
             .map_err(|refusal| both_refusals(exact_refusal, refusal))
     }
 
@@ -839,7 +660,6 @@ impl Context {
         open: &[catallax_recipe::FaceRef],
         thickness: &Rational,
         step: &StepId,
-        recipe: &Recipe,
         exact_refusal: Refusal,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
@@ -861,28 +681,22 @@ impl Context {
             else {
                 return Ok(None);
             };
-            let definition = crate::revolution_body::definition(
-                recipe.name.clone(),
+            let edit = crate::revolution_body::laid_out(
+                step.as_str(),
                 &built.pieces,
                 catallax_topology::Sense::Reversed,
+                &built.origins,
                 dec,
             )?;
-            Ok(Some((built, definition, eps, fitted.cap_mm)))
+            Ok(Some((edit, built.bounds, eps, fitted.cap_mm)))
         })()
         .map_err(|refusal: Refusal| both_refusals(exact_refusal.clone(), refusal))?;
-        let Some((built, definition, eps, cap)) = built else {
+        let Some((edit, faces, eps, cap)) = built else {
             return Err(exact_refusal);
         };
-        let bounds = crate::OffsetBounds {
-            faces: built.bounds,
-        };
-        let source = model_body::Source {
-            lumps: model_body::one_shell(&definition),
-            definition,
-            native: Vec::new(),
-            origins: built.origins,
-        };
-        self.admit_offset(&source, bounds, eps, cap, step, dec)
+        let shells = edit.one_shell();
+        let bounds = crate::OffsetBounds { faces };
+        self.admit_offset((edit, &shells), bounds, eps, cap, step, dec)
             .map_err(|refusal| both_refusals(exact_refusal, refusal))
     }
 
@@ -890,43 +704,35 @@ impl Context {
     /// `step`, with the bounds its fit proved.
     fn admit_offset(
         &mut self,
-        source: &model_body::Source,
+        (edit, shells): (BodyEdit, &Shells),
         bounds: crate::OffsetBounds,
         eps: Rational,
         cap: Rational,
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let built = model_body::build(
-            &source.definition,
-            &source.native,
-            &source.lumps,
-            &source.origins,
-        )?;
         let options = NumericalOptions {
             tolerance_mm: cap,
             vertex_tolerance_mm: None,
         };
-        let mut held = built.admit(&source.definition, eps, options, Apart::Carried, dec)?;
+        let mut held = model_body::admit(edit, shells, eps, options, Apart::Carried, dec)?;
         held.offset = Some(Arc::new(bounds));
         self.held.insert(step.clone(), Arc::new(held));
         Ok(())
     }
 
-    /// Refits a definition through a warp, admits it with the proved gap
+    /// Refits a body through a warp, measures it with the proved gap
     /// bound of every edge use, and stores the result under `step`.
     ///
-    /// `eps` is rule T1's floor of the source and `limits`, for a numerical
-    /// source, what it was admitted under: the result's cap is never under
-    /// the source's. `stated` gives the proved gap of a source use where the
-    /// source states one.
-    #[allow(clippy::too_many_arguments)]
+    /// `eps` is rule T1's floor of the source and `limits`, for a source within a
+    /// tolerance, what it was admitted under: the result's cap is never under
+    /// the source's.
     fn admit_warp(
         &mut self,
-        source: &model_body::Source,
+        source: &BodyEdit,
+        shells: &Shells,
         (warp, bounds): (&crate::deform::Warp, &crate::deform::WarpBounds),
         (eps, limits): (&Rational, Option<&NumericalOptions>),
-        stated: &dyn Fn(usize, usize, usize) -> Option<Rational>,
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
@@ -937,14 +743,13 @@ impl Context {
             Some(limits) => fitted.cap_mm.clone().max(limits.tolerance_mm.clone()),
             None => fitted.cap_mm.clone(),
         };
-        let warped = crate::deform::warp(
-            &source.definition,
-            &source.native,
+        let (edit, proved) = crate::deform::warp(
+            source,
             warp,
             bounds,
             fitted.target_mm.to_f64_nearest(),
             &crate::deform::SourceGaps {
-                stated: Some(stated),
+                proved: true,
                 cap_mm: crate::deform::below(&least_cap),
                 exact: limits.is_none(),
             },
@@ -952,15 +757,7 @@ impl Context {
         )?;
         // T1's floor is set by the frame the operation runs in; a warp moves
         // the body, so the floor covers the warped vertices as well.
-        let moved: Vec<_> = warped
-            .definition
-            .vertices
-            .iter()
-            .map(|v| v.position.clone())
-            .collect();
-        let eps = eps
-            .clone()
-            .max(tolerance::BodyFrame::of_points(&moved).floor_mm());
+        let eps = eps.clone().max(model_body::floor_mm(&edit)?);
         let own = tolerance::own_fitted(&eps, None).cap_mm;
         let cap = NumericalOptions {
             tolerance_mm: match limits {
@@ -969,25 +766,10 @@ impl Context {
             },
             vertex_tolerance_mm: limits.and_then(|limits| limits.vertex_tolerance_mm.clone()),
         };
-        // Every face keeps its key, and with it its origins.
-        for face in &warped.definition.faces {
-            if !source.origins.contains_key(&face.key) {
-                return Err(Refusal::new(
-                    "deform.name",
-                    format!("output face {} lost its canonical origins", face.key),
-                ));
-            }
-        }
-        let built = model_body::build(
-            &warped.definition,
-            &warped.native_trims,
-            &source.lumps,
-            &source.origins,
-        )?;
         // The warp is one to one over the source. Its fits are proved, and not
         // that faces nearer than they are accurate stay apart.
-        let mut held = built.admit(&warped.definition, eps, cap, Apart::Carried, dec)?;
-        held.deformation = Some(Arc::new(warped.bounds));
+        let mut held = model_body::admit(edit, shells, eps, cap, Apart::Carried, dec)?;
+        held.deformation = Some(Arc::new(proved));
         self.held.insert(step.clone(), Arc::new(held));
         Ok(())
     }
@@ -1713,15 +1495,11 @@ pub fn evaluate_outcome_with_opened(
     {
         return Ok(EvaluationOutcome::Model(Arc::new(result.into_model())));
     }
-    if let Some(result) = context.bodies.remove(&recipe.result) {
-        let body = Arc::unwrap_or_clone(result).into_model();
-        return Ok(EvaluationOutcome::Model(Arc::new(body)));
-    }
     if let Some(result) = context.held.remove(&recipe.result) {
         let body = ModelBody::new(Arc::new(recipe.clone()), Arc::unwrap_or_clone(result));
         return Ok(EvaluationOutcome::Model(Arc::new(body)));
     }
-    if !context.bodies.is_empty() || !context.edits.is_empty() || !context.held.is_empty() {
+    if !context.edits.is_empty() || !context.held.is_empty() {
         return Err(BuildError::Geometry {
             step: recipe.result.clone(),
             refusal: Refusal::new(

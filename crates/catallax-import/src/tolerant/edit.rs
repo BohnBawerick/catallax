@@ -189,20 +189,6 @@ impl EditSolid {
         })
     }
 
-    /// Reads a body the numerical checks admitted, with its stored
-    /// tolerances.
-    pub fn of_numerical(
-        body: &n::Admission,
-        origins: &dyn Fn(&str) -> Vec<Origin>,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        Ok(Self {
-            solid: numerical(body, origins, body.evidence().tolerance_mm(), dec)?,
-            kept: None,
-            copies: None,
-        })
-    }
-
     /// Reads an exact body of a model, with its faces' origins.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(Self {
@@ -801,33 +787,16 @@ impl EditSolid {
     }
 }
 
-/// Writes a body the numerical checks admitted, and opens it from the written bytes.
-/// The file states no more than `within`, or than the body was admitted within where none
-/// is given, unless the body's own tolerances are wider. Its solid and its product have
-/// the name of the body.
+/// Writes a body that was measured within `within` millimetres, and opens it from the
+/// written bytes. The file states no more than that, unless the body's own tolerances are
+/// wider.
 pub fn write_fitted(
-    body: &n::Admission,
-    within: Option<&Rational>,
+    model: &Model,
+    body: BodyId,
+    within: &Rational,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
-    write_fitted_as(body, "", within, dec)
-}
-
-/// [`write_fitted`] under another name than the body's own, where one is given.
-pub fn write_fitted_as(
-    body: &n::Admission,
-    name: &str,
-    within: Option<&Rational>,
-    dec: &mut Decider,
-) -> Result<Published, Refusal> {
-    let within = within.unwrap_or_else(|| body.evidence().tolerance_mm());
-    EditSolid {
-        solid: numerical(body, &|_| Vec::new(), within, dec)?,
-        kept: None,
-        copies: None,
-    }
-    .named(name)
-    .publish(dec)
+    EditSolid::of_model_within(model, body, within, dec)?.publish(dec)
 }
 
 /// Writes one body of an opened file, a solid or an open sheet, and opens it from the
@@ -1262,26 +1231,4 @@ pub fn write_iges<W: std::io::Write>(
     }
     let options = catallax_iges::IgesOptions::default();
     catallax_iges::write_iges_styled(&model, &bodies, &options, &looks, dec, out)
-}
-
-fn numerical(
-    body: &n::Admission,
-    origins: &dyn Fn(&str) -> Vec<Origin>,
-    within: &Rational,
-    dec: &mut Decider,
-) -> Result<Solid, Refusal> {
-    // The model's faces are in the order of the definition's.
-    let (model, id) = body.solid();
-    let mut faces = model.faces_of_body(id);
-    faces.sort_unstable();
-    let names: BTreeMap<_, _> = faces
-        .into_iter()
-        .zip(&body.definition().faces)
-        .map(|(face, own)| (face, own.key.as_str()))
-        .collect();
-    let origin = |face| origins(names[&face]);
-    let most = within.max(&body.tolerances().largest_mm()).to_f64_nearest();
-    let mut solid = taken::taken_within(model, id, &origin, most, dec)?;
-    solid.name = solid::Name::both(&body.definition().name);
-    Ok(solid)
 }

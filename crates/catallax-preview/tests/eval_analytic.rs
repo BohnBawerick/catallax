@@ -262,12 +262,6 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
             eprintln!("Corpus {id}: exact");
             body_faces(checkpoint.built(), visit);
         }
-        Ok(EvaluationOutcome::Model(result)) if result.admission().is_some() => {
-            eprintln!("Corpus {id}: fitted");
-            for face in &result.admission().unwrap().definition().faces {
-                visit(&face.surface, &face.key);
-            }
-        }
         // Its surfaces are read from its file and are none of these carriers.
         Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => {
             eprintln!("Corpus {id}: tolerant");

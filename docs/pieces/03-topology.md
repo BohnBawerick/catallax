@@ -154,6 +154,14 @@ It reads the entities, their tolerances and the fact book only, and makes no num
 | `topology.missing-range` | An edge with a tolerance on a face that is not flat, which does not say which part of its curve it is. |
 | `topology.missing-trace` | An edge with a tolerance, on a face that is not flat, without a trace there. |
 
+### Laying out a body within a tolerance
+
+Every maker of a body that is not exact writes it straight into a `Model`, and the measurement reads it there. There is no list of corners, edges and faces beside the model.
+
+`BodyEdit` lays a body out. `add_vertex`, `add_edge` and `add_face` return places, `0, 1, 2, ...`, which the later calls take. A boundary is a list of `EdgeUse`: the edge, the way the boundary runs along it, its copy on the face (`UseCopy::Foot` on a plane, `Straight` between two places in the parameters, or a `Curve`), and the `CopyTag` of that copy. `BodyEdit::of(&model, body)` does the same with a body that is there. A model only grows, so a change adds an entity and leaves every other body as it was. `solid_shells` sorts the faces into lumps and hollows by where they lie.
+
+`FittedBody::measured(edit, kind, &shells, options, dec)` adds the body, gives each edge and corner the tolerance it needs, and runs `check_tolerances`. An edge whose curve lies on the surfaces of its faces stays exact. Any other gets 1.1 times its widest gap. A gap over `options.tolerance_mm` refuses with `numbers.numerical-tolerance-exceeded`. The result is the model, the body in it, the options and the least tolerance of its size.
+
 ### When a solid with tolerances is valid
 
 `check_tolerances(b)` asks whether the tolerances of a body leave it a solid. Qi and Shapiro (2006) call a body valid when the points clearly inside and the points clearly outside still describe one bounded solid with an inside ([research note](../research/kernel-gaps/02-tolerant-validity.md)). They give no cheap test. This one is ours. The tolerances have to hold what they speak of (Jackson 1995). Entities that share nothing have to keep their zones apart. Every shell has to hold more than the zones of its own faces. And the faces have to bound one solid, which lines through them tell.

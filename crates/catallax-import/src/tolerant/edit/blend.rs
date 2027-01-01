@@ -879,7 +879,71 @@ pub(crate) fn blend(
         ));
     }
     touching(&mut whole, near, dec)?;
+    if !laws.is_empty() {
+        asked_radii(source, &whole, &laws, step, dec)?;
+    }
     Ok((whole, asked))
+}
+
+/// Holds each strip of a radius law to its law before the result goes out. A
+/// ball of the asked radius is set on the two faces of the edge at places
+/// along it, without what the strips were made from, and the middle of its arc
+/// must lie on a face that the step made.
+fn asked_radii(
+    source: &Solid,
+    made: &Solid,
+    laws: &[Arc<Law>],
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let read = Read::new(source, dec)?;
+    let off = 1e-3_f64.max(10.0 * source.tolerance());
+    let new: Vec<_> = made
+        .faces
+        .iter()
+        .filter(|face| face.origins.iter().any(|origin| origin.step == *step))
+        .collect();
+    for (e, edge) in source.edges.iter().enumerate() {
+        let (middle, within) = (edge.curve.point(edge.middle()), edge.tol.max(1e-6));
+        let Some(law) = laws.iter().find(|law| law.through(middle, within)) else {
+            continue;
+        };
+        let [(a, _), (b, _)] = read.users[e][..] else {
+            continue;
+        };
+        for share in [0.25, 0.5, 0.75] {
+            let t = edge.range[0] + share * (edge.range[1] - edge.range[0]);
+            let radius = law.radius(edge.curve.point(t));
+            // Beside an end where the radius is nothing there is no arc to hold.
+            if radius < 10.0 * off {
+                continue;
+            }
+            dec.charge_work(400 + 50 * new.len() as u64)?;
+            let blend = Blend::Round(radius);
+            let supports = Supports::new(&read, &blend);
+            let Some(section) =
+                Side::new(&supports, e, [a, b], blend).and_then(|side| side.section(t))
+            else {
+                continue;
+            };
+            let on_it = new.iter().any(|face| {
+                let uv = face.surface.foot(section.m, None).uv;
+                dist(face.surface.point(uv), section.m) <= off
+            });
+            if !on_it {
+                let p = edge.curve.point(t);
+                return Err(refuse(
+                    "fillet.tolerant-support",
+                    format!(
+                        "the strip built does not have the asked radius of {radius:.3} mm near \
+                         ({:.4}, {:.4}, {:.4})",
+                        p[0], p[1], p[2]
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The body with the pieces of each cut edge joined to one edge. Edges are

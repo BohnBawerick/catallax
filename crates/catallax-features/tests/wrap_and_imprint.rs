@@ -498,3 +498,172 @@ fn a_changing_radius_runs_along_the_arc_of_an_opened_half_bore() {
     let corner = ["(10.,10.,0.)", "(10.003,10.,0.)"];
     round_an_arc(loops, ["e", "n"], corner, ["-10", "9", "0"]);
 }
+
+/// The names of the faces of an opened part, each with the way it looks where it is flat.
+fn looks(solid: &EditSolid) -> Vec<(Value, Option<[f64; 3]>)> {
+    solid
+        .origins()
+        .flatten()
+        .map(|origin| {
+            let name = serde_json::to_value(origin).unwrap();
+            let pattern: OriginPattern = serde_json::from_value(name.clone()).unwrap();
+            let flat = solid.flat_face(&pattern).unwrap();
+            (name, flat.map(|(_, out)| out))
+        })
+        .collect()
+}
+
+/// A square of 12 with a corner rounded at 6, 8 high, whose file has a corner moved by
+/// 3 micrometres. `edit` changes the file first.
+struct Dee {
+    file: Vec<u8>,
+    part: Arc<OpenedStep>,
+    sha: String,
+}
+
+impl Dee {
+    fn new(edit: impl Fn(String) -> String) -> Self {
+        let steps = [
+            json!({"id": "sketch", "op": "sketch",
+            "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+            "loops": [[
+                {"kind": "line", "id": "a", "to": ["12", "0"]},
+                {"kind": "line", "id": "b", "to": ["12", "6"]},
+                {"kind": "arc", "id": "c", "centre": ["6", "6"], "to": ["6", "12"], "turn": "ccw"},
+                {"kind": "line", "id": "d", "to": ["0", "12"]},
+                {"kind": "line", "id": "e", "to": ["0", "0"]}
+            ]]}),
+            json!({"id": "dee", "op": "extrude", "profile": "sketch", "distance": "8"}),
+        ];
+        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "dee",
+            "steps": steps, "result": "dee"});
+        let dec = &mut Decider::default();
+        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+        let EvaluationOutcome::Model(plain) =
+            evaluate_incremental_outcome(&recipe, None, &Default::default(), dec).unwrap();
+        let mut file = Vec::new();
+        catallax_step::write_step(
+            plain.model().unwrap(),
+            &[plain.body().unwrap()],
+            &Default::default(),
+            dec,
+            &mut file,
+        )
+        .unwrap();
+        let file = String::from_utf8(file).unwrap();
+        let moved = file.replacen("(0.,0.,0.)", "(0.003,0.,0.)", 1);
+        assert_ne!(file, moved);
+        let file = edit(moved).into_bytes();
+        let sha = sha256_hex(&file);
+        let step = StepId::new("part").unwrap();
+        let part = Arc::new(open_step(&file, &sha, &step, Default::default(), dec).unwrap());
+        Self { file, part, sha }
+    }
+
+    /// The face that looks along `way`, or the curved one.
+    fn face(&self, way: Option<[f64; 3]>) -> Value {
+        let dec = &mut Decider::default();
+        let step = StepId::new("part").unwrap();
+        let solid = EditSolid::of_opened(&self.part, &step, None, dec).unwrap();
+        let close = |out: &[f64; 3], way: [f64; 3]| (0..3).all(|k| (out[k] - way[k]).abs() < 1e-3);
+        let found = looks(&solid).into_iter().find(|(_, out)| match (out, way) {
+            (Some(out), Some(way)) => close(out, way),
+            (out, way) => out.is_none() && way.is_none(),
+        });
+        found.unwrap().0
+    }
+
+    fn volume(&self, steps: &[Value]) -> Result<f64, String> {
+        let mut all = vec![json!({"id": "part", "op": "import_step",
+            "file": {"name": "dee.step", "sha256": self.sha},
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}})];
+        all.extend(steps.iter().cloned());
+        let last = all.last().unwrap()["id"].clone();
+        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "dee",
+            "steps": all, "result": last});
+        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+        let files = ImportFiles::from([(self.sha.clone(), &self.file[..])]);
+        let parts = OpenedFiles::from([(self.sha.clone(), Arc::clone(&self.part))]);
+        let (built, _) = with_operation_budget(100_000_000, || {
+            evaluate_outcome_with_opened(&recipe, None, &files, &parts, &mut Decider::default())
+        });
+        let EvaluationOutcome::Model(made) = built.map_err(|error| format!("{error:?}"))?;
+        let part = made.opened().expect("a body within a tolerance");
+        let weighed = weigh_opened(part, 0, 1e-9, &mut Decider::default()).unwrap();
+        Ok(weighed.0.volume.value)
+    }
+}
+
+/// What a round of a radius running from `from` to `to` takes off a square edge: along a
+/// straight edge of length 6, or along the quarter arc of radius 6.
+fn taken([from, to]: [f64; 2], arc: bool) -> f64 {
+    let section = 1.0 - PI / 4.0;
+    // How far the middle of what is taken off lies inside the edge, for a radius of 1.
+    let middle = (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    let parts = 1000;
+    let each = |k: i32| {
+        let r = from + (to - from) * (f64::from(k) + 0.5) / f64::from(parts);
+        let long = if arc {
+            (6.0 - middle * r) * PI / 2.0
+        } else {
+            6.0
+        };
+        section * r * r * long / f64::from(parts)
+    };
+    (0..parts).map(each).sum()
+}
+
+#[test]
+fn a_chain_of_edges_takes_the_law_of_each() {
+    let dee = Dee::new(|file| file);
+    let [a, b, d, top] = [
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ]
+    .map(|way| dee.face(Some(way)));
+    let c = dee.face(None);
+    let plain = 8.0 * (108.0 + 9.0 * PI);
+    let text =
+        |r: [f64; 2]| json!({"kind": "linear", "start": r[0].to_string(), "end": r[1].to_string()});
+    // A changing arc between two constant lines, and one slope all along.
+    for laws in [
+        [[0.5, 0.5], [0.5, 2.5], [2.5, 2.5]],
+        [[1.0, 1.3], [1.3, 1.7], [1.7, 2.0]],
+    ] {
+        let edge = |face: &Value, before: &Value, radius: [f64; 2]| {
+            json!({"edge": {"between": [face, top]}, "from": {"faces": [before, face, top]},
+                "radius": text(radius)})
+        };
+        let round = json!({"id": "round", "op": "fillet_variable", "body": "part",
+            "edges": [edge(&b, &a, laws[0]), edge(&c, &b, laws[1]), edge(&d, &c, laws[2])]});
+        let off = taken(laws[0], false) + taken(laws[1], true) + taken(laws[2], false);
+        near(&format!("{laws:?}"), dee.volume(&[round]), plain - off);
+    }
+}
+
+#[test]
+fn a_wrap_that_reaches_the_axis_of_a_bore_is_refused() {
+    let (step, part) = opened();
+    let solid = EditSolid::of_opened(&part, &step, None, &mut Decider::default()).unwrap();
+    let bore = looks(&solid)
+        .into_iter()
+        .find(|(_, out)| out.is_none())
+        .unwrap()
+        .0;
+    let sketch = json!({"id": "sketch", "op": "sketch",
+    "plane": {"rotation": ["1", "1", "0", "0"], "translation": ["0", "5", "0"]},
+    "loops": [[
+        {"kind": "line", "id": "a", "to": ["1/2", "2"]},
+        {"kind": "line", "id": "b", "to": ["1/2", "4"]},
+        {"kind": "line", "id": "c", "to": ["-1/2", "4"]},
+        {"kind": "line", "id": "d", "to": ["-1/2", "2"]}
+    ]]});
+    for height in ["3", "9/2"] {
+        let wrap = json!({"id": "wrap", "op": "wrap", "profile": "sketch", "body": "part",
+            "face": bore, "mode": "emboss", "height": height});
+        let why = built(&[sketch.clone(), wrap]).unwrap_err();
+        assert!(why.contains("wrap.height"), "{height}: {why}");
+    }
+}

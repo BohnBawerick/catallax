@@ -85,10 +85,7 @@ impl Support {
     fn bend(&self, q: V, way: V) -> Option<V> {
         let surface = &self.surface;
         let uv = surface.foot_from(q, self.foot(q).0.uv).uv;
-        let at = |du: f64, dv: f64| surface.point([uv[0] + du, uv[1] + dv]);
-        let e = 1e-5;
-        let [u, v] =
-            [[e, 0.0], [0.0, e]].map(|[du, dv]| mul(sub(at(du, dv), at(-du, -dv)), 0.5 / e));
+        let (_, u, v) = surface.at(uv);
         let (uu, uv_, vv) = (dot(u, u), dot(u, v), dot(v, v));
         let det = uu * vv - uv_ * uv_;
         if det <= 1e-12 * uu * vv {
@@ -96,11 +93,16 @@ impl Support {
         }
         let (x, y) = (dot(way, u), dot(way, v));
         let velocity = [(x * vv - y * uv_) / det, (y * uu - x * uv_) / det];
-        // A step of a thousandth of a millimetre along the face.
+        // The change of the velocity along the face over a thousandth of a
+        // millimetre either way. It is taken from the first derivatives, which
+        // do not hold where the surface's origin is: on a plane stored 500 m
+        // from it, differences of points read a bend of 6e-5 for none.
         let h = 1e-3;
-        let [du, dv] = velocity.map(|speed| speed * h);
-        let both = add(at(du, dv), at(-du, -dv));
-        Some(mul(sub(both, mul(at(0.0, 0.0), 2.0)), 1.0 / (h * h)))
+        let along = |s: f64| {
+            let (_, u, v) = surface.at([uv[0] + s * velocity[0], uv[1] + s * velocity[1]]);
+            add(mul(u, velocity[0]), mul(v, velocity[1]))
+        };
+        Some(mul(sub(along(h), along(-h)), 0.5 / h))
     }
 
     /// The signed distance from the face, outward positive, and its gradient.
@@ -324,6 +326,9 @@ pub(super) struct Bed<'a> {
     known: &'a [Start],
     ramps: &'a [Ramp],
     law: Option<&'a Law>,
+    /// The radius of the whole step, the widest of its laws. A ball is grown
+    /// from nothing to its radius through the sizes up to this one.
+    full: f64,
 }
 
 /// The wedge of a stretch of an edge: what its sections are made from, kept by
@@ -384,6 +389,7 @@ impl Wedge {
             known: &self.known,
             ramps: &self.ramps,
             law: self.law.as_deref(),
+            full: self.blend.reach(),
         }
     }
 
@@ -464,11 +470,11 @@ impl Wedge {
 }
 
 impl Bed<'_> {
-    /// The ball's radius beside a point of the edge, for a ball of `radius`
-    /// where it is widest.
+    /// The ball's radius beside a point of the edge, where the ball of the
+    /// whole step has been grown to `radius`.
     fn local(&self, p: V, radius: f64) -> f64 {
         self.law
-            .map_or(radius, |law| law.radius(p) * (radius / law.most()))
+            .map_or(radius, |law| law.radius(p) * (radius / self.full))
     }
 
     /// The direction from the edge into one of its faces.
@@ -768,11 +774,6 @@ impl Law {
             radii,
             table,
         }
-    }
-
-    /// The wider of the two radii.
-    pub fn most(&self) -> f64 {
-        self.radii[0].max(self.radii[1])
     }
 
     /// The place on the edge nearest a point, and how far off it is.
@@ -1109,6 +1110,7 @@ impl<'a> Side<'a> {
             known: &self.known,
             ramps: &self.ramps,
             law: self.law.as_deref(),
+            full: self.blend.reach(),
         }
     }
 
@@ -1883,6 +1885,37 @@ mod tests {
             controls: vec![at(from, r), at(mid, r / w), at(to, r)],
             weights: Some(vec![1.0, w, 1.0]),
             kept: Default::default(),
+        }
+    }
+
+    /// A public part has a plane whose origin is 500 m from its face. The bend of
+    /// a face, which a smooth section is made from, does not depend on it.
+    #[test]
+    fn the_bend_of_a_face_does_not_depend_on_where_its_origin_is() {
+        let z = unit([-0.356, 0.912, 0.202]).unwrap();
+        let f = Frame::new([16.4, -110_835.5, 499_999.6], z, None).unwrap();
+        let far = [400_000.0, 300_000.0, 0.0];
+        let support = |surface: Surface| {
+            let surface = Arc::new(surface);
+            Support {
+                face: 0,
+                own: Arc::clone(&surface),
+                surface,
+                same: true,
+            }
+        };
+        let way = unit(add(f.x, mul(f.y, 0.7))).unwrap();
+        for k in 0..20 {
+            let q = f.point(add(far, [0.0137 * f64::from(k), 0.0, 0.0]));
+            let bend = support(Surface::Plane(f)).bend(q, way).unwrap();
+            assert!(norm(bend) < 1e-9, "plane {bend:?}");
+        }
+        // Round a cylinder of radius 5, 500 m along its axis, the bend is a fifth.
+        let round = Surface::Cylinder { f, r: 5.0 };
+        for k in 0..20 {
+            let q = f.point([5.0, 0.0, 500_000.0 + 0.0137 * f64::from(k)]);
+            let bend = support(round.clone()).bend(q, f.y).unwrap();
+            assert!((norm(bend) - 0.2).abs() < 1e-6, "cylinder {}", norm(bend));
         }
     }
 

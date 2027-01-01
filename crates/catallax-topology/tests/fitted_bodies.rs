@@ -225,6 +225,38 @@ fn sound_bodies_are_taken_as_they_are() {
     }
 }
 
+/// The rims of the bore store 0.0088 mm, and the outer rims nothing. The pair rule
+/// asks for a wall of twice that, so these are sound, and a line through the narrow
+/// flats tells it although it passes nearer to the outer rim than to the bore.
+#[test]
+fn a_wall_little_thicker_than_its_bore_is_off_is_a_solid() {
+    for outer in ["1.022", "1.025", "1.03", "1.035", "1.05"] {
+        let mut parts = periodic::annulus(outer);
+        let Surface::Cylinder(wall) = &mut parts.faces[2].surface else {
+            panic!("the bore is a cylinder")
+        };
+        wall.radius_sq = (q("1.008") * q("1.008")).into();
+        let body = solid(&parts).unwrap_or_else(|refusal| panic!("{outer}: {refusal:?}"));
+        assert!(body.largest_mm() > q("0.0087"), "{outer}");
+    }
+    let mut thin = periodic::annulus("1.015");
+    let Surface::Cylinder(wall) = &mut thin.faces[2].surface else {
+        panic!("the bore is a cylinder")
+    };
+    wall.radius_sq = (q("1.008") * q("1.008")).into();
+    solid(&thin).unwrap_err();
+}
+
+#[test]
+fn a_rod_without_its_side_is_refused_for_the_edge_that_shows_it() {
+    // The two flats alone are two shells, and no line says which lies in which.
+    let mut parts = periodic::annulus("2");
+    parts.faces.truncate(2);
+    let refusal = solid(&parts).unwrap_err();
+    assert_eq!(refusal.code, "topology.edge-use");
+    assert!(refusal.detail.contains("rim-0 "), "{refusal:?}");
+}
+
 /// One fault each in a body that is sound without it.
 #[test]
 fn bodies_that_bound_no_solid_are_refused() {

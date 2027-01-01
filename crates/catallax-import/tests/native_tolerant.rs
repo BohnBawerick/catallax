@@ -253,7 +253,7 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
             point[0] = &point[0] + &shift;
         }
         let body = parts.solid(parts::within("0.01"), &mut dec).unwrap();
-        let written = write_fitted(&body.model, body.body, &r("0.01"), &mut dec).unwrap();
+        let written = write_fitted(&body.model, body.body, "", &r("0.01"), &mut dec).unwrap();
         // The raw reader test inspects the two curves in the wall that go with the
         // two uses of its seam.
         if let Some(folder) = std::env::var_os("CATALLAX_REPAIR_EVIDENCE")

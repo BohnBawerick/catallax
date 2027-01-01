@@ -385,11 +385,11 @@ pub(super) fn reversed_faces(graph: &Graph) -> BTreeSet<Id> {
         .collect()
 }
 
-pub(super) fn check_written_target(
+pub(super) fn check_written_target<K>(
     graph: &Graph,
     faces: &[Id],
     reversed: &BTreeSet<Id>,
-    target: &DatumTarget<FaceId>,
+    target: &DatumTarget<K>,
     normal: &Vector3,
     item: &str,
     dec: &mut Decider,
@@ -987,12 +987,12 @@ fn written_ball(graph: &Graph, surface: &Field) -> Option<(Point3, Real)> {
     Some((written_plane(graph, frame)?.origin, radius.square()))
 }
 
-pub(super) fn check_written_projection<'a>(
+pub(super) fn check_written_projection<'a, K: Ord + 'a>(
     graph: &Graph,
-    faces: &BTreeMap<FaceId, Vec<Id>>,
+    faces: &BTreeMap<K, Vec<Id>>,
     reversed: &BTreeSet<Id>,
-    features: impl Iterator<Item = (&'a Feature<FaceId>, &'a Plane)>,
-    zone: &super::ProjectedZone<FaceId>,
+    features: impl Iterator<Item = (&'a Feature<K>, &'a Plane)>,
+    zone: &super::ProjectedZone<K>,
     item: &str,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {

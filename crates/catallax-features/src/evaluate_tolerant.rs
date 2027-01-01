@@ -243,17 +243,14 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    /// Whether a step that the exact construction refuses goes on within a
-    /// stated tolerance. A cut and a hole do on any body; the other steps do on
+    /// Whether a step on exact bodies that has no exact construction goes on
+    /// within a stated tolerance. A cut and a hole do on any body; the other steps do on
     /// one that came from a file the caller has opened, by way of any steps.
     pub(super) fn goes_on(&self, step: &Step, recipe: &Recipe) -> bool {
         if let Operation::ImportStep { file, .. } = &step.op {
             return self.opened.contains_key(&file.sha256);
         }
         let inputs = step.op.inputs();
-        if inputs.iter().any(|(id, _)| self.edits.contains_key(*id)) {
-            return false;
-        }
         match step.op {
             // The exact side wraps onto planes and whole bands of cylinders. What
             // it refuses, such as a cone, unrolls on the solid.
@@ -316,7 +313,6 @@ impl numerical_fillet::Context {
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let (bodies, angles) = (inputs.bodies, inputs.angles);
-        self.tried = Some(step.id.clone());
         let built = match &step.op {
             // A part that opened exact and that the exact importer has no answer
             // for is a solid like any other.

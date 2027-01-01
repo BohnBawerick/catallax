@@ -3,17 +3,22 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use catallax_import::assembly::{
-    StepAssembly, StepComponent, StepContent, StepDefinition, compose_step_assembly,
-    split_step_assembly,
+    PartFace, StepAssembly, StepComponent, StepContent, StepDefinition, compose_step_assembly,
+    compose_step_assembly_with_notes, split_step_assembly,
 };
-use catallax_import::sha256_hex;
 use catallax_import::tolerant::{edit::EditSolid, opened};
-use catallax_numbers::Decider;
+use catallax_import::{read_step_pmi, read_step_pmi_of, sha256_hex};
+use catallax_numbers::{Decider, Rational};
 use catallax_recipe::StepId;
 use catallax_shapes::Pose;
+use catallax_step::pmi::{
+    Anchor, At, Characteristic, Datum, DimensioningStandard, GeometricTolerance, Item, ItemKind,
+    Limits, Location, PartNotes, Pmi, Size, SizeKind,
+};
 use catallax_step::{StepOptions, write_step};
 use catallax_topology::{BodyId, Model, block, cylinder};
 use common::r;
@@ -36,6 +41,7 @@ fn file(make: impl FnOnce(&mut Model) -> BodyId) -> Vec<u8> {
 
 fn part(name: &str, number: &str, step: Vec<u8>) -> StepDefinition {
     StepDefinition {
+        product: None,
         name: name.into(),
         part_number: number.into(),
         content: StepContent::Part { step, colour: None },
@@ -44,6 +50,7 @@ fn part(name: &str, number: &str, step: Vec<u8>) -> StepDefinition {
 
 fn assembly(name: &str, number: &str, components: Vec<StepComponent>) -> StepDefinition {
     StepDefinition {
+        product: None,
         name: name.into(),
         part_number: number.into(),
         content: StepContent::Assembly(components),
@@ -183,5 +190,154 @@ fn an_assembly_keeps_its_names_and_places_when_it_is_written() {
     }
     if let Some(out) = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR") {
         std::fs::write(std::path::Path::new(&out).join("assembly.step"), bytes).unwrap();
+    }
+}
+
+/// The `ADVANCED_FACE` entities of a part's file on a surface of one kind.
+fn faces_on(step: &[u8], surface: &str) -> Vec<u64> {
+    let records: BTreeMap<u64, &str> = std::str::from_utf8(step)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let (id, record) = line.strip_prefix('#')?.split_once('=')?;
+            Some((id.parse().ok()?, record))
+        })
+        .collect();
+    records
+        .iter()
+        .filter(|(_, record)| record.starts_with("ADVANCED_FACE("))
+        .filter(|(_, record)| {
+            let on = record
+                .rsplit(',')
+                .nth(1)
+                .unwrap()
+                .strip_prefix('#')
+                .unwrap();
+            records[&on.parse().unwrap()].starts_with(surface)
+        })
+        .map(|(&id, _)| id)
+        .collect()
+}
+
+fn exact(text: &str) -> Rational {
+    Rational::parse(text).unwrap()
+}
+
+#[test]
+fn the_notes_of_a_product_that_places_others_are_written_and_read_again() {
+    let product = product();
+    let part_file = |definition: usize| match &product.definitions[definition].content {
+        StepContent::Part { step, .. } => step.clone(),
+        StepContent::Assembly(_) => panic!("not a part"),
+    };
+    let flat = faces_on(&part_file(1), "PLANE");
+    let round = faces_on(&part_file(2), "CYLINDRICAL_SURFACE");
+    let plate = |face: usize| {
+        vec![PartFace {
+            definition: 1,
+            face: flat[face],
+        }]
+    };
+    let pin: Vec<_> = round
+        .iter()
+        .map(|&face| PartFace {
+            definition: 2,
+            face,
+        })
+        .collect();
+    let item = |id: &str, kind| Item {
+        id: id.to_owned(),
+        kind,
+    };
+    let diameter = || {
+        ItemKind::Size(Size {
+            kind: SizeKind::Diameter,
+            features: vec![pin.clone()],
+            limits: Some(Limits::Deviations {
+                upper: exact("0.127"),
+                lower: exact("-0.05"),
+            }),
+            through: false,
+            thread: None,
+            nominal: Some(exact("6.35")),
+        })
+    };
+    let items = vec![
+        item(
+            "A",
+            ItemKind::Datum(Datum {
+                letter: "A".into(),
+                feature: plate(0),
+            }),
+        ),
+        // Two equal dimensions are two.
+        item("D1", diameter()),
+        item("D2", diameter()),
+        item(
+            "L1",
+            ItemKind::Location(Location {
+                from: Anchor {
+                    feature: plate(0),
+                    at: At::Feature,
+                },
+                to: Anchor {
+                    feature: plate(1),
+                    at: At::Feature,
+                },
+                limits: None,
+                nominal: Some(exact("12.7")),
+            }),
+        ),
+        item(
+            "T1",
+            ItemKind::Tolerance(GeometricTolerance {
+                characteristic: Characteristic::Perpendicularity,
+                value: exact("0.254"),
+                diameter_zone: true,
+                material: None,
+                datums: vec!["A".into()],
+                features: vec![pin.clone()],
+            }),
+        ),
+    ];
+    let root = Pmi {
+        items,
+        part: PartNotes {
+            standard: Some(DimensioningStandard::AsmeY14_5_2018),
+            general_tolerance: Some("ISO 2768-mK".into()),
+            material: None,
+            notes: vec!["Torque 9 N\u{b7}m, tilt 2\u{b0}".into()],
+        },
+        views: Vec::new(),
+    };
+    let pair = Pmi {
+        items: Vec::new(),
+        part: PartNotes {
+            notes: vec!["Grease the pins".into()],
+            ..PartNotes::default()
+        },
+        views: Vec::new(),
+    };
+    let notes = BTreeMap::from([(0, root.clone()), (3, pair.clone())]);
+    let written =
+        compose_step_assembly_with_notes(&product, &notes, &mut Decider::default()).unwrap();
+
+    let read = split_step_assembly(&written, &mut Decider::default()).unwrap();
+    let definition = |name: &str| {
+        let found = read.definitions.iter().find(|d| d.name == name).unwrap();
+        found.product.unwrap()
+    };
+    let back = read_step_pmi_of(&written, &[definition("Fixture"), definition("Pair")]).unwrap();
+    assert_eq!(back[0].skipped, []);
+    let unnamed = |pmi: &Pmi<PartFace>| pmi.try_map(|_, _| Ok::<_, ()>(())).unwrap();
+    let found = back[0].pmi.try_map(|_, _| Ok::<_, ()>(())).unwrap();
+    assert_eq!(found, unnamed(&root));
+    assert_eq!(back[1].pmi.items, []);
+    assert_eq!(back[1].pmi.part, pair.part);
+    // The parts keep their own files, without what the assembly says.
+    for found in &read.definitions {
+        if let StepContent::Part { step, .. } = &found.content {
+            assert_eq!(read_step_pmi(step).unwrap().pmi.items, []);
+        }
     }
 }

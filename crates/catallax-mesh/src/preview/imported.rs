@@ -412,6 +412,12 @@ pub(super) trait SurfaceSamples {
     fn bridge(&self, _axis: usize, _own: [f64; 2], _across: [f64; 2]) -> bool {
         false
     }
+    /// The ends of the face that a place is on where the surface can turn sharply and go
+    /// on, one bit for each. The normal there can be that of what lies beyond, which is no
+    /// part of the face.
+    fn sharp(&self, _uv: Uv) -> u8 {
+        0
+    }
     /// Where the pieces of one parameter begin and end between two values.
     fn pieces(&self, _axis: usize, range: [f64; 2]) -> Vec<f64> {
         range.to_vec()
@@ -1125,15 +1131,17 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             for (corner, (node, uv)) in corners.iter_mut().zip(nodes.into_iter().zip(places)) {
                 let mesh = node.data().mesh;
                 let smooth = !creased && !self.poles.contains(mesh);
+                let hand = self.chart.sharp(uv);
                 *corner = Corner {
                     mesh,
                     at: self.carried(node, dec)?,
-                    beside: if smooth {
+                    beside: if smooth && hand == 0 {
                         uv
                     } else {
                         std::array::from_fn(|i| uv[i] + (center[i] - uv[i]) / 1024.0)
                     },
                     smooth,
+                    hand,
                 };
             }
             // A crease stays. A trim with the face on both sides of it is a seam, and as

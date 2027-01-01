@@ -899,6 +899,7 @@ fn build_rounded(
         layout,
         references: preamble.references,
         items,
+        faces: std::collections::BTreeMap::new(),
         description: &["catallax export"],
         check_publish_deadline: true,
         report: StepReport {

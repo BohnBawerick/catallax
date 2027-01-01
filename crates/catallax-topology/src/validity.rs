@@ -496,22 +496,22 @@ impl<'a> Read<'a> {
         let mut widest = tolerance;
         // The tolerance of a vertex counts for how a loop goes on.
         let mut same = SAME_MM;
-        let mut corner = 0.0f64;
-        let mut loops = Vec::new();
+        let (mut loops, mut rooms) = (Vec::new(), Vec::new());
         for boundary in &stored.loops {
             let Loop::Coedges(coedges) = self.model.loop_(*boundary) else {
                 continue;
             };
             let mut sides = Vec::with_capacity(coedges.len());
+            let (mut edges, mut corners) = (tolerance, 0.0f64);
             for coedge in coedges {
                 let own = self.model.coedge(*coedge);
                 let edge = self.model.edge(own.edge);
                 let Some((curve, range)) = self.edges[&own.edge] else {
                     return Ok(Err("an edge of it has no parameters"));
                 };
-                widest = widest.max(mm(edge.tolerance.as_ref()));
+                edges = edges.max(mm(edge.tolerance.as_ref()));
                 for vertex in [edge.start, edge.end].into_iter().flatten() {
-                    corner = corner.max(mm(self.model.vertex(vertex).tolerance.as_ref()));
+                    corners = corners.max(mm(self.model.vertex(vertex).tolerance.as_ref()));
                 }
                 let trace = match self.model.trace(*coedge) {
                     Some(trace) => Some(TraceForm::of(trace, range, dec)?),
@@ -542,13 +542,18 @@ impl<'a> Read<'a> {
                 }
             }
             loops.push(sides);
+            widest = widest.max(edges);
+            same = same.max(4.0 * corners);
+            // Two faces may put an edge this far apart at most. The pair rule leaves
+            // more than that between the two sides of a narrow face.
+            rooms.push(SAME_MM.max(2.0 * edges.max(corners)));
         }
-        same = same.max(4.0 * corner);
-        // Two faces may put an edge this far apart at most. The pair rule leaves more
-        // than that on either side of the middle of a narrow face.
-        let room = SAME_MM.max(2.0 * widest.max(corner));
+        let room = rooms
+            .iter()
+            .copied()
+            .fold(SAME_MM.max(2.0 * tolerance), f64::max);
         Ok(
-            Region::new(surface, along, loops, same, steps, dec)?.map(|region| Read64 {
+            Region::new(surface, along, loops, rooms, same, steps, dec)?.map(|region| Read64 {
                 region,
                 tolerance,
                 widest,
@@ -1267,8 +1272,8 @@ impl Skin for &Wall<'_> {
         let jet = self.region.surface.jet(uv);
         [jet.p, jet.d[0], jet.d[1]]
     }
-    fn place(&self, uv: [f64; 2], room: f64) -> Option<bool> {
-        self.region.place(uv, room)
+    fn place(&self, uv: [f64; 2], _: f64) -> Option<bool> {
+        self.region.place(uv)
     }
     fn spots(&self) -> Vec<[f64; 2]> {
         self.region.spots().to_vec()

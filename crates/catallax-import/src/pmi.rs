@@ -599,16 +599,49 @@ impl<'a> Reader<'a> {
     }
 
     /// Shape representations named by the part or reached through a plain
-    /// representation relationship.
+    /// representation relationship, and those of the parts it places: what a
+    /// product that places others says is on their faces.
     fn part_representations(&self, owner: u64) -> BTreeSet<u64> {
-        self.sharing_at(owner, "SHAPE_DEFINITION_REPRESENTATION", 0)
+        let mut representations = BTreeSet::new();
+        let mut pending = vec![owner];
+        let mut seen = BTreeSet::new();
+        while let Some(shape) = pending.pop() {
+            if !seen.insert(shape) {
+                continue;
+            }
+            representations.extend(
+                self.sharing_at(shape, "SHAPE_DEFINITION_REPRESENTATION", 0)
+                    .into_iter()
+                    .filter_map(|(_, params)| {
+                        (reference(params.first()) == Some(shape))
+                            .then(|| reference(params.get(1)))
+                            .flatten()
+                    })
+                    .flat_map(|root| self.representation_links.related(root)),
+            );
+            let definition = self
+                .entity(shape)
+                .and_then(|entity| entity.part("PRODUCT_DEFINITION_SHAPE"))
+                .and_then(|params| reference(params.get(2)));
+            let usages = definition.map_or_else(Vec::new, |definition| {
+                self.sharing_at(definition, "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 3)
+            });
+            for (_, params) in usages {
+                if reference(params.get(3)) == definition
+                    && let Some(child) = reference(params.get(4))
+                {
+                    pending.extend(self.shapes_of(child));
+                }
+            }
+        }
+        representations
+    }
+
+    /// The shapes of a product definition.
+    fn shapes_of(&self, definition: u64) -> Vec<u64> {
+        self.sharing_at(definition, "PRODUCT_DEFINITION_SHAPE", 2)
             .into_iter()
-            .filter_map(|(_, params)| {
-                (reference(params.first()) == Some(owner))
-                    .then(|| reference(params.get(1)))
-                    .flatten()
-            })
-            .flat_map(|root| self.representation_links.related(root))
+            .map(|(shape, _)| shape)
             .collect()
     }
 
@@ -765,7 +798,13 @@ impl<'a> Reader<'a> {
                 .ok_or_else(|| {
                     format!("its face usage #{usage} has an invalid identified face select")
                 })?;
-                let held = self.faces_in(*representation);
+                // A plain relationship says two representations are one shape, and
+                // some files name the face through the one that does not list it.
+                let held: BTreeSet<u64> = self
+                    .representation_links
+                    .related(*representation)
+                    .flat_map(|related| self.faces_in(related).iter().copied().collect::<Vec<_>>())
+                    .collect();
                 for item in items {
                     let kind = self.entity(item).map_or("", Entity::type_name);
                     if kind != "ADVANCED_FACE" && kind != "FACE_SURFACE" {
@@ -997,8 +1036,8 @@ impl<'a> Reader<'a> {
         string(entity.parts[0].1.get(4))
     }
 
-    /// A datum follows AP242 when its shape aspect name is empty and it is
-    /// not product definitional.
+    /// A datum is a single datum record. Its name, description and flag only label
+    /// it, and files that fill them in, such as NIST's, mean the same datum.
     fn datum_carrier(&self, datum: u64) -> Result<(), String> {
         let fields = self
             .entity(datum)
@@ -1006,12 +1045,8 @@ impl<'a> Reader<'a> {
             .and_then(|entity| entity.part("DATUM"))
             .ok_or("it is not a single datum")?;
         match fields {
-            [Param::Str(name), _, _, Param::Enum(flag), _] if name.is_empty() && flag == "F" => {
-                Ok(())
-            }
-            _ => Err(format!(
-                "datum #{datum} needs an empty name and .F. as its product definitional flag"
-            )),
+            [Param::Str(_), _, _, Param::Enum(_), _] => Ok(()),
+            _ => Err(format!("datum #{datum} has unreadable attributes")),
         }
     }
 
@@ -1179,10 +1214,16 @@ impl<'a> Reader<'a> {
                             .map(|(_, value)| value)
                             .ok_or("a deviation is not a length")
                     };
-                    Limits::Deviations {
-                        lower: bound(0)?,
-                        upper: bound(1)?,
-                    }
+                    let (lower, upper) = (bound(0)?, bound(1)?);
+                    // NIST's files list the two bounds of a symmetric tolerance
+                    // upper first. Equal and opposite, they mean one thing.
+                    let swapped = lower > Rational::zero() && upper == -lower.clone();
+                    let (lower, upper) = if swapped {
+                        (upper, lower)
+                    } else {
+                        (lower, upper)
+                    };
+                    Limits::Deviations { upper, lower }
                 }
                 "LIMITS_AND_FITS" => {
                     // Written as `H` and `7`, or whole as `H7` in either field.
@@ -1267,13 +1308,25 @@ impl<'a> Reader<'a> {
         let radian = self.entity(reference(factor.get(1))?)?;
         radian.part("PLANE_ANGLE_UNIT")?;
         let si = radian.part("SI_UNIT")?;
-        if !matches!(si, [Param::Unset, Param::Enum(name)] if name == "RADIAN")
-            || number(factor.first())? != Rational::parse("0.017453292519943295").ok()?
-        {
+        if !matches!(si, [Param::Unset, Param::Enum(name)] if name == "RADIAN") {
+            return None;
+        }
+        // The factor is pi / 180 to however many digits the writer used.
+        let stated = number(factor.first())?;
+        let exact = Rational::parse("0.017453292519943295").ok()?;
+        let off = if stated > exact {
+            &stated - &exact
+        } else {
+            &exact - &stated
+        };
+        if off > Rational::parse("0.000000000001").ok()? {
             return None;
         }
         match params.first() {
-            Some(Param::Typed(typed)) if typed.0 == "PLANE_ANGLE_MEASURE" => {
+            Some(Param::Typed(typed))
+                if typed.0 == "PLANE_ANGLE_MEASURE"
+                    || typed.0 == "POSITIVE_PLANE_ANGLE_MEASURE" =>
+            {
                 number(typed.1.first())
             }
             _ => None,
@@ -1633,7 +1686,8 @@ impl<'a> Reader<'a> {
 
     fn basic_angle(&self, id: u64, params: &[Param]) -> Result<Found, String> {
         let (name, a, b) = self.relationship(id).ok_or("it names no two planes")?;
-        if name != "angular distance" {
+        // CAx-IF says `angular distance`; NIST's D2MI files say `full angle dimension`.
+        if name != "angular distance" && name != "full angle dimension" {
             return Err(format!("a `{name}` angular location is not read"));
         }
         let (nominal, limits) = self.dimension_value_as(id, |reader, measure| {
@@ -1697,10 +1751,7 @@ impl<'a> Reader<'a> {
                 .filter(|entity| entity.parts.len() == 1)
                 .and_then(|entity| entity.part("DATUM_SYSTEM"))
         {
-            if fields.len() != 5
-                || reference(fields.get(2)) != Some(owner)
-                || !matches!(fields.get(3), Some(Param::Enum(flag)) if flag == "F")
-            {
+            if fields.len() != 5 || reference(fields.get(2)) != Some(owner) {
                 return Err("its datum system has an invalid shape or attributes".into());
             }
             let compartments = reference_list(fields.get(4))
@@ -1714,22 +1765,10 @@ impl<'a> Reader<'a> {
                         .filter(|entity| entity.parts.len() == 1)
                         .and_then(|entity| entity.part("DATUM_REFERENCE_COMPARTMENT"))
                         .ok_or("a datum reference is not a single compartment")?;
-                    let [name, description, shape, Param::Enum(flag), datum, modifiers] = fields
-                    else {
+                    // Its name, description, flag and identifier only label it.
+                    let [_, _, shape, Param::Enum(_), datum, modifiers] = fields else {
                         return Err("a datum reference compartment has invalid attributes".into());
                     };
-                    // A general datum reference has an empty name, no
-                    // description, no identifier and is not product
-                    // definitional.
-                    if !matches!(name, Param::Str(name) if name.is_empty())
-                        || !matches!(description, Param::Unset)
-                        || flag != "F"
-                        || !self.sharing_at(compartment, "ID_ATTRIBUTE", 1).is_empty()
-                    {
-                        return Err(format!(
-                            "datum reference compartment #{compartment} needs an empty name, no description, no identifier and .F. as its product definitional flag"
-                        ));
-                    }
                     if reference(Some(shape)) != Some(owner)
                         || self.sharing_at(compartment, "DATUM_SYSTEM", 4).len() != 1
                     {
@@ -4939,6 +4978,63 @@ pub fn read_step_pmi(bytes: &[u8]) -> Result<StepPmi, ImportRefusal> {
     // A file whose assembly cannot be read has no bodies, and still its notes.
     let source = placed.unwrap_or(source);
     Ok(read_pmi(&Reader::new(source.source_graph())))
+}
+
+/// Reads the manufacturing information a STEP file ties to each of the product
+/// definitions `definitions`, by entity number: its items and notes, in the
+/// same order. This is how the information of a product that places others is
+/// read: its items name faces of the parts it places, by the entity numbers the
+/// file gives them, and coordinates are those of the parts as written.
+///
+/// Refuses only a file that is not readable Part 21 text.
+pub fn read_step_pmi_of(bytes: &[u8], definitions: &[u64]) -> Result<Vec<StepPmi>, ImportRefusal> {
+    let graph = parse(bytes)?;
+    let graph = if has_items(&graph) {
+        marked(graph)
+    } else {
+        graph
+    };
+    let reader = Reader::new(&graph);
+    let mut owned = BTreeMap::<BTreeSet<u64>, Vec<u64>>::new();
+    for (&id, entity) in &graph {
+        if let Some(item) = candidate(id, entity) {
+            owned
+                .entry(reader.candidate_owners(&item))
+                .or_default()
+                .push(id);
+        }
+    }
+    let shapes: BTreeMap<u64, u64> = definitions
+        .iter()
+        .flat_map(|&definition| {
+            reader
+                .shapes_of(definition)
+                .into_iter()
+                .map(move |shape| (shape, definition))
+        })
+        .collect();
+    let mut presentation = reader.assembly_presentation(&shapes);
+    Ok(definitions
+        .iter()
+        .map(|&definition| {
+            let own: BTreeSet<u64> = reader.shapes_of(definition).into_iter().collect();
+            let Some(&shape) = own.first() else {
+                return StepPmi::default();
+            };
+            // What is tied to this product alone, not to one it places.
+            let items = owned
+                .iter()
+                .filter(|(owners, _)| !owners.is_empty() && owners.is_subset(&own))
+                .flat_map(|(_, items)| items)
+                .filter_map(|id| candidate(*id, graph.get(id)?));
+            let mut read = read_items(&reader, items).report(&reader, Some((definition, shape)));
+            for shape in &own {
+                read.skipped
+                    .extend(presentation.remove(shape).unwrap_or_default());
+            }
+            read
+        })
+        .collect())
 }
 
 /// Whether a file has any item that is read from it.

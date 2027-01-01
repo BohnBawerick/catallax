@@ -181,6 +181,8 @@ pub(crate) struct Region<'a> {
     steps: u32,
     /// The loops as they were given, for the parts that a place is too near to.
     loops: Vec<Vec<Side<'a>>>,
+    /// How near to each loop, in millimetres, nothing is told.
+    rooms: Vec<f64>,
     spots: OnceCell<Vec<Uv>>,
 }
 
@@ -190,11 +192,13 @@ pub(crate) type Unread = &'static str;
 impl<'a> Region<'a> {
     /// Reads a face from its loops. `along` is whether its outward side is the
     /// one the parameters give, and two places nearer than `same` are one. Each
-    /// smooth piece is summed in so many `steps`.
+    /// smooth piece is summed in so many `steps`. A place no farther from a loop
+    /// than that loop's own of `rooms` is not said to be in the face or out of it.
     pub(crate) fn new(
         surface: &'a SurfaceForm,
         along: bool,
         loops: Vec<Vec<Side<'a>>>,
+        rooms: Vec<f64>,
         same: f64,
         steps: u32,
         dec: &mut Decider,
@@ -210,6 +214,7 @@ impl<'a> Region<'a> {
             rect: [[0.0; 2]; 2],
             steps,
             loops,
+            rooms,
             spots: OnceCell::new(),
         };
         for index in 0..out.loops.len() {
@@ -514,18 +519,18 @@ impl<'a> Region<'a> {
     }
 
     /// Whether a place is in the face, or `None` where it is no farther from a
-    /// loop than `room` millimetres. Where it is too near to a straight side that
-    /// stands for a part of a loop, that part is drawn with finer ones.
-    pub(crate) fn place(&self, uv: Uv, room: f64) -> Option<bool> {
-        self.clear(uv, room).map(|(holds, _)| holds)
+    /// loop than the room round that loop. Where it is too near to a straight side
+    /// that stands for a part of a loop, that part is drawn with finer ones.
+    pub(crate) fn place(&self, uv: Uv) -> Option<bool> {
+        self.clear(uv, &self.rooms).map(|(holds, _)| holds)
     }
 
     /// Whether a place is in the face and how far from its loops, by the first
     /// outlines that it is clear of.
-    fn clear(&self, uv: Uv, room: f64) -> Option<(bool, f64)> {
+    fn clear(&self, uv: Uv, rooms: &[f64]) -> Option<(bool, f64)> {
         let mut drawn = self.drawn();
         for level in 0..=FINEST {
-            let (least, near) = self.near(&drawn, uv, room)?;
+            let (least, near) = self.near(&drawn, uv, rooms)?;
             if near.is_empty() {
                 return Some((self.holds_by(&drawn, uv), least));
             }
@@ -539,9 +544,9 @@ impl<'a> Region<'a> {
     }
 
     /// How far a place is from the loops at least, in millimetres as the surface lies
-    /// there, and which sides of which outlines may be within `room` of it: the
+    /// there, and which sides of which outlines may be within its own of `rooms`: the
     /// straight sides leave a little out. `None` where one surely is.
-    fn near(&self, drawn: &Outlines<'_>, uv: Uv, room: f64) -> Option<(f64, Sides)> {
+    fn near(&self, drawn: &Outlines<'_>, uv: Uv, rooms: &[f64]) -> Option<(f64, Sides)> {
         let mut near: Sides = Vec::new();
         let mut best = f64::INFINITY;
         if drawn.is_empty() {
@@ -560,6 +565,7 @@ impl<'a> Region<'a> {
         let least = [across / high, across / wide];
         let bowed = |bow: &Uv| wide * bow[0] + high * bow[1];
         for (index, own) in drawn.iter().enumerate() {
+            let room = rooms[index];
             let mut sides: Vec<usize> = Vec::new();
             // A side of it farther off than this is neither the nearest nor near.
             let reach = |best: f64| best.max(room) + bowed(&own.bow);
@@ -700,8 +706,9 @@ impl<'a> Region<'a> {
             let [low, high] = self.rect[across];
             for share in CUTS {
                 let x = low + share * (high - low);
-                let mut cuts = self.rect[along].to_vec();
-                for own in self.walks.iter().map(|walk| &walk.outline) {
+                // Each with the room round the loop there.
+                let mut cuts = self.rect[along].map(|y| (y, 0.0)).to_vec();
+                for (own, room) in self.walks.iter().map(|walk| &walk.outline).zip(&self.rooms) {
                     let turns = match periods[across] {
                         Some(p) => {
                             ((own.rect[across][0] - x) / p).ceil() as i64
@@ -726,21 +733,29 @@ impl<'a> Region<'a> {
                                     cuts.extend(
                                         (first..=last)
                                             .take(MOST_TURNS as usize)
-                                            .map(|k| y + k as f64 * p),
+                                            .map(|k| (y + k as f64 * p, *room)),
                                     );
                                 }
-                                None => cuts.push(y),
+                                None => cuts.push((y, *room)),
                             }
                         }
                     }
                 }
-                cuts.sort_by(f64::total_cmp);
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
                 for pair in cuts.windows(2) {
+                    let [(from, before), (to, after)] = [pair[0], pair[1]];
                     let mut uv = [x; 2];
                     // Off the middle, where a symmetric surface has its seams.
-                    uv[along] = pair[0] + 0.48 * (pair[1] - pair[0]);
+                    uv[along] = from + 0.48 * (to - from);
                     let slope = length(self.surface.jet(uv).d[along]);
-                    let half = 0.5 * (pair[1] - pair[0]) * slope;
+                    let wide = (to - from) * slope;
+                    let half = 0.5 * wide;
+                    // Between two loops with different rooms the place farthest from
+                    // what either takes is not in the middle.
+                    let free = wide - before - after;
+                    if free > 0.0 && (before - after).abs() > 0.0 {
+                        uv[along] = from + (before + 0.48 * free) / slope;
+                    }
                     if half > 0.0 {
                         found.push((half, uv));
                     }
@@ -751,7 +766,7 @@ impl<'a> Region<'a> {
         let mut spots: Vec<(Uv, f64)> = found
             .into_iter()
             .map(|(_, uv)| uv)
-            .filter_map(|uv| Some((uv, self.clear(uv, 0.0)?)))
+            .filter_map(|uv| Some((uv, self.clear(uv, &vec![0.0; self.walks.len()])?)))
             .filter(|(_, (holds, _))| *holds)
             .map(|(uv, (_, room))| (uv, room))
             .take(MOST)

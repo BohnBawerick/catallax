@@ -29,6 +29,7 @@ mod math;
 /// Finite numerical ray meetings checked against original patch definitions.
 pub mod numerical_ray;
 mod pair;
+use pair::Reach;
 /// Every place where two plane polynomial spans meet.
 pub mod plane_spans;
 mod query;
@@ -638,7 +639,7 @@ pub fn intersect_surfaces(
     b: SurfaceId,
     dec: &mut Decider,
 ) -> Answered<SurfacePair> {
-    pair::construct(geom, a, b, false, dec)
+    pair::construct(geom, a, b, Reach::Plain, dec)
 }
 
 /// Proves a deferred pair using untrusted branch proposals and exact complete
@@ -650,14 +651,28 @@ pub fn intersect_surfaces_traced(
     b: SurfaceId,
     dec: &mut Decider,
 ) -> Answered<SurfacePair> {
-    pair::construct(geom, a, b, true, dec)
+    pair::construct(geom, a, b, Reach::Certified, dec)
+}
+
+/// Answers a deferred pair whose meeting has a closed form: a cone beside a
+/// parallel cylinder, two parallel cones of one slope, a plane at an angle to
+/// a torus's axis, or two surfaces that do not meet. Any other pair is refused
+/// with `intersect.traced-pair-required` at once. [`intersect_surfaces_traced`]
+/// goes on to prove such a branch span by span, which can use up any allowance.
+pub fn intersect_surfaces_closed(
+    geom: &mut GeomStore,
+    a: SurfaceId,
+    b: SurfaceId,
+    dec: &mut Decider,
+) -> Answered<SurfacePair> {
+    pair::construct(geom, a, b, Reach::Closed, dec)
 }
 
 /// Where the two supports of an intersection curve meet, for a caller that
 /// holds the curve. A cone beside a parallel cylinder, two parallel cones
 /// of one slope, or a plane at an angle to a torus's axis, have analytic
 /// branches that only
-/// [`intersect_surfaces_traced`] builds, so their supports answer there. Any
+/// [`intersect_surfaces_closed`] builds, so their supports answer there. Any
 /// other pair answers as [`intersect_surfaces`] does.
 pub fn intersect_branch_supports(
     geom: &mut GeomStore,
@@ -665,10 +680,10 @@ pub fn intersect_branch_supports(
     b: SurfaceId,
     dec: &mut Decider,
 ) -> Answered<SurfacePair> {
-    match pair::construct(geom, a, b, false, dec) {
+    match pair::construct(geom, a, b, Reach::Plain, dec) {
         Err(refusal) if refusal.code == "intersect.traced-pair-required" => {
             if pair::traced_branches(geom, [a, b], dec)?.is_some() {
-                pair::construct(geom, a, b, true, dec)
+                pair::construct(geom, a, b, Reach::Closed, dec)
             } else {
                 Err(refusal)
             }

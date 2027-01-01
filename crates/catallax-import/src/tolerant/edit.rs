@@ -140,6 +140,9 @@ pub(super) fn from_import(error: super::Error) -> Refusal {
     error.into()
 }
 
+/// A point and a direction there.
+pub type PointAndWay = ([f64; 3], [f64; 3]);
+
 impl EditSolid {
     /// Reads every solid of an opened file as one body. A face's origin is
     /// its name in the file.
@@ -503,10 +506,7 @@ impl EditSolid {
 
     /// A point of the one flat face that a pattern names, and the way out of the body
     /// there. `None` where that face is not flat.
-    pub fn flat_face(
-        &self,
-        pattern: &OriginPattern,
-    ) -> Result<Option<([f64; 3], [f64; 3])>, Refusal> {
+    pub fn flat_face(&self, pattern: &OriginPattern) -> Result<Option<PointAndWay>, Refusal> {
         let mut named = self.solid.faces.iter().filter(|face| {
             let origins = face.origins.iter();
             origins.into_iter().any(|origin| pattern.matches(origin))

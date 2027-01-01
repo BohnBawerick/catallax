@@ -163,11 +163,10 @@ fn laws(source: &Solid, asks: &[RadiusAsk]) -> Result<Vec<Arc<Law>>, Refusal> {
             }
         };
         let [start, end] = ask.radii;
-        // A zero end needs its own construction.
-        if !(start > 0.0 && end > 0.0 && start.is_finite() && end.is_finite()) {
+        if !(start >= 0.0 && end >= 0.0 && start.max(end) > 0.0 && (start + end).is_finite()) {
             return Err(refuse(
-                "fillet.unsupported-variable-contact",
-                "Coming soon: a radius law that reaches zero, on a part that is not exact",
+                "fillet.non-positive-radius",
+                "a radius law is not negative anywhere and not zero at both ends",
             ));
         }
         if !edges.insert(e) {

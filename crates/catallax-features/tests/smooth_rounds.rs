@@ -292,3 +292,40 @@ fn a_round_passes_into_its_curvature_corner_over_the_setback() {
         assert!(why.contains(code), "{why}");
     }
 }
+
+/// A radius that changes along the edge, on a straight edge of a block from nothing, and
+/// beside a curved face. The first figure is what the exact construction takes off; the
+/// second is the area between the ball's arc, the log and the plate, integrated along.
+#[test]
+fn a_changing_radius_rides_the_rolling_strip() {
+    let block = Part::new(&[
+        json!({"id": "plate", "op": "block", "size": ["40", "40", "10"],
+        "pose": pose(["-20", "-20", "0"])}),
+    ]);
+    let side = |way: [f64; 3]| {
+        block.face(|solid, name| {
+            let found = solid.flat_face(name).unwrap();
+            found.is_some_and(|(_, out)| (0..3).all(|k| (out[k] - way[k]).abs() < 1e-3))
+        })
+    };
+    let (x, y, z) = (
+        side([1.0, 0.0, 0.0]),
+        side([0.0, 1.0, 0.0]),
+        side([0.0, 0.0, 1.0]),
+    );
+    let before = block.volume(&[]).unwrap();
+    for (start, end, off) in [
+        ("0", "2", 11.445431),
+        ("2", "0", 11.445431),
+        ("1", "2", 20.029505),
+    ] {
+        let round = json!({"id": "round", "op": "fillet_variable", "body": "part", "edges": [{
+            "edge": {"between": [x, z]}, "from": {"faces": [x, y, z]},
+            "radius": {"kind": "linear", "start": start, "end": end}}]});
+        let got = before - block.volume(&[round]).unwrap();
+        assert!(
+            (got - off).abs() < 0.001,
+            "{start} to {end}: {got} for {off}"
+        );
+    }
+}

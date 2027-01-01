@@ -825,7 +825,7 @@ impl Law {
             share = 1.0 - share;
         }
         let [start, end] = self.radii;
-        (start + (end - start) * share).max(1e-9)
+        (start + (end - start) * share).max(1e-7)
     }
 }
 

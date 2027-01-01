@@ -64,6 +64,8 @@ struct End {
 /// How a strip ends, before it is made.
 #[derive(Clone)]
 enum Stop {
+    /// It closes in a point at the edge's end, where its radius is zero.
+    Point,
     /// It hangs over by this much of the edge's parameter.
     Free(f64),
     /// Square to the edge, on a flat piece, where the strip carried on would
@@ -87,7 +89,7 @@ impl Stop {
     fn over(&self) -> f64 {
         match self {
             Self::Free(l) | Self::Walls(_, _, l) | Self::Mitre(l) | Self::Square(l) => *l,
-            Self::Joint | Self::Rest(_) => 0.0,
+            Self::Point | Self::Joint | Self::Rest(_) => 0.0,
         }
     }
 }
@@ -289,6 +291,9 @@ impl Builder<'_> {
             .section(t)
             .ok_or_else(|| kind.large("the strip does not reach the end of the edge"))?;
         let wide = section.q.iter().map(|q| dist(*q, p)).fold(0.0, f64::max);
+        if wide <= 1e-5 {
+            return Ok(Stop::Point);
+        }
         let last = piece.side.own[1].face;
         let done = |face: usize, _: usize| face == last;
         let (edges, mut faces) = fan(self.read, piece.side.edge, piece.side.own[0].face, v, &done)
@@ -1592,6 +1597,15 @@ impl<'a> Builder<'a> {
                         ends[n][k] = make.on_walls(piece, &strips[n], k, edges, walls, dec)?;
                     }
                     Stop::Square(_) => ends[n][k] = make.squared(piece, &strips[n], k, dec)?,
+                    Stop::Point => {
+                        let (t, edge) = (piece.range[k], &read.solid.edges[piece.side.edge]);
+                        let p = strips[n].rails[0].point(t);
+                        let v = make.vertex(p, read.solid.vertices[edge.ends[k]].tol.max(1e-6));
+                        ends[n][k] = End {
+                            at: [(t, v); 2],
+                            path: Vec::new(),
+                        };
+                    }
                     Stop::Free(over) => {
                         let t = piece.range[k] + if k == 1 { *over } else { -over };
                         ends[n][k] = make.across(piece, &strips[n], t)?;

@@ -493,3 +493,18 @@ fn a_changing_radius_runs_along_the_arc_of_an_opened_quarter_disc() {
     let corner = ["(10.,0.,0.)", "(10.003,0.,0.)"];
     round_an_arc(loops, ["a", "b"], corner, ["0", "0", "0"]);
 }
+
+/// The same round a half bore in the side of a block, where the material is outside.
+#[test]
+fn a_changing_radius_runs_along_the_arc_of_an_opened_half_bore() {
+    let loops = json!([
+        {"kind": "line", "id": "a", "to": ["10", "0"]},
+        {"kind": "line", "id": "b", "to": ["10", "10"]},
+        {"kind": "line", "id": "c", "to": ["-10", "10"]},
+        {"kind": "line", "id": "d", "to": ["-10", "0"]},
+        {"kind": "line", "id": "e", "to": ["-3", "0"]},
+        {"kind": "arc", "id": "n", "centre": ["0", "0"], "to": ["3", "0"], "turn": "cw"}
+    ]);
+    let corner = ["(10.,10.,0.)", "(10.003,10.,0.)"];
+    round_an_arc(loops, ["e", "n"], corner, ["-10", "9", "0"]);
+}

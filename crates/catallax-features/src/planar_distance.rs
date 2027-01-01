@@ -2,7 +2,7 @@
 
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_recipe::{EdgeName, Origin, Role, StepId, ThickenSide};
-use catallax_shapes::{Plane, Point3, Surface};
+use catallax_shapes::{Plane, Point3, Surface, Vector3};
 
 use crate::{
     polyhedron::{ConvexCell, PlaneFace},
@@ -25,6 +25,100 @@ fn shifted(face: &PlaneFace, d: &Real, dec: &mut Decider) -> Result<PlaneFace, R
 }
 
 impl ConvexCell {
+    /// The largest inward distance with a point left in the cell. A kept face
+    /// moves inward by that distance; an open face holds its original plane.
+    pub fn largest_wall(
+        &self,
+        open: &[bool],
+        dec: &mut Decider,
+    ) -> Result<Option<Real>, Refusal> {
+        if open.len() != self.faces.len() || self.faces.len() < 4 {
+            return Ok(None);
+        }
+        let coordinates = |p: &Point3| Vector3::new(p.x.clone(), p.y.clone(), p.z.clone());
+        let rows: Vec<([Real; 3], Real, Real)> = self
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(i, face)| {
+                let plane = &face.plane;
+                let height = plane.normal.dot(&coordinates(&plane.origin));
+                let reach = if open[i] {
+                    Real::zero()
+                } else {
+                    plane.normal.norm_squared().sqrt()
+                };
+                (
+                    [
+                        plane.normal.x.clone(),
+                        plane.normal.y.clone(),
+                        plane.normal.z.clone(),
+                    ],
+                    reach,
+                    height,
+                )
+            })
+            .collect::<Vec<_>>();
+        let n = rows.len();
+        let mut best: Option<Real> = None;
+        for a in 0..n {
+            for b in a + 1..n {
+                for c in b + 1..n {
+                    for d in c + 1..n {
+                        let chosen = [a, b, c, d];
+                        let mut matrix = [
+                            [Real::zero(), Real::zero(), Real::zero(), Real::zero()],
+                            [Real::zero(), Real::zero(), Real::zero(), Real::zero()],
+                            [Real::zero(), Real::zero(), Real::zero(), Real::zero()],
+                            [Real::zero(), Real::zero(), Real::zero(), Real::zero()],
+                        ];
+                        let mut rhs = [
+                            Real::zero(),
+                            Real::zero(),
+                            Real::zero(),
+                            Real::zero(),
+                        ];
+                        for (row, picked) in chosen.iter().enumerate() {
+                            let (normal, reach, height) = &rows[*picked];
+                            matrix[row] = [
+                                normal[0].clone(),
+                                normal[1].clone(),
+                                normal[2].clone(),
+                                reach.clone(),
+                            ];
+                            rhs[row] = height.clone();
+                        }
+                        let Some(solution) = solve4(matrix, rhs, dec)? else {
+                            continue;
+                        };
+                        let [x, y, z, r] = solution;
+                        if sign(&r, dec)? != Sign::Positive {
+                            continue;
+                        }
+                        if let Some(old) = &best
+                            && sign(&(&r - old), dec)? != Sign::Positive
+                        {
+                            continue;
+                        }
+                        let mut inside = true;
+                        for (normal, reach, height) in &rows {
+                            let point = &(&(&normal[0] * &x) + &(&normal[1] * &y))
+                                + &(&normal[2] * &z);
+                            let slack = height - point - &(&reach * &r);
+                            if sign(&slack, dec)? == Sign::Negative {
+                                inside = false;
+                                break;
+                            }
+                        }
+                        if inside {
+                            best = Some(r);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(best)
+    }
     /// Erodes a convex polyhedron. Halfspace clearances are exact distances to its exterior.
     pub fn eroded(&self, distance: &Real, dec: &mut Decider) -> Result<Self, Refusal> {
         let faces = self
@@ -347,4 +441,52 @@ impl ConvexCell {
         }
         best.ok_or_else(|| bad("a selected face has no regular polygon"))
     }
+}
+
+fn solve4(
+    mut a: [[Real; 4]; 4],
+    mut b: [Real; 4],
+    dec: &mut Decider,
+) -> Result<Option<[Real; 4]>, Refusal> {
+    for col in 0..4 {
+        let mut pivot = col;
+        while pivot < 4 && sign(&a[pivot][col], dec)? == Sign::Zero {
+            pivot += 1;
+        }
+        if pivot == 4 {
+            return Ok(None);
+        }
+        if pivot != col {
+            a.swap(pivot, col);
+            b.swap(pivot, col);
+        }
+        let lead = a[col][col].clone();
+        for row in col + 1..4 {
+            if sign(&a[row][col], dec)? == Sign::Zero {
+                continue;
+            }
+            let factor = &a[row][col] / &lead;
+            for k in col..4 {
+                let change = &factor * &a[col][k];
+                a[row][k] = &a[row][k] - &change;
+            }
+            let change = &factor * &b[col];
+            b[row] = &b[row] - &change;
+        }
+    }
+    let mut solution = [
+        Real::zero(),
+        Real::zero(),
+        Real::zero(),
+        Real::zero(),
+    ];
+    for row in (0..4).rev() {
+        let mut sum = b[row].clone();
+        for k in row + 1..4 {
+            let term = &a[row][k] * &solution[k];
+            sum = &sum - &term;
+        }
+        solution[row] = &sum / &a[row][row];
+    }
+    Ok(Some(solution))
 }

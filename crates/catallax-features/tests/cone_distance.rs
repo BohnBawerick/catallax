@@ -107,9 +107,13 @@ fn cone_tip_moves_without_inventing_a_planar_cap_and_collapse_is_empty() {
         cone("1"),
         json!({"id":"result","op":"offset","body":"stock","distance":"-2"}),
     );
-    let built = build(&consumed);
-    assert_eq!(built.model.body(built.result).kind, BodyKind::Empty);
-    locations(&consumed, &[(["0", "0", "2"], Location::Outside)]);
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) =
+        evaluate(&consumed, &mut Decider::default())
+    else {
+        panic!("a cone shrink that leaves nothing must refuse");
+    };
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
 }
 #[test]
 fn conical_wall_sweeps_keep_sloping_normal_rims_on_both_sides() {

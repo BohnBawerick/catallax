@@ -1,5 +1,6 @@
 //! Distance feature construction from immutable input boundaries.
 
+use catallax_import::tolerant::edit::too_thick;
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_recipe::{FaceRef, Origin, StepId, ThickenSide};
 use catallax_shapes::Surface;
@@ -28,6 +29,16 @@ pub(crate) mod spline_prism;
 
 fn bad(detail: &str) -> Refusal {
     Refusal::new("distance.unsupported-envelope", detail)
+}
+fn nothing_left(largest: Option<Real>) -> Refusal {
+    too_thick("nothing is left inside", largest.map(|value| value.to_f64()))
+}
+fn radial_limit(surface: &Surface) -> Option<Real> {
+    match surface {
+        Surface::Sphere(sphere) => Some(sphere.radius.clone()),
+        Surface::Torus(torus) => Some(torus.minor.clone()),
+        _ => None,
+    }
 }
 fn positive(thickness: &Real, dec: &mut Decider) -> Result<(), Refusal> {
     if sign(thickness, dec)? != Sign::Positive {
@@ -344,6 +355,8 @@ pub(crate) fn offset(
     dec: &mut Decider,
 ) -> Result<BodyId, Refusal> {
     let direction = sign(distance, dec)?;
+    // A zero distance and an empty body are identities defined by section 4.8;
+    // callers rely on the unchanged empty result.
     if direction == Sign::Zero || model.body(body).kind == BodyKind::Empty {
         catallax_numbers::record_operation_path("distance.offset.identity");
         return Ok(body);
@@ -365,16 +378,16 @@ pub(crate) fn offset(
             Surface::Torus(_) => "distance.offset.torus-minor-radius",
             _ => unreachable!(),
         });
-        return Ok(match surface.parallel_support(distance, dec)? {
-            Some(surface) => closed(
+        return match surface.parallel_support(distance, dec)? {
+            Some(surface) => Ok(closed(
                 model,
                 RadialBand {
                     outer: (surface, origins),
                     inner: None,
                 },
-            ),
-            None => catallax_topology::empty(model),
-        });
+            )),
+            None => Err(nothing_left(radial_limit(&surface))),
+        };
     }
     if direction == Sign::Positive
         && let Some(skin) = crate::circular_build::skin(model, body, dec)?
@@ -384,29 +397,32 @@ pub(crate) fn offset(
     }
     if let Some(skin) = cylindrical(model, body, dec)? {
         catallax_numbers::record_operation_path("distance.offset.cylinder-exact");
-        return Ok(match skin.eroded(&(-distance), dec)? {
-            Some(skin) => cylinder(model, &skin),
-            None => catallax_topology::empty(model),
-        });
+        return match skin.eroded(&(-distance), dec)? {
+            Some(eroded) => Ok(cylinder(model, &eroded)),
+            None => Err(nothing_left(skin.largest_wall(&[false; 3], dec)?)),
+        };
     }
     if let Some(skin) = crate::cone_build::skin(model, body, dec)? {
         catallax_numbers::record_operation_path("distance.offset.cone-exact");
         if direction == Sign::Positive {
             return crate::cone_rounded::build(model, &skin, distance, step, dec);
         }
-        return Ok(match skin.eroded(&(-distance), dec)? {
-            Some(skin) => crate::cone_build::build(model, &skin),
-            None => catallax_topology::empty(model),
-        });
+        return match skin.eroded(&(-distance), dec)? {
+            Some(eroded) => Ok(crate::cone_build::build(model, &eroded)),
+            None => {
+                let open = vec![false; skin.faces.len()];
+                Err(nothing_left(skin.largest_wall(&open, dec)?))
+            }
+        };
     }
     if direction == Sign::Negative
         && let Some(skin) = capped_cylinder(model, body, dec)?
     {
         catallax_numbers::record_operation_path("distance.offset.capped-cylinder");
-        return Ok(match skin.eroded(&(-distance), dec)? {
-            Some(skin) => capped_cylinder_body(model, &skin, dec)?,
-            None => catallax_topology::empty(model),
-        });
+        return match skin.eroded(&(-distance), dec)? {
+            Some(eroded) => capped_cylinder_body(model, &eroded, dec),
+            None => Err(nothing_left(None)),
+        };
     }
     catallax_numbers::record_operation_path("distance.offset.planar-exact");
     let cell = match convex(model, body, dec) {
@@ -437,7 +453,12 @@ pub(crate) fn offset(
         let marks = model.body(body).marks.clone();
         return crate::rounded_polyhedron::build(model, &cell, distance, step, marks, dec);
     }
-    Ok(cell.eroded(&(-distance), dec)?.build(model))
+    let eroded = cell.eroded(&(-distance), dec)?;
+    if eroded.is_empty() {
+        let open = vec![false; cell.faces.len()];
+        return Err(nothing_left(cell.largest_wall(&open, dec)?));
+    }
+    Ok(eroded.build(model))
 }
 
 pub(crate) fn shell(
@@ -450,6 +471,7 @@ pub(crate) fn shell(
 ) -> Result<BodyId, Refusal> {
     positive(thickness, dec)?;
     if model.body(body).kind == BodyKind::Empty {
+        // Shelling nothing leaves nothing; callers of an empty cut rely on it.
         if open.is_empty() {
             return Ok(body);
         }
@@ -464,6 +486,8 @@ pub(crate) fn shell(
             .iter()
             .all(|r| r.face.is_none() && r.touching.is_empty() && r.near.is_none())
     {
+        // Opening every face removes the body; the empty result is the
+        // definition, and callers rely on it.
         return Ok(catallax_topology::empty(model));
     }
     if let Some((surface, origins)) = radial(model, body) {
@@ -473,12 +497,14 @@ pub(crate) fn shell(
             _ => unreachable!(),
         });
         if closed_selection(&origins, open)? {
+            // Every face is open: the body is removed, as callers rely on.
             return Ok(catallax_topology::empty(model));
         }
-        return Ok(closed(
-            model,
-            RadialBand::shell(&surface, &origins, thickness, step, dec)?,
-        ));
+        let band = RadialBand::shell(&surface, &origins, thickness, step, dec)?;
+        if band.inner.is_none() {
+            return Err(nothing_left(radial_limit(&surface)));
+        }
+        return Ok(closed(model, band));
     }
     if let Some(result) = spline_caps::shell(model, body, open, thickness, step, dec)? {
         catallax_numbers::record_operation_path("distance.shell.planar-spline-caps");
@@ -497,10 +523,11 @@ pub(crate) fn shell(
         });
         let selected = skin.select(open)?;
         if selected.iter().all(|v| *v) {
+            // Every face is open: the body is removed, as callers rely on.
             return Ok(catallax_topology::empty(model));
         }
         let Some(cavity) = skin.cavity(&selected, thickness, Some(step), dec)? else {
-            return Ok(body);
+            return Err(nothing_left(skin.largest_wall(&selected, dec)?));
         };
         let openings = skin
             .surfaces()
@@ -529,10 +556,11 @@ pub(crate) fn shell(
         catallax_numbers::record_operation_path("distance.shell.capped-cylinder");
         let selected = skin.select(open)?;
         if selected.iter().all(|v| *v) {
+            // Every face is open: the body is removed, as callers rely on.
             return Ok(catallax_topology::empty(model));
         }
         let Some(cavity) = skin.cavity(&selected, thickness, Some(step), dec)? else {
-            return Ok(body);
+            return Err(nothing_left(None));
         };
         let cavity = capped_cylinder_body(model, &cavity, dec)?;
         if selected[2] {
@@ -565,11 +593,12 @@ pub(crate) fn shell(
         });
         let selected = skin.select(open)?;
         if selected.iter().all(|v| *v) {
+            // Every face is open: the body is removed, as callers rely on.
             return Ok(catallax_topology::empty(model));
         }
         let cavity = match skin.cavity(&selected, thickness, step, dec) {
             Ok(Some(cavity)) => cavity,
-            Ok(None) => return Ok(body),
+            Ok(None) => return Err(nothing_left(skin.largest_wall(&selected, dec)?)),
             Err(e) => return Err(e),
         };
         let openings = skin
@@ -602,10 +631,11 @@ pub(crate) fn shell(
         });
         let selected = skin.select(open)?;
         if selected.iter().all(|v| *v) {
+            // Every face is open: the body is removed, as callers rely on.
             return Ok(catallax_topology::empty(model));
         }
         let Some(cavity) = skin.cavity(&selected, thickness, step, dec)? else {
-            return Ok(body);
+            return Err(nothing_left(None));
         };
         let openings = skin
             .faces
@@ -646,6 +676,7 @@ pub(crate) fn shell(
     };
     let selected = cell.select(open, dec)?;
     if selected.iter().all(|v| *v) {
+        // Every face is open: the body is removed, as callers rely on.
         return Ok(catallax_topology::empty(model));
     }
     let cavity = match cell.cavity(&selected, thickness, step, dec) {
@@ -680,7 +711,7 @@ pub(crate) fn shell(
         Err(e) => return Err(e),
     };
     if cavity.is_empty() {
-        return Ok(body);
+        return Err(nothing_left(cell.largest_wall(&selected, dec)?));
     }
     let cavity = cavity.build(model);
     Ok(
@@ -940,6 +971,7 @@ pub(crate) fn graded_shell(
     let source = graded_source(model, body, dec)?;
     let selection = source.select(open, dec)?;
     if selection.iter().all(|open| *open) {
+        // Every face is open: the body is removed, as callers rely on.
         return Ok(catallax_topology::empty(model));
     }
     let cavity = join_graded_cells(model, grade.cavity(&source, &selection, step, dec)?, dec)?;

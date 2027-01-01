@@ -68,6 +68,7 @@ mod write;
 
 pub use blend::Blend;
 pub use boolean::Kind as BooleanKind;
+pub use level::{TOO_THICK, too_thick};
 pub use draft::Draft;
 pub use drill::DrillBand;
 pub use split::EditSheet;

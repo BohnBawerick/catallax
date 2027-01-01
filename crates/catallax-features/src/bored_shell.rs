@@ -1,5 +1,6 @@
 //! Distance shell of a convex planar envelope pierced by separated through bores.
 
+use catallax_import::tolerant::edit::too_thick;
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_recipe::{FaceRef, Origin, Role, StepId};
 use catallax_shapes::{Surface, Vector3};
@@ -126,7 +127,10 @@ pub(super) fn shell(
     certify_openings(&cell, &selected, &bores[0].cylinder.axis, dec)?;
     let cavity = cell.cavity(&selected, thickness, step, dec)?;
     if cavity.is_empty() {
-        return Ok(Some(body));
+        let largest = cell
+            .largest_wall(&selected, dec)?
+            .map(|value| value.to_f64());
+        return Err(too_thick("nothing is left inside", largest));
     }
     // Projection to a perpendicular cap preserves the radial coordinate and
     // cannot enter a bore. For a side opening, certify_openings also proves all
@@ -260,6 +264,9 @@ pub(super) fn shell(
         }
         hollow
     };
+    if model.body(hollow).kind == catallax_topology::BodyKind::Empty {
+        return Err(too_thick("nothing is left inside", None));
+    }
     let cut = catallax_numbers::OperationSpan::begin(
         "brep",
         &format!("{step}.material"),

@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use catallax_features::{Built, evaluate};
+use catallax_features::{BuildError, Built, evaluate};
 use catallax_numbers::{Ball, Decider, Outcome, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::RPoint3;
@@ -108,15 +108,18 @@ fn boolean_trimmed_faces_use_the_same_physical_envelope_as_an_authored_profile()
 }
 
 #[test]
-fn consumed_cavities_regularise_to_empty_instead_of_self_intersecting() {
+fn consumed_cavities_are_refused_instead_of_returning_empty() {
     for distance in ["-9/5", "-2", "-3"] {
         let mut source = document();
         source["steps"][2]["distance"] = json!(distance);
-        let built = build(&source);
-        assert_eq!(
-            built.model.body(built.result).kind,
-            catallax_topology::BodyKind::Empty
-        );
+        let recipe = Recipe::parse(&source.to_string()).unwrap();
+        let Err(BuildError::Geometry { refusal, .. }) =
+            evaluate(&recipe, &mut Decider::default())
+        else {
+            panic!("a shrink that leaves nothing must refuse");
+        };
+        assert_eq!(refusal.code, "tolerant.too-thick");
+        assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
     }
 }
 

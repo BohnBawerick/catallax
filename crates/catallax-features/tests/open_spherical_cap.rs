@@ -305,25 +305,18 @@ fn rational_poses_reflected_axis_and_scales_keep_the_same_finite_material() {
 }
 
 #[test]
-fn consumed_cavity_and_all_open_faces_regularise_without_inventing_material() {
+fn consumed_cavity_is_refused_and_all_open_faces_remove_the_body() {
     for thickness in ["3", "7/2"] {
         let mut v = value();
         v["steps"][3]["thickness"] = thickness.into();
         let recipe = parse(&v);
-        let built = evaluate(&recipe, &mut Decider::default()).unwrap();
-        assert_eq!(built.result, built.bodies[&StepId::new("clipped").unwrap()]);
-        assert_eq!(built.model.faces_of_body(built.result).len(), 3);
-        let plan = Plan::compile(&recipe).unwrap();
-        assert_eq!(
-            plan.proven_checked(
-                &RPoint3::new(r("0"), r("0"), r("1")),
-                &mut Workspace::default(),
-                &mut Decider::default()
-            )
-            .unwrap()
-            .location,
-            Location::Inside
-        );
+        let Err(BuildError::Geometry { refusal, .. }) =
+            evaluate(&recipe, &mut Decider::default())
+        else {
+            panic!("a wall that leaves no cavity must refuse");
+        };
+        assert_eq!(refusal.code, "tolerant.too-thick");
+        assert!(refusal.detail.contains("nothing is left inside"), "{refusal:?}");
     }
     let mut v = value();
     v["steps"][3]["open"] = json!([{"face":{"step":"stock"}}, {"face":{"step":"limit"}}]);

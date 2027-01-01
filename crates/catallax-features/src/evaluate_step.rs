@@ -345,9 +345,17 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
     if within.undecided().is_some() || own_fault(&within) {
         return within;
     }
+    if within.code == catallax_import::tolerant::edit::TOO_THICK {
+        // One plain sentence: the exact limit when it is known, else the one
+        // found within a tolerance.
+        if exact.code == within.code && exact.detail.contains("the largest that works is") {
+            within.detail.clone_from(&exact.detail);
+        }
+        return within.with_cause(exact);
+    }
     if matches!(
         within.code,
-        "fillet.radius-too-large" | "chamfer.tolerant-clearance" | "tolerant.too-thick"
+        "fillet.radius-too-large" | "chamfer.tolerant-clearance"
     ) {
         within.detail = format!(
             "exact path refused: {}; within a tolerance: {}",
@@ -1224,6 +1232,7 @@ fn build(
             let body = if a.body == b.body {
                 if *kind == BooleanKind::Subtract {
                     // An empty result has no fitted face.
+                    // Callers rely on the empty body as the Boolean identity.
                     model.add_body(catallax_topology::Body {
                         kind: BodyKind::Empty,
                         lumps: Vec::new(),

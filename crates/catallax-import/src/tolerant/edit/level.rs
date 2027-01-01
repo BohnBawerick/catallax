@@ -73,7 +73,7 @@ pub(super) const FIT: f64 = 1e-6;
 const ONE_PLACE: f64 = 1e-3;
 
 /// Refusal code of a wall or an offset that has no room.
-const THICK: &str = "tolerant.too-thick";
+pub const TOO_THICK: &str = "tolerant.too-thick";
 
 fn at(p: V) -> String {
     format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
@@ -85,15 +85,21 @@ fn cut(x: f64) -> f64 {
     (x * scale).floor() / scale
 }
 
-fn thick(why: &str, largest: Option<f64>) -> Refusal {
+/// A wall or an inward offset with no room left, in the sentence shared by
+/// the exact and tolerant constructions.
+pub fn too_thick(why: &str, largest: Option<f64>) -> Refusal {
     stated(why, largest, "the largest that works is")
+}
+
+fn thick(why: &str, largest: Option<f64>) -> Refusal {
+    too_thick(why, largest)
 }
 
 fn stated(why: &str, largest: Option<f64>, what: &str) -> Refusal {
     let most = largest
         .filter(|most| *most > 1e-3)
         .map_or(String::new(), |most| format!("; {what} {} mm", cut(most)));
-    refuse(THICK, format!("too thick: {why}{most}"))
+    refuse(TOO_THICK, format!("too thick: {why}{most}"))
 }
 
 fn tight(p: V) -> String {

@@ -282,3 +282,61 @@ fn a_path_that_stops_inside_a_face_is_refused() {
     let why = built(&[path, mark]).unwrap_err();
     assert!(why.contains("imprint.path-end"), "{why}");
 }
+
+/// A sketch on a plane beside the bore wraps onto its wall, by arc length: 2 by 2 on a
+/// radius of 3, raised or sunk by half a millimetre.
+#[test]
+fn a_sketch_wraps_onto_the_bore_of_an_opened_plate() {
+    let (step, part) = opened();
+    let dec = &mut Decider::default();
+    let solid = EditSolid::of_opened(&part, &step, None, dec).unwrap();
+    let bore = solid
+        .origins()
+        .flatten()
+        .map(|origin| serde_json::to_value(origin).unwrap())
+        .find(|name| {
+            let pattern: OriginPattern = serde_json::from_value(name.clone()).unwrap();
+            matches!(solid.round_face(&pattern), Ok(Some(_)))
+        })
+        .unwrap();
+    // The plane x = 5, its sketch axes along y and z.
+    let sketch = json!({"id": "sketch", "op": "sketch",
+    "plane": {"rotation": ["1", "1", "1", "1"], "translation": ["5", "0", "0"]},
+    "loops": [[
+        {"kind": "line", "id": "a", "to": ["1", "2"]},
+        {"kind": "line", "id": "b", "to": ["1", "4"]},
+        {"kind": "line", "id": "c", "to": ["-1", "4"]},
+        {"kind": "line", "id": "d", "to": ["-1", "2"]}
+    ]]});
+    let wrap = |mode: &str, height: Option<&str>| {
+        let mut step = json!({"id": "wrap", "op": "wrap", "profile": "sketch", "body": "part",
+            "face": bore, "mode": mode});
+        if let Some(height) = height {
+            step["height"] = json!(height);
+        }
+        step
+    };
+    let plate = 6.0 * (320.0 - 9.0 * PI);
+    // A band of arc length 2 at radius 3 holds, over a depth of a half, that length at the
+    // middle of the depth: inside the bore for a raised pad, outside it for a sunk one.
+    let raised = 2.0 * 2.0 * 0.5 * (3.0 - 0.25) / 3.0;
+    let sunk = 2.0 * 2.0 * 0.5 * (3.0 + 0.25) / 3.0;
+    near(
+        "emboss",
+        built(&[sketch.clone(), wrap("emboss", Some("0.5"))]),
+        plate + raised,
+    );
+    near(
+        "deboss",
+        built(&[sketch.clone(), wrap("deboss", Some("0.5"))]),
+        plate - sunk,
+    );
+    near(
+        "scribe",
+        built(&[sketch.clone(), wrap("scribe", None)]),
+        plate,
+    );
+    let mut then = vec![sketch, wrap("deboss", Some("0.5"))];
+    then.extend(corner_off("wrap"));
+    near("then", built(&then), plate - sunk - 24.0);
+}

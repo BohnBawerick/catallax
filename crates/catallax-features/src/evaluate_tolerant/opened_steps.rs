@@ -2,12 +2,12 @@
 
 use crate::EvaluationOutcome;
 use crate::profile::Profile;
-use catallax_import::tolerant::edit::{BooleanKind, EditSolid};
+use catallax_import::tolerant::edit::{Band, BooleanKind, EditSolid};
 use catallax_numbers::Rational;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeName, EdgeRef, OriginPattern, RadiusLaw, Recipe, VertexName, WrapMode};
 use catallax_recipe::{Origin, Role, StepId};
-use catallax_shapes::{RPoint3, RVector3};
+use catallax_shapes::{Pose, RPoint3, RVector3, Rotation};
 use catallax_topology::Model;
 use serde_json::json;
 
@@ -92,10 +92,13 @@ pub(super) fn wrap(
     dec: &mut Decider,
 ) -> Result<EditSolid, Refusal> {
     let Some((point, out)) = target.flat_face(face)? else {
-        return Err(Refusal::new(
-            "wrap.face",
-            "Coming soon: wrapping onto a face that is not flat, on a part that is not exact",
-        ));
+        let Some(band) = target.round_face(face)? else {
+            return Err(Refusal::new(
+                "wrap.face",
+                "a wrap needs a plane or cylinder face",
+            ));
+        };
+        return wrap_round(target, &band, profile, mode, height, step, dec);
     };
     let whole = |x: f64| Rational::from_f64_exact(x);
     let vector = |v: [f64; 3]| Some(RVector3::new(whole(v[0])?, whole(v[1])?, whole(v[2])?));
@@ -356,4 +359,118 @@ pub(super) fn face_under(
              straight segments on one of its flat faces",
         )
     })
+}
+
+/// A sketch wrapped onto a band of a cylinder of a body with tolerances. The exact
+/// construction wraps it onto a cylinder or a tube of the same radius and length, and
+/// what that adds there or takes away is added to the body or taken from it.
+fn wrap_round(
+    target: &EditSolid,
+    band: &Band,
+    profile: &Profile,
+    mode: WrapMode,
+    height: Option<&Rational>,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<EditSolid, Refusal> {
+    let tilted = || {
+        Refusal::new(
+            "wrap.face",
+            "Coming soon: wrapping onto a cylinder whose axis runs along none of the axes, on a \
+             part that is not exact",
+        )
+    };
+    let Some(way) = (0..3).find(|&i| band.axis[i].abs() > 1.0 - 1e-12) else {
+        return Err(tilted());
+    };
+    // The levels along the positive axis.
+    let sign = band.axis[way].signum();
+    let [a, b] = band.levels.map(|h| sign * h);
+    let (low, high) = (a.min(b), a.max(b));
+    let whole = |x: f64| Rational::from_f64_exact((x * 1e9).round() / 1e9).ok_or_else(tilted);
+    let mut start = band.origin;
+    start[way] += low;
+    let place = RVector3::new(whole(start[0])?, whole(start[1])?, whole(start[2])?);
+    let turn = match way {
+        0 => [1, 0, 1, 0],
+        1 => [1, -1, 0, 0],
+        _ => [1, 0, 0, 0],
+    };
+    let [w, x, y, z] = turn.map(Rational::from_i64);
+    let pose = Pose::from_rational(Rotation::from_quaternion(w, x, y, z)?, place);
+    let (radius, long) = (whole(band.radius)?, whole(high - low)?);
+    let mut own = Model::default();
+    let stock = if band.outward {
+        catallax_topology::cylinder(&mut own, radius.clone(), long, &pose)?
+    } else {
+        // A tube whose bore is the face, thick enough for what is sunk into it.
+        let reach = height.cloned().unwrap_or_else(Rational::zero);
+        let thick = &(&radius + &radius) + &reach;
+        let outer = catallax_topology::cylinder(&mut own, thick, long.clone(), &pose)?;
+        let bore = catallax_topology::cylinder(&mut own, radius.clone(), long, &pose)?;
+        catallax_boolean::boolean(
+            &mut own,
+            outer,
+            bore,
+            catallax_boolean::BoolOp::Subtract,
+            dec,
+        )
+        .map_err(|refused| refused.refusal)?
+        .body
+    };
+    let square = (&radius * &radius).to_f64_nearest();
+    let mut face = None;
+    for found in own.faces_of_body(stock) {
+        if let catallax_shapes::Surface::Cylinder(own_surface) =
+            own.geom().surface(own.face(found).surface)
+            && (own_surface.radius_sq.to_f64() - square).abs() < 1e-9 * square
+        {
+            face = Some(found);
+        }
+    }
+    let face = face.ok_or_else(tilted)?;
+    let solid = EditSolid::of_model(&own, stock, dec)?;
+    let tolerance = Rational::from_ratio(1, 100).ok_or_else(tilted)?;
+    // What a wrap of one mode and height adds to the stock, or takes from it.
+    let mut pad = |mode: WrapMode, height: &Rational| -> Result<EditSolid, Refusal> {
+        let (wrapped, _) = crate::wrap::cylinder(
+            &mut own,
+            profile,
+            stock,
+            face,
+            mode,
+            Some(height),
+            step,
+            &tolerance,
+            dec,
+        )?;
+        let wrapped = EditSolid::of_model(&own, wrapped, dec)?;
+        let (from, off) = match mode {
+            WrapMode::Emboss => (&wrapped, &solid),
+            _ => (&solid, &wrapped),
+        };
+        from.boolean(off, BooleanKind::Subtract, dec)
+    };
+    match (mode, height) {
+        (WrapMode::Emboss, Some(h)) => {
+            let pad = pad(mode, h)?;
+            target.boolean(&pad, BooleanKind::Unite, dec)
+        }
+        (WrapMode::Deboss, Some(h)) => {
+            let pad = pad(mode, h)?;
+            target.boolean(&pad, BooleanKind::Subtract, dec)
+        }
+        (WrapMode::Scribe, None) => {
+            // A pad on each side of the face, whose walls cross it.
+            let small = &radius * &Rational::from_ratio(1, 20).ok_or_else(tilted)?;
+            let out = pad(WrapMode::Emboss, &small)?;
+            let in_ = pad(WrapMode::Deboss, &small)?;
+            let tool = out.boolean(&in_, BooleanKind::Unite, dec)?;
+            target.imprint(&tool, dec)
+        }
+        _ => Err(Refusal::new(
+            "wrap.height",
+            "an emboss or a deboss needs a positive height, and a scribe none",
+        )),
+    }
 }

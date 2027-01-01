@@ -7,7 +7,7 @@ Change:
 - `imprint` takes a tool body, a path on the faces (straight or curved, on flat or curved faces) or a path cast along a direction, on the chosen faces or on all.
 - `fillet_variable` builds on every edge the one-radius `fillet` takes, with laws that may reach zero.
 
-Refusals left: wrapping onto any other kind of face (`wrap.face`: it does not unroll); an outline that leaves its face (`wrap.outside-face`), overlaps itself (`wrap.overlap`) or reaches the axis (`wrap.height`); a path curve on no face (`boolean.imprint-off-body`) or a cut that stops inside a face (`boolean.imprint-open-end`); a law on an edge that runs on into one without (`fillet.unsupported-variable-contact`), and changing radii that meet at a corner (`fillet.unsupported-corner`). `imprint.no-contact` is new: the tool crosses no face.
+Refusals left: wrapping onto any other kind of face (`wrap.face`: it does not unroll); an outline that leaves its round wall or cone (`wrap.outside-face`; on a flat face the pad hangs over, as on an exact block), overlaps itself (`wrap.overlap`) or reaches the axis (`wrap.height`); a path curve on no face (`boolean.imprint-off-body`) or a cut that stops inside a face (`boolean.imprint-open-end`); a law on an edge that runs on into one without (`fillet.unsupported-variable-contact`), and changing radii that meet at a corner (`fillet.unsupported-corner`). `imprint.no-contact` is new: the tool crosses no face.
 
 Why: these steps refused on parts that are not exact, and wrap refused cones everywhere.
 

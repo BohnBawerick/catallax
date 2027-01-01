@@ -297,7 +297,9 @@ fn pad(
             let angle = roll.angle(at);
             least = least.min(angle);
             most = most.max(angle);
-            if from < 0.0 && roll.depth(at) <= -from * (1.0 + 1e-9) {
+            // Away from the material is towards the axis in a bore.
+            let inward = if roll.out > 0.0 { -from } else { to };
+            if inward > 0.0 && roll.depth(at) <= inward * (1.0 + 1e-9) {
                 return Err(refuse("wrap.height", "the wrap reaches the axis"));
             }
             let on = roll.point(at, 0.0);

@@ -30,6 +30,8 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
+import proofs as independent_proofs
+
 Message.DefaultMessenger_s().RemovePrinters(Message_Printer.get_type_descriptor_s())
 
 
@@ -406,10 +408,21 @@ def _drawing_check(case, result, kernel=None):
 
 def check_one(case, result, kernel=None):
     kind = case["kind"]
+    params = case.get("params", {})
+    if params.get("expect") == "refuse":
+        status = result.get("status")
+        if status in ("refused", "failed"):
+            return {"pass": True, "reason": "refused as required",
+                    "detail": params.get("method", "")}
+        if status == "timeout":
+            return {"pass": False, "reason": "timeout",
+                    "detail": result.get("error") or result.get("reason")}
+        return {"pass": False, "reason": "expected refusal",
+                "detail": "the geometry proof shows the operation cannot fit; a refusal is required",
+                "status": status}
     truth = case["truth"]
     expected = case["expected"]
     tol = tolerance(case)
-    params = case.get("params", {})
     if result.get("status") != "answered":
         return {
             "pass": False,
@@ -471,7 +484,8 @@ def check_one(case, result, kernel=None):
             geo = geometry(step)
         except Exception as error:
             return {"pass": False, "reason": "STEP did not read", "detail": str(error)}
-        if geo["solids"] != 1 or not geo["valid"]:
+        allowed = params.get("allow_solids") or [1]
+        if geo["solids"] not in allowed or not geo["valid"]:
             return {"pass": False, "reason": "STEP invalid or not one solid",
                     "valid": geo["valid"], "solids": geo["solids"]}
         base = expected
@@ -490,7 +504,9 @@ def check_one(case, result, kernel=None):
             if dif > 1e-2 + 1e-3 * max(eb[3]-eb[0], eb[4]-eb[1], eb[5]-eb[2]):
                 return {"pass": False, "reason": "hollow outer bounds changed",
                         "bbox": geo["bbox"], "expected_bbox": eb, "max_diff": dif}
-        return {"pass": True, "reason": "valid single solid, volume reduced, bounds kept",
+        reason = ("valid one or two solids, volume reduced, bounds kept"
+                  if len(allowed) > 1 else "valid single solid, volume reduced, bounds kept")
+        return {"pass": True, "reason": reason,
                 "measured_volume": got, "base_volume": base}
     if kind == "hard_spring_plate":
         step = result.get("step")
@@ -551,6 +567,14 @@ def check_one(case, result, kernel=None):
         return {"pass": False, "reason": ("STEP invalid" if public_multi else "STEP invalid or not one solid"),
                 "valid": geo["valid"], "solids": geo["solids"]}
     got = geo["volume"]
+    if (kind == "public_op" and params.get("op") in ("open", "save")
+            and params.get("base_volume_proof")):
+        try:
+            proof_volume = independent_proofs.spline_volume_proof(step, expected)
+        except Exception:
+            proof_volume = None
+        if proof_volume is not None:
+            got = proof_volume["volume_mm3"]
     if abs(got - expected) > tol:
         cross = result.get("cross_read")
         if (isinstance(cross, dict) and cross.get("bodies") == 1

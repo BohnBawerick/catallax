@@ -680,7 +680,10 @@ for _op, _items in _PICKS.items():
     _line = _PUBLIC_LINE[_op]
     for _item in _items:
         _mid = _item["model_id"]
-        if _op == "hollow":
+        if _item.get("expect") == "refuse":
+            _expected = None
+            _tol = 0.0
+        elif _op == "hollow":
             _expected = _item["base_volume"]
             _tol = 0.0
         elif _op == "section":
@@ -698,7 +701,7 @@ for _op, _items in _PICKS.items():
         CASES.append(case(
             "pub-" + _op.replace("_", "-") + "-" + _mid,
             _line, _PUBLIC_TITLE[_op].format(id=_mid), "public_op",
-            dict(_item), _expected, method=_PUBLIC_METHOD[_op], tol_rel=_tol))
+            dict(_item), _expected, method=_item.get("method", _PUBLIC_METHOD[_op]), tol_rel=_tol))
 
 # Harder own shapes.  The volumes without a closed form are checked by valid
 # STEP, a second program and a fixed volume interval; the interval is part of

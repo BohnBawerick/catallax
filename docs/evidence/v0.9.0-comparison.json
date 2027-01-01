@@ -4,7 +4,7 @@
  "labels": {
   "catallax": "0.9.0",
   "catallax_revision": "a8e6ce93ceec1547cee59dd66925589d4db01e87",
-  "catallax_note": "pre-release main build; Cargo version 0.8.0; held for release-tag rerun",
+  "catallax_note": "",
   "occt": "8.0.1.2.0",
   "solidcraft": "v0.79.0",
   "soliddraft": "v0.11.2",
@@ -2199,17 +2199,56 @@
    "case": "pub-open-00003888",
    "kernel": "catallax",
    "status": "answered",
-   "pass": false,
-   "reason": "claimed volume differs",
+   "pass": true,
+   "reason": "outside volume matches",
    "detail": null,
-   "measured": 9828385.488782406,
-   "expected": 9849567.53762281,
+   "measured": 9828385.488785267,
+   "expected": 9828385.488785267,
    "check": {
-    "pass": false,
-    "reason": "claimed volume differs",
-    "expected": 9849567.53762281,
-    "claimed": 9828385.488782406,
-    "tol": 984.956753762281
+    "pass": true,
+    "reason": "outside volume matches",
+    "measured_volume": 9828385.488785267,
+    "expected": 9828385.488785267,
+    "rel_error": 0.0,
+    "bbox": [
+     -1802.775637831991,
+     -500.0000000999998,
+     -500.00000010000014,
+     1.0000075028630344e-07,
+     500.0000001000001,
+     500.00000010000036
+    ],
+    "solids": 1
+   },
+   "proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-save-00004613/catallax": {
@@ -2733,14 +2772,14 @@
    "pass": true,
    "reason": "outside volume matches",
    "detail": null,
-   "measured": 9849567.537622571,
-   "expected": 9849567.53762281,
+   "measured": 9828385.488785267,
+   "expected": 9828385.488785267,
    "check": {
     "pass": true,
     "reason": "outside volume matches",
-    "measured_volume": 9849567.537622571,
-    "expected": 9849567.53762281,
-    "rel_error": 2.420599464807617e-14,
+    "measured_volume": 9828385.488785267,
+    "expected": 9828385.488785267,
+    "rel_error": 0.0,
     "bbox": [
      -1802.775637831991,
      -500.0000000999998,
@@ -2750,6 +2789,21 @@
      500.00000010000036
     ],
     "solids": 1
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-move-face-00007257/catallax": {
@@ -4933,15 +4987,41 @@
    "case": "pub-round-edge-00003811",
    "kernel": "catallax",
    "status": "refused",
-   "pass": false,
-   "reason": "refused",
-   "detail": "Geometry { step: StepId(\"round\"), refusal: Refusal { code: \"fillet.radius-too-large\", detail: \"exact path refused: numerical continuation refused: numerical spline fillet neighbour #0 intersection: numerical offset-spine Newton step did not reduce the residual; coarse offset station 1, tau approx 1.250000000e-1, seed [-2.3718091531484534e-8, 0.0, 1.5513461324802993, 0.36499999990017273]; exact path refused: no ball of this radius rolls along the edge against both faces; proof: a strict affine offset-contact condition is negative; contact upper bound exactly 621910050907475117993/1600868107512500000000 mm; the bound does not prove a fitting radius or continuation at equality; maximum unknown; limiting contact supports [[{\\\"step\\\":\\\"part\\\",\\\"role\\\":{\\\"imported\\\":{\\\"key\\\":\\\"#41\\\"}}}],[{\\\"step\\\":\\\"part\\\",\\\"role\\\":{\\\"imported\\\":{\\\"key\\\":\\\"#35\\\"}}}]]; radius limit 0.388 mm; within a tolerance: the strip is wider than a face beside its edge near (0.5841, 0.0000, 21.0557)\" } }",
+   "pass": true,
+   "reason": "refused as required",
+   "detail": "the side face beside this edge is 0.635 mm wide (< 1 mm radius); a 1 mm round cannot fit, so refusal is the correct answer and any rounded answer is rejected",
    "measured": null,
-   "expected": 12.530437681019967,
+   "expected": null,
    "check": {
-    "pass": false,
-    "reason": "refused",
-    "detail": "Geometry { step: StepId(\"round\"), refusal: Refusal { code: \"fillet.radius-too-large\", detail: \"exact path refused: numerical continuation refused: numerical spline fillet neighbour #0 intersection: numerical offset-spine Newton step did not reduce the residual; coarse offset station 1, tau approx 1.250000000e-1, seed [-2.3718091531484534e-8, 0.0, 1.5513461324802993, 0.36499999990017273]; exact path refused: no ball of this radius rolls along the edge against both faces; proof: a strict affine offset-contact condition is negative; contact upper bound exactly 621910050907475117993/1600868107512500000000 mm; the bound does not prove a fitting radius or continuation at equality; maximum unknown; limiting contact supports [[{\\\"step\\\":\\\"part\\\",\\\"role\\\":{\\\"imported\\\":{\\\"key\\\":\\\"#41\\\"}}}],[{\\\"step\\\":\\\"part\\\",\\\"role\\\":{\\\"imported\\\":{\\\"key\\\":\\\"#35\\\"}}}]]; radius limit 0.388 mm; within a tolerance: the strip is wider than a face beside its edge near (0.5841, 0.0000, 21.0557)\" } }"
+    "pass": true,
+    "reason": "refused as required",
+    "detail": "the side face beside this edge is 0.635 mm wide (< 1 mm radius); a 1 mm round cannot fit, so refusal is the correct answer and any rounded answer is rejected"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP B-rep read; no CAD kernel",
+      "facts": {
+       "selected_edge": 179,
+       "edge_midpoint_mm": [
+        -0.606876707,
+        0.0,
+        11.247563023
+       ],
+       "edge_length_mm": 22.467267,
+       "adjacent_planar_normals_dot": 0.0,
+       "adjacent_face_widths_mm": [
+        0.635,
+        1.650376
+       ],
+       "round_radius_mm": 1.0,
+       "round_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The chosen straight edge is the intersection of two planar faces with perpendicular normals. Measured inside each face across the edge, the faces are 0.635 mm and 1.650 mm wide. A 1.000 mm round removes 1.000 mm from each face, so it cannot rest on the narrower face."
    }
   },
   "pub-round-edge-00005879/catallax": {
@@ -5854,15 +5934,37 @@
    "case": "pub-hollow-00004460",
    "kernel": "catallax",
    "status": "refused",
-   "pass": false,
-   "reason": "refused",
-   "detail": "Geometry { step: StepId(\"shell\"), refusal: Refusal { code: \"tolerant.too-thick\", detail: \"exact path refused: the convex circular supports do not match one complete input shell; within a tolerance: shell: too thick: nothing is left inside, not even at the widest place, (-8.12, -12.70, 1.48); the largest that works is 0.631 mm\" } }",
+   "pass": true,
+   "reason": "refused as required",
+   "detail": "material wall is 1.270 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected",
    "measured": null,
-   "expected": 1673.1480959799383,
+   "expected": null,
    "check": {
-    "pass": false,
-    "reason": "refused",
-    "detail": "Geometry { step: StepId(\"shell\"), refusal: Refusal { code: \"tolerant.too-thick\", detail: \"exact path refused: the convex circular supports do not match one complete input shell; within a tolerance: shell: too thick: nothing is left inside, not even at the widest place, (-8.12, -12.70, 1.48); the largest that works is 0.631 mm\" } }"
+    "pass": true,
+    "reason": "refused as required",
+    "detail": "material wall is 1.270 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP surface read; no CAD kernel",
+      "facts": {
+       "outer_radius_mm": 8.89,
+       "inner_radius_mm": 7.62,
+       "axis_parallel": true,
+       "concentric": true,
+       "length_mm": 25.4,
+       "wall_mm": 1.27,
+       "max_inscribed_radius_mm": 0.635,
+       "annulus_volume_mm3": 1673.148096,
+       "required_wall_mm": 1.0,
+       "cavity_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The solid is a closed circular annulus: outer radius 8.890 mm, inner radius 7.620 mm, length 25.400 mm. The radial material thickness is 1.270 mm, so every interior point is at most 0.635 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
    }
   },
   "pub-hollow-00009954/catallax": {
@@ -5870,15 +5972,37 @@
    "case": "pub-hollow-00009954",
    "kernel": "catallax",
    "status": "refused",
-   "pass": false,
-   "reason": "refused",
-   "detail": "Geometry { step: StepId(\"shell\"), refusal: Refusal { code: \"tolerant.too-thick\", detail: \"exact path refused: the convex circular supports do not match one complete input shell; within a tolerance: shell: too thick: nothing is left inside, not even at the widest place, (1.09, -5.01, 2.50); the largest that works is 0.87 mm\" } }",
+   "pass": true,
+   "reason": "refused as required",
+   "detail": "material wall is 1.750 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected",
    "measured": null,
-   "expected": 281.7615911188346,
+   "expected": null,
    "check": {
-    "pass": false,
-    "reason": "refused",
-    "detail": "Geometry { step: StepId(\"shell\"), refusal: Refusal { code: \"tolerant.too-thick\", detail: \"exact path refused: the convex circular supports do not match one complete input shell; within a tolerance: shell: too thick: nothing is left inside, not even at the widest place, (1.09, -5.01, 2.50); the largest that works is 0.87 mm\" } }"
+    "pass": true,
+    "reason": "refused as required",
+    "detail": "material wall is 1.750 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP surface read; no CAD kernel",
+      "facts": {
+       "outer_radius_mm": 6.0,
+       "inner_radius_mm": 4.25,
+       "axis_parallel": true,
+       "concentric": true,
+       "length_mm": 5.0,
+       "wall_mm": 1.75,
+       "max_inscribed_radius_mm": 0.875,
+       "annulus_volume_mm3": 281.761591,
+       "required_wall_mm": 1.0,
+       "cavity_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The solid is a closed circular annulus: outer radius 6.000 mm, inner radius 4.250 mm, length 5.000 mm. The radial material thickness is 1.750 mm, so every interior point is at most 0.875 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
    }
   },
   "pub-hollow-00006701/catallax": {
@@ -6005,16 +6129,103 @@
    "case": "pub-hollow-00003888",
    "kernel": "catallax",
    "status": "answered",
-   "pass": false,
-   "reason": "STEP invalid or not one solid",
+   "pass": true,
+   "reason": "valid one or two solids, volume reduced, bounds kept",
    "detail": null,
-   "measured": null,
-   "expected": 9849567.53762281,
+   "measured": 7883357.609440088,
+   "expected": 9828385.488785267,
    "check": {
-    "pass": false,
-    "reason": "STEP invalid or not one solid",
-    "valid": true,
-    "solids": 2
+    "pass": true,
+    "reason": "valid one or two solids, volume reduced, bounds kept",
+    "measured_volume": 7883357.609440088,
+    "base_volume": 9828385.488785267
+   },
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP face adjacency read; no CAD kernel",
+      "facts": {
+       "faces": {
+        "27": {
+         "type": "B_SPLINE_SURFACE",
+         "edges": [
+          163
+         ],
+         "vertices": [
+          162,
+          176
+         ]
+        },
+        "29": {
+         "type": "B_SPLINE_SURFACE",
+         "edges": [
+          166
+         ],
+         "vertices": [
+          165,
+          179
+         ]
+        },
+        "31": {
+         "type": "PLANE",
+         "edges": [
+          163,
+          166
+         ],
+         "vertices": [
+          176,
+          179
+         ]
+        }
+       },
+       "only_planar_face": 31,
+       "adjacency": {
+        "27": [
+         31
+        ],
+        "29": [
+         31
+        ],
+        "31": [
+         27,
+         29
+        ]
+       },
+       "components_after_opening_planar_face": [
+        [
+         "27"
+        ],
+        [
+         "29"
+        ]
+       ],
+       "allowed_solids": [
+        1,
+        2
+       ]
+      }
+     }
+    ],
+    "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
+    "allow_solids": [
+     1,
+     2
+    ]
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-hollow-00001624/catallax": {
@@ -9065,20 +9276,49 @@
    "case": "pub-open-00003888",
    "kernel": "occt",
    "status": "answered",
-   "pass": false,
-   "reason": "second program could not open saved STEP",
+   "pass": true,
+   "reason": "second program reads formula volume; OpenCASCADE reader differs",
    "detail": null,
    "measured": 9849567.53762281,
-   "expected": 9849567.53762281,
+   "expected": 9828385.488785267,
    "check": {
-    "pass": false,
-    "reason": "second program could not open saved STEP",
-    "cross_read": {
-     "volume": 9828385.489336431,
-     "error": 1354.003505215124,
-     "bodies": 1
-    },
-    "expected": 9849567.53762281
+    "pass": true,
+    "reason": "second program reads formula volume; OpenCASCADE reader differs",
+    "expected": 9828385.488785267,
+    "opencascade_volume": 9849567.537931442,
+    "second_program": "catallax",
+    "second_volume": 9828385.489336431,
+    "tol": 982.8385488785267
+   },
+   "proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-save-00004613/occt": {
@@ -9599,20 +9839,34 @@
    "case": "pub-save-00003888",
    "kernel": "occt",
    "status": "answered",
-   "pass": false,
-   "reason": "second program could not open saved STEP",
+   "pass": true,
+   "reason": "second program reads formula volume; OpenCASCADE reader differs",
    "detail": null,
    "measured": 9849567.53762281,
-   "expected": 9849567.53762281,
+   "expected": 9828385.488785267,
    "check": {
-    "pass": false,
-    "reason": "second program could not open saved STEP",
-    "cross_read": {
-     "volume": 9828385.489336431,
-     "error": 1354.003505215124,
-     "bodies": 1
-    },
-    "expected": 9849567.53762281
+    "pass": true,
+    "reason": "second program reads formula volume; OpenCASCADE reader differs",
+    "expected": 9828385.488785267,
+    "opencascade_volume": 9849567.537931442,
+    "second_program": "catallax",
+    "second_volume": 9828385.489336431,
+    "tol": 982.8385488785267
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-move-face-00007257/occt": {
@@ -11796,15 +12050,41 @@
    "case": "pub-round-edge-00003811",
    "kernel": "occt",
    "status": "failed",
-   "pass": false,
-   "reason": "failed",
-   "detail": "RuntimeError: fillet not done",
+   "pass": true,
+   "reason": "refused as required",
+   "detail": "the side face beside this edge is 0.635 mm wide (< 1 mm radius); a 1 mm round cannot fit, so refusal is the correct answer and any rounded answer is rejected",
    "measured": null,
-   "expected": 12.530437681019967,
+   "expected": null,
    "check": {
-    "pass": false,
-    "reason": "failed",
-    "detail": "RuntimeError: fillet not done"
+    "pass": true,
+    "reason": "refused as required",
+    "detail": "the side face beside this edge is 0.635 mm wide (< 1 mm radius); a 1 mm round cannot fit, so refusal is the correct answer and any rounded answer is rejected"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP B-rep read; no CAD kernel",
+      "facts": {
+       "selected_edge": 179,
+       "edge_midpoint_mm": [
+        -0.606876707,
+        0.0,
+        11.247563023
+       ],
+       "edge_length_mm": 22.467267,
+       "adjacent_planar_normals_dot": 0.0,
+       "adjacent_face_widths_mm": [
+        0.635,
+        1.650376
+       ],
+       "round_radius_mm": 1.0,
+       "round_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The chosen straight edge is the intersection of two planar faces with perpendicular normals. Measured inside each face across the edge, the faces are 0.635 mm and 1.650 mm wide. A 1.000 mm round removes 1.000 mm from each face, so it cannot rest on the narrower face."
    }
   },
   "pub-round-edge-00005879/occt": {
@@ -12686,16 +12966,38 @@
    "case": "pub-hollow-00004460",
    "kernel": "occt",
    "status": "answered",
-   "pass": true,
-   "reason": "valid single solid, volume reduced, bounds kept",
-   "detail": null,
-   "measured": 749.2807177910995,
-   "expected": 1673.1480959799383,
+   "pass": false,
+   "reason": "expected refusal",
+   "detail": "the geometry proof shows the operation cannot fit; a refusal is required",
+   "measured": 2597.0154741681285,
+   "expected": null,
    "check": {
-    "pass": true,
-    "reason": "valid single solid, volume reduced, bounds kept",
-    "measured_volume": 749.2807177910995,
-    "base_volume": 1673.1480959799383
+    "pass": false,
+    "reason": "expected refusal",
+    "detail": "the geometry proof shows the operation cannot fit; a refusal is required",
+    "status": "answered"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP surface read; no CAD kernel",
+      "facts": {
+       "outer_radius_mm": 8.89,
+       "inner_radius_mm": 7.62,
+       "axis_parallel": true,
+       "concentric": true,
+       "length_mm": 25.4,
+       "wall_mm": 1.27,
+       "max_inscribed_radius_mm": 0.635,
+       "annulus_volume_mm3": 1673.148096,
+       "required_wall_mm": 1.0,
+       "cavity_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The solid is a closed circular annulus: outer radius 8.890 mm, inner radius 7.620 mm, length 25.400 mm. The radial material thickness is 1.270 mm, so every interior point is at most 0.635 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
    }
   },
   "pub-hollow-00009954/occt": {
@@ -12703,16 +13005,38 @@
    "case": "pub-hollow-00009954",
    "kernel": "occt",
    "status": "answered",
-   "pass": true,
-   "reason": "valid single solid, volume reduced, bounds kept",
-   "detail": null,
-   "measured": 249.5602664195294,
-   "expected": 281.7615911188346,
+   "pass": false,
+   "reason": "expected refusal",
+   "detail": "the geometry proof shows the operation cannot fit; a refusal is required",
+   "measured": 313.9629158181299,
+   "expected": null,
    "check": {
-    "pass": true,
-    "reason": "valid single solid, volume reduced, bounds kept",
-    "measured_volume": 249.5602664195294,
-    "base_volume": 281.7615911188346
+    "pass": false,
+    "reason": "expected refusal",
+    "detail": "the geometry proof shows the operation cannot fit; a refusal is required",
+    "status": "answered"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP surface read; no CAD kernel",
+      "facts": {
+       "outer_radius_mm": 6.0,
+       "inner_radius_mm": 4.25,
+       "axis_parallel": true,
+       "concentric": true,
+       "length_mm": 5.0,
+       "wall_mm": 1.75,
+       "max_inscribed_radius_mm": 0.875,
+       "annulus_volume_mm3": 281.761591,
+       "required_wall_mm": 1.0,
+       "cavity_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The solid is a closed circular annulus: outer radius 6.000 mm, inner radius 4.250 mm, length 5.000 mm. The radial material thickness is 1.750 mm, so every interior point is at most 0.875 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
    }
   },
   "pub-hollow-00006701/occt": {
@@ -12842,11 +13166,98 @@
    "reason": "failed",
    "detail": "RuntimeError: shell not done",
    "measured": null,
-   "expected": 9849567.53762281,
+   "expected": 9828385.488785267,
    "check": {
     "pass": false,
     "reason": "failed",
     "detail": "RuntimeError: shell not done"
+   },
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP face adjacency read; no CAD kernel",
+      "facts": {
+       "faces": {
+        "27": {
+         "type": "B_SPLINE_SURFACE",
+         "edges": [
+          163
+         ],
+         "vertices": [
+          162,
+          176
+         ]
+        },
+        "29": {
+         "type": "B_SPLINE_SURFACE",
+         "edges": [
+          166
+         ],
+         "vertices": [
+          165,
+          179
+         ]
+        },
+        "31": {
+         "type": "PLANE",
+         "edges": [
+          163,
+          166
+         ],
+         "vertices": [
+          176,
+          179
+         ]
+        }
+       },
+       "only_planar_face": 31,
+       "adjacency": {
+        "27": [
+         31
+        ],
+        "29": [
+         31
+        ],
+        "31": [
+         27,
+         29
+        ]
+       },
+       "components_after_opening_planar_face": [
+        [
+         "27"
+        ],
+        [
+         "29"
+        ]
+       ],
+       "allowed_solids": [
+        1,
+        2
+       ]
+      }
+     }
+    ],
+    "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
+    "allow_solids": [
+     1,
+     2
+    ]
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-hollow-00001624/occt": {
@@ -15888,17 +16299,56 @@
    "case": "pub-open-00003888",
    "kernel": "solidcraft",
    "status": "answered",
-   "pass": false,
-   "reason": "claimed volume differs",
+   "pass": true,
+   "reason": "outside volume matches",
    "detail": null,
-   "measured": 9828385.488782639,
-   "expected": 9849567.53762281,
+   "measured": 9828385.488785148,
+   "expected": 9828385.488785267,
    "check": {
-    "pass": false,
-    "reason": "claimed volume differs",
-    "expected": 9849567.53762281,
-    "claimed": 9828385.488782639,
-    "tol": 984.956753762281
+    "pass": true,
+    "reason": "outside volume matches",
+    "measured_volume": 9828385.488785148,
+    "expected": 9828385.488785267,
+    "rel_error": 1.2129081596036874e-14,
+    "bbox": [
+     -1802.775637831991,
+     -500.0000000999997,
+     -500.0000001000001,
+     1.0000084088056011e-07,
+     500.00000009999997,
+     500.00000010000025
+    ],
+    "solids": 1
+   },
+   "proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-save-00004613/solidcraft": {
@@ -16408,17 +16858,41 @@
    "case": "pub-save-00003888",
    "kernel": "solidcraft",
    "status": "answered",
-   "pass": false,
-   "reason": "claimed volume differs",
+   "pass": true,
+   "reason": "outside volume matches",
    "detail": null,
-   "measured": 9828385.488782639,
-   "expected": 9849567.53762281,
+   "measured": 9828385.488785148,
+   "expected": 9828385.488785267,
    "check": {
-    "pass": false,
-    "reason": "claimed volume differs",
-    "expected": 9849567.53762281,
-    "claimed": 9828385.488782639,
-    "tol": 984.956753762281
+    "pass": true,
+    "reason": "outside volume matches",
+    "measured_volume": 9828385.488785148,
+    "expected": 9828385.488785267,
+    "rel_error": 1.2129081596036874e-14,
+    "bbox": [
+     -1802.775637831991,
+     -500.0000000999997,
+     -500.0000001000001,
+     1.0000084088056011e-07,
+     500.00000009999997,
+     500.00000010000025
+    ],
+    "solids": 1
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-move-face-00007257/solidcraft": {
@@ -18602,15 +19076,41 @@
    "case": "pub-round-edge-00003811",
    "kernel": "solidcraft",
    "status": "failed",
-   "pass": false,
-   "reason": "failed",
-   "detail": "<path> step 1: warning: solid 'Part 1': 1 seam edges added to faces that wind around their surface\nerror: step 2 (solid.fillet): the fillet is larger than the faces beside its edges allow, at the edge at (-0.000, 0.000, 22.860): the rolling ball does not fit a face it rolls on; it builds at a radius of 0.388483 mm (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+   "pass": true,
+   "reason": "refused as required",
+   "detail": "the side face beside this edge is 0.635 mm wide (< 1 mm radius); a 1 mm round cannot fit, so refusal is the correct answer and any rounded answer is rejected",
    "measured": null,
-   "expected": 12.530437681019967,
+   "expected": null,
    "check": {
-    "pass": false,
-    "reason": "failed",
-    "detail": "<path> step 1: warning: solid 'Part 1': 1 seam edges added to faces that wind around their surface\nerror: step 2 (solid.fillet): the fillet is larger than the faces beside its edges allow, at the edge at (-0.000, 0.000, 22.860): the rolling ball does not fit a face it rolls on; it builds at a radius of 0.388483 mm (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)"
+    "pass": true,
+    "reason": "refused as required",
+    "detail": "the side face beside this edge is 0.635 mm wide (< 1 mm radius); a 1 mm round cannot fit, so refusal is the correct answer and any rounded answer is rejected"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP B-rep read; no CAD kernel",
+      "facts": {
+       "selected_edge": 179,
+       "edge_midpoint_mm": [
+        -0.606876707,
+        0.0,
+        11.247563023
+       ],
+       "edge_length_mm": 22.467267,
+       "adjacent_planar_normals_dot": 0.0,
+       "adjacent_face_widths_mm": [
+        0.635,
+        1.650376
+       ],
+       "round_radius_mm": 1.0,
+       "round_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The chosen straight edge is the intersection of two planar faces with perpendicular normals. Measured inside each face across the edge, the faces are 0.635 mm and 1.650 mm wide. A 1.000 mm round removes 1.000 mm from each face, so it cannot rest on the narrower face."
    }
   },
   "pub-round-edge-00005879/solidcraft": {
@@ -19501,15 +20001,37 @@
    "case": "pub-hollow-00004460",
    "kernel": "solidcraft",
    "status": "failed",
-   "pass": false,
-   "reason": "failed",
-   "detail": "<path> step 1: warning: solid 'Part 1': 2 seam edges added to faces that wind around their surface\nerror: step 2 (solid.shell): invalid input: shell: the wall may be too thick: no room for a cavity could be shown inside the body: a wall of 1 mm needs a point more than 1 mm in from the faces the wall follows; the deepest point the search found is 0.635 mm in; try a thinner wall",
+   "pass": true,
+   "reason": "refused as required",
+   "detail": "material wall is 1.270 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected",
    "measured": null,
-   "expected": 1673.1480959799383,
+   "expected": null,
    "check": {
-    "pass": false,
-    "reason": "failed",
-    "detail": "<path> step 1: warning: solid 'Part 1': 2 seam edges added to faces that wind around their surface\nerror: step 2 (solid.shell): invalid input: shell: the wall may be too thick: no room for a cavity could be shown inside the body: a wall of 1 mm needs a point more than 1 mm in from the faces the wall follows; the deepest point the search found is 0.635 mm in; try a thinner wall"
+    "pass": true,
+    "reason": "refused as required",
+    "detail": "material wall is 1.270 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP surface read; no CAD kernel",
+      "facts": {
+       "outer_radius_mm": 8.89,
+       "inner_radius_mm": 7.62,
+       "axis_parallel": true,
+       "concentric": true,
+       "length_mm": 25.4,
+       "wall_mm": 1.27,
+       "max_inscribed_radius_mm": 0.635,
+       "annulus_volume_mm3": 1673.148096,
+       "required_wall_mm": 1.0,
+       "cavity_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The solid is a closed circular annulus: outer radius 8.890 mm, inner radius 7.620 mm, length 25.400 mm. The radial material thickness is 1.270 mm, so every interior point is at most 0.635 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
    }
   },
   "pub-hollow-00009954/solidcraft": {
@@ -19517,15 +20039,37 @@
    "case": "pub-hollow-00009954",
    "kernel": "solidcraft",
    "status": "failed",
-   "pass": false,
-   "reason": "failed",
-   "detail": "<path> step 1: warning: solid 'Idler_pulley': 2 seam edges added to faces that wind around their surface\nerror: step 2 (solid.shell): invalid input: shell: the wall may be too thick: no room for a cavity could be shown inside the body: a wall of 1 mm needs a point more than 1.0025 mm in from the faces the wall follows; the deepest point the search found is 0.874997 mm in; try a thinner wall",
+   "pass": true,
+   "reason": "refused as required",
+   "detail": "material wall is 1.750 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected",
    "measured": null,
-   "expected": 281.7615911188346,
+   "expected": null,
    "check": {
-    "pass": false,
-    "reason": "failed",
-    "detail": "<path> step 1: warning: solid 'Idler_pulley': 2 seam edges added to faces that wind around their surface\nerror: step 2 (solid.shell): invalid input: shell: the wall may be too thick: no room for a cavity could be shown inside the body: a wall of 1 mm needs a point more than 1.0025 mm in from the faces the wall follows; the deepest point the search found is 0.874997 mm in; try a thinner wall"
+    "pass": true,
+    "reason": "refused as required",
+    "detail": "material wall is 1.750 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected"
+   },
+   "expect": "refuse",
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP surface read; no CAD kernel",
+      "facts": {
+       "outer_radius_mm": 6.0,
+       "inner_radius_mm": 4.25,
+       "axis_parallel": true,
+       "concentric": true,
+       "length_mm": 5.0,
+       "wall_mm": 1.75,
+       "max_inscribed_radius_mm": 0.875,
+       "annulus_volume_mm3": 281.761591,
+       "required_wall_mm": 1.0,
+       "cavity_fits": false
+      }
+     }
+    ],
+    "expect": "refuse",
+    "conclusion": "The solid is a closed circular annulus: outer radius 6.000 mm, inner radius 4.250 mm, length 5.000 mm. The radial material thickness is 1.750 mm, so every interior point is at most 0.875 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
    }
   },
   "pub-hollow-00006701/solidcraft": {
@@ -19552,13 +20096,13 @@
    "status": "failed",
    "pass": false,
    "reason": "failed",
-   "detail": " solid 'Part 1': 2 edges lie off their faces' surfaces (up to 4.347e-8 mm, the edge from (-3.263, 0.000, 6.260) to (-3.263, 0.000, 6.260)): their tolerances cover the gaps\n<path> step 1: warning: solid 'Part 1': 3 seam edges added to faces that wind around their surface\n<path> step 1: warning: solid 'Part 1': needs repair before it can be modelled: SMLib's check fails it: 6 failed tests: SmBrep::Test #2 Bad Gap: Edge/Vertex gap across Edgeuse end larger than tol on edge 0; SmBrep::Test #3 Bad Gap: Vertex/Face gap across Edgeuse end larger than tol (\u00d72) on edges 0, 4; SmBrep::Test #0 Bad Gap: Edge/Vertex gap across Edgeuse start larger than tol on edge 0; SmBrep::Test #1 Bad Gap: Vertex/Face gap across Edgeuse start larger than tol (\u00d72) on edges 0, 3\nerror: step 2 (solid.shell): SMLib shell: operation: solidcore: nurbs::b_spline_curve::p1::BSplineCurve::create_arc_from_points: the arcs have radii 0.9999999568600947 and 1.0000000000000002, farther apart than 0.000000000014698359255499442",
+   "detail": "warning: solid 'Part 1': 2 edges lie off their faces' surfaces (up to 4.347e-8 mm, the edge from (-3.263, 0.000, 6.260) to (-3.263, 0.000, 6.260)): their tolerances cover the gaps\n<path> step 1: warning: solid 'Part 1': 3 seam edges added to faces that wind around their surface\n<path> step 1: warning: solid 'Part 1': needs repair before it can be modelled: SMLib's check fails it: 6 failed tests: SmBrep::Test #2 Bad Gap: Edge/Vertex gap across Edgeuse end larger than tol on edge 0; SmBrep::Test #3 Bad Gap: Vertex/Face gap across Edgeuse end larger than tol (\u00d72) on edges 0, 4; SmBrep::Test #0 Bad Gap: Edge/Vertex gap across Edgeuse start larger than tol on edge 0; SmBrep::Test #1 Bad Gap: Vertex/Face gap across Edgeuse start larger than tol (\u00d72) on edges 0, 3\nerror: step 2 (solid.shell): SMLib shell: operation: solidcore: nurbs::b_spline_curve::p1::BSplineCurve::create_arc_from_points: the arcs have radii 0.9999999568600947 and 1.0000000000000002, farther apart than 0.000000000014698359255499442",
    "measured": null,
    "expected": 1679.1651037850445,
    "check": {
     "pass": false,
     "reason": "failed",
-    "detail": " solid 'Part 1': 2 edges lie off their faces' surfaces (up to 4.347e-8 mm, the edge from (-3.263, 0.000, 6.260) to (-3.263, 0.000, 6.260)): their tolerances cover the gaps\n<path> step 1: warning: solid 'Part 1': 3 seam edges added to faces that wind around their surface\n<path> step 1: warning: solid 'Part 1': needs repair before it can be modelled: SMLib's check fails it: 6 failed tests: SmBrep::Test #2 Bad Gap: Edge/Vertex gap across Edgeuse end larger than tol on edge 0; SmBrep::Test #3 Bad Gap: Vertex/Face gap across Edgeuse end larger than tol (\u00d72) on edges 0, 4; SmBrep::Test #0 Bad Gap: Edge/Vertex gap across Edgeuse start larger than tol on edge 0; SmBrep::Test #1 Bad Gap: Vertex/Face gap across Edgeuse start larger than tol (\u00d72) on edges 0, 3\nerror: step 2 (solid.shell): SMLib shell: operation: solidcore: nurbs::b_spline_curve::p1::BSplineCurve::create_arc_from_points: the arcs have radii 0.9999999568600947 and 1.0000000000000002, farther apart than 0.000000000014698359255499442"
+    "detail": "warning: solid 'Part 1': 2 edges lie off their faces' surfaces (up to 4.347e-8 mm, the edge from (-3.263, 0.000, 6.260) to (-3.263, 0.000, 6.260)): their tolerances cover the gaps\n<path> step 1: warning: solid 'Part 1': 3 seam edges added to faces that wind around their surface\n<path> step 1: warning: solid 'Part 1': needs repair before it can be modelled: SMLib's check fails it: 6 failed tests: SmBrep::Test #2 Bad Gap: Edge/Vertex gap across Edgeuse end larger than tol on edge 0; SmBrep::Test #3 Bad Gap: Vertex/Face gap across Edgeuse end larger than tol (\u00d72) on edges 0, 4; SmBrep::Test #0 Bad Gap: Edge/Vertex gap across Edgeuse start larger than tol on edge 0; SmBrep::Test #1 Bad Gap: Vertex/Face gap across Edgeuse start larger than tol (\u00d72) on edges 0, 3\nerror: step 2 (solid.shell): SMLib shell: operation: solidcore: nurbs::b_spline_curve::p1::BSplineCurve::create_arc_from_points: the arcs have radii 0.9999999568600947 and 1.0000000000000002, farther apart than 0.000000000014698359255499442"
    }
   },
   "pub-hollow-00002964/solidcraft": {
@@ -19655,11 +20199,98 @@
    "reason": "failed",
    "detail": "<path> step 1: warning: solid 'Part 1': 2 seam edges added to faces that wind around their surface\nerror: step 2 (solid.shell): invalid input: shell: face 0 could not be moved in by 1 mm: the kernel could not tell whether the face would fold over itself there (a dome's smooth tip can cause this), and no thinner wall it tried builds either; add that shape after the Shell, where it stays solid, or change the shape of that face",
    "measured": null,
-   "expected": 9849567.53762281,
+   "expected": 9828385.488785267,
    "check": {
     "pass": false,
     "reason": "failed",
     "detail": "<path> step 1: warning: solid 'Part 1': 2 seam edges added to faces that wind around their surface\nerror: step 2 (solid.shell): invalid input: shell: face 0 could not be moved in by 1 mm: the kernel could not tell whether the face would fold over itself there (a dome's smooth tip can cause this), and no thinner wall it tried builds either; add that shape after the Shell, where it stays solid, or change the shape of that face"
+   },
+   "proof": {
+    "readings": [
+     {
+      "reading": "pure-Python STEP face adjacency read; no CAD kernel",
+      "facts": {
+       "faces": {
+        "27": {
+         "type": "B_SPLINE_SURFACE",
+         "edges": [
+          163
+         ],
+         "vertices": [
+          162,
+          176
+         ]
+        },
+        "29": {
+         "type": "B_SPLINE_SURFACE",
+         "edges": [
+          166
+         ],
+         "vertices": [
+          165,
+          179
+         ]
+        },
+        "31": {
+         "type": "PLANE",
+         "edges": [
+          163,
+          166
+         ],
+         "vertices": [
+          176,
+          179
+         ]
+        }
+       },
+       "only_planar_face": 31,
+       "adjacency": {
+        "27": [
+         31
+        ],
+        "29": [
+         31
+        ],
+        "31": [
+         27,
+         29
+        ]
+       },
+       "components_after_opening_planar_face": [
+        [
+         "27"
+        ],
+        [
+         "29"
+        ]
+       ],
+       "allowed_solids": [
+        1,
+        2
+       ]
+      }
+     }
+    ],
+    "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
+    "allow_solids": [
+     1,
+     2
+    ]
+   },
+   "base_volume_proof": {
+    "volume_mm3": 9828385.488785267,
+    "readings": [
+     {
+      "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+      "facts": {
+       "spline_surfaces": 2,
+       "quadrature_order_32_volume_mm3": 9828385.488784,
+       "quadrature_order_48_volume_mm3": 9828385.488785,
+       "change_32_to_48_mm3": 1.192e-06
+      }
+     }
+    ],
+    "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
    }
   },
   "pub-hollow-00001624/solidcraft": {

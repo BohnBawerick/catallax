@@ -743,13 +743,19 @@ def main():
             signal.alarm(0)
             if any((mid, g) for g in []):
                 pass
+    # Attach the independent proofs that govern the fixed picks: thin annular
+    # walls and narrow round faces require a refusal, a face that is the only
+    # join of two skins may legitimately leave two bodies, and a B-spline
+    # volume is integrated without a CAD kernel.
+    from proofs import apply_corrections
+    applied = apply_corrections(groups, args.open_dir)
     out = {"rule": "300-file open-files set sorted by (bytes, model_id); first 20 valid single solids per operation meeting the stated precondition; same picks for every kernel",
            "r_constants": {"hole_diameter": 2*R_HOLE, "slot_length": SLOT_LEN, "slot_width": SLOT_WID,
                            "round_radius": ROUND_R, "rim_radius": RIM_R, "hollow_thickness": 1.0},
            "groups": {g: groups[g] for g in groups},
            "counts": {g: len(groups[g]) for g in groups}}
     args.out.write_text(json.dumps(out, indent=1))
-    print(json.dumps(out["counts"]))
+    print(json.dumps({"counts": out["counts"], "proofs": sorted(applied)}))
 
 if __name__ == "__main__":
     main()

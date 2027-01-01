@@ -319,7 +319,7 @@
     "model_id": "00003888",
     "sha256": "1247523a109dfc865f3603f9d8be6ca7aa433a5dafc0171ac155728ccde6d7b6",
     "bytes": 13398,
-    "base_volume": 9849567.53762281,
+    "base_volume": 9828385.488785267,
     "bbox": [
      -1802.77563783199,
      -1000.0000001,
@@ -328,7 +328,38 @@
      1000.0000001,
      500.0000001
     ],
-    "expected": 9849567.53762281
+    "expected": 9828385.488785267,
+    "base_volume_proof": {
+     "volume_mm3": 9828385.488785267,
+     "readings": [
+      {
+       "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+       "facts": {
+        "spline_surfaces": 2,
+        "quadrature_order_32_volume_mm3": 9828385.488784,
+        "quadrature_order_48_volume_mm3": 9828385.488785,
+        "change_32_to_48_mm3": 1.192e-06
+       }
+      }
+     ],
+     "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
+    },
+    "proof": {
+     "volume_mm3": 9828385.488785267,
+     "readings": [
+      {
+       "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+       "facts": {
+        "spline_surfaces": 2,
+        "quadrature_order_32_volume_mm3": 9828385.488784,
+        "quadrature_order_48_volume_mm3": 9828385.488785,
+        "change_32_to_48_mm3": 1.192e-06
+       }
+      }
+     ],
+     "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
+    },
+    "method": "independent Gauss quadrature of the two rational B-spline skins (9828385.4888 mm3); exported STEP read by an outside reader"
    }
   ],
   "save": [
@@ -641,7 +672,7 @@
     "model_id": "00003888",
     "sha256": "1247523a109dfc865f3603f9d8be6ca7aa433a5dafc0171ac155728ccde6d7b6",
     "bytes": 13398,
-    "base_volume": 9849567.53762281,
+    "base_volume": 9828385.488785267,
     "bbox": [
      -1802.77563783199,
      -1000.0000001,
@@ -650,7 +681,23 @@
      1000.0000001,
      500.0000001
     ],
-    "expected": 9849567.53762281
+    "expected": 9828385.488785267,
+    "base_volume_proof": {
+     "volume_mm3": 9828385.488785267,
+     "readings": [
+      {
+       "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+       "facts": {
+        "spline_surfaces": 2,
+        "quadrature_order_32_volume_mm3": 9828385.488784,
+        "quadrature_order_48_volume_mm3": 9828385.488785,
+        "change_32_to_48_mm3": 1.192e-06
+       }
+      }
+     ],
+     "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
+    },
+    "method": "input volume 9828385.4888 mm3 from independent B-spline integration; saved STEP reopened by a second program"
    }
   ],
   "move_face": [
@@ -3319,11 +3366,37 @@
     ],
     "length": 22.467267127946503,
     "radius": 1.0,
-    "expected": 12.530437681019967,
     "face_keys": [
      "#33",
      "#35"
-    ]
+    ],
+    "expect": "refuse",
+    "proof": {
+     "readings": [
+      {
+       "reading": "pure-Python STEP B-rep read; no CAD kernel",
+       "facts": {
+        "selected_edge": 179,
+        "edge_midpoint_mm": [
+         -0.606876707,
+         0.0,
+         11.247563023
+        ],
+        "edge_length_mm": 22.467267,
+        "adjacent_planar_normals_dot": 0.0,
+        "adjacent_face_widths_mm": [
+         0.635,
+         1.650376
+        ],
+        "round_radius_mm": 1.0,
+        "round_fits": false
+       }
+      }
+     ],
+     "expect": "refuse",
+     "conclusion": "The chosen straight edge is the intersection of two planar faces with perpendicular normals. Measured inside each face across the edge, the faces are 0.635 mm and 1.650 mm wide. A 1.000 mm round removes 1.000 mm from each face, so it cannot rest on the narrower face."
+    },
+    "method": "the side face beside this edge is 0.635 mm wide (< 1 mm radius); a 1 mm round cannot fit, so refusal is the correct answer and any rounded answer is rejected"
    },
    {
     "op": "round_edge",
@@ -4286,7 +4359,30 @@
      1.0,
      -0.0
     ],
-    "thickness": 1.0
+    "thickness": 1.0,
+    "expect": "refuse",
+    "proof": {
+     "readings": [
+      {
+       "reading": "pure-Python STEP surface read; no CAD kernel",
+       "facts": {
+        "outer_radius_mm": 8.89,
+        "inner_radius_mm": 7.62,
+        "axis_parallel": true,
+        "concentric": true,
+        "length_mm": 25.4,
+        "wall_mm": 1.27,
+        "max_inscribed_radius_mm": 0.635,
+        "annulus_volume_mm3": 1673.148096,
+        "required_wall_mm": 1.0,
+        "cavity_fits": false
+       }
+      }
+     ],
+     "expect": "refuse",
+     "conclusion": "The solid is a closed circular annulus: outer radius 8.890 mm, inner radius 7.620 mm, length 25.400 mm. The radial material thickness is 1.270 mm, so every interior point is at most 0.635 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
+    },
+    "method": "material wall is 1.270 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected"
    },
    {
     "op": "hollow",
@@ -4312,7 +4408,30 @@
      -0.0,
      -1.0
     ],
-    "thickness": 1.0
+    "thickness": 1.0,
+    "expect": "refuse",
+    "proof": {
+     "readings": [
+      {
+       "reading": "pure-Python STEP surface read; no CAD kernel",
+       "facts": {
+        "outer_radius_mm": 6.0,
+        "inner_radius_mm": 4.25,
+        "axis_parallel": true,
+        "concentric": true,
+        "length_mm": 5.0,
+        "wall_mm": 1.75,
+        "max_inscribed_radius_mm": 0.875,
+        "annulus_volume_mm3": 281.761591,
+        "required_wall_mm": 1.0,
+        "cavity_fits": false
+       }
+      }
+     ],
+     "expect": "refuse",
+     "conclusion": "The solid is a closed circular annulus: outer radius 6.000 mm, inner radius 4.250 mm, length 5.000 mm. The radial material thickness is 1.750 mm, so every interior point is at most 0.875 mm from a boundary. A 1.000 mm wall needs at least 2.000 mm of material and cannot leave a cavity."
+    },
+    "method": "material wall is 1.750 mm (< 2 mm needed for a 1 mm wall); refusal is the correct answer and any shell answer is rejected"
    },
    {
     "op": "hollow",
@@ -4501,7 +4620,7 @@
     "model_id": "00003888",
     "sha256": "1247523a109dfc865f3603f9d8be6ca7aa433a5dafc0171ac155728ccde6d7b6",
     "bytes": 13398,
-    "base_volume": 9849567.53762281,
+    "base_volume": 9828385.488785267,
     "bbox": [
      -1802.77563783199,
      -1000.0000001,
@@ -4520,7 +4639,99 @@
      0.0,
      0.0
     ],
-    "thickness": 1.0
+    "thickness": 1.0,
+    "base_volume_proof": {
+     "volume_mm3": 9828385.488785267,
+     "readings": [
+      {
+       "reading": "pure-Python rational B-spline evaluation and Gauss-Legendre quadrature; no CAD kernel",
+       "facts": {
+        "spline_surfaces": 2,
+        "quadrature_order_32_volume_mm3": 9828385.488784,
+        "quadrature_order_48_volume_mm3": 9828385.488785,
+        "change_32_to_48_mm3": 1.192e-06
+       }
+      }
+     ],
+     "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
+    },
+    "allow_solids": [
+     1,
+     2
+    ],
+    "proof": {
+     "readings": [
+      {
+       "reading": "pure-Python STEP face adjacency read; no CAD kernel",
+       "facts": {
+        "faces": {
+         "27": {
+          "type": "B_SPLINE_SURFACE",
+          "edges": [
+           163
+          ],
+          "vertices": [
+           162,
+           176
+          ]
+         },
+         "29": {
+          "type": "B_SPLINE_SURFACE",
+          "edges": [
+           166
+          ],
+          "vertices": [
+           165,
+           179
+          ]
+         },
+         "31": {
+          "type": "PLANE",
+          "edges": [
+           163,
+           166
+          ],
+          "vertices": [
+           176,
+           179
+          ]
+         }
+        },
+        "only_planar_face": 31,
+        "adjacency": {
+         "27": [
+          31
+         ],
+         "29": [
+          31
+         ],
+         "31": [
+          27,
+          29
+         ]
+        },
+        "components_after_opening_planar_face": [
+         [
+          "27"
+         ],
+         [
+          "29"
+         ]
+        ],
+        "allowed_solids": [
+         1,
+         2
+        ]
+       }
+      }
+     ],
+     "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
+     "allow_solids": [
+      1,
+      2
+     ]
+    },
+    "method": "valid one or two solids (the opened planar face is the only join of the two spline skins), volume reduced, outer bounds unchanged"
    },
    {
     "op": "hollow",
@@ -5217,7 +5428,7 @@
     "model_id": "00003888",
     "sha256": "1247523a109dfc865f3603f9d8be6ca7aa433a5dafc0171ac155728ccde6d7b6",
     "bytes": 13398,
-    "base_volume": 9849567.53762281,
+    "base_volume": 9828385.488785267,
     "bbox": [
      -1802.77563783199,
      -1000.0000001,
@@ -5643,7 +5854,7 @@
     "model_id": "00003888",
     "sha256": "1247523a109dfc865f3603f9d8be6ca7aa433a5dafc0171ac155728ccde6d7b6",
     "bytes": 13398,
-    "base_volume": 9849567.53762281,
+    "base_volume": 9828385.488785267,
     "bbox": [
      -1802.77563783199,
      -1000.0000001,

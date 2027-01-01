@@ -78,6 +78,8 @@ def shown(value):
 
 def short_outcome(check, result):
     if check.get("pass"):
+        if check.get("reason") == "refused as required":
+            return "refused as required"
         if "second program" in (check.get("reason") or ""):
             return "yes*"
         return "yes"
@@ -94,6 +96,8 @@ def short_outcome(check, result):
         if "smlib" in low:
             return "loose input refused"
         return "operation failed"
+    if reason == "expected refusal":
+        return "answered where refusal required"
     if reason == "no stated error bound":
         return "no stated error bound"
     if reason == "no IGES exported":
@@ -159,6 +163,8 @@ def plain_cause(check, result):
         return REFUSAL_CAUSES[code]
     if code:
         return f"refused by Catallax ({code})"
+    if reason == "expected refusal":
+        return "the geometry cannot fit this operation, so the program should have refused"
     if reason == "claimed volume differs":
         return "the volume the program reports differs from the fixed reference"
     if reason in ("outside volume differs", "mirrored volume differs"):
@@ -260,6 +266,13 @@ def load_raw(raw_dir, soliddraft_path, labels, measured_on, machine_note):
                 "tol_abs": case["truth"]["tol_abs"],
                 "kernels": {},
             }
+            for _proof_key in ("proof", "base_volume_proof"):
+                if case["params"].get(_proof_key):
+                    case_record[_proof_key] = sanitize(case["params"][_proof_key])
+            if case["params"].get("expect"):
+                case_record["expect"] = case["params"]["expect"]
+            if case["params"].get("allow_solids"):
+                case_record["allow_solids"] = case["params"]["allow_solids"]
             for kernel in KERNEL_ORDER:
                 item = cap.get(case["id"] + "/" + kernel)
                 if not item:
@@ -364,6 +377,10 @@ def load_raw(raw_dir, soliddraft_path, labels, measured_on, machine_note):
                        item["check"].get("got", item["result"].get("volume"))),
             "expected": case.get("expected"),
             "check": item["check"],
+            **({"expect": case["params"]["expect"]} if case["params"].get("expect") else {}),
+            **({"proof": sanitize(case["params"]["proof"])} if case["params"].get("proof") else {}),
+            **({"base_volume_proof": sanitize(case["params"]["base_volume_proof"])}
+               if case["params"].get("base_volume_proof") else {}),
         }
     public_raw = sanitize({
         "format": "catallax-kernel-site-comparison-raw/1",
@@ -616,14 +633,17 @@ def render_page(data):
         'every kernel. Formulas and reference lengths for those cases are computed from the input geometry, '
         'never from a kernel answer. Public parts are opened within each program\'s tolerance before every '
         'operation. Mirroring uses a flat face of the part as its plane and expects twice the input volume; '
-        'one solid or two touching valid solids are accepted. Drawings are compared with the filled mesh of '
-        'the input: on an 800 px sheet every visible-outline pixel must lie within 2 px of a drawn visible '
-        'line and every drawn line must stay within 2 px of the filled shape, with no gap and with hidden '
-        'lines present. The same rules apply to all three programs.',
+        'one solid or two touching valid solids are accepted. Hollowing accepts one valid solid, or two valid '
+        'solids where the proof shows the opened face is the only join between two skins. Where the proof shows '
+        'the wall or the round cannot fit, refusal is the expected answer and an answer is rejected. Drawings '
+        'are compared with the filled mesh of the input: on an 800 px sheet every visible-outline pixel must '
+        'lie within 2 px of a drawn visible line and every drawn line must stay within 2 px of the filled '
+        'shape, with no gap and with hidden lines present. The same rules apply to all three programs.',
         'Chosen harder shapes are fixed cases too: three radii at one corner, hollowing a rounded part, '
         'taper after a round, a freeform body with a hole and a round, and a spring through a plate.',
-        'Hollowing and the harder shapes without a closed-form volume are checked by a valid single solid, '
-        'fixed volume bounds or second-program reading, and the case list states which check applied.',
+        'Hollowing and the harder shapes without a closed-form volume are checked by a valid solid (one, or '
+        'two where the case proof allows), fixed volume bounds or second-program reading, and the case list '
+        'states which check applied.',
         f'Failures: {" ".join(fail_text)}',
         'Every value on this page comes from the committed results; the bound method note and raw '
         'measurements are linked below. Cases are a fixed sample, not a full feature matrix or a proof '
@@ -649,8 +669,10 @@ def render_page(data):
         f'compared with the filled mesh within 2 px with no gap, a weight error interval containing the '
         f'formula, or a valid STEP opened by an outside program. Public parts are opened within each '
         f'program\'s tolerance before every operation. A mirror about a flat face of the part may end as one '
-        f'solid or two touching solids, with twice the input volume. OpenCASCADE reads exported STEP and '
-        f'IGES; Catallax is a second reader for SolidCraft where a reader and the formula disagree.</p>'
+        f'solid or two touching solids, with twice the input volume. Hollowing accepts one or two valid solids '
+        f'where the proof shows the opened face splits two skins; where the proof shows a 1 mm wall or round '
+        f'cannot fit, refusal is the expected answer. OpenCASCADE reads exported STEP and IGES; Catallax is a '
+        f'second reader for SolidCraft where a reader and the formula disagree.</p>'
         f'<p><b>Opening.</b> 300 public STEP files, every tenth file of the P1 selection sorted by size, '
         f'each pinned by SHA-256 in the raw data. The same 30 s wall limit applies to every program. '
         f'The displayed time is each program\'s internal open time; process start is excluded and recorded '
@@ -859,11 +881,12 @@ def write_evidence(data, raw_path):
                  "operations) and five harder own shapes. Public picks were fixed before any kernel ran: "
                  "from the 300-file public selection sorted by size (then model id), the first 20 valid "
                  "single solids meeting each operation's geometric precondition, the same files for every "
-                 "kernel; `tools/kernel-site/public-picks.json` records them. A case counts only when the "
-                 "kernel answers and the result passes the outside check recorded with that case: formula "
-                 "volume difference, stored reference, section length, drawing outline against the filled "
-                 "mesh, stated error interval, or valid STEP opened by an outside program. OpenCASCADE reads "
-                 "exported STEP and IGES. "
+                 "kernel; `tools/kernel-site/public-picks.json` records them and the independent proofs for "
+                 "corrected cases. A case counts when the kernel's answer passes the outside check recorded "
+                 "with that case: formula volume difference, stored reference, section length, drawing outline "
+                 "against the filled mesh, stated error interval, or valid STEP opened by an outside program; "
+                 "where the proof shows a 1 mm wall or round cannot fit, a refusal is the required answer and "
+                 "an answer is rejected. OpenCASCADE reads exported STEP and IGES. "
                  "For SolidCraft, Catallax is a second outside reader where OpenCASCADE and the formula "
                  "differ.\n")
     lines.append("| Line | Catallax 0.9.0 | OpenCASCADE 8.0.1.2.0 | SolidCraft v0.79.0 |")
@@ -876,6 +899,24 @@ def write_evidence(data, raw_path):
     lines.append(f"| All lines | {totals['catallax']['passed']} / {total_cases} | "
                  f"{totals['occt']['passed']} / {total_cases} | "
                  f"{totals['solidcraft']['passed']} / {total_cases} |")
+    proof_lines = []
+    for line in data["lines"]:
+        for case in line["cases"]:
+            texts = []
+            for key in ("proof", "base_volume_proof"):
+                proof = case.get(key)
+                if isinstance(proof, dict):
+                    conclusion = proof.get("conclusion")
+                    if conclusion and conclusion not in texts:
+                        texts.append(conclusion)
+            if texts:
+                proof_lines.append(f"- `{case['id']}`: " + " ".join(texts))
+    if proof_lines:
+        lines.append("\n### Proofs beside corrected cases\n")
+        lines.append("Independent readings from pure STEP topology and non-kernel quadrature; the same proof "
+                     "applies to every kernel. Full numerical facts are in the raw file and in "
+                     "`tools/kernel-site/proofs.py`.\n")
+        lines.extend(proof_lines)
     lines.append("\n### Failed cases and reasons\n")
     lines.append("| Case | Kernel | Reason |")
     lines.append("|---|---|---|")

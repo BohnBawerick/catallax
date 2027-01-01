@@ -14,10 +14,20 @@ The fixed cases, runners and one-command release rerun behind
 | `checker.py` | Outside checks: reads exported STEP/IGES with OpenCASCADE and compares volume, section lengths and drawn outlines against the filled mesh with the case formula or stored reference. |
 | `measure.py` | Main driver: capability cases, ten ordinary jobs (three measured runs after one warm-up job per kernel), and opening 300 public STEP files under the same 30 s limit. Pins one core with `taskset` when `--core` is given. |
 | `open-files.json` | Public selection of 300 P1 census STEP files (every tenth file sorted by size, pinned by size and SHA-256); download or collect from `tools/guard/list` inputs. |
+
+| `select_public.py` | Selects the 20 fixed public picks per operation before any kernel run; applies the independent proof corrections. |
+| `proofs.py` | Pure-Python STEP reads and rational B-spline quadrature that prove the corrected cases (wall and round refusals, two-skin hollowing, spline volume) and write the proofs beside the picks. |
 | `soliddraft_steps.py` | Drives SolidDraft v0.11.2 over its local MCP server under `xvfb-run` and times whole person steps. Not part of the kernel bars. |
 | `run_release.py` | One command for the release-tag rerun: measure, time SolidDraft, import/render the site and check it. |
 
 Run `measure.py --help` and `soliddraft_steps.py --help` for their options.
+Refresh the independent proofs beside the fixed public picks with:
+
+```sh
+python3 tools/kernel-site/proofs.py --open-dir CENSUS300 \
+  --picks tools/kernel-site/public-picks.json --write
+```
+
 The output of `measure.py` is raw local JSON (paths included); the site
 projection and the public raw file are written by
 `site/render/compare.py --import-run` and strip local paths.
@@ -63,7 +73,10 @@ python3 -B site/render/compare.py --check
   containing the formula, or STEP/IGES re-read by an outside program.
   Public parts are opened within each program's tolerance before every
   operation. A mirror about a flat face may end as one solid or two
-  touching solids with twice the input volume. OpenCASCADE is the outside
+  touching solids with twice the input volume. Hollowing accepts one or two
+  valid solids where the proof shows the opened face is the only join of two
+  skins; where the proof shows a 1 mm wall or round cannot fit, refusal is the
+  correct answer and an answer is rejected. OpenCASCADE is the outside
   reader for Catallax and SolidCraft; Catallax is a second outside reader
   for SolidCraft where OpenCASCADE and the formula disagree.
 - Ordinary jobs run with one warm-up job per kernel, three measured runs,

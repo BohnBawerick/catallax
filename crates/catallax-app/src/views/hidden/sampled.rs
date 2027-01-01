@@ -869,7 +869,13 @@ fn strokes(
                 Visibility::Visible
             };
             strokes.push(stroke(
-                model, scratch, run, &line, visibility, size, straight, dec,
+                model,
+                scratch,
+                run,
+                &line,
+                visibility,
+                [size, straight],
+                dec,
             )?);
         }
     }
@@ -885,8 +891,8 @@ fn stroke(
     run: &Run,
     line: &[V],
     visibility: Visibility,
-    size: f64,
-    bend: f64,
+    // The body's size, and how far from a line the points of a straight piece may be.
+    [size, bend]: [f64; 2],
     dec: &mut Decider,
 ) -> Result<ViewStroke, Refusal> {
     let (first, last) = (line[0], line[line.len() - 1]);

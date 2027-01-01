@@ -1155,8 +1155,6 @@ impl<'a> Reader<'a> {
             {
                 continue;
             }
-            // A floor meets both ends and both flats and has no edge of its
-            // own; a face the slot opens onto has.
             let own: BTreeSet<usize> = near
                 .faces
                 .iter()
@@ -1165,10 +1163,61 @@ impl<'a> Reader<'a> {
                 .copied()
                 .collect();
             let walls: BTreeSet<usize> = own.iter().flat_map(|face| self.edges(*face)).collect();
-            let floored = walls
+            // The walls that bound the slot cavity. A face the slot breaks
+            // through, flush with one side, can sit in `own` with its normal
+            // pointing out of the body, and is no wall of the slot.
+            let center = |point: Xyz| {
+                let off = near.wall.split(point).1;
+                let along = (dot(off, across) / dot(across, across)).clamp(0.0, 1.0);
+                scale(sub(off, scale(across, along)), -1.0)
+            };
+            let cavity: BTreeSet<usize> = own
                 .iter()
-                .flat_map(|edge| self.across(*edge, &own))
-                .any(|face| self.edges(face).all(|edge| walls.contains(&edge)));
+                .copied()
+                .filter(|face| {
+                    let (mut leads, mut count) = (0.0, 0.0);
+                    for (point, normal) in self.border(*face) {
+                        if dot(normal, normal) <= 0.5 {
+                            continue;
+                        }
+                        let inward = unit(center(point));
+                        if dot(inward, inward) <= 0.5 {
+                            continue;
+                        }
+                        leads += dot(normal, inward);
+                        count += 1.0;
+                    }
+                    count > 0.0 && leads > 0.0
+                })
+                .collect();
+            // A face across a rim closes the slot if it leads into the cavity
+            // there: a floor, however split, loose or slanted, or a step. A
+            // face leading out is the surface the slot opens onto. Seams along
+            // the axis are not rims.
+            let mut floored = false;
+            for face in &cavity {
+                for edge in self.edges(*face) {
+                    let points = &self.skin.edges[edge];
+                    if points.len() < 2 {
+                        continue;
+                    }
+                    let run = unit(sub(points[points.len() - 1], points[0]));
+                    if dot(run, near.wall.axis).abs() > 1.0 - 1e-4 {
+                        continue;
+                    }
+                    let chord = (points.len() - 1) / 2;
+                    let Some(normal) = self.normal((edge, chord), *face) else {
+                        continue;
+                    };
+                    for next in self.across(edge, &cavity) {
+                        if let Some(ahead) = self.ahead(edge, next)
+                            && dot(ahead, normal) > STRAIGHT_ON
+                        {
+                            floored = true;
+                        }
+                    }
+                }
+            }
             let told = walls.iter().all(|edge| self.uses[*edge].len() > 1);
             slots.push(Slot {
                 flats,

@@ -1,7 +1,8 @@
 //! Temporary probe for exact too-thick cases.
 use catallax_features::{BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, evaluate, evaluate_outcome_with_opened};
 use catallax_numbers::Decider;
-use catallax_recipe::Recipe;
+use catallax_recipe::{Recipe, StepId};
+use catallax_import::tolerant::edit::{EditSolid, weigh_opened};
 use catallax_shapes::Surface;
 use serde_json::{Value, json};
 
@@ -28,7 +29,10 @@ fn show_outcome(name: &str, r: &Recipe) {
             let done=cp.built(); let body=&done.model.body(done.result);
             println!("OUTCOME {name}: Exact kind={:?} faces={}", body.kind, done.model.faces_of_body(done.result).len());
         }
-        Ok(EvaluationOutcome::Tolerant(t)) => println!("OUTCOME {name}: Tolerant bodies={}", t.opened().bodies().len()),
+        Ok(EvaluationOutcome::Tolerant(t)) => {
+            let w = weigh_opened(t.opened(), 0, 1e-9, &mut Decider::default()).map(|(w, _)| w.volume.value);
+            println!("OUTCOME {name}: Tolerant bodies={} vol={:?} tol={:?}", t.opened().bodies().len(), w, t.tolerance_mm());
+        }
         Ok(EvaluationOutcome::Model(m)) => println!("OUTCOME {name}: Model faces={}", m.model().faces_of_body(m.body()).len()),
         Err(BuildError::Geometry{refusal,..}) => {
             let causes: Vec<_> = refusal.causes().iter().map(|c| c.code).collect();
@@ -72,5 +76,42 @@ fn probe_current_behavior() {
         }
         Err(BuildError::Geometry{refusal,..}) => println!("POCKET BASE exact refused {} | {}", refusal.code, refusal.detail),
         Err(BuildError::Recipe(e)) => println!("POCKET BASE recipe {e}"),
+    }
+
+    // Direct tolerant shell/offset on the exact pocket-rounds base.
+    let base_v: Value = serde_json::from_str(r#"[{"id":"base","op":"block","size":["40","30","20"],"pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}},{"id":"tool","op":"block","size":["20","14","10"],"pose":{"rotation":["1","0","0","0"],"translation":["10","8","12"]}},{"id":"pocket","op":"boolean","kind":"subtract","target":"base","tool":"tool"},{"id":"round","op":"fillet","body":"pocket","radius":"2","edges":[{"between":[{"step":"tool","role":"start"},{"step":"tool","role":{"side":{"segment":"x_min"}}}]},{"between":[{"step":"tool","role":"start"},{"step":"tool","role":{"side":{"segment":"x_max"}}}]},{"between":[{"step":"tool","role":"start"},{"step":"tool","role":{"side":{"segment":"y_min"}}}]},{"between":[{"step":"tool","role":"start"},{"step":"tool","role":{"side":{"segment":"y_max"}}}]},{"between":[{"step":"tool","role":{"side":{"segment":"x_min"}}},{"step":"tool","role":{"side":{"segment":"y_min"}}}]},{"between":[{"step":"tool","role":{"side":{"segment":"x_max"}}},{"step":"tool","role":{"side":{"segment":"y_min"}}}]},{"between":[{"step":"tool","role":{"side":{"segment":"x_max"}}},{"step":"tool","role":{"side":{"segment":"y_max"}}}]},{"between":[{"step":"tool","role":{"side":{"segment":"x_min"}}},{"step":"tool","role":{"side":{"segment":"y_max"}}}]}]}]"#).unwrap();
+    let mut rv = json!({"format": catallax_recipe::FORMAT, "name": "base", "steps": base_v, "result": "round"});
+    let _ = &mut rv;
+    let base_recipe = Recipe::parse(&rv.to_string()).unwrap();
+    let base = evaluate(&base_recipe, &mut Decider::default()).unwrap();
+    let mut dec = Decider::default();
+    let solid = EditSolid::of_model(&base.model, base.result, &mut dec).unwrap();
+    let step = StepId::new("op").unwrap();
+    match solid.shell(&[], 7.03833, &step, &mut dec) {
+        Ok(r) => {
+            let (m, b) = r.to_model(&mut Decider::default()).unwrap();
+            let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
+                .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
+            println!("TOLERANT SHELL 7.03833: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
+        }
+        Err(e) => println!("TOLERANT SHELL 7.03833: refused {} | {}", e.code, e.detail),
+    }
+    match solid.offset(-7.03833, &step, &mut dec) {
+        Ok(r) => {
+            let (m, b) = r.to_model(&mut Decider::default()).unwrap();
+            let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
+                .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
+            println!("TOLERANT OFFSET -7.03833: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
+        }
+        Err(e) => println!("TOLERANT OFFSET -7.03833: refused {} | {}", e.code, e.detail),
+    }
+    match solid.offset(-7.245, &step, &mut dec) {
+        Ok(r) => {
+            let (m, b) = r.to_model(&mut Decider::default()).unwrap();
+            let vol = catallax_measure::mass_properties(&m, b, &Default::default(), &mut Decider::default())
+                .ok().map(|a| (a.value.volume.lo.to_f64_nearest(), a.value.volume.hi.to_f64_nearest()));
+            println!("TOLERANT OFFSET -7.245: ok faces={} vol={:?}", m.faces_of_body(b).len(), vol);
+        }
+        Err(e) => println!("TOLERANT OFFSET -7.245: refused {} | {}", e.code, e.detail),
     }
 }

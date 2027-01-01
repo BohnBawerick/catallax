@@ -242,3 +242,69 @@ fn a_prism_stands_on_a_face_of_an_opened_part() {
     }
     assert!(stood >= 3, "{stood}");
 }
+
+/// A block of 40 by 30 by 20 with a pocket 16 wide from 6 up, its axes written to 5
+/// digits: the part above the floor of the pocket is kept whole.
+#[test]
+fn a_cut_level_with_a_pocket_floor_keeps_the_upper_part() {
+    let yoke = part(
+        "yoke",
+        include_bytes!("fixtures/yoke-pocket-5-digits.step").to_vec(),
+    );
+    let steps = [
+        json!({"id": "tool", "op": "block", "size": ["200", "200", "200"],
+            "pose": {"rotation": ["1", "0.39952486286338", "-0.12852536154201", "-0.05134907744454"],
+                "translation": ["-66.567174765604449", "-71.345727802420839", "-74.12508290792961"]}}),
+        json!({"id": "x", "op": "boolean", "kind": "intersect", "target": "part", "tool": "tool"}),
+    ];
+    let found = volume(&yoke, &steps).unwrap();
+    assert!((found - 10080.0).abs() < 0.2, "{found}");
+}
+
+/// The rounded pocket has fitted edges; a hole is drilled through it, and it is then
+/// bent or twisted. A twist keeps the volume. A bend of radius 200 about the x axis
+/// changes it by the height of the centre of mass over the neutral surface.
+#[test]
+fn a_part_with_fitted_rounds_and_a_hole_bends_and_twists() {
+    let hole = json!({"id": "drilled", "op": "hole", "target": "round", "diameter": "6",
+        "depth": "through", "tip": "flat",
+        "at": [{"id": "a", "point": ["-25", "0", "15"], "direction": ["0", "-1", "0"]}]});
+    let weighed = |warp: Option<Value>| {
+        let mut text: Value =
+            serde_json::from_str(&edits::rounded_pocket(vec![hole.clone()]).to_text()).unwrap();
+        text["format"] = json!("catallax-recipe/5");
+        if let Some(warp) = warp {
+            text["result"] = warp["id"].clone();
+            text["steps"].as_array_mut().unwrap().push(warp);
+        }
+        let recipe = Recipe::parse(&text.to_string()).unwrap();
+        let (built, work) = edits::build(&recipe);
+        assert!(!work.exhausted, "{work:?}");
+        let EvaluationOutcome::Model(made) = built.unwrap();
+        let dec = &mut Decider::default();
+        weigh_opened(made.opened().expect("a file"), 0, WITHIN, dec)
+            .unwrap()
+            .0
+    };
+    let drilled = weighed(None);
+    let volume = drilled.volume.value;
+    let twisted = weighed(Some(
+        json!({"id": "turned", "op": "twist", "body": "drilled",
+        "axis": {"point": ["0", "0", "30"], "direction": ["0", "-1", "0"]},
+        "angle": "10", "length": "76"}),
+    ));
+    assert!(
+        (twisted.volume.value - volume).abs() < 0.01,
+        "{}",
+        twisted.volume.value
+    );
+    let bent = weighed(Some(json!({"id": "bent", "op": "bend", "body": "drilled",
+        "axis": {"point": ["0", "0", "-200"], "direction": ["1", "0", "0"]},
+        "toward": ["0", "0", "1"], "radius": "200"})));
+    let expected = volume * (1.0 + drilled.centroid[2].value / 200.0);
+    assert!(
+        (bent.volume.value - expected).abs() < 0.05,
+        "{}",
+        bent.volume.value
+    );
+}

@@ -33,7 +33,7 @@ const EDGE_ON: f64 = 1e-4;
 /// the surfaces' own normals, over the whole edge.
 const OUTLINE: f64 = 0.02;
 /// The cosine of the angle that the two normals of a smooth edge stay within.
-const SMOOTH: f64 = 0.999_986;
+const SMOOTH: f64 = 0.999_848;
 /// A contour shorter than this share of the body's size is noise of the mesh.
 const NOISE: f64 = 5e-3;
 

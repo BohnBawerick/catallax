@@ -10,9 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{cap_attempt, capped_attempt, current_operation_work};
+use catallax_numbers::{Rational, cap_attempt, capped_attempt, current_operation_work};
 use catallax_topology::numerical as n;
 
+use super::placed::{Holders, reaches_far, way_home};
 use super::*;
 use crate::tolerant::{self, edit};
 
@@ -250,6 +251,11 @@ impl ParsedStep {
         let first = capped_attempt(|| {
             cap_attempt(work);
             Ok(self.native_inventory(dec).map(|(scale, declarations, _)| {
+                let unit = scale.to_f64_nearest();
+                let far = self
+                    .corner_box(None)
+                    .filter(|ends| reaches_far(*ends, unit));
+                let far = far.map(|_| self.holders());
                 // The declared solids come first, so a sheet takes nothing from them.
                 let bodies = declarations
                     .into_iter()
@@ -257,11 +263,12 @@ impl ParsedStep {
                     .map(|model| (model.entity, model.kind == ModelDeclarationKind::Solid));
                 let (asked, others): (Vec<_>, Vec<_>) =
                     bodies.partition(|(id, _)| only.is_none_or(|own| own == *id));
-                let own = asked.first().map(|body| self.sides_of(*body, &scale, dec));
-                (scale, asked, others, own)
+                let own = asked.first();
+                let own = own.map(|body| self.sides_at_home(*body, &scale, far.as_ref(), dec));
+                (scale, far, asked, others, own)
             }))
         });
-        let (scale, asked, others, mut first) = match first {
+        let (scale, far, asked, others, mut first) = match first {
             Ok(Ok(first)) => first,
             Ok(Err(ImportRefusal::ResourceLimit)) => return Err(ImportRefusal::ResourceLimit),
             // Whoever reads it finds the same and says so.
@@ -285,7 +292,7 @@ impl ParsedStep {
                     || {
                         capped_attempt(|| {
                             cap_attempt(work.saturating_sub(spent));
-                            Ok(self.sides_of((id, solid), &scale, dec))
+                            Ok(self.sides_at_home((id, solid), &scale, far.as_ref(), dec))
                         })
                     },
                     Ok,
@@ -380,6 +387,26 @@ impl ParsedStep {
     /// A body as its file has it, with what its faces say of their marks. `None` where it
     /// cannot be read so, and an error only where the work or the time is spent. Nothing
     /// is said of a surface model that does not close: it may be a sheet.
+    /// [`Self::sides_of`] read where the body's numbers hold it: a body that stands far from
+    /// the origin, in a file that does, is read on a copy of its own brought home.
+    fn sides_at_home(
+        &self,
+        body: (EntityId, bool),
+        scale: &Rational,
+        far: Option<&Holders>,
+        dec: &mut Decider,
+    ) -> Result<Option<Looked>, tolerant::Error> {
+        let off = far.and_then(|holders| {
+            let ends = self.corner_box(Some(body.0))?;
+            Some((way_home(ends, scale)?, holders))
+        });
+        let Some((off, holders)) = off else {
+            return self.sides_of(body, scale, dec);
+        };
+        let near = self.body_brought(body.0, off, holders, scale, dec)?;
+        near.sides_of(body, scale, dec)
+    }
+
     fn sides_of(
         &self,
         (id, solid): (EntityId, bool),

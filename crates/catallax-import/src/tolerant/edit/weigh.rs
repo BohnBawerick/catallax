@@ -102,7 +102,10 @@ impl Solid {
         if let Some(why) = &self.unsure {
             return Err(Refusal::new("measure.side-not-sure", why.clone()));
         }
-        weigh::weigh(&self.boundary(), within, dec)
+        let (near, home) = self.at_home();
+        let mut weight = weigh::weigh(&near.boundary(), within, dec)?;
+        weight.move_by(home);
+        Ok(weight)
     }
 
     /// Refuses a closed solid that holds no volume, or less than none: its faces look
@@ -117,7 +120,7 @@ impl Solid {
         let mut found: Option<Result<Measured, Refusal>> = None;
         let _ = catallax_numbers::refund_on_refusal(|| {
             let (weighed, ran_out) = catallax_numbers::shared_attempt(WORK, || {
-                weigh::volume(&self.boundary(), WITHIN, dec)
+                weigh::volume(&self.at_home().0.boundary(), WITHIN, dec)
             });
             found = ran_out.is_none().then_some(weighed);
             Err::<(), ()>(())

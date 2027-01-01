@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::{EdgeSelection, OriginPattern, StepId};
+use catallax_recipe::{EdgeSelection, FilletFit, OriginPattern, StepId};
 
 use super::apart::{Border, meeting};
 use super::boolean::{Glued, Kind, Stand, boolean, glue, touching};
@@ -19,7 +19,7 @@ use super::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
 use super::roll::pieces;
 use super::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
-use super::strip::{Side, Supports, Wedge};
+use super::strip::{Ramp, Side, Supports, Wedge};
 use super::wedge::{Asked, Sharp};
 
 /// The sharpest corner that a run goes on over, in radians. OpenCASCADE carries
@@ -98,6 +98,121 @@ impl Blend {
             detail,
         )
     }
+}
+
+/// A round's curvature-continuous corner: how far along each edge from the
+/// corner's vertex the rounds pass into its section, one and a half radii when
+/// absent, and what to do on an edge too short for that.
+#[derive(Clone, Copy, Debug)]
+pub struct Corner {
+    /// The setback in millimetres.
+    pub setback: Option<f64>,
+    /// How a setback that overruns an edge is shortened.
+    pub fit: Option<FilletFit>,
+}
+
+/// The corners where three chosen edges end between three planes square to each
+/// other, as what each edge's round runs into (RECIPE.md section 4.5.3).
+fn ramps(
+    read: &Read<'_>,
+    chosen: &[Chosen],
+    radius: f64,
+    corner: Corner,
+) -> Result<BTreeMap<usize, Vec<Ramp>>, Refusal> {
+    let solid = read.solid;
+    let unsupported = |why: &str| refuse("fillet.unsupported-corner", why);
+    let mut ends: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(e, _) in chosen {
+        let [a, b] = solid.edges[e].ends;
+        if a != b {
+            ends.entry(a).or_default().push(e);
+            ends.entry(b).or_default().push(e);
+        }
+    }
+    let mut patched = BTreeSet::new();
+    for (&v, edges) in &ends {
+        if edges.len() < 3 {
+            continue;
+        }
+        if edges.len() > 3 {
+            return Err(unsupported(
+                "more than three chosen edges end at one vertex: a curvature-continuous corner \
+                 closes three",
+            ));
+        }
+        let faces: BTreeSet<usize> = edges
+            .iter()
+            .flat_map(|e| read.users[*e].iter().map(|(face, _)| *face))
+            .collect();
+        let p = solid.vertices[v].p;
+        let normals: Vec<V> = faces
+            .iter()
+            .filter(|face| matches!(*solid.faces[**face].surface, Surface::Plane(_)))
+            .map(|face| outward(&solid.faces[*face], p))
+            .collect();
+        let square = |i: usize| dot(normals[i], normals[(i + 1) % 3]).abs() <= 1e-9;
+        if faces.len() != 3 || normals.len() != 3 || !(0..3).all(square) {
+            return Err(unsupported(
+                "a curvature-continuous corner patch needs three planes square to each other",
+            ));
+        }
+        patched.insert(v);
+    }
+    let mut out: BTreeMap<usize, Vec<Ramp>> = BTreeMap::new();
+    if patched.is_empty() {
+        return Ok(out);
+    }
+    let setback = corner.setback.unwrap_or(1.5 * radius);
+    if setback.is_nan() || setback <= radius {
+        return Err(refuse(
+            "fillet.setback-too-short",
+            format!(
+                "the setback must be more than the radius ({radius} mm): the corner's ball touches \
+                 the faces {radius} mm from it along each edge, and the rounds need room past that \
+                 to pass into the corner's section"
+            ),
+        ));
+    }
+    let mut shortest = setback;
+    for &(e, _) in chosen {
+        let [a, b] = solid.edges[e].ends;
+        let at = [a, b].map(|v| patched.contains(&v));
+        if a == b || !(at[0] || at[1]) {
+            continue;
+        }
+        let length = dist(solid.vertices[a].p, solid.vertices[b].p);
+        let share = if at[0] && at[1] { 0.5 } else { 1.0 };
+        let mut reach = setback;
+        // An edge of just the length asked is long enough.
+        if length * share < setback * (1.0 - 1e-9) {
+            reach = length * share;
+            if corner.fit.is_none() || reach <= radius {
+                return Err(refuse(
+                    "fillet.setback-too-long",
+                    format!(
+                        "the setback ({setback} mm) from its corner does not fit an edge \
+                         {length:.6} mm long"
+                    ),
+                ));
+            }
+            shortest = shortest.min(reach);
+        }
+        for (k, v) in [a, b].into_iter().enumerate() {
+            if at[k] {
+                let vertex = solid.vertices[v].p;
+                out.entry(e).or_default().push(Ramp {
+                    vertex,
+                    setback: reach,
+                });
+            }
+        }
+    }
+    if corner.fit == Some(FilletFit::Reduce) {
+        for ramp in out.values_mut().flatten() {
+            ramp.setback = shortest;
+        }
+    }
+    Ok(out)
 }
 
 /// An edge to blend, with the face that takes the first setback.
@@ -589,6 +704,7 @@ pub(crate) fn blend(
     source: &Solid,
     selection: &EdgeSelection,
     kind: Blend,
+    corner: Option<Corner>,
     ordered: bool,
     step: &StepId,
     dec: &mut Decider,
@@ -637,7 +753,9 @@ pub(crate) fn blend(
             near: &mut near,
             asked: &mut asked,
         };
-        whole.append(&replace(lump, &wants, seen, kind, ordered, step, dec)?);
+        whole.append(&replace(
+            lump, &wants, seen, kind, corner, ordered, step, dec,
+        )?);
     }
     // A chosen edge that no lump has was replaced by nothing.
     if let Some(k) = found.iter().position(|found| !found) {
@@ -676,11 +794,13 @@ struct Seen<'a> {
 }
 
 /// Replaces the chosen edges of one lump.
+#[allow(clippy::too_many_arguments)]
 fn replace(
     mut lump: Solid,
     wants: &[Want],
     Seen { found, near, asked }: Seen<'_>,
     kind: Blend,
+    corner: Option<Corner>,
     ordered: bool,
     step: &StepId,
     dec: &mut Decider,
@@ -724,7 +844,10 @@ fn replace(
         // is said by the edges of the body as it was.
         let places = chosen.iter().flat_map(|(edge, _)| Sharp::of(&read, *edge));
         asked.sharp.extend(places);
-        let supports = Supports::new(&read, &kind);
+        let mut supports = Supports::new(&read, &kind);
+        if let (Blend::Round(radius), Some(corner)) = (kind, corner) {
+            supports.ramps = ramps(&read, &chosen, radius, corner)?;
+        }
         if !again {
             let wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
             asked.wedges.extend(wedges);
@@ -735,7 +858,7 @@ fn replace(
         }
         let runs = runs(&read, &supports, &chosen, kind);
         let balls = balls(&read, &supports, &chosen, kind, step);
-        if matches!(kind, Blend::Curvature { .. }) {
+        if matches!(kind, Blend::Curvature { .. }) || corner.is_some() {
             let three = |v: usize| {
                 let here = chosen
                     .iter()

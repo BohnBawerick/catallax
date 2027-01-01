@@ -238,3 +238,57 @@ fn a_square_corner_of_three_is_closed_by_its_patch() {
     let why = block.volume(&[two]).unwrap_err();
     assert!(why.contains("fillet.unsupported-corner"), "{why}");
 }
+
+/// The same three edges with an ordinary round whose corner is closed with continuous
+/// curvature. The figures are the recipe's definition integrated: the corner's patch,
+/// and along each edge the arc passing into the quintic over the setback.
+#[test]
+fn a_round_passes_into_its_curvature_corner_over_the_setback() {
+    let block = Part::new(&[
+        json!({"id": "plate", "op": "block", "size": ["40", "40", "10"],
+        "pose": pose(["-20", "-20", "0"])}),
+    ]);
+    let side = |way: [f64; 3]| {
+        block.face(|solid, name| {
+            let found = solid.flat_face(name).unwrap();
+            found.is_some_and(|(_, out)| (0..3).all(|k| (out[k] - way[k]).abs() < 1e-3))
+        })
+    };
+    let (x, y, z) = (
+        side([1.0, 0.0, 0.0]),
+        side([0.0, 1.0, 0.0]),
+        side([0.0, 0.0, 1.0]),
+    );
+    let before = block.volume(&[]).unwrap();
+    let round = |setback: Option<&str>, fit: Option<&str>| {
+        let mut step = json!({"id": "round", "op": "fillet", "body": "part", "radius": "2",
+            "corner": "curvature",
+            "edges": [{"between": [x, y]}, {"between": [y, z]}, {"between": [x, z]}]});
+        if let Some(setback) = setback {
+            step["setback"] = json!(setback);
+        }
+        if let Some(fit) = fit {
+            step["fit"] = json!(fit);
+        }
+        block.volume(&[step]).map(|after| before - after)
+    };
+    for (setback, fit, off) in [
+        (None, None, 73.9901),
+        (Some("5"), None, 72.7000),
+        (Some("12"), Some("reduce"), 69.4746),
+        (Some("12"), Some("taper"), 68.6146),
+    ] {
+        let got = round(setback, fit).unwrap();
+        assert!(
+            (got - off).abs() < 0.001,
+            "{setback:?} {fit:?}: {got} for {off}"
+        );
+    }
+    for (setback, code) in [
+        ("1", "fillet.setback-too-short"),
+        ("12", "fillet.setback-too-long"),
+    ] {
+        let why = round(Some(setback), None).unwrap_err();
+        assert!(why.contains(code), "{why}");
+    }
+}

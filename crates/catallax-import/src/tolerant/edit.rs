@@ -68,7 +68,7 @@ mod wedge;
 mod weigh;
 mod write;
 
-pub use blend::Blend;
+pub use blend::{Blend, Corner};
 pub use boolean::Kind as BooleanKind;
 pub use draft::Draft;
 pub use drill::DrillBand;
@@ -946,8 +946,35 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        self.blend_with(selection, blend, None, ordered, step, dec)
+    }
+
+    /// [`Self::blend`] for a round whose corners of three are closed with
+    /// continuous curvature.
+    pub fn blend_cornered(
+        &self,
+        selection: &EdgeSelection,
+        radius: f64,
+        corner: Corner,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let blend = Blend::Round(radius);
+        self.blend_with(selection, blend, Some(corner), false, step, dec)
+    }
+
+    fn blend_with(
+        &self,
+        selection: &EdgeSelection,
+        blend: Blend,
+        corner: Option<Corner>,
+        ordered: bool,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let source = blend::whole_edges(&self.solid);
-        let (mut solid, asked) = blend::blend(&source, selection, blend, ordered, step, dec)?;
+        let (mut solid, asked) =
+            blend::blend(&source, selection, blend, corner, ordered, step, dec)?;
         solid.name.clone_from(&self.solid.name);
         let mut built = Self {
             solid,

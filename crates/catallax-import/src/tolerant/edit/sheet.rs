@@ -1060,6 +1060,9 @@ pub(super) struct Ball {
     centre: V,
     faces: [Support; 3],
     ball: f64,
+    /// The fullness of the patch that closes the corner where it is not the
+    /// ball's own sphere.
+    smooth: Option<f64>,
     /// The sections of the three strips round the ball.
     sections: [(Section, [usize; 2]); 3],
     origins: Vec<Origin>,
@@ -1129,10 +1132,15 @@ impl Ball {
         for side in &sides {
             origins.extend(named(supports.read, side, blend, step));
         }
+        let smooth = match blend {
+            Blend::Curvature { fullness, .. } => Some(fullness),
+            _ => (!supports.ramps.is_empty()).then_some(1.0),
+        };
         Some(Self {
             centre: c,
             faces: on,
             ball,
+            smooth,
             sections: <[_; 3]>::try_from(sections).ok()?,
             origins,
         })
@@ -1186,15 +1194,15 @@ impl Ball {
                 u.forward = !u.forward;
             }
         }
-        let (surface, same) = match blend {
-            Blend::Curvature { fullness, .. } => {
+        let (surface, same) = match self.smooth {
+            Some(fullness) => {
                 let axes = [0, 1, 2].map(|k: usize| mul(sub(p[k], self.centre), 1.0 / radius));
                 let surface = corner::square(self.centre, axes, radius, fullness)?;
                 let at = surface.foot(add(self.centre, mul(unit(middle)?, radius)), None);
                 let away = dot(at.normal, unit(middle)?) * out > 0.0;
                 (Arc::new(surface), away)
             }
-            _ => {
+            None => {
                 let axis = super::geom::square_to(unit(middle)?);
                 let f = Frame::new(self.centre, axis, None)?;
                 (Arc::new(Surface::Sphere { f, r: radius }), out > 0.0)
@@ -2474,28 +2482,36 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
 
 /// The section's own arc or line from its first point to its second.
 fn square(section: &Section, ends: [V; 2], kind: &Blend) -> Option<(Curve, [f64; 2])> {
+    if let Some(rim) = section.rim {
+        let weights: Vec<f64> = rim.iter().map(|c| c[3]).collect();
+        let mut controls: Vec<V> = rim
+            .iter()
+            .map(|c| mul([c[0], c[1], c[2]], 1.0 / c[3]))
+            .collect();
+        let mut weights = weights;
+        // A corner goes round its sections either way.
+        if dist(ends[0], controls[5]) < dist(ends[0], controls[0]) {
+            controls.reverse();
+            weights.reverse();
+        }
+        (controls[0], controls[5]) = (ends[0], ends[1]);
+        let mut knots = vec![0.0; 6];
+        knots.extend([1.0; 6]);
+        let rational = weights.iter().any(|w| (w - 1.0).abs() > 1e-12);
+        let curve = Curve::Spline(Spline {
+            degree: 5,
+            knots,
+            controls,
+            weights: rational.then_some(weights),
+            kept: Default::default(),
+        });
+        return Some((curve, [0.0, 1.0]));
+    }
     match kind {
+        Blend::Curvature { .. } => None,
         Blend::Bevel(_) => {
             let d = unit(sub(ends[1], ends[0]))?;
             Some((Curve::Line { o: ends[0], d }, [0.0, dist(ends[0], ends[1])]))
-        }
-        Blend::Curvature { .. } => {
-            let mut rim = section.rim?.to_vec();
-            // A corner goes round its sections either way.
-            if dist(ends[0], rim[5]) < dist(ends[0], rim[0]) {
-                rim.reverse();
-            }
-            (rim[0], rim[5]) = (ends[0], ends[1]);
-            let mut knots = vec![0.0; 6];
-            knots.extend([1.0; 6]);
-            let curve = Curve::Spline(Spline {
-                degree: 5,
-                knots,
-                controls: rim,
-                weights: None,
-                kept: Default::default(),
-            });
-            Some((curve, [0.0, 1.0]))
         }
         Blend::Round(r) => {
             let x = sub(section.q[0], section.c);

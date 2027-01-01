@@ -430,14 +430,24 @@ impl numerical_fillet::Context {
                 radius,
                 overflow,
                 corner,
-                ..
+                setback,
+                fit,
             } => {
                 if !numerical_fillet::rolls(overflow.as_ref(), *corner) {
                     return Err(numerical_fillet::closure_refusal());
                 }
                 let solid = self.solid_of(body, bodies, model, dec)?;
-                let size = edit::Blend::Round(radius.value().to_f64_nearest());
-                solid.blend(edges, size, false, &step.id, dec)?
+                let radius = radius.value().to_f64_nearest();
+                if *corner == Some(catallax_recipe::FilletCorner::Curvature) {
+                    let closed = edit::Corner {
+                        setback: setback.as_ref().map(|s| s.value().to_f64_nearest()),
+                        fit: *fit,
+                    };
+                    solid.blend_cornered(edges, radius, closed, &step.id, dec)?
+                } else {
+                    let size = edit::Blend::Round(radius);
+                    solid.blend(edges, size, false, &step.id, dec)?
+                }
             }
             Operation::Wrap {
                 profile,

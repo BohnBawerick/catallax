@@ -19,7 +19,7 @@ mod spline;
 pub(crate) use spline::source_error;
 #[path = "swept.rs"]
 mod swept;
-pub(crate) use swept::revolved;
+pub(crate) use swept::{extruded, revolved};
 
 /// Source spline curve. STEP logical flags are declarations, not proof.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -424,6 +424,8 @@ pub struct StepFile {
     pub solids: Vec<Solid>,
     /// Surface models, kept separate from material solids.
     pub surface_models: Vec<SurfaceModel>,
+    /// Faces joined within the file's stated tolerance, and how far.
+    pub(crate) face_tolerances: Vec<crate::FaceTolerance>,
 }
 
 impl StepFile {
@@ -484,6 +486,7 @@ pub(crate) fn read_step_solid(
         mm_per_unit: reader.scale.clone(),
         solids: Vec::new(),
         surface_models: Vec::new(),
+        face_tolerances: Vec::new(),
     };
     match entity.type_name() {
         "MANIFOLD_SOLID_BREP" => file.solids.push(reader.solid(id)?),
@@ -702,6 +705,7 @@ impl<'a> Reader<'a> {
             mm_per_unit: self.scale.clone(),
             solids,
             surface_models,
+            face_tolerances: Vec::new(),
         })
     }
 

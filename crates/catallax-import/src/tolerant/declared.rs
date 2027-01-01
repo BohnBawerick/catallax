@@ -50,6 +50,7 @@ impl DeclaredFile {
             mm_per_unit: self.mm_per_unit.clone(),
             solids: Vec::new(),
             surface_models: Vec::new(),
+            face_tolerances: Vec::new(),
         };
         for body in &self.bodies {
             let one = file_of(body.read(true, dec)?, &self.mm_per_unit);
@@ -170,6 +171,7 @@ pub(super) fn file_of(body: BodyDefinition, mm_per_unit: &Rational) -> StepFile 
         mm_per_unit: mm_per_unit.clone(),
         solids: Vec::new(),
         surface_models: Vec::new(),
+        face_tolerances: Vec::new(),
     };
     if body.solid {
         let shells = body.shells.into_iter().map(|shell| shell.faces);

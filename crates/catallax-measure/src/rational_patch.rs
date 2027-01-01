@@ -3,7 +3,7 @@
 use crate::integrate::{Builder, Expr, NativeArea, Program, Stop, Work};
 use crate::surface::Property;
 use catallax_numbers::{Ball, Decider, Integer, Rational, Real, RealPoly, Refusal};
-use catallax_shapes::{RPoint3, RationalPatch};
+use catallax_shapes::{RPoint3, RationalAtlas, RationalPatch};
 use catallax_topology::{FaceId, Model, RationalPatchFace, Sense};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -819,27 +819,20 @@ fn rational_span(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare(
-    model: &Model,
-    face: FaceId,
+fn spans_of(
+    support: &RationalPatch,
+    sense: Sense,
     anchor: &RPoint3,
     property: Property,
     fitted: bool,
     marginals: &mut Marginals,
     reuse_contributions: bool,
     dec: &mut Decider,
-) -> Result<Option<Band>, Refusal> {
-    let checked = RationalPatchFace::of_face(model, face, dec)?.ok_or_else(|| {
-        Refusal::new(
-            "measure.rational-patch-domain",
-            "a rational face has no checked complete domain",
-        )
-    })?;
-    let degrees = checked.support().carrier().degrees();
+) -> Result<Vec<PatchProgram>, Refusal> {
+    let degrees = support.carrier().degrees();
     let columns = degrees[1] + 1;
     // Bounded polynomial degrees keep a binary64 panel's working set small.
     let native_supported = degrees.iter().all(|&degree| degree <= 3);
-    let sense = model.face(face).sense;
     // Check the complete face domain even when a contribution is cached.
     let coordinates = [&anchor.x, &anchor.y, &anchor.z].map(|r| Real::from_rational(r.clone()));
     let mut compile = |controls: &[[Real; 4]]| {
@@ -883,7 +876,7 @@ pub(crate) fn prepare(
     };
     let spans: Vec<_> = if reuse_contributions {
         let mut programs = Vec::new();
-        for (_, controls) in checked.support().bezier_spans(dec)? {
+        for (_, controls) in support.bezier_spans(dec)? {
             let rational = rational_span(controls, columns, dec)?;
             if let Some(program) = compile(rational.as_deref().unwrap_or(controls)) {
                 programs.push(program);
@@ -893,7 +886,7 @@ pub(crate) fn prepare(
     } else {
         // A full face-area request can be recorded only if it makes no
         // charged cache reads. Extract the same exact spans on every thread.
-        let carrier = checked.support().carrier();
+        let carrier = support.carrier();
         let mut programs = Vec::new();
         for span in carrier.span_indices() {
             dec.check_deadline()?;
@@ -905,6 +898,37 @@ pub(crate) fn prepare(
         }
         programs
     };
+    Ok(spans)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare(
+    model: &Model,
+    face: FaceId,
+    anchor: &RPoint3,
+    property: Property,
+    fitted: bool,
+    marginals: &mut Marginals,
+    reuse_contributions: bool,
+    dec: &mut Decider,
+) -> Result<Option<Band>, Refusal> {
+    let checked = RationalPatchFace::of_face(model, face, dec)?.ok_or_else(|| {
+        Refusal::new(
+            "measure.rational-patch-domain",
+            "a rational face has no checked complete domain",
+        )
+    })?;
+    let sense = model.face(face).sense;
+    let spans = spans_of(
+        checked.support(),
+        sense,
+        anchor,
+        property,
+        fitted,
+        marginals,
+        reuse_contributions,
+        dec,
+    )?;
     let cache = (reuse_contributions
         && !fitted
         && spans.iter().all(
@@ -924,6 +948,42 @@ pub(crate) fn prepare(
         fitted,
         best: None,
         cache,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_atlas(
+    model: &Model,
+    face: FaceId,
+    atlas: &RationalAtlas,
+    anchor: &RPoint3,
+    property: Property,
+    fitted: bool,
+    marginals: &mut Marginals,
+    dec: &mut Decider,
+) -> Result<Option<Band>, Refusal> {
+    let sense = model.face(face).sense;
+    let mut spans = Vec::new();
+    for chart in atlas.charts() {
+        spans.extend(spans_of(
+            chart.patch(),
+            sense,
+            anchor,
+            property,
+            fitted,
+            marginals,
+            false,
+            dec,
+        )?);
+    }
+    Ok((!spans.is_empty()).then_some(Band {
+        spans,
+        copies: None,
+        kept: None,
+        marginal: false,
+        fitted,
+        best: None,
+        cache: None,
     }))
 }
 

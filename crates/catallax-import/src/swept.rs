@@ -148,6 +148,56 @@ pub(crate) fn revolved(
     })
 }
 
+/// A rational spline curve swept straight along `vector`: S(u, v) = C(u) + v vector.
+pub(crate) fn extruded(
+    profile: StepSplineCurve,
+    vector: &Vec3,
+    dec: &Decider,
+    source_format: SourceFormat,
+) -> Result<StepSplineSurface, ImportRefusal> {
+    let mut meter = Decider::new(*dec.policy());
+    meter.set_deadline(dec.deadline());
+    meter.charge_work(1).map_err(spline::source_error)?;
+    let count = profile.geometry.controls().len();
+    let mut controls = Vec::with_capacity(count * 2);
+    let mut weights = Vec::with_capacity(count * 2);
+    for (point, weight) in profile
+        .geometry
+        .controls()
+        .iter()
+        .zip(profile.geometry.weights())
+    {
+        meter.charge_work(1).map_err(spline::source_error)?;
+        controls.push(point.clone());
+        weights.push(weight.clone());
+        controls.push(std::array::from_fn(|i| &point[i] + &vector[i]));
+        weights.push(weight.clone());
+    }
+    let geometry = RationalSplineSurface::new(
+        [profile.geometry.degree(), 1],
+        [
+            profile.geometry.knots().to_vec(),
+            vec![
+                Rational::zero(),
+                Rational::zero(),
+                Rational::one(),
+                Rational::one(),
+            ],
+        ],
+        [count, 2],
+        controls,
+        weights,
+        dec,
+    )
+    .map_err(spline::source_error)?;
+    Ok(StepSplineSurface {
+        source_format,
+        geometry,
+        closed: [profile.closed, Some(false)],
+        self_intersect: None,
+    })
+}
+
 #[derive(Clone)]
 pub(crate) struct Revolution {
     profile: StepSplineCurve,

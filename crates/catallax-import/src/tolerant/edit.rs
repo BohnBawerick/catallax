@@ -446,7 +446,32 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        match self.boolean_unjudged(tool, kind, dec) {
+        let first = self.boolean_judged(tool, kind, boolean::Corners::Met, dec);
+        match first {
+            // Loose corners were taken where their faces meet. On faces that touch
+            // that point says little, so where it changes anything the Boolean is
+            // done once more with those corners held back.
+            Err(refusal)
+                if refusal.undecided().is_none()
+                    && refusal.code != "tolerant.empty"
+                    && boolean::corners_differ([&self.solid, &tool.solid]) =>
+            {
+                self.boolean_judged(tool, kind, boolean::Corners::Held, dec)
+                    .map_err(|_| refusal)
+            }
+            answer => answer,
+        }
+    }
+
+    /// [`Self::boolean`] with loose corners taken one way or the other.
+    fn boolean_judged(
+        &self,
+        tool: &Self,
+        kind: BooleanKind,
+        corners: boolean::Corners,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        match self.boolean_by(tool, kind, corners, dec) {
             Ok(mut built) => {
                 let (_, kept) =
                     gate::judge(&[self.input(), tool.input()], kind, Some(&built.solid), dec)?;
@@ -470,7 +495,17 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let mut solid = boolean::boolean(&self.solid, &tool.solid, kind, dec)?;
+        self.boolean_by(tool, kind, boolean::Corners::Met, dec)
+    }
+
+    fn boolean_by(
+        &self,
+        tool: &Self,
+        kind: BooleanKind,
+        corners: boolean::Corners,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let mut solid = boolean::boolean_by([&self.solid, &tool.solid], kind, corners, dec)?;
         solid.name.clone_from(&self.solid.name);
         Ok(Self {
             solid,

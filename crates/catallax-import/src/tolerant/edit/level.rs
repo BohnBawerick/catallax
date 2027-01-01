@@ -546,9 +546,9 @@ struct Build<'a> {
     beside: BTreeMap<(usize, usize), Known>,
     /// Why the distance is too large, each with the largest that is not.
     limits: Vec<(String, Option<f64>)>,
-    /// Whether a skin was left unasked because another is too tight already. Each that
-    /// is too tight costs far more to measure than the rest of the step, and one is
-    /// enough to refuse it.
+    /// Whether a skin was refused at its first tight place, or left unasked because
+    /// another was already. Measuring how thick a wall each would take costs far more
+    /// than the rest of the step, so what is told is only a bound.
     skipped: bool,
     step: &'a StepId,
     /// Whether a moved face keeps the name of its face.
@@ -1452,6 +1452,7 @@ impl Build<'_> {
         }
         let mut options = skin::SkinOptions {
             join_mm: JOINED,
+            first_stop: true,
             ..skin::SkinOptions::default()
         };
         if !self.limits.is_empty() {
@@ -1476,6 +1477,7 @@ impl Build<'_> {
                     _ => format!("it could not be checked near {}", at(p)),
                 };
                 self.limits.push((why, limit.largest_mm));
+                self.skipped = true;
                 return Ok(());
             }
             Err(other) => return Err(other.into()),

@@ -340,3 +340,141 @@ fn a_sketch_wraps_onto_the_bore_of_an_opened_plate() {
     then.extend(corner_off("wrap"));
     near("then", built(&then), plate - sunk - 24.0);
 }
+
+/// The rim of a quarter of a disc of radius 10 takes a radius that grows from 1 to 2, on
+/// the part written to a file and opened as on the part itself.
+#[test]
+fn a_changing_radius_runs_along_the_arc_of_an_opened_quarter_disc() {
+    let steps = [
+        json!({"id": "sketch", "op": "sketch",
+        "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+        "loops": [[
+            {"kind": "line", "id": "a", "to": ["10", "0"]},
+            {"kind": "arc", "id": "b", "centre": ["0", "0"], "to": ["0", "10"], "turn": "ccw"},
+            {"kind": "line", "id": "c", "to": ["0", "0"]}
+        ]]}),
+        json!({"id": "quarter", "op": "extrude", "profile": "sketch", "distance": "8"}),
+    ];
+    let recipe = |steps: &[Value]| {
+        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "quarter",
+            "steps": steps, "result": steps.last().unwrap()["id"]});
+        Recipe::parse(&recipe.to_string()).unwrap()
+    };
+    let round = |body: &str, faces: [Value; 3]| {
+        let [a, b, cap] = faces;
+        json!({"id": "round", "op": "fillet_variable", "body": body, "edges": [{
+            "edge": {"between": [b, cap]}, "from": {"faces": [a, b, cap]},
+            "radius": {"kind": "linear", "start": "1", "end": "2"}}]})
+    };
+    let own = |face: &str| json!({"step": "quarter", "role": {"side": {"segment": face}}});
+    let dec = &mut Decider::default();
+    let exact = |steps: &[Value], dec: &mut Decider| {
+        let EvaluationOutcome::Model(made) =
+            evaluate_incremental_outcome(&recipe(steps), None, &Default::default(), dec).unwrap();
+        made
+    };
+    let plain = exact(&steps, dec);
+    let weigh = |made: &catallax_features::model_body::ModelBody, dec: &mut Decider| {
+        let solid = EditSolid::of_model(made.model(), made.body(), dec).unwrap();
+        solid.weigh(1e-9, dec).unwrap().volume.value
+    };
+    let top = json!({"step": "quarter", "role": "end"});
+    let mut rounded = steps.to_vec();
+    rounded.push(round("quarter", [own("a"), own("b"), top]));
+    let off = weigh(&plain, dec) - weigh(&exact(&rounded, dec), dec);
+    assert!(off > 5.0, "{off}");
+    let mut file = Vec::new();
+    catallax_step::write_step(
+        plain.model(),
+        &[plain.body()],
+        &Default::default(),
+        dec,
+        &mut file,
+    )
+    .unwrap();
+    // One corner moved, so that the file opens as a part with tolerances.
+    let file = String::from_utf8(file)
+        .unwrap()
+        .replacen("(10.,0.,0.)", "(10.003,0.,0.)", 1)
+        .into_bytes();
+    let sha = sha256_hex(&file);
+    let step = StepId::new("part").unwrap();
+    let part = Arc::new(open_step(&file, &sha, &step, Default::default(), dec).unwrap());
+    let solid = EditSolid::of_opened(&part, &step, None, dec).unwrap();
+    let names: Vec<Value> = solid
+        .origins()
+        .flatten()
+        .map(|origin| serde_json::to_value(origin).unwrap())
+        .collect();
+    let pattern = |name: &Value| serde_json::from_value::<OriginPattern>(name.clone()).unwrap();
+    let curved = names
+        .iter()
+        .find(|name| {
+            matches!(solid.round_face(&pattern(name)), Ok(None)) && {
+                solid.flat_face(&pattern(name)).unwrap().is_none()
+            }
+        })
+        .cloned();
+    let curved = curved.unwrap_or_else(|| {
+        names
+            .iter()
+            .find(|name| solid.flat_face(&pattern(name)).unwrap().is_none())
+            .unwrap()
+            .clone()
+    });
+    let flat = |way: [f64; 3]| {
+        names
+            .iter()
+            .find(|name| {
+                let found = solid.flat_face(&pattern(name)).unwrap();
+                found.is_some_and(|(_, out)| (0..3).all(|k| (out[k] - way[k]).abs() < 1e-3))
+            })
+            .unwrap()
+            .clone()
+    };
+    let (cap, side) = (flat([0.0, 0.0, 1.0]), flat([0.0, -1.0, 0.0]));
+    let import = json!({"id": "part", "op": "import_step",
+        "file": {"name": "q.step", "sha256": sha},
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}});
+    let volume = |steps: &[Value]| {
+        let files = ImportFiles::from([(sha.clone(), &file[..])]);
+        let parts = OpenedFiles::from([(sha.clone(), Arc::clone(&part))]);
+        let (built, _) = with_operation_budget(100_000_000, || {
+            evaluate_outcome_with_opened(
+                &recipe(steps),
+                None,
+                &files,
+                &parts,
+                &mut Decider::default(),
+            )
+        });
+        let EvaluationOutcome::Model(made) = built.unwrap();
+        let dec = &mut Decider::default();
+        let part = made.opened().unwrap();
+        let volume = weigh_opened(part, 0, 1e-9, dec).unwrap().0.volume.value;
+        // A changed part is saved and opens again to the same.
+        if let Some(saved) = made.step_bytes() {
+            let sha = sha256_hex(saved);
+            let again = open_step(saved, &sha, &step, Default::default(), dec).unwrap();
+            let reread = weigh_opened(&again, 0, 1e-9, dec).unwrap().0.volume.value;
+            assert!((reread - volume).abs() < 1e-3, "{volume} {reread}");
+        } else {
+            assert_eq!(steps.len(), 1, "a changed part has a saved file");
+        }
+        volume
+    };
+    let before = volume(std::slice::from_ref(&import));
+    let mut steps = vec![import, round("part", [side, curved, cap])];
+    let after = volume(&steps);
+    assert!(
+        (before - after - off).abs() < 0.05,
+        "{before} {after} {off}"
+    );
+    // One more step on it: a cube of side 1 is cut out at the centre.
+    steps.push(json!({"id": "cube", "op": "block", "size": ["1", "1", "1"],
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}));
+    steps.push(json!({"id": "cut", "op": "boolean", "kind": "subtract",
+        "target": "round", "tool": "cube"}));
+    let last = volume(&steps);
+    assert!((after - last - 1.0).abs() < 0.05, "{after} {last}");
+}

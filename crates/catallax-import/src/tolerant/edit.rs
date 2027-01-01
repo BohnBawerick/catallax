@@ -161,6 +161,34 @@ fn flat(surface: &geom::Surface) -> Option<PointAndWay> {
     level.then_some((point, out))
 }
 
+/// An open arc between a flat face and the cylinder square to it.
+pub struct RimArc {
+    /// Whether the other faces at its ends are flat and hold the axis.
+    pub radial: bool,
+    /// The centre of its circle.
+    pub center: [f64; 3],
+    /// The way out of the flat face.
+    pub out: [f64; 3],
+    /// The radius of its circle.
+    pub radius: f64,
+    /// Its first point.
+    pub start: [f64; 3],
+    /// A point half way along it.
+    pub middle: [f64; 3],
+    /// Its last point.
+    pub end: [f64; 3],
+    /// Whether the material is inside the cylinder.
+    pub boss: bool,
+    /// How far the cylinder runs from the rim into the material.
+    pub deep: f64,
+    /// The origins of the flat face and of the round one.
+    pub faces: [Vec<Origin>; 2],
+    /// The origins of every face at each end.
+    pub at: [Vec<Origin>; 2],
+    /// Whether another edge goes on from one of its ends without a corner.
+    pub runs_on: bool,
+}
+
 /// A straight edge between two flat faces.
 pub struct FlatEdge {
     /// Whether another edge goes on from one of its ends without a corner.
@@ -674,6 +702,137 @@ impl EditSolid {
         };
         Ok(flat(&face.surface)
             .map(|(point, out)| (point, if face.same { out } else { out.map(|x| -x) })))
+    }
+
+    /// The one open arc between a flat face and the cylinder square to it that a reference
+    /// names, where the corner sticks out. `None` where the edge it names is not one.
+    pub fn rim_arc(&self, named: &EdgeRef) -> Result<Option<RimArc>, Refusal> {
+        let mut given = self.solid.clone();
+        level::joined(&mut given);
+        let has = |face: usize, pattern: &OriginPattern| {
+            let origins = &given.faces[face].origins;
+            origins.iter().any(|origin| pattern.matches(origin))
+        };
+        let mut sides: Vec<Vec<(usize, bool)>> = vec![Vec::new(); given.edges.len()];
+        for (f, face) in given.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                sides[u.edge].push((f, u.forward));
+            }
+        }
+        let [a, b] = &named.between;
+        let mut found = sides.iter().enumerate().filter_map(|(e, uses)| {
+            let [x, y] = uses[..] else { return None };
+            let named = has(x.0, a) && has(y.0, b) || has(y.0, a) && has(x.0, b);
+            let level = |f: usize| flat(&given.faces[f].surface).is_some();
+            match (named, level(x.0), level(y.0)) {
+                (true, true, false) => Some((e, [x, y])),
+                (true, false, true) => Some((e, [y, x])),
+                _ => None,
+            }
+        });
+        let (Some((e, [level, round])), None) = (found.next(), found.next()) else {
+            return Ok(None);
+        };
+        let face = &given.faces[round.0];
+        let geom::Surface::Cylinder { f, r, .. } = &*face.surface else {
+            return Ok(None);
+        };
+        let cap = &given.faces[level.0];
+        let Some((_, normal)) = flat(&cap.surface) else {
+            return Ok(None);
+        };
+        let out = if cap.same {
+            normal
+        } else {
+            geom::mul(normal, -1.0)
+        };
+        let edge = &given.edges[e];
+        let [low, high] = edge.range;
+        let points: Vec<[f64; 3]> = (0..=16)
+            .map(|i| edge.curve.point(low + (high - low) * f64::from(i) / 16.0))
+            .collect();
+        let ends = [points[0], points[16]];
+        let height = geom::dot(geom::sub(ends[0], f.o), f.z);
+        let center = geom::add(f.o, geom::mul(f.z, height));
+        let on = |p: &[f64; 3]| {
+            let from = geom::sub(*p, center);
+            geom::dot(from, f.z).abs() < 1e-6 && (geom::norm(from) - r).abs() < 1e-6
+        };
+        if !points.iter().all(on)
+            || geom::norm(geom::cross(out, f.z)) > 1e-9
+            || geom::dist(ends[0], ends[1]) < 1e-6
+        {
+            return Ok(None);
+        }
+        let spoke = geom::mul(geom::sub(points[8], center), 1.0 / r);
+        let towards = face.surface.foot(points[8], None).normal;
+        let towards = if face.same {
+            towards
+        } else {
+            geom::mul(towards, -1.0)
+        };
+        let boss = geom::dot(towards, spoke) > 0.0;
+        // The cylinder has to run from the rim into the material.
+        let vertices = |face: usize| {
+            let uses = given.faces[face].loops.iter().flatten();
+            uses.flat_map(|u| given.edges[u.edge].ends)
+        };
+        let deep = vertices(round.0)
+            .map(|v| -geom::dot(geom::sub(given.vertices[v].p, center), out))
+            .fold(0.0, f64::max);
+        if deep <= 0.0 {
+            return Ok(None);
+        }
+        let runs_on = (0..2).any(|k| {
+            let v = edge.ends[k];
+            let t = edge.range[k];
+            let step = 1e-6 * (high - low) * if k == 0 { 1.0 } else { -1.0 };
+            let way = geom::sub(edge.curve.point(t), edge.curve.point(t + step));
+            given.edges.iter().enumerate().any(|(other, next)| {
+                let [a, b] = next.range;
+                let short = 1e-6 * (b - a);
+                other != e
+                    && [(next.ends[0], a, short), (next.ends[1], b, -short)]
+                        .into_iter()
+                        .any(|(w, t, short)| {
+                            let on = geom::sub(next.curve.point(t + short), next.curve.point(t));
+                            w == v
+                                && geom::dot(way, on)
+                                    > (1.0 - 1e-6) * geom::norm(way) * geom::norm(on)
+                        })
+            })
+        });
+        let at = edge.ends.map(|v| {
+            (0..given.faces.len())
+                .filter(|&f| vertices(f).any(|w| w == v))
+                .flat_map(|f| given.faces[f].origins.iter().cloned())
+                .collect()
+        });
+        // Whether each face at an end, beside these two, holds the axis.
+        let radial = edge.ends.into_iter().all(|v| {
+            (0..given.faces.len())
+                .filter(|&i| i != level.0 && i != round.0 && vertices(i).any(|w| w == v))
+                .all(|i| {
+                    flat(&given.faces[i].surface).is_some_and(|(point, normal)| {
+                        geom::dot(normal, f.z).abs() < 1e-9
+                            && geom::dot(geom::sub(center, point), normal).abs() < 1e-6
+                    })
+                })
+        });
+        Ok(Some(RimArc {
+            radial,
+            center,
+            out,
+            radius: *r,
+            start: ends[0],
+            middle: points[8],
+            end: ends[1],
+            boss,
+            deep,
+            faces: [level, round].map(|(f, _)| given.faces[f].origins.clone()),
+            at,
+            runs_on,
+        }))
     }
 
     /// The one straight edge between two flat faces that a reference names. `None` where

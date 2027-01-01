@@ -2,7 +2,7 @@
 
 use crate::EvaluationOutcome;
 use crate::profile::Profile;
-use catallax_import::tolerant::edit::{Band, BooleanKind, EditSolid};
+use catallax_import::tolerant::edit::{Band, BooleanKind, EditSolid, RimArc};
 use catallax_numbers::Rational;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeName, EdgeRef, OriginPattern, RadiusLaw, Recipe, VertexName, WrapMode};
@@ -175,8 +175,12 @@ pub(super) fn round_edge(
     dec: &mut Decider,
 ) -> Result<EditSolid, Refusal> {
     let Some(edge) = target.flat_edge(named)? else {
+        if let Some(arc) = target.rim_arc(named)? {
+            return round_arc(target, &arc, from, radius, step, dec);
+        }
         return Err(soon(
-            "this round on a part that is not exact is for straight edges between flat faces",
+            "this round on a part that is not exact is for straight edges between flat faces and \
+             for arcs between a flat face and the cylinder square to it",
         ));
     };
     if edge.runs_on {
@@ -281,38 +285,8 @@ pub(super) fn round_edge(
             "distance": number(long + 2.0 * over)}),
         round,
     ];
-    let mut built = |steps: &[serde_json::Value]| -> Result<EditSolid, Refusal> {
-        let text = json!({"format": catallax_recipe::FORMAT_V6, "name": "corner",
-            "steps": steps, "result": steps[steps.len() - 1]["id"]});
-        let recipe = Recipe::parse(&text.to_string())
-            .map_err(|why| soon(&format!("this corner could not be set up: {why}")))?;
-        let outcome = crate::evaluate_incremental_outcome(&recipe, None, &Default::default(), dec);
-        let EvaluationOutcome::Model(body) = outcome.map_err(|error| match error {
-            crate::BuildError::Geometry { refusal, .. } => refusal,
-            other => soon(&format!("this corner could not be built: {other:?}")),
-        })?;
-        EditSolid::of_model(body.model(), body.body(), dec)
-    };
-    let prism = built(&steps[..2])?;
-    let rounded = built(&steps)?;
-    let (from, off, kind) = if edge.convex {
-        (&prism, &rounded, BooleanKind::Subtract)
-    } else {
-        (&rounded, &prism, BooleanKind::Unite)
-    };
-    let sliver = from.boolean(off, BooleanKind::Subtract, dec)?;
-    // Its faces that stay in the result are the round's.
-    let name = (edge.faces[0].first().zip(edge.faces[1].first()))
-        .and_then(|(x, y)| EdgeName::new(x.clone(), y.clone()).ok());
-    let still = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let sliver = sliver.placed(still, [0.0; 3], &|origin| match &name {
-        Some(edge) => Origin {
-            step: step.clone(),
-            role: Role::Blend { edge: edge.clone() },
-        },
-        None => origin.clone(),
-    });
-    target.boolean(&sliver, kind, dec)
+    let faces = [edge.faces[0].first(), edge.faces[1].first()];
+    cut_sliver(target, &steps, edge.convex, faces, step, dec)
 }
 
 /// The way out of the flat face of the body that a path of straight segments lies on,
@@ -473,4 +447,176 @@ fn wrap_round(
             "an emboss or a deboss needs a positive height, and a scribe none",
         )),
     }
+}
+
+/// Builds the corner that `steps` set up, with the round last, and takes what the round
+/// takes off the corner off the body, or adds what it adds.
+fn cut_sliver(
+    target: &EditSolid,
+    steps: &[serde_json::Value],
+    convex: bool,
+    [first, second]: [Option<&Origin>; 2],
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<EditSolid, Refusal> {
+    let mut built = |steps: &[serde_json::Value]| -> Result<EditSolid, Refusal> {
+        let text = json!({"format": catallax_recipe::FORMAT_V6, "name": "corner",
+            "steps": steps, "result": steps[steps.len() - 1]["id"]});
+        let recipe = Recipe::parse(&text.to_string())
+            .map_err(|why| soon(&format!("this corner could not be set up: {why}")))?;
+        let outcome = crate::evaluate_incremental_outcome(&recipe, None, &Default::default(), dec);
+        let EvaluationOutcome::Model(body) = outcome.map_err(|error| match error {
+            crate::BuildError::Geometry { refusal, .. } => refusal,
+            other => soon(&format!("this corner could not be built: {other:?}")),
+        })?;
+        EditSolid::of_model(body.model(), body.body(), dec)
+    };
+    let prism = built(&steps[..steps.len() - 1])?;
+    let rounded = built(steps)?;
+    let (from, off, kind) = if convex {
+        (&prism, &rounded, BooleanKind::Subtract)
+    } else {
+        (&rounded, &prism, BooleanKind::Unite)
+    };
+    let sliver = from.boolean(off, BooleanKind::Subtract, dec)?;
+    // Its faces that stay in the result are the round's.
+    let name = (first.zip(second)).and_then(|(x, y)| EdgeName::new(x.clone(), y.clone()).ok());
+    let still = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let sliver = sliver.placed(still, [0.0; 3], &|origin| match &name {
+        Some(edge) => Origin {
+            step: step.clone(),
+            role: Role::Blend { edge: edge.clone() },
+        },
+        None => origin.clone(),
+    });
+    target.boolean(&sliver, kind, dec)
+}
+
+/// [`round_edge`] for an arc between a flat face and a cylinder: the corner is a slice of
+/// a cylinder, or of a ring round a bore.
+fn round_arc(
+    target: &EditSolid,
+    arc: &RimArc,
+    from: &VertexName,
+    radius: &RadiusLaw,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<EditSolid, Refusal> {
+    if arc.runs_on {
+        return Err(Refusal::new(
+            "fillet.unsupported-variable-contact",
+            "the edge continues tangentially into an edge it is not blended with, so no face cuts \
+             its strip off there",
+        ));
+    }
+    // The corner is a slice that ends where the arc does, which is the whole of what the
+    // round takes off only where the part ends there in planes through the axis.
+    if !arc.radial {
+        return Err(soon(
+            "this round on a part that is not exact is for arcs that end in flat faces through \
+             their axis",
+        ));
+    }
+    let Some(axis) = (0..3).find(|&i| arc.out[i].abs() > 1.0 - 1e-12) else {
+        return Err(soon(
+            "this round on a part that is not exact is for arcs round one of the axes",
+        ));
+    };
+    let [first, last] =
+        crate::evaluate::numerical_fillet::end_radii(radius)?.map(|r| r.to_f64_nearest());
+    let holds = |end: usize| from.faces().iter().all(|face| arc.at[end].contains(face));
+    let (start, end) = match (holds(0), holds(1)) {
+        (true, false) => (first, last),
+        (false, true) => (last, first),
+        _ => {
+            return Err(Refusal::new(
+                "fillet.variable-vertex",
+                "the starting vertex must name one end of the edge",
+            ));
+        }
+    };
+    let (turn, flat): ([&str; 4], Flat) = match axis {
+        0 => (["1", "0", "1", "0"], |w| [-w[2], w[1]]),
+        1 => (["1", "-1", "0", "0"], |w| [w[0], -w[2]]),
+        _ => (["1", "0", "0", "0"], |w| [w[0], w[1]]),
+    };
+    let angle = |p: [f64; 3]| {
+        let [u, v] = flat(std::array::from_fn(|i| p[i] - arc.center[i]));
+        v.atan2(u)
+    };
+    let full = std::f64::consts::TAU;
+    let [a0, am, a1] = [arc.start, arc.middle, arc.end].map(angle);
+    // The way round from the first point by the middle one.
+    let ccw = (am - a0).rem_euclid(full) < (a1 - a0).rem_euclid(full);
+    let sweep = if ccw {
+        (a1 - a0).rem_euclid(full)
+    } else {
+        -(a0 - a1).rem_euclid(full)
+    };
+    let most = start.max(end);
+    let size = 3.0 * most;
+    if !(most < arc.deep * (1.0 - 1e-9) && (!arc.boss || most < 0.5 * arc.radius)) {
+        return Err(Refusal::new(
+            "fillet.radius-too-large",
+            "the round reaches past a face beside the edge",
+        ));
+    }
+    // A point of a circle about the centre at about an angle, in fractions that lie on it
+    // exactly.
+    let on = |angle: f64, radius: f64| -> [String; 2] {
+        let whole = |x: f64| Rational::from_f64_exact((x * 1e9).round() / 1e9);
+        let (half, turned) = if angle.cos() >= 0.0 {
+            ((0.5 * angle).tan(), false)
+        } else {
+            ((0.5 * (angle - std::f64::consts::PI)).tan(), true)
+        };
+        let (Some(t), Some(r)) = (whole(half), whole(radius)) else {
+            return ["0".into(), "0".into()];
+        };
+        let one = Rational::one();
+        let square = &t * &t;
+        let below = &one + &square;
+        let u = &(&r * &(&one - &square)) / &below;
+        let v = &(&r * &(&t + &t)) / &below;
+        let [u, v] = if turned { [-u, -v] } else { [u, v] };
+        [u.to_string(), v.to_string()]
+    };
+    let (low, high) = (a0, a0 + sweep);
+    let (way, back) = if ccw { ("ccw", "cw") } else { ("cw", "ccw") };
+    let zero = ["0".to_string(), "0".to_string()];
+    let line = |id: &str, to: [String; 2]| json!({"kind": "line", "id": id, "to": to});
+    let bend = |id: &str, to: [String; 2], turn: &str| json!({"kind": "arc", "id": id, "centre": ["0", "0"], "to": to, "turn": turn});
+    let r = arc.radius;
+    let loops = if arc.boss {
+        vec![
+            line("a", on(low, r)),
+            bend("b", on(high, r), way),
+            line("c", zero),
+        ]
+    } else {
+        // Round a bore: the ring outside it.
+        vec![
+            line("a", on(low, r)),
+            bend("b", on(high, r), way),
+            line("c", on(high, r + size)),
+            bend("d", on(low, r + size), back),
+        ]
+    };
+    let number = |x: f64| format!("{:.9}", x);
+    let face = |segment: &str| json!({"step": "prism", "role": {"side": {"segment": segment}}});
+    let cap = json!({"step": "prism", "role": "start"});
+    let deep = arc.deep.min(size);
+    let into = if arc.out[axis] > 0.0 { -deep } else { deep };
+    let steps = vec![
+        json!({"id": "sketch", "op": "sketch",
+            "plane": {"rotation": turn, "translation": arc.center.map(number)},
+            "loops": [loops]}),
+        json!({"id": "prism", "op": "extrude", "profile": "sketch", "distance": number(into)}),
+        json!({"id": "round", "op": "fillet_variable", "body": "prism",
+            "edges": [{"edge": {"between": [face("b"), cap]},
+                "from": {"faces": [face("a"), face("b"), cap]},
+                "radius": {"kind": "linear", "start": number(start), "end": number(end)}}]}),
+    ];
+    let faces = [arc.faces[0].first(), arc.faces[1].first()];
+    cut_sliver(target, &steps, true, faces, step, dec)
 }

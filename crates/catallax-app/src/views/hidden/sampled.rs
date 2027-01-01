@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use catallax_import::tolerant::edit::edge_faces as faces_of_edges;
 use catallax_mesh::{PreviewOmission, PreviewOptions, preview_body};
 use catallax_numbers::{Answer, BoundKind, Decider, Mark, MarkLog, Rational, Real, Refusal};
 use catallax_shapes::{BSplineCurve, Curve, Line, Point3, PointDef, RVector3, Surface, Vector3};
@@ -25,6 +26,10 @@ pub const VIEW_SAMPLED_MARK: &str = "app.view-sampled";
 const CHORD: f64 = 1e-3;
 /// How many pieces the body's size is cut into where visibility is asked.
 const STEPS: f64 = 200.0;
+/// The lean of a normal towards the viewer under which the surface is edge-on there.
+const EDGE_ON: f64 = 0.02;
+/// A contour shorter than this share of the body's size is noise of the mesh.
+const NOISE: f64 = 5e-3;
 
 type V = [f64; 3];
 
@@ -199,7 +204,8 @@ pub(super) fn view(
     let sheet = Sheet::new(d, &skin.positions, &skin.triangles, owner, skin.size);
     let mut scratch = model.clone();
     let covered = |_: V, off: V| sheet.covered(off, 1e-9 * skin.size, |_| true);
-    let strokes = strokes(model, &skin, &covered, &mut scratch, dec)?;
+    let onto = |p: V| [dot(p, sheet.u), dot(p, sheet.v)];
+    let strokes = strokes(model, &skin, &onto, &covered, &mut scratch, dec)?;
     marks.push(mark(skin.off)?);
     Ok(Answer::with_marks(
         HiddenLineView {
@@ -277,8 +283,12 @@ pub(super) fn assembly(
         let among = |on: V, off: V| {
             alone(on, off) || sheet.covered(placed(placement, on), widest, |of| of != k)
         };
-        let own = strokes(definition.model, skin, &alone, &mut scratch, dec)?;
-        for stroke in strokes(definition.model, skin, &among, &mut scratch, dec)? {
+        let onto = |p: V| {
+            let p = placed(placement, p);
+            [dot(p, sheet.u), dot(p, sheet.v)]
+        };
+        let own = strokes(definition.model, skin, &onto, &alone, &mut scratch, dec)?;
+        for stroke in strokes(definition.model, skin, &onto, &among, &mut scratch, dec)? {
             let faces = match stroke.source {
                 StrokeSource::Edge(edge) => edge_faces(definition.model, edge).0,
                 StrokeSource::Contour(face) => vec![face],
@@ -384,74 +394,31 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
     }
 
     let mut runs = Vec::new();
-    // Contours: across each triangle whose corners face both ways, from one side to the
-    // other where the normal turns, and joined into lines face by face.
     for range in &mesh.faces {
-        let mut crossings: BTreeMap<(usize, usize), (V, V)> = BTreeMap::new();
-        let mut segments: Vec<[(usize, usize); 2]> = Vec::new();
-        for t in &mesh.triangles[range.triangles.clone()] {
-            let normal = t.vertices.map(|i| unit(normals[&(t.face, weld[i])]));
-            let lean = normal.map(|n| dot(n, d));
-            let front = lean.map(|s| s > -1e-6);
-            let mut ends = Vec::new();
-            for i in 0..3 {
-                let j = (i + 1) % 3;
-                if front[i] == front[j] {
-                    continue;
-                }
-                let [from, to] = [weld[t.vertices[i]], weld[t.vertices[j]]];
-                let key = (from.min(to), from.max(to));
-                let share = (lean[i] / (lean[i] - lean[j])).clamp(0.0, 1.0);
-                let [p, q] = [t.vertices[i], t.vertices[j]].map(|v| positions[v]);
-                crossings.entry(key).or_insert_with(|| {
-                    (
-                        add(p, times(sub(q, p), share)),
-                        unit(add(normal[i], times(sub(normal[j], normal[i]), share))),
-                    )
-                });
-                ends.push(key);
-            }
-            if let [a, b] = ends[..] {
-                segments.push([a, b]);
-            }
-        }
-        let mut at: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-        for (k, ends) in segments.iter().enumerate() {
-            for end in ends {
-                at.entry(*end).or_default().push(k);
-            }
-        }
-        let mut used = vec![false; segments.len()];
-        // Lines with an end first, so that each is walked from it.
-        let mut order: Vec<usize> = (0..segments.len()).collect();
-        order.sort_by_key(|&k| segments[k].iter().all(|end| at[end].len() > 1));
-        for first in order {
-            if used[first] {
-                continue;
-            }
-            used[first] = true;
-            let mut line = segments[first].to_vec();
-            if at[&line[0]].len() > 1 && at[&line[1]].len() == 1 {
-                line.reverse();
-            }
-            while let Some(&end) = line.last() {
-                let Some(&next) = at[&end].iter().find(|&&k| !used[k]) else {
-                    break;
-                };
-                used[next] = true;
-                let [a, b] = segments[next];
-                line.push(if a == end { b } else { a });
-            }
+        for line in contours(
+            &mesh.triangles[range.triangles.clone()],
+            &weld,
+            positions,
+            &normals,
+            d,
+        ) {
             runs.push(Run {
                 source: StrokeSource::Contour(range.face),
-                points: line.iter().map(|key| crossings[key]).collect(),
+                points: line,
                 smooth: false,
                 seam: false,
             });
         }
     }
-    // Edges, each cut where it turns between smooth and sharp.
+    let lines = runs.len();
+    // Edges. One between two faces is smooth or sharp along its whole length, as their
+    // surfaces have it; one the surfaces say nothing of is cut where the mesh turns.
+    let known = faces_of_edges(model, body, dec).unwrap_or_default();
     for edge in &mesh.edges {
+        let known = known.get(&edge.edge);
+        // A smooth edge where the surface is edge-on all along is the outline seen from there.
+        let outline =
+            known.is_some_and(|k| k.normals.iter().all(|(_, n)| dot(*n, d).abs() < EDGE_ON));
         let mut run: Option<Run> = None;
         for pair in edge.vertices.windows(2) {
             let [a, b] = [pair[0], pair[1]];
@@ -473,12 +440,20 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
             let out = unit(out);
             faces.sort_unstable();
             faces.dedup();
-            let flat = ways.len() == 2 && dot(ways[0], ways[1]) > 0.98;
-            let outline = ways.len() == 2 && (dot(ways[0], d) > 0.0) != (dot(ways[1], d) > 0.0);
             let seam = faces.len() == 1 && ways.len() == 2;
-            let smooth = flat && !outline && !seam;
+            let smooth = !seam
+                && match known {
+                    Some(known) => known.smooth && !outline,
+                    None => {
+                        ways.len() == 2
+                            && dot(ways[0], ways[1]) > 0.98
+                            && (dot(ways[0], d) > 0.0) == (dot(ways[1], d) > 0.0)
+                    }
+                };
             match &mut run {
-                Some(run) if run.smooth == smooth => run.points.push((positions[b], out)),
+                Some(run) if run.smooth == smooth && run.seam == seam => {
+                    run.points.push((positions[b], out));
+                }
                 _ => {
                     runs.extend(run.take());
                     run = Some(Run {
@@ -492,6 +467,16 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
         }
         runs.extend(run);
     }
+    // A contour that runs along a drawn edge is that edge a second time.
+    let drawn = Beside::new(
+        runs[lines..].iter().filter(|run| !run.smooth),
+        chord.max(size * 2e-3),
+    );
+    let mut k = 0;
+    runs.retain(|run| {
+        k += 1;
+        k > lines || !run.points.iter().all(|(p, _)| drawn.holds(*p))
+    });
 
     let widest = model
         .largest_tolerance(body)
@@ -507,11 +492,251 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
     })
 }
 
+/// The contours of one face: across each triangle whose corners face both ways, from one
+/// side to the other where the normal turns, and joined into lines. A corner where the
+/// surface is edge-on is on the contour, so a face seen edge-on has none.
+fn contours(
+    triangles: &[catallax_mesh::Triangle],
+    weld: &[usize],
+    positions: &[V],
+    normals: &HashMap<(FaceId, usize), V>,
+    d: V,
+) -> Vec<Vec<(V, V)>> {
+    type Key = (usize, usize);
+    let mut crossings: BTreeMap<Key, (V, V)> = BTreeMap::new();
+    let mut segments: Vec<[Key; 2]> = Vec::new();
+    // Edges with both ends on the contour, and which sides the faces beside them lean to.
+    let mut along: BTreeMap<Key, [bool; 2]> = BTreeMap::new();
+    for t in triangles {
+        let normal = t.vertices.map(|i| unit(normals[&(t.face, weld[i])]));
+        let lean = normal.map(|n| dot(n, d));
+        let side = lean.map(|s| i8::from(s > EDGE_ON) - i8::from(s < -EDGE_ON));
+        let on: Vec<usize> = (0..3).filter(|&i| side[i] == 0).collect();
+        if let [i, j] = on[..] {
+            let [from, to] = [weld[t.vertices[i]], weld[t.vertices[j]]];
+            for (own, i) in [(from, i), (to, j)] {
+                crossings.insert((own, own), (positions[t.vertices[i]], normal[i]));
+            }
+            let seen = along.entry((from.min(to), from.max(to))).or_default();
+            seen[usize::from(side[3 - i - j] > 0)] = true;
+            continue;
+        }
+        let mut ends = Vec::new();
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            if side[i] == 0 {
+                let own = weld[t.vertices[i]];
+                crossings.insert((own, own), (positions[t.vertices[i]], normal[i]));
+                ends.push((own, own));
+            }
+            if side[i] * side[j] >= 0 {
+                continue;
+            }
+            let [from, to] = [weld[t.vertices[i]], weld[t.vertices[j]]];
+            let key = (from.min(to), from.max(to));
+            let share = (lean[i] / (lean[i] - lean[j])).clamp(0.0, 1.0);
+            let [p, q] = [t.vertices[i], t.vertices[j]].map(|v| positions[v]);
+            crossings.entry(key).or_insert_with(|| {
+                (
+                    add(p, times(sub(q, p), share)),
+                    unit(add(normal[i], times(sub(normal[j], normal[i]), share))),
+                )
+            });
+            ends.push(key);
+        }
+        let turns = side.contains(&1) && side.contains(&-1);
+        if let [a, b] = ends[..]
+            && turns
+        {
+            segments.push([a, b]);
+        }
+    }
+    segments.extend(
+        along
+            .into_iter()
+            .filter(|(_, seen)| seen[0] && seen[1])
+            .map(|((a, b), _)| [(a, a), (b, b)]),
+    );
+    let mut at: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
+    for (k, ends) in segments.iter().enumerate() {
+        for end in ends {
+            at.entry(*end).or_default().push(k);
+        }
+    }
+    let mut used = vec![false; segments.len()];
+    // Lines with an end first, so that each is walked from it.
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    order.sort_by_key(|&k| segments[k].iter().all(|end| at[end].len() > 1));
+    let mut lines = Vec::new();
+    for first in order {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let mut line = segments[first].to_vec();
+        if at[&line[0]].len() > 1 && at[&line[1]].len() == 1 {
+            line.reverse();
+        }
+        while let Some(&end) = line.last() {
+            let Some(&next) = at[&end].iter().find(|&&k| !used[k]) else {
+                break;
+            };
+            used[next] = true;
+            let [a, b] = segments[next];
+            line.push(if a == end { b } else { a });
+        }
+        lines.push(line.iter().map(|key| crossings[key]).collect());
+    }
+    lines
+}
+
+/// The segments of some runs, to ask whether a point lies on them.
+struct Beside {
+    near: f64,
+    cells: HashMap<[i64; 3], Vec<[V; 2]>>,
+}
+
+impl Beside {
+    fn new<'a>(runs: impl Iterator<Item = &'a Run>, near: f64) -> Self {
+        let mut cells: HashMap<[i64; 3], Vec<[V; 2]>> = HashMap::new();
+        let width = 4.0 * near;
+        for run in runs {
+            for pair in run.points.windows(2) {
+                let [a, b] = [pair[0].0, pair[1].0];
+                let count = (far(a, b) / width).ceil().clamp(1.0, 1024.0) as usize;
+                for k in 0..count {
+                    let at = |k: usize| add(a, times(sub(b, a), k as f64 / count as f64));
+                    let [p, q] = [at(k), at(k + 1)];
+                    let low: [i64; 3] =
+                        std::array::from_fn(|i| ((p[i].min(q[i]) - near) / width).floor() as i64);
+                    let high: [i64; 3] =
+                        std::array::from_fn(|i| ((p[i].max(q[i]) + near) / width).floor() as i64);
+                    for x in low[0]..=high[0] {
+                        for y in low[1]..=high[1] {
+                            for z in low[2]..=high[2] {
+                                cells.entry([x, y, z]).or_default().push([p, q]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self { near, cells }
+    }
+
+    fn holds(&self, p: V) -> bool {
+        let key = p.map(|x| (x / (4.0 * self.near)).floor() as i64);
+        self.cells.get(&key).is_some_and(|near| {
+            near.iter().any(|&[a, b]| {
+                let along = sub(b, a);
+                let t = (dot(sub(p, a), along) / dot(along, along).max(f64::MIN_POSITIVE))
+                    .clamp(0.0, 1.0);
+                far(p, add(a, times(along, t))) <= self.near
+            })
+        })
+    }
+}
+
+/// For each segment of each run, the places along it where another line crosses it on the
+/// sheet.
+fn crossings(runs: &[Run], onto: &dyn Fn(V) -> [f64; 2], size: f64) -> Vec<Vec<Vec<f64>>> {
+    let flat: Vec<Vec<[f64; 2]>> = runs
+        .iter()
+        .map(|run| run.points.iter().map(|(p, _)| onto(*p)).collect())
+        .collect();
+    let width = size / 64.0;
+    let mut cells: HashMap<(i64, i64), Vec<(usize, usize)>> = HashMap::new();
+    let mut cuts: Vec<Vec<Vec<f64>>> = flat
+        .iter()
+        .map(|run| vec![Vec::new(); run.len().saturating_sub(1)])
+        .collect();
+    let mut met = std::collections::HashSet::new();
+    for (r, run) in flat.iter().enumerate() {
+        for (k, pair) in run.windows(2).enumerate() {
+            let [a, b] = [pair[0], pair[1]];
+            let span = |axis: usize| {
+                let [low, high] = [a[axis].min(b[axis]), a[axis].max(b[axis])];
+                [low, high].map(|x| (x / width).floor() as i64)
+            };
+            let [across, up] = [span(0), span(1)];
+            for i in across[0]..=across[1] {
+                for j in up[0]..=up[1] {
+                    let here = cells.entry((i, j)).or_default();
+                    for &(other, m) in here.iter() {
+                        // A run's own neighbours meet at their ends and do not cross.
+                        if other == r && k.abs_diff(m) <= 1 || !met.insert((r, k, other, m)) {
+                            continue;
+                        }
+                        let [c, e] = [flat[other][m], flat[other][m + 1]];
+                        let one = [b[0] - a[0], b[1] - a[1]];
+                        let two = [e[0] - c[0], e[1] - c[1]];
+                        let turn = one[0] * two[1] - one[1] * two[0];
+                        if turn == 0.0 {
+                            continue;
+                        }
+                        let from = [c[0] - a[0], c[1] - a[1]];
+                        let s = (from[0] * two[1] - from[1] * two[0]) / turn;
+                        let t = (from[0] * one[1] - from[1] * one[0]) / turn;
+                        let within = |x: f64| (-1e-9..=1.0 + 1e-9).contains(&x);
+                        if within(s) && within(t) {
+                            cuts[r][k].push(s.clamp(0.0, 1.0));
+                            cuts[other][m].push(t.clamp(0.0, 1.0));
+                        }
+                    }
+                    here.push((r, k));
+                }
+            }
+        }
+    }
+    cuts
+}
+
+/// One class for each stretch between crossings: the greater share of it. A stretch that
+/// is much of both kinds, where a crossing was not seen, keeps its long parts.
+fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
+    let mut start = 0;
+    while start < pieces.len() {
+        let mut end = start + 1;
+        while end < pieces.len() && !pieces[end].3 {
+            end += 1;
+        }
+        let stretch = &mut pieces[start..end];
+        let long = |hidden: bool| {
+            let own = stretch.iter().filter(|p| p.2 == hidden);
+            own.map(|p| far(p.0, p.1)).sum::<f64>()
+        };
+        let [seen, hidden] = [long(false), long(true)];
+        if seen.min(hidden) < 0.3 * (seen + hidden) {
+            for piece in stretch.iter_mut() {
+                piece.2 = hidden > seen;
+            }
+        } else {
+            let mut from = 0;
+            while from < stretch.len() {
+                let mut to = from + 1;
+                while to < stretch.len() && stretch[to].2 == stretch[from].2 {
+                    to += 1;
+                }
+                let length: f64 = stretch[from..to].iter().map(|p| far(p.0, p.1)).sum();
+                if length < 3.0 * step {
+                    let other = !stretch[from].2;
+                    for piece in &mut stretch[from..to] {
+                        piece.2 = other;
+                    }
+                }
+                from = to;
+            }
+        }
+        start = end;
+    }
+}
+
 /// The runs of a skin cut into visible and hidden strokes. `covered` is asked for a point
 /// of a run, both on the surface and just off it.
 fn strokes(
     model: &Model,
     skin: &Skin,
+    onto: &dyn Fn(V) -> [f64; 2],
     covered: &dyn Fn(V, V) -> bool,
     scratch: &mut Model,
     dec: &mut Decider,
@@ -519,35 +744,54 @@ fn strokes(
     let (size, off) = (skin.size, skin.off);
     let step = size / STEPS;
     let mut strokes = Vec::new();
-    for run in &skin.runs {
-        // The run in pieces no longer than a step, each with whether it is hidden.
-        let mut pieces: Vec<(V, V, bool)> = Vec::new();
-        for pair in run.points.windows(2) {
+    let cuts = crossings(&skin.runs, onto, size);
+    for (run, cuts) in skin.runs.iter().zip(cuts) {
+        let long: f64 = run.points.windows(2).map(|p| far(p[0].0, p[1].0)).sum();
+        if matches!(run.source, StrokeSource::Contour(_)) && long < NOISE * size {
+            continue;
+        }
+        // The run in pieces no longer than a step, each with whether it is hidden and
+        // whether another line crosses the run where it starts.
+        let mut pieces: Vec<(V, V, bool, bool)> = Vec::new();
+        let mut crossed = false;
+        for (pair, mut cuts) in run.points.windows(2).zip(cuts) {
             let [(a, m), (b, n)] = [pair[0], pair[1]];
             let length = far(a, b);
             if length <= 0.0 {
                 continue;
             }
-            let count = (length / step).ceil().clamp(1.0, STEPS) as usize;
-            dec.charge_work(count as u64)?;
-            for k in 0..count {
-                let at = |t: f64| add(a, times(sub(b, a), t));
-                let t = (k as f64 + 0.5) / count as f64;
-                let way = unit(add(m, times(sub(n, m), t)));
-                let test = add(at(t), times(way, off));
-                pieces.push((
-                    at(k as f64 / count as f64),
-                    at((k + 1) as f64 / count as f64),
-                    covered(at(t), test),
-                ));
+            cuts.extend([0.0, 1.0]);
+            cuts.sort_by(f64::total_cmp);
+            for (i, part) in cuts.windows(2).enumerate() {
+                // A crossing at the very end of a segment starts the next one's first piece.
+                crossed |= i > 0;
+                let [low, high] = [part[0], part[1]];
+                if high - low <= 1e-9 {
+                    continue;
+                }
+                let count = (length * (high - low) / step).ceil().clamp(1.0, STEPS) as usize;
+                dec.charge_work(count as u64)?;
+                for k in 0..count {
+                    let at = |t: f64| add(a, times(sub(b, a), t));
+                    let share = |k: f64| low + (high - low) * k / count as f64;
+                    let t = share(k as f64 + 0.5);
+                    let way = unit(add(m, times(sub(n, m), t)));
+                    let test = add(at(t), times(way, off));
+                    pieces.push((
+                        at(share(k as f64)),
+                        at(share(k as f64 + 1.0)),
+                        covered(at(t), test),
+                        std::mem::take(&mut crossed),
+                    ));
+                }
             }
         }
-        // A single piece between two of the other kind is the sampling's own noise.
-        for k in 1..pieces.len().saturating_sub(1) {
-            if pieces[k - 1].2 == pieces[k + 1].2 && far(pieces[k].0, pieces[k].1) < 0.5 * step {
-                pieces[k].2 = pieces[k - 1].2;
-            }
-        }
+        settle(&mut pieces, step);
+        // A contour is straight where it is within the mesh's own error of a line.
+        let straight = match run.source {
+            StrokeSource::Contour(_) => 0.5 * off,
+            StrokeSource::Edge(_) => 1e-7 * size,
+        };
         let mut start = 0;
         while start < pieces.len() {
             let hidden = pieces[start].2;
@@ -563,7 +807,9 @@ fn strokes(
             } else {
                 Visibility::Visible
             };
-            strokes.push(stroke(model, scratch, run, &line, visibility, size, dec)?);
+            strokes.push(stroke(
+                model, scratch, run, &line, visibility, size, straight, dec,
+            )?);
         }
     }
     strokes.sort_by_key(|s| s.source);
@@ -579,6 +825,7 @@ fn stroke(
     line: &[V],
     visibility: Visibility,
     size: f64,
+    bend: f64,
     dec: &mut Decider,
 ) -> Result<ViewStroke, Refusal> {
     let (first, last) = (line[0], line[line.len() - 1]);
@@ -610,7 +857,7 @@ fn stroke(
             && line.iter().all(|&p| {
                 let off = sub(p, first);
                 let beside = sub(off, times(along, dot(off, along)));
-                dot(beside, beside).sqrt() <= 1e-7 * size
+                dot(beside, beside).sqrt() <= bend
             });
         if straight {
             let [a, b] = [exact(first)?, exact(last)?];

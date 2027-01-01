@@ -909,6 +909,68 @@ fn write_opened_as(
 /// How much more than its widest gap a result may state: its corners have a tenth of room.
 const ROOM: f64 = 1.2;
 
+/// What the two faces of an edge make of it, from their surfaces.
+#[derive(Clone, Debug)]
+pub struct EdgeFaces {
+    /// Whether they have one tangent plane all along it: their normals are nowhere more
+    /// than about a degree and a half apart. A seam of one face is smooth.
+    pub smooth: bool,
+    /// Where it was looked at, each place with the way out of the body there.
+    pub normals: Vec<([f64; 3], [f64; 3])>,
+}
+
+/// How each edge of a body lies between its faces, for the edges that two uses share.
+pub fn edge_faces(
+    model: &Model,
+    body: BodyId,
+    dec: &mut Decider,
+) -> Result<BTreeMap<EdgeId, EdgeFaces>, Refusal> {
+    let sheet = model.body(body).kind == BodyKind::Surface;
+    let origin = |_| Vec::new();
+    let (solid, sources) = taken::taken_named(model, body, sheet, &origin, dec)?;
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); solid.edges.len()];
+    for (f, face) in solid.faces.iter().enumerate() {
+        for u in face.loops.iter().flatten() {
+            users[u.edge].push(f);
+        }
+    }
+    let mut out: BTreeMap<EdgeId, EdgeFaces> = BTreeMap::new();
+    for ((edge, id), users) in solid.edges.iter().zip(&sources).zip(&users) {
+        let [a, b] = users[..] else {
+            continue;
+        };
+        dec.charge_work(64)?;
+        let [low, high] = edge.range;
+        let found = out.entry(*id).or_insert_with(|| EdgeFaces {
+            smooth: true,
+            normals: Vec::new(),
+        });
+        for k in 0..PLACES {
+            // Inside the ends, where a surface may come to a point.
+            let t = low + (high - low) * (k as f64 + 0.5) / PLACES as f64;
+            let p = edge.curve.point(t);
+            let [m, n] = [a, b].map(|f| {
+                let face = &solid.faces[f];
+                let n = face.surface.foot(p, None).normal;
+                if face.same { n } else { n.map(|x| -x) }
+            });
+            let lean = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
+            found.smooth &= a == b || lean > SMOOTH;
+            let sum: [f64; 3] = std::array::from_fn(|i| m[i] + n[i]);
+            let long = sum.iter().map(|x| x * x).sum::<f64>().sqrt();
+            found
+                .normals
+                .push((p, sum.map(|x| if long > 0.0 { x / long } else { 0.0 })));
+        }
+    }
+    Ok(out)
+}
+
+/// How many places of an edge are looked at.
+const PLACES: usize = 9;
+/// The cosine of the angle that two normals of a smooth edge stay within.
+const SMOOTH: f64 = 0.99965;
+
 /// What one body of an opened file weighs, over its own faces
 /// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
 pub fn weigh_opened(

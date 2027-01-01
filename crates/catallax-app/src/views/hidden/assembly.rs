@@ -1286,6 +1286,17 @@ pub fn assembly_view(
             .count();
         let partial = shown.iter().any(|i| i.refused.is_some())
             || seen.iter().any(|s| !s.part.unsupported.is_empty());
+        // As for one part: lines that nobody could decide are not shown where the meshes
+        // give every face.
+        let whole = shown.iter().all(|i| i.refused.is_none());
+        if (uncertain > 0 || partial) && whole {
+            match super::sampled::assembly(definitions, instances, direction, dec) {
+                Ok(answer) if answer.value.views.iter().all(|v| v.unsupported.is_empty()) => {
+                    return Ok(answer);
+                }
+                _ => dec.check_deadline_if_set()?,
+            }
+        }
         let fitted = seen
             .iter()
             .filter_map(|s| s.part.fitted_edges.clone())

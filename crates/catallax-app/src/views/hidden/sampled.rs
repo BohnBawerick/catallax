@@ -802,6 +802,15 @@ fn strokes(
                 end += 1;
             }
             start = end;
+            // A line seen end on is a dot, and no line of the drawing.
+            let first = onto(line[0]);
+            let dot_sized = |p: &V| {
+                let at = onto(*p);
+                (at[0] - first[0]).hypot(at[1] - first[1]) <= 1e-6 * size
+            };
+            if line.iter().all(dot_sized) {
+                continue;
+            }
             let visibility = if hidden {
                 Visibility::Hidden
             } else {

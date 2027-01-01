@@ -260,10 +260,12 @@ impl numerical_fillet::Context {
             return false;
         }
         match step.op {
+            // The exact side wraps onto planes and whole bands of cylinders. What
+            // it refuses, such as a cone, unrolls on the solid.
+            Operation::Wrap { .. } => return true,
             // A body that is fitted and not exact takes these on its solid, opened
             // from a file or not.
-            Operation::Wrap { .. }
-            | Operation::Imprint { .. }
+            Operation::Imprint { .. }
             | Operation::FilletVariable { .. }
             | Operation::FilletG2 { .. }
                 if inputs.iter().any(|(id, _)| self.has(id)) =>
@@ -290,7 +292,6 @@ impl numerical_fillet::Context {
             | Operation::Twist { .. }
             | Operation::Bend { .. }
             | Operation::Fill { .. }
-            | Operation::Wrap { .. }
             | Operation::Imprint { .. }
             | Operation::FilletVariable { .. }
             | Operation::FilletG2 { .. }

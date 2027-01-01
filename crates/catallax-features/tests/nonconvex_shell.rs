@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_features::{BuildError, Built, evaluate};
 use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, with_operation_budget};
-use catallax_recipe::{EdgeName, Origin, Recipe, Role};
+use catallax_recipe::{EdgeName, Origin, Recipe};
 use catallax_shapes::{RPoint3, Surface};
 use catallax_topology::Sense;
 use serde_json::{Value, json};

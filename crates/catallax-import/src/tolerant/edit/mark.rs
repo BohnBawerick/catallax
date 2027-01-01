@@ -16,8 +16,11 @@ use super::{EditSolid, taken};
 
 /// How far the sheet stands out of the face, and into it.
 const ACROSS: f64 = 0.01;
-/// How near a face a point of the curve is to be on it.
-const ON: f64 = 1e-6;
+/// How near a face a point of the curve is to be on it: as near as the gaps
+/// that opening a file joins. A path is given in numbers as a person reads them
+/// off a part, which on a slanted face are a micrometre or so off it. The cut
+/// follows the path square onto the face, so the marks lie on the face.
+const ON: f64 = 0.01;
 
 impl EditSolid {
     /// The body with its faces cut along the curves of a wire that lies on them.
@@ -28,11 +31,13 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let read = Read::new(&self.solid, dec)?;
+        // The nearest of the faces that the point is on.
         let on = |p: V| {
-            (0..self.solid.faces.len()).find(|&f| {
-                let face = &self.solid.faces[f];
-                face.surface.foot(p, None).signed.abs() <= ON && read.beside(f, p, ON) != Place::Out
-            })
+            let near = (0..self.solid.faces.len()).filter_map(|f| {
+                let off = self.solid.faces[f].surface.foot(p, None).signed.abs();
+                (off <= ON && read.beside(f, p, ON) != Place::Out).then_some((f, off))
+            });
+            near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(f, _)| f)
         };
         let mut sheet = Solid::default();
         let mut touched = BTreeSet::new();

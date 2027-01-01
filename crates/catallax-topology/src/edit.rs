@@ -396,22 +396,6 @@ impl BodyEdit {
             let uses = self.uses(face)?.into_iter().flatten();
             edges.push(uses.map(|own| own.edge).collect::<Vec<_>>());
         }
-        // An edge with one face is where a face is missing, and then no line tells
-        // what is inside.
-        let mut times = vec![0usize; self.edges.len()];
-        for edge in edges.iter().flatten() {
-            times[*edge] += 1;
-        }
-        if let Some(edge) = times.iter().position(|times| !matches!(times, 0 | 2)) {
-            return Err(Refusal::new(
-                "topology.edge-use",
-                format!(
-                    "edge {} bounds {} faces of a solid, and every edge bounds two",
-                    self.edge_key(edge),
-                    times[edge]
-                ),
-            ));
-        }
         let shells = crate::numerical::joined_by_edges(edges.len(), |face| edges[face].clone());
         if shells.len() < 2 {
             return Ok(vec![shells]);
@@ -422,8 +406,24 @@ impl BodyEdit {
         let ids = &model.lump(model.body(body).lumps[0]).shells;
         let places = model.shell_places(body, dec)?;
         let places: Option<Vec<_>> = places.into_iter().collect();
+        // Where a face is missing no line tells what is inside, and an edge with one face
+        // shows it.
         let places = places.ok_or_else(|| {
-            wrong("no line says where one shell of the body lies among the others")
+            let mut times = vec![0usize; self.edges.len()];
+            for edge in edges.iter().flatten() {
+                times[*edge] += 1;
+            }
+            match times.iter().position(|times| !matches!(times, 0 | 2)) {
+                Some(edge) => Refusal::new(
+                    "topology.edge-use",
+                    format!(
+                        "edge {} bounds {} faces of a solid, and every edge bounds two",
+                        self.edge_key(edge),
+                        times[edge]
+                    ),
+                ),
+                None => wrong("no line says where one shell of the body lies among the others"),
+            }
         })?;
         for place in &places {
             if place.outward != (place.within.len() % 2 == 0) {

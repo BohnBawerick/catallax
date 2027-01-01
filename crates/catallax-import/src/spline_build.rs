@@ -56,10 +56,10 @@ pub(crate) fn surface(
         source.closed[1] == Some(true),
     ];
     // A STEP revolution with an open meridian already has an approximate
-    // opening path; only a fully periodic closed spline, or a trimmed IGES
+    // opening path; only a periodic closed spline, or a trimmed IGES
     // revolution, needs the atlas as its exact support.
     let atlas_fallback =
-        periodic == [true, true] || source.source_format == crate::SourceFormat::Iges;
+        periodic.iter().any(|&closed| closed) || source.source_format == crate::SourceFormat::Iges;
     let result = (|| {
         dec.charge_work(patch_work(carrier))?;
         let trimmed = rectangular_trim(face, source, dec)?
@@ -204,6 +204,27 @@ pub(crate) fn curve(edge: &OrientedEdge, dec: &mut Decider) -> Result<Curve, Imp
         .geometry
         .to_curve(dec)
         .map_err(|error| refused(&edge.edge, "EDGE_CURVE", "curve admission", error))?;
+    let ring = edge.start.point == edge.end.point;
+    if ring {
+        if source.closed != Some(true)
+            || source.geometry.controls().first() != Some(&edge.start.point)
+            || source.geometry.controls().last() != Some(&edge.start.point)
+            || !source
+                .geometry
+                .controls()
+                .iter()
+                .any(|control| *control != edge.start.point)
+        {
+            return Err(ImportRefusal::NotSolid {
+                detail: format!(
+                    "spline closed edge: edge {} is not a closed curve at its vertex",
+                    edge.edge
+                ),
+                refusal: None,
+            });
+        }
+        return Ok(Curve::BSpline(curve));
+    }
     let mut parameters = Vec::new();
     for endpoint in [&edge.start.point, &edge.end.point] {
         let parameter = curve
@@ -361,24 +382,47 @@ pub(crate) fn on_surface(
     })?;
     match curve {
         Curve::BSpline(curve) => {
-            let parameters = [&edge.start.point, &edge.end.point].map(|endpoint| {
-                curve
-                    .unique_parameter_of(&point(endpoint), dec)
-                    .and_then(|parameter| {
-                        parameter.map(|p| p.value().clone()).ok_or_else(|| {
-                            Refusal::new(
-                                "import.spline-endpoint-unproven",
-                                "a finite spline endpoint has no preimage",
-                            )
-                        })
-                    })
-            });
-            let [a, b] = parameters;
-            let [a, b] = [a?, b?];
-            let (lo, hi) = if edge.curve_same_sense {
-                (a, b)
+            let ring = edge.start.point == edge.end.point;
+            let (lo, hi) = if ring {
+                if curve.is_closed() != Some(true) {
+                    return Ok(Incidence::OffSurface);
+                }
+                let mut bounds = None;
+                for (_, [start, end]) in curve.spans() {
+                    bounds = Some(match bounds {
+                        None => (
+                            Real::from_rational(start.clone()),
+                            Real::from_rational(end.clone()),
+                        ),
+                        Some((lo, _)) => (lo, Real::from_rational(end.clone())),
+                    });
+                }
+                bounds.ok_or_else(|| {
+                    Refusal::new(
+                        "import.spline-endpoint-unproven",
+                        "a closed spline has no parameter span",
+                    )
+                })?
             } else {
-                (b, a)
+                let parameters = [&edge.start.point, &edge.end.point].map(|endpoint| {
+                    curve
+                        .unique_parameter_of(&point(endpoint), dec)
+                        .and_then(|parameter| {
+                            parameter.map(|p| p.value().clone()).ok_or_else(|| {
+                                Refusal::new(
+                                    "import.spline-endpoint-unproven",
+                                    "a finite spline endpoint has no preimage",
+                                )
+                            })
+                        })
+                });
+                let [a, b] = parameters;
+                let [a, b] = [a?, b?];
+                if edge.curve_same_sense {
+                    (a, b)
+                } else {
+                    (b, a)
+                }
             };
             let mut whole_curve = true;
             for (span, [start, end]) in curve.spans() {

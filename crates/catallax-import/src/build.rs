@@ -339,9 +339,18 @@ fn build_placed(
     // Whether the next way is the fit, and the most it may spend.
     let mut turns = std::collections::VecDeque::new();
     let spline = has_spline_faces(&solid.faces);
+    let ring_spline = solid.faces.iter().any(|face| {
+        face.loops.iter().any(|bound| {
+            bound.edges.iter().any(|edge| {
+                matches!(edge.curve, Curve::BSpline(_)) && edge.start.point == edge.end.point
+            })
+        })
+    });
     let stands = !spline && fit::stands(&solid.faces);
     if spline {
-        turns.extend(respelled.then_some((false, FIT_WORK)));
+        if respelled || ring_spline {
+            turns.push_back((false, FIT_WORK));
+        }
     } else if stands {
         let fit_first = !fit::plain(&solid.faces);
         turns.extend([(fit_first, WORK_OF_FIRST), (!fit_first, FIT_WORK)]);
@@ -792,7 +801,7 @@ impl Builder<'_> {
                 e.edge
             )));
         }
-        let closed_form = matches!(e.curve, Curve::Circle(..))
+        let closed_form = matches!(e.curve, Curve::Circle(..) | Curve::BSpline(..))
             || (self.scratch && matches!(e.curve, Curve::Ellipse(..)))
             || (matches!(e.curve, Curve::Ellipse(..))
                 && self
@@ -1007,7 +1016,7 @@ impl Builder<'_> {
                         .as_ref()
                         .is_some_and(|derived| derived.replaces(&e.edge));
                     let spline_surface = matches!(face.surface, Surface::BSpline(_));
-                    let spline_edge = matches!(e.curve, Curve::BSpline(_));
+                    let spline_edge = matches!(e.curve, Curve::BSpline(_)) && !rebuilt_curve;
                     if !self.scratch || spline_surface || spline_edge {
                         if !spline_surface {
                             let whole_curve = if spline_edge {

@@ -166,16 +166,20 @@ fn an_exact_partial_turn_reads_strictly_when_its_trims_lie_inside_it() {
 }
 
 #[test]
-fn a_sweep_short_of_its_trims_is_refused_strictly_and_extended_by_a_repair() {
-    // Pi/2 rounded down: both quarter trims reach 1.92e-17 rad past the sweep.
-    let bytes = octant("1.5707963267948966", Z);
+fn a_sweep_short_within_resolution_opens_and_a_larger_shortfall_is_repaired() {
+    // Pi/2 rounded down by less than the file resolution: the trims are inside.
+    let within = octant("1.5707963267948966", Z);
+    strict_volume(&within, EIGHTH_BALL);
+    // A shortfall beyond the 1e-9 resolution needs the repair path.
+    let bytes = octant("1.5707963", Z);
     let refusal = read_iges(&bytes).unwrap_err();
     assert!(
         matches!(&refusal, ImportRefusal::Unsupported { type_name, .. }
             if type_name.contains("120") && type_name.contains("outside the sweep")),
         "{refusal:?}"
     );
-    let opened = open(&bytes, &reconcile("0.001"));
+    let policy = reconcile("0.001").beyond_resolution();
+    let opened = open(&bytes, &policy);
     let [component] = opened.record().components.as_slice() else {
         panic!("{:?}", opened.record());
     };
@@ -183,23 +187,17 @@ fn a_sweep_short_of_its_trims_is_refused_strictly_and_extended_by_a_repair() {
     let [movement] = component.movements.as_slice() else {
         panic!("{component:?}");
     };
-    // Only the 120's sweep moved, by its reach times the added angle.
     assert_eq!(movement.before, ["D9"]);
     assert_eq!(movement.entity_kind, IgesEntityKind::Face);
     let upper = Rational::parse(&movement.displacement_upper_mm).unwrap();
-    // The added angle is rounded up to two digits, 2.0e-17 rad.
-    assert!(
-        upper > Rational::parse("1.92E-16").unwrap() && upper <= Rational::parse("2E-16").unwrap(),
-        "{upper}"
-    );
-    assert!(!movement.beyond_resolution);
+    assert!(upper > Rational::parse("1E-7").unwrap(), "{upper}");
     let mut model = Model::new();
     let (bodies, _) = import_iges_repaired(
         &mut model,
         &bytes,
         &sha256_hex(&bytes),
         "case",
-        &reconcile("0.001"),
+        &policy,
         None,
     )
     .unwrap_or_else(|e| panic!("{e:?}"));

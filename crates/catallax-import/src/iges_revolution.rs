@@ -540,15 +540,36 @@ impl RawRevolution {
                 end,
                 normal,
                 ..
-            } => vec![
-                start.clone(),
-                end.clone(),
-                add(centre, &cross(normal, &sub(start, centre))),
-                centre.clone(),
-            ],
+            } => {
+                let radial2 = |p: &Vec3| {
+                    let radial = frame.radial(p);
+                    dot(&radial, &radial)
+                };
+                let limit = tolerance * tolerance;
+                if radial2(start) > limit || radial2(end) > limit {
+                    vec![start.clone(), end.clone()]
+                } else {
+                    vec![
+                        start.clone(),
+                        end.clone(),
+                        add(centre, &cross(normal, &sub(start, centre))),
+                        centre.clone(),
+                    ]
+                }
+            }
             Generatrix::Spline { curve, .. } => curve.geometry.controls().to_vec(),
         };
-        let Some(reference) = points.iter().map(|p| frame.radial(p)).find(|r| !is_zero(r)) else {
+        let mut reference: Option<Vec3> = None;
+        let mut widest = Rational::zero();
+        for point in &points {
+            let radial = frame.radial(point);
+            let squared = dot(&radial, &radial);
+            if squared > widest {
+                widest = squared;
+                reference = Some(radial);
+            }
+        }
+        let Some(reference) = reference else {
             return Err(self.refused("whose generatrix lies on its axis"));
         };
         frame.reference = reference;
@@ -1101,6 +1122,9 @@ impl Sweep {
                 }
                 return Err(format!("its trim {name} could not be placed in the sweep"));
             }
+            if self.tolerance.sign() == Sign::Positive && over.hi() <= self.tolerance {
+                continue;
+            }
             // Extend after the terminate angle, or before the start angle when
             // the piece starts just below it and that is shorter.
             let back = &turn - &from;
@@ -1120,6 +1144,13 @@ impl Sweep {
             } else {
                 need(name, false, zero.clone(), over);
             }
+        }
+        if let Some(short) = &result
+            && self.tolerance.sign() == Sign::Positive
+            && short.before.hi() <= self.tolerance
+            && short.after.hi() <= self.tolerance
+        {
+            return Ok(None);
         }
         Ok(result)
     }
@@ -2030,6 +2061,37 @@ mod tests {
         let c = &(&(&q("2500") - &(&x * &x)) - &(&z * &z)) / &(&q("100") - &(&q("2") * &z));
         assert_eq!(chosen.centre, [Rational::zero(), Rational::zero(), c]);
         assert!(chosen.upper < q("0.0000000000002"));
+    }
+
+    #[test]
+    fn a_cone_apex_rounded_off_the_axis_is_placed_by_file_tolerance() {
+        let dec = Decider::default();
+        let cone = turned(
+            line(["-1.776356839E-15", "0", "-20"], ["12", "0", "0"]),
+            "6.283185307",
+        )
+        .strict_within(&dec, &q("1E-07"))
+        .expect("the apex is within the file resolution of the axis");
+        assert!(matches!(cone.surface, Surface::Cone(..)));
+        assert!(cone.sweep.is_some());
+    }
+
+    #[test]
+    fn a_sweep_shortfall_inside_file_resolution_needs_no_correction() {
+        let dec = Decider::default();
+        let raw = turned(
+            line(["10", "0", "0"], ["10", "0", "10"]),
+            "1.5707963267948966",
+        );
+        let read = raw.strict_within(&dec, &q("1E-07")).unwrap();
+        let sweep = read.sweep.expect("a partial turn");
+        let meridian = Curve::Line(v(["0", "10", "0"]), v(["0", "10", "10"]));
+        assert!(
+            sweep
+                .shortfall(&[("D9", &meridian, &v(["0", "10", "0"]), &v(["0", "10", "10"]))])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

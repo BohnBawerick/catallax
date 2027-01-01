@@ -345,7 +345,7 @@ impl OpenedStep {
     fn own_file(&self, index: usize, dec: &mut Decider) -> Result<Option<Own>, Refusal> {
         let written = tried(dec, |dec| own_file(self, index, dec))?;
         if written.is_none()
-            && !matches!(self.bodies[index].storage, Storage::Tolerant)
+            && (self.exact(index).is_some() || self.bodies[index].is_loose())
             && let Some(measured) = self.measured_again(index, dec)?
         {
             return tried(dec, |dec| own_file(&measured, index, dec));

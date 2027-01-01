@@ -43,6 +43,50 @@ fn form() -> (Model, BodyId) {
     }
 }
 
+/// One small part of each kind that the kernel builds within a tolerance: its display
+/// closes with nothing left out, and so does its drawing. The proved mesh has no
+/// such faces, and says which call draws them.
+#[test]
+fn every_kind_of_part_within_a_tolerance_is_shown_and_drawn_whole() {
+    let parts: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("fixtures/fitted-parts.json")).unwrap();
+    for part in parts {
+        let name = part["name"].as_str().unwrap();
+        let recipe = Recipe::parse(&part.to_string()).unwrap();
+        let dec = &mut Decider::default();
+        let built = evaluate_incremental_outcome(&recipe, None, &Default::default(), dec);
+        let EvaluationOutcome::Model(made) = built.unwrap_or_else(|e| panic!("{name}: {e}")) else {
+            panic!("{name}: one body of the model")
+        };
+        assert!(made.checkpoint().is_none(), "{name} is not exact");
+        let (model, body) = (made.model().unwrap(), made.body().unwrap());
+        let options = PreviewOptions::default();
+        let (shown, _) = with_operation_budget(20_000_000, || {
+            preview_body(model, body, &options, &mut Decider::default())
+        });
+        let shown = shown.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(shown.omitted.is_empty(), "{name}: {:?}", shown.omitted);
+        shown.closed().unwrap_or_else(|e| panic!("{name}: {e}"));
+        let z = |x: i64| Rational::from_i64(x);
+        let (view, _) = with_operation_budget(20_000_000, || {
+            let toward = RVector3::new(z(1), z(-2), z(3));
+            hidden_line_view(model, body, &toward, &mut Decider::default())
+        });
+        let view = view.unwrap_or_else(|e| panic!("{name}: {e}")).value;
+        assert!(
+            view.unsupported.is_empty(),
+            "{name}: {:?}",
+            view.unsupported
+        );
+        let (proved, _) = with_operation_budget(20_000_000, || {
+            catallax_mesh::mesh_body(model, body, &Default::default(), &mut Decider::default())
+        });
+        if let Err(refusal) = proved {
+            assert!(refusal.detail.contains("preview_body"), "{name}: {refusal}");
+        }
+    }
+}
+
 fn unit(a: [f64; 3]) -> [f64; 3] {
     let long = a.iter().map(|x| x * x).sum::<f64>().sqrt();
     a.map(|x| x / long)

@@ -268,49 +268,49 @@ fn later_cuts_refuse_by_naming_what_is_missing() {
         (
             "k04 torus pocket",
             include_str!("fixtures/p5-later-cuts/k04-torus-pocket.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "cylinder/torus",
         ),
         (
             "k05 plane notch",
             include_str!("fixtures/p5-later-cuts/k05-plane-notch.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "fitted rolling-envelope spline with plane",
         ),
         (
             "k06 cylinder drill",
             include_str!("fixtures/p5-later-cuts/k06-cylinder-drill.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "fitted rolling-envelope spline with cylinder",
         ),
         (
             "k07 cone drill",
             include_str!("fixtures/p5-later-cuts/k07-cone-drill.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "cone/cylinder",
         ),
         (
             "k08 sphere dimple",
             include_str!("fixtures/p5-later-cuts/k08-sphere-dimple.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "cone/sphere",
         ),
         (
             "k09 ring groove",
             include_str!("fixtures/p5-later-cuts/k09-ring-groove.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "fitted rolling-envelope spline with torus",
         ),
         (
             "k10 axis section",
             include_str!("fixtures/p5-later-cuts/k10-axis-section.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "fitted rolling-envelope spline with plane",
         ),
         (
             "k11 offset section",
             include_str!("fixtures/p5-later-cuts/k11-offset-section.json"),
-            "numbers.operation-budget",
+            "intersect.traced-pair-required",
             "fitted rolling-envelope spline with plane",
         ),
     ];
@@ -320,7 +320,7 @@ fn later_cuts_refuse_by_naming_what_is_missing() {
             panic!("{name}: expected a refusal");
         };
         assert_eq!(refusal.code, code, "{name}: {}", refusal.detail);
-        assert_eq!(exhausted, code == "numbers.operation-budget", "{name}");
+        assert!(!exhausted, "{name}");
         assert!(
             refusal.detail.contains(detail),
             "{name}: {}",

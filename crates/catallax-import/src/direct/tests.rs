@@ -8,8 +8,14 @@ use crate::fixtures::{BoxFixture, box_step, r};
 fn max_x(solid: &DirectSolid) -> String {
     let body = solid.admission().expect("an edited solid is fitted").body();
     let mut dec = Decider::default();
-    let written =
-        write_fitted(&body.model, body.body, &body.options.tolerance_mm, &mut dec).unwrap();
+    let written = write_fitted(
+        &body.model,
+        body.body,
+        "",
+        &body.options.tolerance_mm,
+        &mut dec,
+    )
+    .unwrap();
     let file = crate::read_step_with_decider(&written.bytes, &dec).unwrap();
     file.solids[0]
         .faces

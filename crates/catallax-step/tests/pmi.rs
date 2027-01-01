@@ -19,7 +19,7 @@ use catallax_step::pmi::{
     PartNotes, Pmi, PositionControl, PositionFrame, PositionSegment, Process, ProjectedZone,
     SavedView, Size, SizeKind, SurfaceTexture, TargetArea, TargetKind, nominals,
 };
-use catallax_step::{StepOptions, write_step_with_pmi};
+use catallax_step::{StepOptions, write_step_with_faces, write_step_with_pmi};
 use catallax_topology::{BodyId, FaceId, Loop, Model, cylinder};
 
 fn q(text: &str) -> Rational {
@@ -2697,6 +2697,52 @@ fn malformed_targets_and_frames_are_refused_before_writing() {
 fn mutate(file: &str, from: &str, to: &str) -> String {
     assert_eq!(file.matches(from).count(), 1, "{from}");
     file.replacen(from, to, 1)
+}
+
+/// NIST's D2MI files list a symmetric tolerance's bounds upper first and give the degree to
+/// thirteen digits.
+#[test]
+fn the_bounds_and_the_degree_other_writers_state_are_read() {
+    let (part, roles) = planar_fixture("10", "2", "2");
+    let mut pmi = planar_pmi(&roles);
+    if let ItemKind::Width { limits, .. } = &mut pmi.items[0].kind {
+        *limits = Some(Limits::Deviations {
+            lower: q("-0.1"),
+            upper: q("0.1"),
+        });
+    }
+    let (file, report) = write(&part, &pmi);
+    let bounds = line_with(&file, &["=TOLERANCE_VALUE("]);
+    let record = file
+        .lines()
+        .find(|line| line.starts_with(&format!("{bounds}=")))
+        .unwrap();
+    let (lower, upper) = record
+        .split_once("TOLERANCE_VALUE(")
+        .and_then(|(_, rest)| rest.strip_suffix(");"))
+        .and_then(|fields| fields.split_once(','))
+        .unwrap();
+    let swapped = format!("{bounds}=TOLERANCE_VALUE({upper},{lower});");
+    let factor = line_with(&file, &["=PLANE_ANGLE_MEASURE_WITH_UNIT("]);
+    let degree = file
+        .lines()
+        .find(|line| line.starts_with(&format!("{factor}=")))
+        .unwrap();
+    let (before, after) = degree.split_once("PLANE_ANGLE_MEASURE(").unwrap();
+    let after = after.split_once(')').unwrap().1;
+    let shorter = format!("{before}PLANE_ANGLE_MEASURE(1.745329251994E-02){after}");
+
+    let other = mutate(&mutate(&file, record, &swapped), degree, &shorter);
+    let other = mutate(
+        &other,
+        "(PLANE_ANGLE_MEASURE(135.)",
+        "(POSITIVE_PLANE_ANGLE_MEASURE(135.)",
+    );
+
+    assert_eq!(
+        sorted(read_planar(&other, &report)),
+        sorted(read_planar(&file, &report))
+    );
 }
 
 /// The entity number of the one line holding all of `parts`.
@@ -6662,19 +6708,6 @@ fn datum_carriers_follow_the_ap242_rules() {
             mutate(&file, &a1, &a1.replace(",.T.,", ",.F.,")),
             "its placed target needs .T.",
         ),
-        // A datum has an empty name and is not product definitional.
-        (
-            mutate(&file, &datum_a, &datum_a.replace(",.F.,", ",.T.,")),
-            "needs an empty name and .F.",
-        ),
-        (
-            mutate(
-                &file,
-                &datum_a,
-                &datum_a.replacen("DATUM(''", "DATUM('A'", 1),
-            ),
-            "needs an empty name and .F.",
-        ),
     ];
     for (broken, reason) in &cases {
         let (back, skipped) = read_back(broken, &report);
@@ -6704,21 +6737,21 @@ fn datum_carriers_follow_the_ap242_rules() {
     assert!(ids(&back).contains(&"Datum C".to_owned()));
     assert!(reasons(&skipped).contains(&format!("its datum feature {feature_b} needs .T.")));
 
-    // A datum reference compartment has an empty name, no description, no
-    // identifier and is not product definitional. Only the composite whose
-    // upper segment holds it goes.
+    // The name, description, flag and identifier of a datum and of a compartment
+    // only label them, and files that fill them in mean the same.
     let id_attribute = format!("#999999=ID_ATTRIBUTE('D',{modified_id});\n");
-    for broken in [
+    for labelled in [
+        mutate(&file, &datum_a, &datum_a.replace(",.F.,", ",.T.,")),
+        mutate(
+            &file,
+            &datum_a,
+            &datum_a.replacen("DATUM(''", "DATUM('A'", 1),
+        ),
         mutate(&file, &modified, &modified.replacen(",.F.,", ",.T.,", 1)),
         mutate(
             &file,
             &modified,
-            &modified.replacen("COMPARTMENT('',$,", "COMPARTMENT('D',$,", 1),
-        ),
-        mutate(
-            &file,
-            &modified,
-            &modified.replacen("COMPARTMENT('',$,", "COMPARTMENT('','D',", 1),
+            &modified.replacen("COMPARTMENT('',$,", "COMPARTMENT('D','D',", 1),
         ),
         mutate(
             &file,
@@ -6726,15 +6759,8 @@ fn datum_carriers_follow_the_ap242_rules() {
             &format!("{id_attribute}ENDSEC;\nEND-ISO"),
         ),
     ] {
-        let (back, skipped) = read_back(&broken, &report);
-        let mut expected = ids(&all_items);
-        expected.retain(|id| id != "Bolt pattern");
-        assert_eq!(ids(&back), expected, "{}", reasons(&skipped));
-        assert!(
-            reasons(&skipped).contains(&format!("compartment {modified_id} needs an empty name")),
-            "{}",
-            reasons(&skipped)
-        );
+        let (back, skipped) = read_back(&labelled, &report);
+        assert_eq!(ids(&back), ids(&all_items), "{}", reasons(&skipped));
     }
 }
 
@@ -7458,4 +7484,46 @@ fn a_later_unreadable_trim_does_not_veto_a_free_projection() {
             .unwrap_err()
             .contains("axis meets a closed end")
     );
+}
+
+#[test]
+fn the_written_number_of_each_face_is_the_one_its_information_names() {
+    let bracket = bracket();
+    let feature = bracket.planes(2, "0");
+    let pmi = Pmi {
+        items: vec![item(
+            "A",
+            ItemKind::Datum(Datum {
+                letter: "A".into(),
+                feature: feature.clone(),
+            }),
+        )],
+        part: PartNotes::default(),
+        views: Vec::new(),
+    };
+    let mut bytes = Vec::new();
+    let (_, faces) = write_step_with_faces(
+        &bracket.model,
+        bracket.body,
+        &StepOptions::default(),
+        &pmi,
+        &mut Decider::default(),
+        &mut bytes,
+    )
+    .unwrap()
+    .value;
+    assert!(bracket.faces().iter().all(|face| faces.contains_key(face)));
+    let read = read_step_pmi(&bytes).unwrap();
+    let ItemKind::Datum(datum) = &read.pmi.items[0].kind else {
+        panic!("a datum was written");
+    };
+    let mut named: Vec<_> = feature
+        .iter()
+        .flat_map(|face| &faces[face])
+        .map(|number| format!("#{number}"))
+        .collect();
+    named.sort();
+    let mut read = datum.feature.clone();
+    read.sort();
+    assert_eq!(read, named);
 }

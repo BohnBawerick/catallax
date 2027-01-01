@@ -33,6 +33,8 @@ pub(super) struct Bridged<'a, C> {
     held: [[f64; 2]; 2],
     /// Its corners that are no such lines, along each axis.
     corners: [Vec<f64>; 2],
+    /// Those that the part of it ends at, where the surface goes on beyond.
+    last: [Vec<f64>; 2],
     /// How far beside a line a place is that is no longer on it.
     beside: Uv,
     /// How near a line a place is that is on it.
@@ -66,6 +68,7 @@ impl<'a, C: SurfaceSamples> Bridged<'a, C> {
             ways: [Vec::new(), Vec::new()],
             held: [[f64::NEG_INFINITY, f64::INFINITY]; 2],
             corners: [Vec::new(), Vec::new()],
+            last: [Vec::new(), Vec::new()],
             beside: wide.map(|wide| wide * BESIDE),
             near: wide.map(|wide| wide * NEAR),
             same: chord / 8.0,
@@ -91,6 +94,8 @@ impl<'a, C: SurfaceSamples> Bridged<'a, C> {
             let mut corners = within(carrier.corners(axis), 0.0);
             corners.retain(inner);
             all.corners[axis] = corners;
+            all.last[axis] = within(carrier.corners(axis), near);
+            all.last[axis].retain(|at| !inner(at));
             let across = [low[1 - axis], high[1 - axis]];
             let stations: Vec<f64> = carrier
                 .pieces(1 - axis, across)
@@ -172,6 +177,13 @@ impl<'a, C: SurfaceSamples> Bridged<'a, C> {
     /// Where the strips begin and end along an axis.
     pub(super) fn ends(&self, axis: usize) -> impl Iterator<Item = f64> + '_ {
         self.ways[axis].iter().flat_map(|way| way.at)
+    }
+
+    /// The ends of an axis at which the surface can turn sharply and go on.
+    pub(super) fn turning_ends(&self, axis: usize) -> impl Iterator<Item = f64> + '_ {
+        self.last[axis]
+            .iter()
+            .map(move |own| self.moved(axis, *own))
     }
 
     /// The place in the chart of a parameter of the surface that is on no line.

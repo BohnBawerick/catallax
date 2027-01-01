@@ -946,14 +946,17 @@ impl EditSolid {
 
 /// Writes a body that was measured within `within` millimetres, and opens it from the
 /// written bytes. The file states no more than that, unless the body's own tolerances are
-/// wider.
+/// wider. The solid and its product get the name, and an empty one is `part`.
 pub fn write_fitted(
     model: &Model,
     body: BodyId,
+    name: &str,
     within: &Rational,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
-    EditSolid::of_model_within(model, body, within, dec)?.publish(dec)
+    EditSolid::of_model_within(model, body, within, dec)?
+        .named(name)
+        .publish(dec)
 }
 
 /// Writes one body of an opened file, a solid or an open sheet, and opens it from the

@@ -279,9 +279,22 @@ pub(crate) struct PartDocument {
     pub(crate) description: &'static [&'static str],
     pub(crate) report: StepReport,
     pub(crate) check_publish_deadline: bool,
+    /// The `ADVANCED_FACE` entities each model face was written as.
+    pub(crate) faces: std::collections::BTreeMap<catallax_topology::FaceId, Vec<Id>>,
 }
 
 impl PartDocument {
+    /// The number each model face's entities have in the file.
+    pub(crate) fn face_numbers(
+        &self,
+    ) -> std::collections::BTreeMap<catallax_topology::FaceId, Vec<u64>> {
+        let number = self.graph.places(&self.layout);
+        self.faces
+            .iter()
+            .map(|(&face, ids)| (face, ids.iter().map(|&id| number(id)).collect()))
+            .collect()
+    }
+
     pub(crate) fn file(&self, name: &str) -> String {
         render(&self.graph, &self.layout, name, self.description)
     }

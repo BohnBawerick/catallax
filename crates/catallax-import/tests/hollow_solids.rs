@@ -68,7 +68,7 @@ fn shells(solid: &DirectSolid) -> Vec<usize> {
 fn saved(solid: &DirectSolid) -> Vec<u8> {
     let body = solid.admission().expect("an edited solid is fitted").body();
     let dec = &mut Decider::default();
-    let file = write_fitted(&body.model, body.body, &body.options.tolerance_mm, dec).unwrap();
+    let file = write_fitted(&body.model, body.body, "", &body.options.tolerance_mm, dec).unwrap();
     file.bytes.clone()
 }
 

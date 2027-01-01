@@ -31,13 +31,13 @@ pub use measure::nominals;
 pub use position::{DatumRef, PositionControl, PositionFrame, PositionSegment, ProjectedZone};
 pub use target::{DatumTarget, TargetArea, TargetKind, off_face};
 pub use view::{Camera, SavedView, unique_view_names};
-pub(crate) use write::emit;
 pub use write::{
     BEVEL_ANGLE, CHAMFER, COMPOSITE, COMPOSITE_STANDARD, COUNTERBORE, COUNTERSINK, DATUM_TARGET,
     EDGE_BREAK, FIRST_SIDE, HEAD_DEPTH, HEAD_DIAMETER, HOLE_DEPTH, HOLE_PILOT, INCLUDED_ANGLE,
     KNURL, MAX_SETBACK, MIN_SETBACK, ORIENTATION, SECOND_SIDE, SEMANTIC_TEXT, TARGET_DIAMETER,
     TARGET_LENGTH, TARGET_WIDTH, THREAD, THREAD_DEPTH, THROUGH, WIDTH,
 };
+pub(crate) use write::{HeldFaces, emit, emit_stated};
 
 fn decimal_direction(at: &[Rational; 3]) -> [Rational; 3] {
     if at.iter().all(|value| value.to_decimal_exact().is_some()) {

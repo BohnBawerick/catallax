@@ -63,6 +63,15 @@ impl Prepared {
         }
     }
 
+    /// The source face of each face this copy replaced or added.
+    pub(crate) fn written_sources(&self) -> BTreeMap<FaceId, FaceId> {
+        let mut sources = self.source_faces();
+        for (source, added) in &self.added {
+            sources.extend(added.iter().map(|face| (*face, *source)));
+        }
+        sources
+    }
+
     /// The source face of each face this copy replaced.
     pub(crate) fn source_faces(&self) -> BTreeMap<FaceId, FaceId> {
         self.face_map

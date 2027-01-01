@@ -1,9 +1,9 @@
 //! One B-rep recipe step and its effects on the build.
 //!
-//! [`run`] builds one step from the values and records that earlier steps
-//! published. Its [`Outcome`] holds the value the step made, what it appends
-//! to the records carried from step to step, and which records it read. A
-//! refusal comes back as the step's outward refusal. The step never changes a
+//! [`build`] builds one step from the values and records that earlier steps
+//! published. An [`Outcome`] holds the value the step made, what it appends
+//! to the records carried from step to step, and which records it read.
+//! `evaluate_ways.rs` chooses how a step is built and words its refusal. The step never changes a
 //! published record in place: the evaluator publishes each outcome in step
 //! order and keeps the checkpoints.
 //!
@@ -15,6 +15,7 @@
 //! (`Model::watch`), and a step's model additions can be replayed onto a
 //! grown model (`Model::replay`); reuse of a step outcome builds on both.
 
+use super::ways::Way;
 use super::*;
 use crate::{chamfer::ChamferDefinition, fillet::FilletDefinition};
 use catallax_recipe::{Origin, Step};
@@ -74,6 +75,14 @@ pub(super) struct Effects {
 }
 
 impl Effects {
+    /// What a step that made `changes` touched.
+    pub(super) fn made(inputs: &Inputs<'_>, changes: &Changes) -> Self {
+        Self {
+            reads: inputs.records.read.get(),
+            writes: changes.written(),
+        }
+    }
+
     /// The records `op` may read or append to, declared before it runs.
     pub(super) fn of(op: &Operation) -> Self {
         use Record::{Chamfers, Consumed, Fillets, StandIns};
@@ -181,7 +190,7 @@ pub(super) enum Value {
 }
 
 impl Value {
-    fn body(&self) -> Option<BodyId> {
+    pub(super) fn body(&self) -> Option<BodyId> {
         match self {
             Self::Body(value) | Self::Mesh(value, _) | Self::Import(value, ..) => Some(value.body),
             Self::Nothing | Self::Profile(_) | Self::Path(_) | Self::Numerical => None,
@@ -222,272 +231,11 @@ pub(super) struct Outcome {
     pub(super) effects: Effects,
 }
 
-/// Builds one step. A refusal is the step's outward refusal: a fillet or
-/// distance feature that found no contact reports an unknown radius limit.
-pub(super) fn run(
-    recipe: &Recipe,
-    files: &ImportFiles<'_>,
-    modes: &mut Modes<'_, '_>,
-    step: &Step,
-    inputs: &Inputs<'_>,
-    model: &mut Model,
-    dec: &mut Decider,
-) -> Result<Outcome, Refusal> {
-    let span = catallax_numbers::OperationSpan::begin("brep", &step.id, step.op.name(), dec);
-    let mut changes = Changes::default();
-    // The exact steps have no construction for many edges of an opened part, and
-    // no end within the allowance for some steps on one. The part is a solid like
-    // any other, so the step goes on within a stated tolerance, as it does on a
-    // part that opened with one. A request that contradicts itself is refused
-    // whatever builds it, and is not tried again. Nor is a step that the
-    // construction within a tolerance has refused already.
-    if let Some(context) = modes.numerical.as_deref_mut() {
-        context.tried = None;
-    }
-    let goes_on = modes
-        .numerical
-        .as_deref()
-        .is_some_and(|context| context.goes_on(step, recipe));
-    let mut exact = |modes: &mut Modes<'_, '_>, model: &mut Model, dec: &mut Decider| {
-        build(recipe, files, modes, step, inputs, &mut changes, model, dec)
-    };
-    let mut result = if goes_on {
-        // What the refused attempt charged is left to the second construction.
-        catallax_numbers::refund_on_refusal(|| exact(modes, model, dec))
-    } else {
-        exact(modes, model, dec)
-    };
-    let again = match (&result, modes.numerical.as_deref_mut()) {
-        (Err(refusal), Some(context))
-            if goes_on
-                && context.tried.is_none()
-                && !own_fault(refusal)
-                && refusal
-                    .undecided()
-                    .is_none_or(|cause| cause.code != "numbers.deadline") =>
-        {
-            Some(context.edited_step(step, inputs, model, dec))
-        }
-        _ => None,
-    };
-    match again {
-        Some(Ok(true)) => {
-            changes = Changes::default();
-            result = Ok(Value::Numerical);
-        }
-        Some(Err(within)) => {
-            let within = tolerant::from_edit(within, step);
-            result = result.map_err(|exact| neither(exact, within));
-        }
-        Some(Ok(false)) | None => {}
-    }
-    span.finish(
-        dec,
-        result.as_ref().err(),
-        result
-            .as_ref()
-            .ok()
-            .and_then(Value::body)
-            .map(|id| &model.body(id).marks),
-    );
-    let value = result.map_err(|refusal| outward(&step.op, refusal))?;
-    Ok(Outcome {
-        value,
-        effects: Effects {
-            reads: inputs.records.read.get(),
-            writes: changes.written(),
-        },
-        changes,
-    })
-}
-
-/// Whether a step was refused for what it asks, which no other construction
-/// can make good: a radius law that names several edges, an
-/// edge given its two distances both ways, a size that is not positive.
-///
-/// A point that is as near to two edges is not among these. Whether it is
-/// depends on how the file cuts its edges: a point at the place where a file
-/// cuts one edge in two is as near to both pieces, and the construction
-/// within a tolerance joins the pieces before it chooses. Where the point is
-/// as near to two edges that are two, that construction says so too.
-pub(super) fn own_fault(refusal: &Refusal) -> bool {
-    matches!(
-        refusal.code,
-        "fillet.ambiguous-edge"
-            | "chamfer.ambiguous-order"
-            | "chamfer.conflicting-distances"
-            | "fillet.non-positive-radius"
-            // The exact side proves the edge shorter than the setback, by what
-            // no construction in floating point can see.
-            | "fillet.setback-too-long"
-            | "chamfer.non-positive-distance"
-            | "distance.non-positive-thickness"
-            | "import.invalid-decision"
-            | "import.source-solid"
-            | "hole.invalid-angle"
-            | "hole.non-positive-diameter"
-            | "hole.non-positive-depth"
-            | "hole.non-positive-head-depth"
-            | "hole.head-too-small"
-            | "hole.zero-direction"
-    )
-}
-
-/// The refusal of a step that the exact builders refused and the
-/// construction within a tolerance refused too.
-///
-/// An attempt that ran out of work or time decided nothing, and is reported
-/// as it is: the exact refusal before it would say the step cannot be built.
-/// So is a request that contradicts itself.
-/// A strip or a wall too large for the part is the request's own limit, found at a
-/// place, so its code and place stand, with the exact refusal before them.
-/// For any other the exact code stands, as it does without an opened file,
-/// and the detail says what the second construction found.
-fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
-    // What a step asks that contradicts itself is so whoever finds it.
-    if within.undecided().is_some() || own_fault(&within) {
-        return within;
-    }
-    // Where the exact builders know what the round runs into or how large it
-    // may be, that is what the caller can act on: their refusal stands as it
-    // is, and what the other construction found is kept as its cause.
-    if ["; reaches face ", "; radius limit "]
-        .iter()
-        .any(|known| exact.detail.contains(known))
-    {
-        return exact.with_cause(within);
-    }
-    if within.code == catallax_import::tolerant::edit::TOO_THICK {
-        if exact.code == within.code {
-            // One plain sentence for the same too-thick answer: the exact
-            // limit when it is known, else the one found within a tolerance.
-            if exact.detail.contains("the largest that works is") {
-                within.detail.clone_from(&exact.detail);
-            }
-            return within.with_cause(exact);
-        }
-        within.detail = format!(
-            "exact path refused: {}; within a tolerance: {}",
-            exact.detail, within.detail
-        );
-        return within.with_cause(exact);
-    }
-    if matches!(
-        within.code,
-        "fillet.radius-too-large" | "chamfer.tolerant-clearance"
-    ) {
-        within.detail = format!(
-            "exact path refused: {}; within a tolerance: {}",
-            exact.detail, within.detail
-        );
-        return within.with_cause(exact);
-    }
-    exact.detail = format!(
-        "{}; within a tolerance the step refused: {}",
-        exact.detail, within.detail
-    );
-    exact.with_cause(within)
-}
-
-/// Runs a fillet's exact builders, and with the numerical continuation hands
-/// a refusal of theirs to `fitted`. `None` means the fitted body was built.
-///
-/// The exact builders are an optional proof of the same fillet: a body they
-/// finish is the exact result, charged as it always was. A refusal of theirs
-/// is no verdict on the fillet and returns what it charged, so the
-/// rolling-ball construction keeps the whole allowance it found. The one
-/// exception is a fillet that construction cannot build
-/// (`numerical_fillet::fitted_verdict`), whose verdict stands at once. With
-/// `capped`, the attempt runs under the cap of its tier, which the builders
-/// set once they have resolved their selection (`predictor.rs`): reaching it
-/// is a refusal of the attempt like any other. Without it, the attempt runs
-/// to its own end, so its answer and its refusal stay those of the exact
-/// builders alone.
-fn exact_or_fitted<T>(
-    numerical: Option<&mut numerical_fillet::Context>,
-    capped: bool,
-    step: &Step,
-    model: &mut Model,
-    dec: &mut Decider,
-    mut exact: impl FnMut(&mut Model, &mut Decider) -> Result<T, Refusal>,
-    fitted: impl FnOnce(
-        &mut numerical_fillet::Context,
-        &Model,
-        Refusal,
-        &mut Decider,
-    ) -> Result<(), Refusal>,
-) -> Result<Option<T>, Refusal> {
-    let Some(context) = numerical else {
-        return exact(model, dec).map(Some);
-    };
-    let work = catallax_numbers::current_operation_work;
-    // Everything counted for the request so far: refunded work only grows,
-    // so this never falls.
-    let counted = || {
-        let work = work();
-        work.used + work.refunded + work.uncharged
-    };
-    let (used, refunded, before) = (work().used, work().refunded, counted());
-    let attempt = if capped {
-        catallax_numbers::capped_attempt(|| exact(model, dec))
-    } else {
-        catallax_numbers::refund_on_refusal(|| exact(model, dec))
-    };
-    match attempt {
-        Ok(result) => {
-            crate::predictor::record(
-                &step.id,
-                crate::predictor::Path::Exact,
-                work().used - used,
-                counted() - before,
-            );
-            Ok(Some(result))
-        }
-        Err(refusal) => {
-            let attempt = work().refunded - refunded;
-            // Where the fitted construction cannot build the fillet, its
-            // verdict stands without the allowance being spent on it again.
-            let built = match numerical_fillet::fitted_verdict(&step.op, &refusal) {
-                None => fitted(context, model, refusal, dec),
-                Some(verdict) => Err(verdict),
-            };
-            crate::predictor::record(
-                &step.id,
-                if built.is_ok() {
-                    crate::predictor::Path::Fitted
-                } else {
-                    crate::predictor::Path::Refused
-                },
-                attempt,
-                counted() - before,
-            );
-            built.map(|()| None)
-        }
-    }
-}
-
-fn outward(op: &Operation, refusal: Refusal) -> Refusal {
-    let limit_feature = matches!(
-        op,
-        Operation::Fillet { .. }
-            | Operation::FilletVariable { .. }
-            | Operation::FilletG2 { .. }
-            | Operation::Shell { .. }
-            | Operation::Thicken { .. }
-    );
-    let contact_refusal = refusal.code.starts_with("fillet.")
-        || refusal.code.starts_with("shapes.rolling-")
-        || refusal.code.starts_with("distance.")
-        || refusal.code.starts_with("offset.");
-    if limit_feature && contact_refusal && refusal.undecided().is_none() {
-        crate::refusal_limit::unknown(refusal)
-    } else {
-        refusal
-    }
-}
-
+/// Builds one step from exact bodies, `way` exactly or with fitted faces. A step
+/// that reads a body with tolerances never gets here (`evaluate_ways.rs`).
 #[allow(clippy::too_many_arguments)]
-fn build(
+pub(super) fn build(
+    way: Way,
     recipe: &Recipe,
     files: &ImportFiles<'_>,
     modes: &mut Modes<'_, '_>,
@@ -553,23 +301,6 @@ fn build(
         numerical_sweep,
         numerical,
     } = modes;
-    if let Some(context) = numerical.as_deref_mut() {
-        // An imported part that is not exact, what is built on one, and
-        // steps on any body with tolerant entities.
-        if context.tolerant_step(step, inputs, model, dec)? {
-            return Ok(Value::Numerical);
-        }
-        // And so do a bend and a twist of a fitted body, which is refitted.
-        if let Operation::Twist { body, .. } | Operation::Bend { body, .. } = &step.op
-            && context.has(body)
-        {
-            let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
-            let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
-            context.deform_held(body, &warp, &bounds, &step.id, dec)?;
-            return Ok(Value::Numerical);
-        }
-        context.exact_inputs(step)?;
-    }
     if let Some((body, radius)) = crate::stock::build(model, &step.op, &step.id, dec)? {
         return Ok(Value::Body(BodyValue { body, radius }));
     }
@@ -1385,7 +1116,7 @@ fn build(
             fit,
         } => {
             let target = &bodies[body];
-            let exact = |model: &mut Model, dec: &mut Decider| {
+            let mut exact = |model: &mut Model, dec: &mut Decider| {
                 let closure = corner.unwrap_or(catallax_recipe::FilletCorner::Cliff);
                 if let Some(catallax_recipe::FilletOverflow::KeepNeighbours(limits)) = overflow {
                     crate::fillet_build::fillet_setback::build(
@@ -1435,17 +1166,12 @@ fn build(
                     dec,
                 )
             };
-            let Some((body, definitions)) = exact_or_fitted(
-                numerical.as_deref_mut(),
-                true,
-                step,
-                model,
-                dec,
-                exact,
-                fitted,
-            )?
-            else {
-                return Ok(Value::Numerical);
+            let (body, definitions) = match (way, numerical.as_deref_mut()) {
+                (Way::Fitted(why), Some(context)) => {
+                    fitted(context, model, why, dec)?;
+                    return Ok(Value::Numerical);
+                }
+                _ => exact(model, dec)?,
             };
             changes.fillets.extend(definitions);
             BodyValue {
@@ -1461,7 +1187,7 @@ fn build(
                     maximum = maximum.max(radius.clone());
                 }
             }
-            let exact = |model: &mut Model, dec: &mut Decider| {
+            let mut exact = |model: &mut Model, dec: &mut Decider| {
                 crate::fillet_build::build_variable(
                     model,
                     target.body,
@@ -1494,17 +1220,12 @@ fn build(
                     dec,
                 )
             };
-            let Some((body, definitions)) = exact_or_fitted(
-                numerical.as_deref_mut(),
-                false,
-                step,
-                model,
-                dec,
-                exact,
-                fitted,
-            )?
-            else {
-                return Ok(Value::Numerical);
+            let (body, definitions) = match (way, numerical.as_deref_mut()) {
+                (Way::Fitted(why), Some(context)) => {
+                    fitted(context, model, why, dec)?;
+                    return Ok(Value::Numerical);
+                }
+                _ => exact(model, dec)?,
             };
             changes.fillets.extend(definitions);
             BodyValue {
@@ -1552,17 +1273,12 @@ fn build(
                     dec,
                 )
             };
-            let Some(body) = exact_or_fitted(
-                numerical.as_deref_mut(),
-                false,
-                step,
-                model,
-                dec,
-                exact,
-                fitted,
-            )?
-            else {
-                return Ok(Value::Numerical);
+            let body = match (way, numerical.as_deref_mut()) {
+                (Way::Fitted(why), Some(context)) => {
+                    fitted(context, model, why, dec)?;
+                    return Ok(Value::Numerical);
+                }
+                _ => exact(model, dec)?,
             };
             BodyValue {
                 body,
@@ -1803,17 +1519,12 @@ fn build(
                     dec,
                 )
             };
-            let Some(result) = exact_or_fitted(
-                numerical.as_deref_mut(),
-                false,
-                step,
-                model,
-                dec,
-                exact,
-                fitted,
-            )?
-            else {
-                return Ok(Value::Numerical);
+            let result = match (way, numerical.as_deref_mut()) {
+                (Way::Fitted(why), Some(context)) => {
+                    fitted(context, model, why, dec)?;
+                    return Ok(Value::Numerical);
+                }
+                _ => exact(model, dec)?,
             };
             BodyValue {
                 body: crate::distance_build::inherit_marks(model, input.body, result),
@@ -1874,17 +1585,12 @@ fn build(
                     dec,
                 )
             };
-            let Some(result) = exact_or_fitted(
-                numerical.as_deref_mut(),
-                false,
-                step,
-                model,
-                dec,
-                exact,
-                fitted,
-            )?
-            else {
-                return Ok(Value::Numerical);
+            let result = match (way, numerical.as_deref_mut()) {
+                (Way::Fitted(why), Some(context)) => {
+                    fitted(context, model, why, dec)?;
+                    return Ok(Value::Numerical);
+                }
+                _ => exact(model, dec)?,
             };
             BodyValue {
                 body: crate::distance_build::inherit_marks(model, input.body, result),
@@ -2315,44 +2021,5 @@ mod tests {
                 "{step}"
             );
         }
-    }
-
-    /// What a step says when both of its constructions refuse.
-    #[test]
-    fn a_second_refusal_is_not_thrown_away() {
-        let exact = || Refusal::new("fillet.unsupported-topology", "no exact strip");
-        // An attempt that ran out decided nothing, and says so.
-        let spent = catallax_numbers::NotExact {
-            bound: Rational::from_i64(1),
-            code: "numbers.budget-exhausted",
-            detail: "out of work".into(),
-        };
-        let ran_out = Refusal::from(spent);
-        let both = neither(exact(), ran_out.clone());
-        assert_eq!(both, ran_out);
-        assert!(both.undecided().is_some());
-        // A strip too large keeps its code and its place.
-        let large = Refusal::new("fillet.radius-too-large", "near (1.0000, 2.0000, 3.0000)");
-        let both = neither(exact(), large);
-        assert_eq!(both.code, "fillet.radius-too-large");
-        assert_eq!(both.causes()[0].code, "fillet.unsupported-topology");
-        assert!(both.detail.ends_with("near (1.0000, 2.0000, 3.0000)"));
-        // Any other leaves the exact code and adds what it found.
-        let other = Refusal::new("tolerant.gate", "a face crosses itself");
-        let both = neither(exact(), other);
-        assert_eq!(both.code, "fillet.unsupported-topology");
-        assert_eq!(both.causes()[0].code, "tolerant.gate");
-        assert!(both.detail.contains("a face crosses itself"));
-        // A request that contradicts itself is told so, whichever finds it.
-        let torn = Refusal::new("chamfer.conflicting-distances", "two references");
-        assert_eq!(neither(exact(), torn.clone()), torn);
-        // And it is not built another way.
-        assert!(own_fault(&Refusal::new(
-            "chamfer.conflicting-distances",
-            ""
-        )));
-        assert!(!own_fault(&exact()));
-        // A point as near to two edges may be at a cut of one edge.
-        assert!(!own_fault(&Refusal::new("recipe.ambiguous-reference", "")));
     }
 }

@@ -206,7 +206,8 @@ pub fn mesh_body(
     options: &MeshOptions,
     dec: &mut Decider,
 ) -> Answered<Mesh> {
-    let answer = mesh_body_apart(model, body, options, dec)?;
+    let answer = mesh_body_apart(model, body, options, dec)
+        .map_err(|refusal| no_proof_within(model, body, refusal))?;
     let Some(joined) = answer.value.joined() else {
         return Ok(answer);
     };
@@ -231,6 +232,22 @@ pub fn mesh_body(
         }
         _ => answer,
     })
+}
+
+/// Names the drawing that a body within a tolerance has, where no mesh of it is proved.
+fn no_proof_within(model: &Model, body: BodyId, mut refusal: Refusal) -> Refusal {
+    let spent = [
+        "numbers.operation-budget",
+        "numbers.deadline",
+        "numbers.cancelled",
+    ];
+    if model.largest_tolerance(body).is_some() && !spent.contains(&refusal.code) {
+        refusal.detail = format!(
+            "no mesh of this body is proved, which is within a tolerance; `preview_body` draws it. {}",
+            refusal.detail
+        );
+    }
+    refusal
 }
 
 /// [`mesh_body`] with every corner as it was sampled.

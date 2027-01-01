@@ -42,9 +42,17 @@ fn max_x(solid: &DirectSolid) -> String {
     let mut dec = Decider::default();
     let bytes = if let Some(fitted) = solid.admission() {
         let body = fitted.body();
-        write_fitted(&body.model, body.body, &body.options.tolerance_mm, &mut dec)
-            .unwrap()
-            .bytes
+        let (name, within) = (fitted.name(), &body.options.tolerance_mm);
+        let file = write_fitted(&body.model, body.body, name, within, &mut dec).unwrap();
+        // The solid keeps the name that it has in its source.
+        let bare = name.trim_start_matches('#');
+        assert!(!bare.is_empty() && name == solid.source_body_name());
+        let text = String::from_utf8_lossy(&file.bytes);
+        assert!(
+            text.contains(&format!("MANIFOLD_SOLID_BREP('{name}'")),
+            "{name}"
+        );
+        file.bytes
     } else if let Some(stated) = solid.stated() {
         stated.bytes.clone()
     } else {
@@ -248,6 +256,7 @@ fn inherited_line_gap_is_bounded_and_reconstructed_before_step_export() {
         let file = write_fitted(
             &body.model,
             body.body,
+            "",
             &body.options.tolerance_mm,
             &mut Decider::default(),
         )
@@ -390,6 +399,7 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
             write_fitted(
                 &body.model,
                 body.body,
+                "",
                 &body.options.tolerance_mm,
                 &mut Decider::default(),
             )
@@ -606,6 +616,7 @@ fn edited(solid: &DirectSolid, edit: Edit) -> DirectSolid {
     write_fitted(
         &body.model,
         body.body,
+        "",
         &body.options.tolerance_mm,
         &mut Decider::default(),
     )

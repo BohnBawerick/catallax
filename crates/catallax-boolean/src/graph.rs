@@ -2968,12 +2968,15 @@ fn face_pair(
                     return Ok(());
                 }
                 // Supports with no known section still have none where the
-                // finite faces are apart. A pair the traced pass may answer
-                // takes this wider box proof only next to a fitted band, so
-                // it keeps its path and its work.
-                if (refusal.code == "intersect.unsupported-pair"
-                    || refusal.code == "intersect.traced-pair-required"
-                        && pass.trimmed.has_fitted_band())
+                // finite faces are apart. A pair whose meeting may have a
+                // closed form is asked for that first, except next to a
+                // fitted band.
+                let ask_boxes =
+                    refusal.code == "intersect.unsupported-pair" || pass.trimmed.has_fitted_band();
+                if matches!(
+                    refusal.code,
+                    "intersect.traced-pair-required" | "intersect.unsupported-pair"
+                ) && ask_boxes
                     && pass.trimmed.separated(model, fa, fb, dec)
                 {
                     return Ok(());
@@ -2998,10 +3001,16 @@ fn face_pair(
                 {
                     return Err(named_pair(model, sa, sb, refusal));
                 }
-                match catallax_intersect::intersect_surfaces_traced(model.geom_mut(), sa, sb, dec) {
+                match catallax_intersect::intersect_surfaces_closed(model.geom_mut(), sa, sb, dec) {
                     Ok(answer) => answer,
                     Err(error) => {
-                        let refusal = if error.code == "intersect.unsupported-pair" {
+                        if !ask_boxes && pass.trimmed.separated(model, fa, fb, dec) {
+                            return Ok(());
+                        }
+                        let refusal = if matches!(
+                            error.code,
+                            "intersect.traced-pair-required" | "intersect.unsupported-pair"
+                        ) {
                             refusal
                         } else {
                             error

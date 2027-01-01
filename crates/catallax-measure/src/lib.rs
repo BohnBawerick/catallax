@@ -53,6 +53,7 @@ pub mod distance;
 mod edge;
 mod engine;
 mod entity;
+mod fitted;
 pub use bounds::BoundingBox;
 mod integrate;
 mod junction;
@@ -71,6 +72,8 @@ mod torus;
 mod trimmed_patch;
 /// The weight of any closed solid over its real faces, with a stated error.
 pub mod weigh;
+
+pub use fitted::MEASURED_MARK;
 
 pub use entity::{PairEntity, PairRequest};
 pub use offset_prism::{
@@ -540,6 +543,9 @@ pub fn mass_properties(
     dec: &mut Decider,
 ) -> Answered<MassProperties> {
     require_solid(model, body)?;
+    if let Some(fitted) = fitted::of(model, body, accuracy, dec)? {
+        return fitted.whole();
+    }
     // A turn by an angle puts the same few roots into every coordinate.
     catallax_numbers::reuse_operation_enclosures();
     let mut traces = engine::TraceCache::grouped();
@@ -680,6 +686,10 @@ pub fn volume_area_centroid(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<VolumeAreaCentroid> {
+    require_solid(model, body)?;
+    if let Some(fitted) = fitted::of(model, body, accuracy, dec)? {
+        return fitted.base();
+    }
     base_properties(
         model,
         body,
@@ -856,6 +866,9 @@ pub fn centroid(
     dec: &mut Decider,
 ) -> Answered<Option<[Enclosure; 3]>> {
     require_solid(model, body)?;
+    if let Some(fitted) = fitted::of(model, body, accuracy, dec)? {
+        return fitted.centroid();
+    }
     accuracy.validate();
     // A fitted blend's centre is the junction's, which encloses both the exact
     // definition and the fitted carriers, as `volume_area_centroid` states it.
@@ -903,6 +916,9 @@ pub fn inertia(
     dec: &mut Decider,
 ) -> Answered<Option<InertiaTensor>> {
     require_solid(model, body)?;
+    if let Some(fitted) = fitted::of(model, body, accuracy, dec)? {
+        return fitted.inertia();
+    }
     if let Some(junction) = junction::of(model, body)? {
         junction.refuse_second_moments()?;
         accuracy.validate();
@@ -1142,6 +1158,9 @@ pub fn volume(
     dec: &mut Decider,
 ) -> Answered<Enclosure> {
     require_solid(model, body)?;
+    if let Some(fitted) = fitted::of(model, body, accuracy, dec)? {
+        return fitted.volume();
+    }
     let body = source_of(model, body)?.map_or(body, |(source, _)| source);
     if let Some(cell) = catallax_topology::DraftedCylinder::of_body(model, body, dec)? {
         accuracy.validate();
@@ -1183,6 +1202,9 @@ pub fn area(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<Enclosure> {
+    if let Some(fitted) = fitted::of(model, body, accuracy, dec)? {
+        return fitted.area();
+    }
     let body = source_of(model, body)?.map_or(body, |(source, _)| source);
     scalar(
         model,

@@ -1098,6 +1098,14 @@ impl<'a> Side<'a> {
         self.bed().inward(i, p, w)
     }
 
+    /// The radius of the ball that the round has beside a point of its edge.
+    pub fn radius_at(&self, p: V) -> Option<f64> {
+        match &self.law {
+            Some(law) => Some(law.radius(p)),
+            None => self.blend.ball(),
+        }
+    }
+
     pub fn section(&self, t: f64) -> Option<Section> {
         self.bed().section(t)
     }

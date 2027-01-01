@@ -54,7 +54,7 @@ pub(super) fn divided(
 ) -> Result<Division, Refusal> {
     let lines: Vec<Line> = strips.lines.iter().map(|(line, _)| *line).collect();
     let parted = parted(read, face, &lines, dec)?;
-    let surface = &read.solid.faces[face].surface;
+    let surface = &read.solid.faces()[face].surface;
     let turns = surface.periods();
     let mut stays = Vec::new();
     for (k, part) in parted.parts.iter().enumerate() {

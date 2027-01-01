@@ -1489,16 +1489,20 @@ mod tests {
     }
 
     fn chart_of(solid: &Solid, face: usize, visits: &Visits) -> Chart {
-        let uses = || solid.faces[face].loops.iter().flatten();
+        let uses = || solid.faces()[face].loops.iter().flatten();
         let pieces = uses().map(|u| {
-            let e = &solid.edges[u.edge];
+            let e = &solid.edges()[u.edge];
             (u.edge, Arc::clone(&e.curve), e.range)
         });
         let sides = uses().map(|u| (u.edge, u.forward)).collect();
-        let corners = |edge: usize| solid.edges[edge].ends.map(|v| (v, solid.vertices[v].tol));
-        let loose = |edge: usize| solid.edges[edge].tol;
+        let corners = |edge: usize| {
+            solid.edges()[edge]
+                .ends
+                .map(|v| (v, solid.vertices()[v].tol))
+        };
+        let loose = |edge: usize| solid.edges()[edge].tol;
         Chart::new(
-            &solid.faces[face],
+            &solid.faces()[face],
             pieces,
             sides,
             &corners,
@@ -1518,8 +1522,8 @@ mod tests {
         let (near, all) = (Visits::default(), Visits::default());
         let order = std::sync::atomic::Ordering::Relaxed;
         let mut paths = 0;
-        for face in 0..body.faces.len() {
-            if body.faces[face].loops.is_empty() {
+        for face in 0..body.faces().len() {
+            if body.faces()[face].loops.is_empty() {
                 continue;
             }
             let charts = [chart_of(&body, face, &near), chart_of(&body, face, &all)];
@@ -1591,17 +1595,17 @@ mod tests {
         let bore = rod([0.0, 0.0, -5.0], up, inner, 20.0);
         let tube = boolean(&rod([0.0; 3], up, outer, 10.0), &bore, Kind::Subtract, dec);
         let tube = tube.expect("a tube");
-        assert_eq!(tube.faces.len(), 4);
+        assert_eq!(tube.faces().len(), 4);
         for (face, first) in (0..4).flat_map(|face| [(face, 0), (face, 1)]) {
-            let f = &tube.faces[face];
+            let f = &tube.faces()[face];
             // A wall is cut open along a line, which is no boundary of it.
-            let whole = |u: &&Use| tube.edges[u.edge].ends[0] == tube.edges[u.edge].ends[1];
+            let whole = |u: &&Use| tube.edges()[u.edge].ends[0] == tube.edges()[u.edge].ends[1];
             let rims: Vec<Use> = f.loops.iter().flatten().filter(whole).copied().collect();
             assert_eq!(rims.len(), 2, "face {face}");
             let mut pieces = Vec::new();
             let mut mine: Vec<Side> = Vec::new();
             for u in [rims[first], rims[1 - first]] {
-                let e = &tube.edges[u.edge];
+                let e = &tube.edges()[u.edge];
                 let cuts = if u == rims[first] { most } else { 1 };
                 for k in 0..cuts {
                     let at =
@@ -1652,7 +1656,7 @@ mod tests {
         use crate::tolerant::edit::solid::Chords;
         let body = drilled();
         let mut asked = 0;
-        for (k, edge) in body.edges.iter().enumerate() {
+        for (k, edge) in body.edges().iter().enumerate() {
             let chords = Chords::of(edge, 1e-3);
             for n in 0..40 {
                 // Points on the edge, beside it and far from it.

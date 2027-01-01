@@ -50,30 +50,30 @@ pub(super) struct Added {
 pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result<Added, Refusal> {
     let solid = &drawn.solid;
     let reach = Reach::of(solid, drawn.kept, dec)?;
-    let mut vertices: Vec<Option<VertexId>> = vec![None; solid.vertices.len()];
-    let used = (solid.faces.iter()).flat_map(|face| {
-        let ends = (face.loops.iter().flatten()).flat_map(|u| solid.edges[u.edge].ends);
+    let mut vertices: Vec<Option<VertexId>> = vec![None; solid.vertices().len()];
+    let used = (solid.faces().iter()).flat_map(|face| {
+        let ends = (face.loops.iter().flatten()).flat_map(|u| solid.edges()[u.edge].ends);
         let lone = face.points.iter().filter(|_| !face.loops.is_empty());
         ends.chain(lone.copied())
     });
     for v in used {
         if vertices[v].is_none() {
-            let point = PointDef::Explicit(point(solid.vertices[v].p)?);
+            let point = PointDef::Explicit(point(solid.vertices()[v].p)?);
             let point = model.geom_mut().add_point(point);
             let tolerance = Some(tolerance(reach.vertices[v], drawn.kept)?);
             vertices[v] = Some(model.add_vertex(Vertex { point, tolerance }));
         }
     }
-    let mut edges: Vec<Option<(CurveId, EdgeId)>> = vec![None; solid.edges.len()];
+    let mut edges: Vec<Option<(CurveId, EdgeId)>> = vec![None; solid.edges().len()];
     for used in solid
-        .faces
+        .faces()
         .iter()
         .flat_map(|face| face.loops.iter().flatten())
     {
         if edges[used.edge].is_some() {
             continue;
         }
-        let edge = &solid.edges[used.edge];
+        let edge = &solid.edges()[used.edge];
         let curve = shape(&edge.curve, dec)?;
         let curve = model.geom_mut().add_curve(curve);
         let stored = Edge {
@@ -87,9 +87,9 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
         let id = model.add_ranged_edge(stored, [number(low)?, number(high)?]);
         edges[used.edge] = Some((curve, id));
     }
-    let mut faces = Vec::with_capacity(solid.faces.len());
-    let mut ups = Vec::with_capacity(solid.faces.len());
-    for (face, paths) in solid.faces.iter().zip(&drawn.paths) {
+    let mut faces = Vec::with_capacity(solid.faces().len());
+    let mut ups = Vec::with_capacity(solid.faces().len());
+    for (face, paths) in solid.faces().iter().zip(&drawn.paths) {
         let (surface, base) = side(&face.surface, dec)?;
         let flat = matches!(surface, Side::Plane(_));
         let surface = model.geom_mut().add_surface(surface);
@@ -99,7 +99,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
             let copies: Vec<Option<Copy>> = match paths {
                 _ if flat => vec![None; row.len()],
                 Some(paths) => (row.iter().zip(&paths[k]))
-                    .map(|(u, path)| copy(path, solid.edges[u.edge].range, &base, dec).map(Some))
+                    .map(|(u, path)| copy(path, solid.edges()[u.edge].range, &base, dec).map(Some))
                     .collect::<Result<_, _>>()?,
                 None => {
                     let mut steps = Vec::with_capacity(row.len());
@@ -107,7 +107,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
                         let curve = model.geom().curve_form(own(u.edge).0, dec)?;
                         steps.push(LoopEdge {
                             curve: curve.expect("a curve with parameters"),
-                            range: solid.edges[u.edge].range,
+                            range: solid.edges()[u.edge].range,
                             forward: u.forward,
                         });
                     }
@@ -201,20 +201,20 @@ struct Reach {
 
 impl Reach {
     fn of(solid: &Solid, kept: bool, dec: &mut Decider) -> Result<Self, Refusal> {
-        let mut vertices: Vec<f64> = solid.vertices.iter().map(|v| v.tol.max(LEAST)).collect();
-        let mut edges: Vec<f64> = solid.edges.iter().map(|e| e.tol.max(LEAST)).collect();
+        let mut vertices: Vec<f64> = solid.vertices().iter().map(|v| v.tol.max(LEAST)).collect();
+        let mut edges: Vec<f64> = solid.edges().iter().map(|e| e.tol.max(LEAST)).collect();
         if kept {
             return Ok(Self { vertices, edges });
         }
-        for face in &solid.faces {
+        for face in solid.faces() {
             let own = face.tol.max(face.moved);
             for &v in &face.points {
                 dec.charge_work(1)?;
-                let off = face.surface.foot(solid.vertices[v].p, None).signed;
+                let off = face.surface.foot(solid.vertices()[v].p, None).signed;
                 vertices[v] = vertices[v].max(own).max(off.abs());
             }
             for u in face.loops.iter().flatten() {
-                let edge = &solid.edges[u.edge];
+                let edge = &solid.edges()[u.edge];
                 let mut widest = own;
                 let mut near = None;
                 for t in edge.curve.samples(edge.range) {
@@ -226,10 +226,10 @@ impl Reach {
                 edges[u.edge] = edges[u.edge].max(widest);
             }
         }
-        for (edge, reach) in solid.edges.iter().zip(&edges) {
+        for (edge, reach) in solid.edges().iter().zip(&edges) {
             dec.charge_work(2)?;
             for (t, v) in edge.range.into_iter().zip(edge.ends) {
-                let off = dist(edge.curve.point(t), solid.vertices[v].p);
+                let off = dist(edge.curve.point(t), solid.vertices()[v].p);
                 vertices[v] = vertices[v].max(*reach).max(off);
             }
         }

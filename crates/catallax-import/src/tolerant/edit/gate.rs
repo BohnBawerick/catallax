@@ -334,7 +334,7 @@ pub(super) fn read_back(
     let (solid, names, probes, gaps) = catallax_numbers::Ball::with_series_reciprocals(|| {
         read_bodies(&file, &reading.parts, held, stated, carried, dec)
     })?;
-    for e in &solid.edges {
+    for e in solid.edges() {
         // Every edge was measured against its faces as it was read.
         if e.tol > 1.5 * stated + 2.0 * JOIN {
             return Err(failed(format!(
@@ -344,7 +344,7 @@ pub(super) fn read_back(
             )));
         }
         for k in 0..2 {
-            let (p, v) = (e.curve.point(e.range[k]), &solid.vertices[e.ends[k]]);
+            let (p, v) = (e.curve.point(e.range[k]), &solid.vertices()[e.ends[k]]);
             if dist(p, v.p) > 1.5 * stated + JOIN {
                 return Err(failed(format!(
                     "an edge of the written file ends {:.1e} mm from its corner near {}, and the file states {stated:.1e}",
@@ -355,9 +355,9 @@ pub(super) fn read_back(
         }
     }
     // A point a face has without an edge, as the tip of a cone, is on it.
-    for f in &solid.faces {
+    for f in solid.faces() {
         for &v in &f.points {
-            let p = solid.vertices[v].p;
+            let p = solid.vertices()[v].p;
             let off = dist(p, f.surface.point(f.surface.foot(p, None).uv));
             if off > 1.5 * stated + 2.0 * JOIN {
                 return Err(failed(format!(
@@ -1918,7 +1918,7 @@ fn agree(
     // read are not those entities in their order, no probe can be placed, and
     // the second reading would be left out without a word.
     let lost = || failed("the faces read back are not the written file's faces in their order");
-    if names.len() != read.solid.faces.len() {
+    if names.len() != read.solid.faces().len() {
         return Err(lost());
     }
     let allow = 1.5 * stated + 1e-3;
@@ -1995,10 +1995,10 @@ fn read_bodies(
             .collect();
         // What the opening stores for an edge or a corner is the file's own
         // word. Each is measured here against its faces, from nothing.
-        for e in &mut solid.edges {
+        for e in solid.edges_mut() {
             e.tol = 0.0;
         }
-        for v in &mut solid.vertices {
+        for v in solid.vertices_mut() {
             v.tol = 0.0;
         }
         let mut gaps: Vec<EdgeGap> = (body.edges.iter())
@@ -2105,29 +2105,29 @@ fn judge_file(
             let (back, names, probes, opened) =
                 read_back(&written.bytes, &written.known, &carried, dec)?;
             kept = Some(opened.of(written, patches));
-            if back.faces.len() != written.faces.len() {
+            if back.faces().len() != written.faces.len() {
                 return Err(failed(format!(
                     "the written file reads back with {} faces for {}",
-                    back.faces.len(),
+                    back.faces().len(),
                     written.faces.len()
                 )));
             }
             // Which of the faces read are an input's own. Where the faces
             // read are not the entities in their order, none is taken so.
-            let own: Vec<bool> = if names.len() == back.faces.len() {
+            let own: Vec<bool> = if names.len() == back.faces().len() {
                 names.iter().map(|name| carried.contains(name)).collect()
             } else {
-                vec![false; back.faces.len()]
+                vec![false; back.faces().len()]
             };
             judged.carried = own.iter().filter(|own| **own).count();
             // The face of an input that each face read is, where that is told.
-            let whose: Vec<Option<(usize, usize)>> = if names.len() == back.faces.len() {
+            let whose: Vec<Option<(usize, usize)>> = if names.len() == back.faces().len() {
                 names
                     .iter()
                     .map(|name| whose.get(name).copied().flatten())
                     .collect()
             } else {
-                vec![None; back.faces.len()]
+                vec![None; back.faces().len()]
             };
             Some((back, own, whose, names, probes))
         }
@@ -2205,10 +2205,10 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
 fn written_file(solid: &Solid, file: &Written, dec: &mut Decider) -> Result<Kept, Refusal> {
     let mut judged = Judged::default();
     let (back, names, probes, kept) = read_back(&file.bytes, &file.known, &BTreeSet::new(), dec)?;
-    if back.faces.len() != file.faces.len() {
+    if back.faces().len() != file.faces.len() {
         return Err(failed(format!(
             "the written file reads back with {} faces for {}",
-            back.faces.len(),
+            back.faces().len(),
             file.faces.len()
         )));
     }
@@ -2217,14 +2217,14 @@ fn written_file(solid: &Solid, file: &Written, dec: &mut Decider) -> Result<Kept
     let read = Read::new(&back, dec)?;
     shape(
         &read,
-        &vec![false; back.faces.len()],
+        &vec![false; back.faces().len()],
         stated,
         &mut judged,
         dec,
     )?;
     agree(&read, &names, &probes, stated, dec)?;
     let own = Read::new(solid, dec)?;
-    let all: Vec<usize> = (0..back.faces.len()).collect();
+    let all: Vec<usize> = (0..back.faces().len()).collect();
     let none = [BTreeMap::new()];
     let result = Back {
         read: &read,
@@ -2236,9 +2236,9 @@ fn written_file(solid: &Solid, file: &Written, dec: &mut Decider) -> Result<Kept
     };
     // As many faces as a part of middling size has, spread over the body,
     // and then a face of every shell that none of those is in.
-    let step = back.faces.len().div_ceil(FACES_READ).max(1);
+    let step = back.faces().len().div_ceil(FACES_READ).max(1);
     let mut told: BTreeSet<usize> = BTreeSet::new();
-    for face in (0..back.faces.len()).step_by(step) {
+    for face in (0..back.faces().len()).step_by(step) {
         if read_face(&read, face, &mut line, dec)? == Some(true) {
             told.insert(face);
         }
@@ -2284,10 +2284,10 @@ fn moved_file(
     dec: &mut Decider,
 ) -> Result<Kept, Refusal> {
     let (back, names, probes, kept) = read_back(&file.bytes, &file.known, &BTreeSet::new(), dec)?;
-    if back.faces.len() != file.faces.len() {
+    if back.faces().len() != file.faces.len() {
         return Err(failed(format!(
             "the written file reads back with {} faces for {}",
-            back.faces.len(),
+            back.faces().len(),
             file.faces.len()
         )));
     }
@@ -2321,9 +2321,9 @@ fn moved_file(
         let parts = parts.iter().map(|(source, _)| tol(source));
         reach(parts.fold(0.0, f64::max))
     };
-    let by = loose(&|source| source.vertices.iter().map(|v| v.tol).fold(0.0, f64::max));
+    let by = loose(&|source| source.vertices().iter().map(|v| v.tol).fold(0.0, f64::max));
     let corner_boxes: Vec<Bounds> = back
-        .vertices
+        .vertices()
         .iter()
         .map(|w| {
             Bounds {
@@ -2333,9 +2333,9 @@ fn moved_file(
             .grown(by + w.tol)
         })
         .collect();
-    let by = loose(&|source| source.edges.iter().map(|e| e.tol).fold(0.0, f64::max));
-    let edge_boxes: Vec<Bounds> = (0..back.edges.len())
-        .map(|edge| read.chords[edge].bounds.grown(by + back.edges[edge].tol))
+    let by = loose(&|source| source.edges().iter().map(|e| e.tol).fold(0.0, f64::max));
+    let edge_boxes: Vec<Bounds> = (0..back.edges().len())
+        .map(|edge| read.chords[edge].bounds.grown(by + back.edges()[edge].tol))
         .collect();
     let tree = |boxes: &[Bounds]| Bvh::new(boxes.iter().map(|b| (b.low, b.high)).collect());
     let (corners, edges_near) = (tree(&corner_boxes), tree(&edge_boxes));
@@ -2351,7 +2351,7 @@ fn moved_file(
     let mut asked = 0;
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
-        dec.charge_work(4 + (source.vertices.len() + 4 * source.edges.len()) as u64)?;
+        dec.charge_work(4 + (source.vertices().len() + 4 * source.edges().len()) as u64)?;
         // The seams of a face that is all of its surface are no edges of the body: the
         // file may have none ("outline::unseam_whole").
         let seam = |edge: usize| {
@@ -2360,8 +2360,8 @@ fn moved_file(
         };
         // Only the corners that edges of its faces end at: a solid may hold
         // others that nothing uses.
-        let mut used = vec![false; source.vertices.len()];
-        for (edge, e) in source.edges.iter().enumerate() {
+        let mut used = vec![false; source.vertices().len()];
+        for (edge, e) in source.edges().iter().enumerate() {
             if from.users[edge].is_empty() || seam(edge) {
                 continue;
             }
@@ -2369,12 +2369,17 @@ fn moved_file(
                 used[end] = true;
             }
         }
-        for (v, _) in source.vertices.iter().zip(&used).filter(|(_, used)| **used) {
+        for (v, _) in source
+            .vertices()
+            .iter()
+            .zip(&used)
+            .filter(|(_, used)| **used)
+        {
             let p = map.point(v.p);
             let (near, more) = holding(&corners, p);
             asked += more;
             if !near.iter().any(|w| {
-                let w = &back.vertices[*w];
+                let w = &back.vertices()[*w];
                 dist(w.p, p) <= reach(v.tol + w.tol)
             }) {
                 return Err(lost("a corner", p));
@@ -2384,7 +2389,7 @@ fn moved_file(
             dec.charge_work(asked / BOXES)?;
             asked %= BOXES;
         }
-        for (edge, e) in source.edges.iter().enumerate() {
+        for (edge, e) in source.edges().iter().enumerate() {
             // An edge no face uses is none of the body's.
             if from.users[edge].is_empty() {
                 continue;
@@ -2406,13 +2411,13 @@ fn moved_file(
                     asked += SEARCH;
                     // A border of a sheet is one in the file.
                     if read.users[found].len() == from.users[edge].len()
-                        && read.nearest_on(found, p).gap <= near + back.edges[found].tol
+                        && read.nearest_on(found, p).gap <= near + back.edges()[found].tol
                     {
                         faces.extend(read.users[found].iter().map(|(face, _)| *face));
                     }
                 }
                 if seam(edge) {
-                    let whole = back.faces.iter().enumerate();
+                    let whole = back.faces().iter().enumerate();
                     faces.extend(whole.filter_map(|(i, face)| {
                         let on = |face: &super::solid::Face| {
                             dist(face.surface.point(face.surface.foot(p, None).uv), p) <= near
@@ -2440,7 +2445,7 @@ fn moved_file(
     // A line through every shell: the file is where the body is, and no
     // solid of it is inside out.
     let own = Read::new(solid, dec)?;
-    let all: Vec<usize> = (0..back.faces.len()).collect();
+    let all: Vec<usize> = (0..back.faces().len()).collect();
     let none = [BTreeMap::new()];
     let result = Back {
         read: &read,
@@ -2509,13 +2514,13 @@ pub(super) fn shape(
     solid
         .check_closed()
         .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
-    for face in (0..solid.faces.len()).filter(|face| !own[*face]) {
+    for face in (0..solid.faces().len()).filter(|face| !own[*face]) {
         simple(solid, read, face)?;
         super::outline::outlined(solid, face).map_err(|why| {
-            let f = &solid.faces[face];
+            let f = &solid.faces()[face];
             let p = match f.loops.iter().flatten().next() {
                 Some(u) => {
-                    let e = &solid.edges[u.edge];
+                    let e = &solid.edges()[u.edge];
                     e.curve.point(e.middle())
                 }
                 None => f.surface.point([0.0, 0.0]),
@@ -2538,27 +2543,27 @@ fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
     // A face that another touches along a line has the line as two edges, one
     // for the material on either side, and they are its seam.
     let same = |v: usize, w: usize| {
-        let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
+        let (v, w) = (&solid.vertices()[v], &solid.vertices()[w]);
         dist(v.p, w.p) <= v.tol + w.tol + JOIN
     };
-    let uses: Vec<usize> = solid.faces[face]
+    let uses: Vec<usize> = solid.faces()[face]
         .loops
         .iter()
         .flatten()
         .map(|u| u.edge)
         .collect();
     let seam = |edge: usize| {
-        let e = &solid.edges[edge];
+        let e = &solid.edges()[edge];
         read.is_seam(face, edge)
             || uses.iter().any(|other| {
-                let o = &solid.edges[*other];
+                let o = &solid.edges()[*other];
                 *other != edge
                     && e.one_stretch(o)
                     && (same(e.ends[0], o.ends[0]) && same(e.ends[1], o.ends[1])
                         || same(e.ends[0], o.ends[1]) && same(e.ends[1], o.ends[0]))
             })
     };
-    for row in &solid.faces[face].loops {
+    for row in &solid.faces()[face].loops {
         let mut seen: Vec<usize> = Vec::new();
         for (k, u) in row.iter().enumerate() {
             let before = row[(k + row.len() - 1) % row.len()];
@@ -2569,7 +2574,7 @@ fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
             if seen.contains(&v) {
                 return Err(failed(format!(
                     "a boundary of a face passes twice through the corner near {}",
-                    place(solid.vertices[v].p)
+                    place(solid.vertices()[v].p)
                 )));
             }
             seen.push(v);
@@ -2625,7 +2630,7 @@ impl Part {
 
 /// The parts of an edge, or nothing for a curve with no such form.
 fn parts(solid: &Solid, edge: usize) -> Option<Vec<Part>> {
-    let e = &solid.edges[edge];
+    let e = &solid.edges()[edge];
     let all = pieces(&e.curve, e.range)?;
     if all.iter().flatten().any(|c| c[3] <= 0.0) {
         return None;
@@ -2846,7 +2851,7 @@ fn meet_again(
 /// come together again ("meet_again"). On a surface that goes round the
 /// file's own curves are asked, with the rest of the second view.
 fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refusal> {
-    let f = &solid.faces[face];
+    let f = &solid.faces()[face];
     let Some(frame) = f.surface.plane_frame() else {
         return Ok(());
     };
@@ -2860,7 +2865,7 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
             dec.charge_work(1)?;
             // Each edge from the corner the boundary passes between the two.
             let from = |edge: usize, starts: bool| {
-                let e = &solid.edges[edge];
+                let e = &solid.edges()[edge];
                 let [low, high] = e.range;
                 let (near, far) = if starts { (low, high) } else { (high, low) };
                 move |s: f64| {
@@ -2872,7 +2877,7 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
             let arriving = from(before.edge, !before.forward);
             let closed_form = [before, after]
                 .iter()
-                .all(|u| !matches!(*solid.edges[u.edge].curve, super::geom::Curve::Spline(_)));
+                .all(|u| !matches!(*solid.edges()[u.edge].curve, super::geom::Curve::Spline(_)));
             let (followed, found) =
                 meet_again(&leaving, &arriving, closed_form, &mut |uv: [f64; 2]| {
                     frame.point([uv[0], uv[1], 0.0])
@@ -2918,7 +2923,7 @@ fn apart(
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    let mut edges: Vec<usize> = solid.faces[face]
+    let mut edges: Vec<usize> = solid.faces()[face]
         .loops
         .iter()
         .flatten()
@@ -2938,9 +2943,9 @@ fn apart(
             {
                 continue;
             }
-            let (ea, eb) = (&solid.edges[a], &solid.edges[b]);
+            let (ea, eb) = (&solid.edges()[a], &solid.edges()[b]);
             let one = |v: usize, w: usize| {
-                let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
+                let (v, w) = (&solid.vertices()[v], &solid.vertices()[w]);
                 dist(v.p, w.p) <= v.tol.max(stated) + w.tol.max(stated) + JOIN
             };
             // Two edges that keep together from one corner of both to another
@@ -2977,7 +2982,7 @@ fn apart(
             // How far each stretch is from the other edge, and on which side
             // of it: zero where the nearest point is an end of either edge,
             // which has no side.
-            let surface = &solid.faces[face].surface;
+            let surface = &solid.faces()[face].surface;
             let mut gaps: Vec<([f64; 2], V, f64, f64, f64)> = places
                 .drain(..)
                 .map(|(span, p)| {
@@ -3006,7 +3011,7 @@ fn apart(
             let shared = |p: V, widths: f64| {
                 (0..2).any(|s| {
                     (0..2).any(|t| {
-                        let v = &solid.vertices[ea.ends[s]];
+                        let v = &solid.vertices()[ea.ends[s]];
                         one(ea.ends[s], eb.ends[t])
                             && dist(v.p, p) <= widths * v.tol.max(stated) + reach
                     })
@@ -3157,14 +3162,14 @@ fn along_line(
         if let Some((read, found)) = passes.get(inputs.len()) {
             let mut bodies: Vec<usize> = found
                 .iter()
-                .map(|pass| read.solid.faces[pass.face].body)
+                .map(|pass| read.solid.faces()[pass.face].body)
                 .collect();
             bodies.sort_unstable();
             bodies.dedup();
             for body in bodies {
                 let own: Vec<Pass> = found
                     .iter()
-                    .filter(|pass| read.solid.faces[pass.face].body == body)
+                    .filter(|pass| read.solid.faces()[pass.face].body == body)
                     .copied()
                     .collect();
                 if !(0..=1).contains(&depth(&own, t)) {
@@ -3217,18 +3222,18 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<(bool, Vec<V>)
         }
     };
     for (own, other) in [(bodies[0], bodies[1]), (bodies[1], bodies[0])] {
-        for face in 0..own.solid.faces.len() {
+        for face in 0..own.solid.faces().len() {
             if !own.boxes[face].grown(JOIN).meets(&other.bounds) {
                 continue;
             }
-            let f = &own.solid.faces[face];
-            for there in 0..other.solid.faces.len() {
+            let f = &own.solid.faces()[face];
+            for there in 0..other.solid.faces().len() {
                 if !own.boxes[face].grown(JOIN).meets(&other.boxes[there]) {
                     continue;
                 }
                 dec.charge_work(16)?;
                 let mut out: Vec<V> = Vec::new();
-                let g = &other.solid.faces[there];
+                let g = &other.solid.faces()[there];
                 let common = own.boxes[face].overlap(&other.boxes[there]).grown(JOIN);
                 let size = common.size();
                 let centre = mid(common.low, common.high);
@@ -3322,8 +3327,8 @@ fn beside_edge(read: &Read<'_>, face: usize, u: super::solid::Use) -> Option<V> 
     if read.is_seam(face, u.edge) {
         return None;
     }
-    let f = &read.solid.faces[face];
-    let e = &read.solid.edges[u.edge];
+    let f = &read.solid.faces()[face];
+    let e = &read.solid.edges()[u.edge];
     let p = e.curve.point(e.middle());
     let way = e.curve.tangent(e.middle())?;
     let way = if u.forward { way } else { mul(way, -1.0) };
@@ -3354,7 +3359,7 @@ fn read_face(
     line: &mut dyn FnMut(V, V, &mut Decider) -> Result<bool, Refusal>,
     dec: &mut Decider,
 ) -> Result<Option<bool>, Refusal> {
-    let f = &read.solid.faces[face];
+    let f = &read.solid.faces()[face];
     let beside = f
         .loops
         .iter()
@@ -3382,10 +3387,10 @@ fn read_face(
 
 /// The refusal for a face or a shell that no line could read.
 fn unread(read: &Read<'_>, face: usize, what: &str) -> Refusal {
-    let f = &read.solid.faces[face];
+    let f = &read.solid.faces()[face];
     let p = match f.loops.iter().flatten().next() {
         Some(u) => {
-            let e = &read.solid.edges[u.edge];
+            let e = &read.solid.edges()[u.edge];
             e.curve.point(e.middle())
         }
         None => f.surface.point([0.0, 0.0]),
@@ -3442,7 +3447,7 @@ fn cover(
     let mut bodies: Vec<(&Read<'_>, Vec<usize>)> = vec![(back.read, back.fresh.to_vec())];
     for (i, read) in inputs.iter().enumerate() {
         let kept = back.of.get(i);
-        let lost = (0..read.solid.faces.len())
+        let lost = (0..read.solid.faces().len())
             .filter(|face| kept.is_none_or(|kept| !kept.contains_key(face)));
         bodies.push((read, lost.collect()));
     }
@@ -3490,7 +3495,7 @@ pub(super) fn membership(
     // back is one body deep or none.
     if let ([_], Some(back)) = (inputs, result) {
         let result = back.read;
-        let all: Vec<usize> = (0..result.solid.faces.len()).collect();
+        let all: Vec<usize> = (0..result.solid.faces().len()).collect();
         let none = Back {
             read: result,
             of: &[],
@@ -3668,16 +3673,16 @@ mod tests {
     /// Every way a result is broken here, by name.
     fn broken(result: &Solid, target: &Solid, tool: &Solid) -> Vec<(String, Solid)> {
         let mut out: Vec<(String, Solid)> = Vec::new();
-        for k in 0..result.faces.len() {
+        for k in 0..result.faces().len() {
             let mut lost = result.clone();
-            lost.faces.remove(k);
+            lost.faces_mut().remove(k);
             out.push((format!("face {k} left out"), lost));
             let mut turned = result.clone();
-            turned.faces[k].turn_over();
+            turned.faces_mut()[k].turn_over();
             out.push((format!("face {k} turned over"), turned));
         }
         let mut inside_out = result.clone();
-        for face in &mut inside_out.faces {
+        for face in inside_out.faces_mut() {
             face.turn_over();
         }
         out.push(("inside out".into(), inside_out));
@@ -3686,15 +3691,15 @@ mod tests {
         let mut both = result.clone();
         both.append(tool);
         out.push(("the tool left in beside the result".into(), both));
-        for k in 0..result.vertices.len() {
+        for k in 0..result.vertices().len() {
             let mut moved = result.clone();
-            moved.vertices[k].p[0] += 1e-3;
+            moved.vertices_mut()[k].p[0] += 1e-3;
             out.push((format!("corner {k} moved"), moved));
         }
-        for k in 0..result.edges.len() {
-            if let Curve::Ellipse { f, a, b } = &*result.edges[k].curve {
+        for k in 0..result.edges().len() {
+            if let Curve::Ellipse { f, a, b } = &*result.edges()[k].curve {
                 let mut wide = result.clone();
-                wide.edges[k].curve = Arc::new(Curve::Ellipse {
+                wide.edges_mut()[k].curve = Arc::new(Curve::Ellipse {
                     f: *f,
                     a: a * 1.000_1,
                     b: b * 1.000_1,
@@ -3846,7 +3851,7 @@ mod tests {
         let cut = boolean(&disc, &bore, Kind::Subtract, dec).expect("a bore");
         let (judged, _) =
             judge(&[&disc, &bore], Kind::Subtract, Some(&cut), dec).expect("the bore");
-        assert_eq!(cut.faces.len(), 4);
+        assert_eq!(cut.faces().len(), 4);
         assert_eq!(judged.carried, 1, "{judged:?}");
         // The disc given back whole is its own faces and nothing else, and
         // the lines tell that the bore is missing.
@@ -4176,17 +4181,17 @@ mod tests {
         written(&part, dec).expect("the file as written");
         let mut round = |part: &Solid| {
             let read = Read::new(part, dec)?;
-            let mut faces = 0..part.faces.len();
+            let mut faces = 0..part.faces().len();
             faces.try_for_each(|face| apart(part, &read, face, 0.0, &mut Judged::default(), dec))
         };
         // An opened edge is only as loose as it is off its faces. The check of a
         // written file counts each as loose as anything in the file.
-        let loose = part.vertices.iter().map(|v| v.tol).fold(0.0, f64::max);
-        for e in &mut part.edges {
+        let loose = part.vertices().iter().map(|v| v.tol).fold(0.0, f64::max);
+        for e in part.edges_mut() {
             e.tol = loose;
         }
         round(&part).expect("a crossing in the corner's reach");
-        for v in &mut part.vertices {
+        for v in part.vertices_mut() {
             v.tol /= 1.5;
         }
         let refusal = round(&part).expect_err("a crossing beside the corner");
@@ -4415,8 +4420,8 @@ mod tests {
         for (k, a) in corners.into_iter().enumerate() {
             let b = corners[(k + 1) % 4];
             let long = dist(a, b);
-            solid.vertices.push(Vertex { p: a, tol: 0.02 });
-            solid.edges.push(Edge {
+            solid.vertices_mut().push(Vertex { p: a, tol: 0.02 });
+            solid.edges_mut().push(Edge {
                 curve: Arc::new(Curve::Line {
                     o: a,
                     d: mul(sub(b, a), 1.0 / long),
@@ -4470,11 +4475,11 @@ mod tests {
                     Some(to) => *to,
                     None => cuts[0] + std::f64::consts::TAU,
                 };
-                solid.vertices.push(Vertex {
+                solid.vertices_mut().push(Vertex {
                     p: rim.point(*from),
                     tol: 0.0,
                 });
-                solid.edges.push(Edge {
+                solid.edges_mut().push(Edge {
                     curve: Arc::clone(&rim),
                     range: [*from, to],
                     ends: [k, (k + 1) % cuts.len()],

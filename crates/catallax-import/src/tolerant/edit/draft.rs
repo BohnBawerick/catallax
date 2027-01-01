@@ -124,7 +124,7 @@ impl Law {
 
     /// The tilted surface of a face.
     fn surface(&self, read: &Read<'_>, face: usize, dec: &mut Decider) -> Result<Side, Refusal> {
-        let own = &read.solid.faces[face].surface;
+        let own = &read.solid.faces()[face].surface;
         let axis = match &**own {
             Surface::Plane(frame) => return self.flat(read, face, frame),
             Surface::Sphere { f, .. } => Some((f.o, self.pull)),
@@ -158,7 +158,7 @@ impl Law {
         let mut new = BTreeMap::new();
         for face in chosen {
             let side = self.surface(&read, *face, dec)?;
-            if !Arc::ptr_eq(&side.0, &solid.faces[*face].surface) {
+            if !Arc::ptr_eq(&side.0, &solid.faces()[*face].surface) {
                 new.insert(*face, side);
             }
         }
@@ -178,7 +178,7 @@ impl Law {
     }
 
     fn flat(&self, read: &Read<'_>, face: usize, frame: &Frame) -> Result<Side, Refusal> {
-        let f = &read.solid.faces[face];
+        let f = &read.solid.faces()[face];
         let b = read.boxes[face];
         let foot = f.surface.foot(mid(b.low, b.high), None);
         let p = f.surface.point(foot.uv);
@@ -225,7 +225,7 @@ impl Law {
 
     /// Points of a face: those of its edges and some inside.
     fn points(read: &Read<'_>, face: usize) -> Vec<V> {
-        let uses = read.solid.faces[face].loops.iter().flatten();
+        let uses = read.solid.faces()[face].loops.iter().flatten();
         let mut all: Vec<V> = uses
             .flat_map(|u| read.chords[u.edge].p.iter().copied())
             .collect();
@@ -242,7 +242,7 @@ impl Law {
         (o, z): (V, V),
         dec: &mut Decider,
     ) -> Result<Side, Refusal> {
-        let f = &read.solid.faces[face];
+        let f = &read.solid.faces()[face];
         let centre = along(o, z, -self.height(o) / dot(z, self.normal));
         let up = self.pull;
         let points = Self::points(read, face);
@@ -300,7 +300,7 @@ impl Law {
 
     /// The lines from a neutral curve of any kind.
     fn ruled(&self, read: &Read<'_>, face: usize, dec: &mut Decider) -> Result<Side, Refusal> {
-        let f = &read.solid.faces[face];
+        let f = &read.solid.faces()[face];
         let size = read.bounds.size();
         let wide = f.surface.carried_on(0.1 * size);
         let wide = wide.map_or_else(|| Arc::clone(&f.surface), Arc::new);
@@ -459,7 +459,7 @@ impl<'a> Tilted<'a> {
     fn new(read: &'a Read<'a>, new: BTreeMap<usize, Side>) -> Self {
         let mut reach = 0.0f64;
         for (face, (surface, _)) in &new {
-            for u in read.solid.faces[*face].loops.iter().flatten() {
+            for u in read.solid.faces()[*face].loops.iter().flatten() {
                 for p in &read.chords[u.edge].p {
                     reach = reach.max(surface.foot(*p, None).signed.abs());
                 }
@@ -478,7 +478,7 @@ impl<'a> Tilted<'a> {
         if let Some((surface, _)) = self.new.get(&face) {
             return Arc::clone(surface);
         }
-        let own = &self.read.solid.faces[face].surface;
+        let own = &self.read.solid.faces()[face].surface;
         let mut all = self.longer.borrow_mut();
         if let Some(long) = all.get(&face) {
             return Arc::clone(long);
@@ -493,7 +493,7 @@ impl<'a> Tilted<'a> {
     fn normal(&self, face: usize, p: V) -> V {
         let same = match self.new.get(&face) {
             Some((_, same)) => *same,
-            None => self.read.solid.faces[face].same,
+            None => self.read.solid.faces()[face].same,
         };
         let n = self.surface(face).foot(p, None).normal;
         if same { n } else { mul(n, -1.0) }
@@ -510,7 +510,7 @@ impl<'a> Tilted<'a> {
 
     /// Whether two faces go on into each other all along an edge.
     fn smooth(&self, edge: usize, a: usize, b: usize) -> bool {
-        let e = &self.read.solid.edges[edge];
+        let e = &self.read.solid.edges()[edge];
         let [low, high] = e.range;
         [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|s| {
             let p = e.curve.point(low + s * (high - low));
@@ -525,7 +525,7 @@ impl<'a> Tilted<'a> {
     /// has left that face.
     fn onto(&self, edge: usize, t: f64, other: usize) -> Option<V> {
         let read = self.read;
-        let e = &read.solid.edges[edge];
+        let e = &read.solid.edges()[edge];
         let p = e.curve.point(t);
         let (wall, forward) = read.users[edge].iter().copied().find(|u| u.0 != other)?;
         let new = &self.new.get(&wall)?.0;
@@ -601,7 +601,7 @@ impl<'a> Tilted<'a> {
         faces: &[usize],
         dec: &mut Decider,
     ) -> Result<Option<(V, f64)>, Refusal> {
-        let old = self.read.solid.vertices[v];
+        let old = self.read.solid.vertices()[v];
         let mut best: Option<(V, f64)> = None;
         for start in self.beginnings(v, faces) {
             let Some(start) = start else {
@@ -628,7 +628,7 @@ impl<'a> Tilted<'a> {
         dec: &mut Decider,
     ) -> Result<(V, f64), Refusal> {
         let solid = self.read.solid;
-        let give = self.give(solid.vertices[v].tol);
+        let give = self.give(solid.vertices()[v].tol);
         let all: Vec<Arc<Surface>> = faces.iter().map(|f| self.surface(*f)).collect();
         let off = |p: V| {
             let gaps = all.iter().map(|s| s.foot(p, None).signed.abs());
@@ -636,20 +636,20 @@ impl<'a> Tilted<'a> {
         };
         // The edges that end here between two of the faces, both of which stay.
         let stays = |f: usize| faces.contains(&f) && !self.new.contains_key(&f);
-        let held = (0..solid.edges.len()).filter(|edge| {
-            solid.edges[*edge].ends.contains(&v)
+        let held = (0..solid.edges().len()).filter(|edge| {
+            solid.edges()[*edge].ends.contains(&v)
                 && matches!(self.read.users[*edge][..],
                     [(a, _), (b, _)] if a != b && stays(a) && stays(b))
         });
         let held: Vec<usize> = held.collect();
-        let old = solid.vertices[v].p;
+        let old = solid.vertices()[v].p;
         let mut best: Option<(f64, V)> = None;
         for edge in &held {
             for wall in faces.iter().filter_map(|f| self.new.get(f)) {
-                for p in self.on_edge(&solid.edges[*edge], &wall.0, start, dec)? {
+                for p in self.on_edge(&solid.edges()[*edge], &wall.0, start, dec)? {
                     let far = dist(p, start).min(dist(p, old));
                     // The edge itself may be a little off its faces.
-                    let own = give + 2.0 * solid.edges[*edge].tol;
+                    let own = give + 2.0 * solid.edges()[*edge].tol;
                     if off(p) <= own && best.is_none_or(|best| far < best.0) {
                         best = Some((far, p));
                     }
@@ -663,7 +663,7 @@ impl<'a> Tilted<'a> {
         // Two faces that go on into each other are as good as one surface beside
         // their edge, and do not say that a point is on it.
         let beside = held.iter().any(|edge| {
-            let e = &solid.edges[*edge];
+            let e = &solid.edges()[*edge];
             let [(a, _), (b, _)] = self.read.users[*edge][..] else {
                 return false;
             };
@@ -706,7 +706,7 @@ impl<'a> Tilted<'a> {
         let solid = self.read.solid;
         let all: Vec<Arc<Surface>> = faces.iter().map(|f| self.surface(*f)).collect();
         let mut best: Option<(f64, V)> = None;
-        for (edge, e) in solid.edges.iter().enumerate() {
+        for (edge, e) in solid.edges().iter().enumerate() {
             let [(a, _), (b, _)] = self.read.users[edge][..] else {
                 continue;
             };
@@ -830,7 +830,7 @@ impl<'a> Tilted<'a> {
     fn beginnings(&self, v: usize, faces: &[usize]) -> Vec<Option<V>> {
         let read = self.read;
         let mut out = Vec::new();
-        for (edge, e) in read.solid.edges.iter().enumerate() {
+        for (edge, e) in read.solid.edges().iter().enumerate() {
             let Some(k) = e.ends.iter().position(|own| *own == v) else {
                 continue;
             };
@@ -847,7 +847,7 @@ impl<'a> Tilted<'a> {
             out.push(self.onto(edge, e.range[k], stays));
         }
         if out.is_empty() {
-            out.push(Some(read.solid.vertices[v].p));
+            out.push(Some(read.solid.vertices()[v].p));
         }
         out
     }
@@ -858,7 +858,7 @@ impl<'a> Tilted<'a> {
         let solid = self.read.solid;
         // By the edge end a face comes in by: the face, and the end it leaves by.
         let mut next: BTreeMap<(Tip, bool), (usize, Tip)> = BTreeMap::new();
-        for (f, face) in solid.faces.iter().enumerate() {
+        for (f, face) in solid.faces().iter().enumerate() {
             for row in &face.loops {
                 for (k, u) in row.iter().enumerate() {
                     if solid.run(*u)[1] != v {
@@ -894,30 +894,29 @@ impl<'a> Tilted<'a> {
     fn cycle(&self, meet: bool, dec: &mut Decider) -> Result<Cycle, Refusal> {
         let read = self.read;
         let solid = read.solid;
-        let mut out = Solid {
-            vertices: solid.vertices.clone(),
-            edges: solid.edges.clone(),
-            faces: solid.faces.clone(),
-            ..Solid::default()
-        };
+        let mut out = Solid::of(
+            solid.vertices().to_vec(),
+            solid.edges().to_vec(),
+            solid.faces().to_vec(),
+        );
         let mut moved: BTreeSet<usize> = BTreeSet::new();
         for face in self.new.keys() {
-            let f = &solid.faces[*face];
+            let f = &solid.faces()[*face];
             moved.extend(
                 f.loops
                     .iter()
                     .flatten()
-                    .flat_map(|u| solid.edges[u.edge].ends),
+                    .flat_map(|u| solid.edges()[u.edge].ends),
             );
             for v in &f.points {
                 let (surface, _) = &self.new[face];
                 let Surface::Cone { f, r, slope } = &**surface else {
                     return Err(stop(format!(
                         "the tip of the chosen face at {} opens",
-                        at(solid.vertices[*v].p)
+                        at(solid.vertices()[*v].p)
                     )));
                 };
-                out.vertices[*v] = Vertex {
+                out.vertices_mut()[*v] = Vertex {
                     p: along(f.o, f.z, -r / slope),
                     tol: 0.0,
                 };
@@ -938,7 +937,7 @@ impl<'a> Tilted<'a> {
         let mut changed: BTreeSet<usize> = self.new.keys().copied().collect();
         let mut folded = BTreeSet::new();
         let mut turned_over = BTreeSet::new();
-        for (edge, e) in solid.edges.iter().enumerate() {
+        for (edge, e) in solid.edges().iter().enumerate() {
             let users = &read.users[edge];
             let ends = [0, 1].map(|k| stands.get(&(edge, k)).copied().unwrap_or(e.ends[k]));
             let tilts = users.iter().any(|(face, _)| self.new.contains_key(face));
@@ -953,7 +952,7 @@ impl<'a> Tilted<'a> {
             }
             dec.charge_work(16)?;
             changed.extend(users.iter().map(|u| u.0));
-            let (run, turned) = self.edge(edge, ends.map(|v| out.vertices[v].p), dec)?;
+            let (run, turned) = self.edge(edge, ends.map(|v| out.vertices()[v].p), dec)?;
             if turned {
                 folded.insert(edge);
             }
@@ -985,7 +984,7 @@ impl<'a> Tilted<'a> {
             gone,
             ..
         } = events.now;
-        for (face, f) in out.faces.iter().enumerate() {
+        for (face, f) in out.faces().iter().enumerate() {
             if f.loops.iter().flatten().any(|u| touched.contains(&u.edge)) {
                 changed.insert(face);
             }
@@ -1005,8 +1004,8 @@ impl<'a> Tilted<'a> {
             if matches!(**surface, Surface::Plane(_)) {
                 continue;
             }
-            for u in out.faces[*face].loops.iter().flatten() {
-                let e = &out.edges[u.edge];
+            for u in out.faces()[*face].loops.iter().flatten() {
+                let e = &out.edges()[u.edge];
                 let mut points = e
                     .curve
                     .samples(e.range)
@@ -1020,7 +1019,7 @@ impl<'a> Tilted<'a> {
                 }
             }
         }
-        for (face, f) in out.faces.iter_mut().enumerate() {
+        for (face, f) in out.faces_mut().iter_mut().enumerate() {
             if let Some((surface, same)) = self.new.get(&face) {
                 f.surface = Arc::clone(surface);
                 f.same = *same;
@@ -1032,13 +1031,13 @@ impl<'a> Tilted<'a> {
             let Some(long) = longer.get(face) else {
                 continue;
             };
-            if goes_past(&out, *face, &solid.faces[*face].surface) {
-                out.faces[*face].surface = Arc::clone(long);
+            if goes_past(&out, *face, &solid.faces()[*face].surface) {
+                out.faces_mut()[*face].surface = Arc::clone(long);
             }
         }
         let fresh: BTreeSet<usize> = changed
             .iter()
-            .flat_map(|face| out.faces[*face].loops.iter().flatten().map(|u| u.edge))
+            .flat_map(|face| out.faces()[*face].loops.iter().flatten().map(|u| u.edge))
             .collect();
         let widest = out.measure(&|edge| fresh.contains(&edge), dec)?;
         if widest > JOINT + 4.0 * solid.tolerance() {
@@ -1047,10 +1046,12 @@ impl<'a> Tilted<'a> {
             )));
         }
         without_short(&mut out);
-        let of: Vec<usize> = (0..out.faces.len()).filter(|f| !gone.contains(f)).collect();
-        out.faces = of.iter().map(|f| out.faces[*f].clone()).collect();
+        let of: Vec<usize> = (0..out.faces().len())
+            .filter(|f| !gone.contains(f))
+            .collect();
+        *out.faces_mut() = of.iter().map(|f| out.faces()[*f].clone()).collect();
         let changed = (0..of.len()).filter(|k| changed.contains(&of[*k]));
-        let beside = out.faces.iter().enumerate().filter(|(_, f)| {
+        let beside = out.faces().iter().enumerate().filter(|(_, f)| {
             let mut uses = f.loops.iter().flatten();
             uses.any(|u| folded.contains(&u.edge))
         });
@@ -1078,16 +1079,16 @@ impl<'a> Tilted<'a> {
         partings: &mut Vec<Parting>,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let old = self.read.solid.vertices[v];
+        let old = self.read.solid.vertices()[v];
         let give = self.give(old.tol);
         let mut vertex = |p: V, out: &mut Solid| match own.take() {
             Some(v) => {
-                out.vertices[v] = Vertex { p, tol: 0.0 };
+                out.vertices_mut()[v] = Vertex { p, tol: 0.0 };
                 v
             }
             None => {
-                out.vertices.push(Vertex { p, tol: 0.0 });
-                out.vertices.len() - 1
+                out.vertices_mut().push(Vertex { p, tol: 0.0 });
+                out.vertices().len() - 1
             }
         };
         let mut stand = |tip: Result<Tip, usize>, at: usize, partings: &mut Vec<Parting>| match tip
@@ -1192,7 +1193,7 @@ impl<'a> Tilted<'a> {
     ) -> bool {
         let away = |tip: Option<Tip>| {
             let (edge, end) = tip?;
-            let e = &self.read.solid.edges[edge];
+            let e = &self.read.solid.edges()[edge];
             let way = e.curve.tangent(e.range[end])?;
             Some(if end == 0 { way } else { mul(way, -1.0) })
         };
@@ -1222,9 +1223,9 @@ impl<'a> Tilted<'a> {
         let mut own: BTreeMap<usize, Vec<(usize, [usize; 2])>> = BTreeMap::new();
         for parting in partings.into_values().flatten() {
             let Parting { faces, ends } = parting;
-            let run = self.between(faces, ends.map(|v| out.vertices[v].p), dec)?;
-            let edge = out.edges.len();
-            out.edges.push(Edge {
+            let run = self.between(faces, ends.map(|v| out.vertices()[v].p), dec)?;
+            let edge = out.edges().len();
+            out.edges_mut().push(Edge {
                 curve: Arc::clone(&run.curve),
                 range: [0.0, 1.0],
                 ends,
@@ -1236,7 +1237,7 @@ impl<'a> Tilted<'a> {
             }
         }
         for (face, edges) in own {
-            let rows = std::mem::take(&mut out.faces[face].loops);
+            let rows = std::mem::take(&mut out.faces_mut()[face].loops);
             let rows = rows.into_iter().map(|row| {
                 let mut next = Vec::with_capacity(row.len() + 1);
                 for (k, u) in row.iter().enumerate() {
@@ -1246,7 +1247,7 @@ impl<'a> Tilted<'a> {
                 }
                 next
             });
-            out.faces[face].loops = rows.collect();
+            out.faces_mut()[face].loops = rows.collect();
         }
         Ok(())
     }
@@ -1311,7 +1312,7 @@ impl<'a> Tilted<'a> {
     /// other way now.
     fn edge(&self, edge: usize, ends: [V; 2], dec: &mut Decider) -> Result<(Run, bool), Refusal> {
         let read = self.read;
-        let e = &read.solid.edges[edge];
+        let e = &read.solid.edges()[edge];
         let old = Old {
             run: Run::of(e, true),
             tol: e.tol,
@@ -1607,7 +1608,7 @@ fn relay(out: &mut Solid, edge: usize, run: &Run, ends: [usize; 2]) -> bool {
 
 fn turn_uses(out: &mut Solid, edge: usize) {
     for u in out
-        .faces
+        .faces_mut()
         .iter_mut()
         .flat_map(|f| f.loops.iter_mut().flatten())
     {
@@ -1627,7 +1628,7 @@ fn lay(out: &mut Solid, edge: usize, run: &Run, ends: [usize; 2]) {
         }
         _ => Arc::clone(&run.curve),
     };
-    out.edges[edge] = Edge {
+    out.edges_mut()[edge] = Edge {
         curve,
         range,
         ends: if forward { ends } else { [ends[1], ends[0]] },
@@ -1657,7 +1658,7 @@ fn path(out: &Solid, edges: &[(usize, [usize; 2])], from: usize, to: usize) -> V
                     let mut way = way.clone();
                     way.push(Use {
                         edge: *edge,
-                        forward: out.edges[*edge].ends[0] == v,
+                        forward: out.edges()[*edge].ends[0] == v,
                     });
                     next.push((w, way));
                 }
@@ -1750,7 +1751,7 @@ impl Events<'_, '_> {
 
     /// The faces that use an edge.
     fn users(&self, edge: usize) -> Vec<usize> {
-        let faces = self.now.out.faces.iter().enumerate();
+        let faces = self.now.out.faces().iter().enumerate();
         faces
             .flat_map(|(f, face)| {
                 let uses = face.loops.iter().flatten();
@@ -1762,10 +1763,10 @@ impl Events<'_, '_> {
     fn faces_at(&self, v: usize) -> BTreeSet<usize> {
         let out = &self.now.out;
         let has = |f: &usize| {
-            let mut uses = out.faces[*f].loops.iter().flatten();
-            uses.any(|u| out.edges[u.edge].ends.contains(&v))
+            let mut uses = out.faces()[*f].loops.iter().flatten();
+            uses.any(|u| out.edges()[u.edge].ends.contains(&v))
         };
-        (0..out.faces.len()).filter(has).collect()
+        (0..out.faces().len()).filter(has).collect()
     }
 
     /// A new corner of some faces beside a place. "None" where they have no common
@@ -1785,8 +1786,8 @@ impl Events<'_, '_> {
             }
         };
         Ok(found.map(|p| {
-            self.now.out.vertices.push(Vertex { p, tol: 0.0 });
-            self.now.out.vertices.len() - 1
+            self.now.out.vertices_mut().push(Vertex { p, tol: 0.0 });
+            self.now.out.vertices().len() - 1
         }))
     }
 
@@ -1794,13 +1795,13 @@ impl Events<'_, '_> {
     fn place(&mut self, edge: usize, dec: &mut Decider) -> Result<(), Refusal> {
         let now = &mut self.now;
         now.touched.insert(edge);
-        let own = edge < self.of.read.solid.edges.len() && !now.fresh.contains(&edge);
+        let own = edge < self.of.read.solid.edges().len() && !now.fresh.contains(&edge);
         if own && now.turned_over.remove(&edge) {
-            now.out.edges[edge].ends.reverse();
+            now.out.edges_mut()[edge].ends.reverse();
             turn_uses(&mut now.out, edge);
         }
-        let ends = now.out.edges[edge].ends;
-        let points = ends.map(|v| now.out.vertices[v].p);
+        let ends = now.out.edges()[edge].ends;
+        let points = ends.map(|v| now.out.vertices()[v].p);
         let (run, turned) = if own {
             self.of.edge(edge, points, dec)?
         } else {
@@ -1834,7 +1835,7 @@ impl Events<'_, '_> {
         let [a, b] = self.users(edge)[..] else {
             return Ok(false);
         };
-        let ends = self.now.out.edges[edge].ends;
+        let ends = self.now.out.edges()[edge].ends;
         let [c, d] = ends.map(|v| {
             let mut faces = self.faces_at(v);
             faces.remove(&a);
@@ -1851,8 +1852,8 @@ impl Events<'_, '_> {
         let mut arms = Vec::new();
         for (v, end) in [(ends[0], c), (ends[1], d)] {
             for side in [a, b] {
-                let found = (0..self.now.out.edges.len()).find(|e| {
-                    *e != edge && self.now.out.edges[*e].ends.contains(&v) && {
+                let found = (0..self.now.out.edges().len()).find(|e| {
+                    *e != edge && self.now.out.edges()[*e].ends.contains(&v) && {
                         let users = self.users(*e);
                         users.contains(&side) && users.contains(&end)
                     }
@@ -1863,7 +1864,7 @@ impl Events<'_, '_> {
                 arms.push((found, v, side));
             }
         }
-        let points = ends.map(|v| self.now.out.vertices[v].p);
+        let points = ends.map(|v| self.now.out.vertices()[v].p);
         let start = mid(points[0], points[1]);
         let p = self.corner(start, &BTreeSet::from([a, c, d]), dec)?;
         let q = self.corner(start, &BTreeSet::from([b, c, d]), dec)?;
@@ -1873,33 +1874,33 @@ impl Events<'_, '_> {
         let out = &mut self.now.out;
         for (arm, v, side) in &arms {
             let to = if *side == a { p } else { q };
-            for end in &mut out.edges[*arm].ends {
+            for end in &mut out.edges_mut()[*arm].ends {
                 if end == v {
                     *end = to;
                 }
             }
         }
         for face in [a, b] {
-            for row in &mut out.faces[face].loops {
+            for row in &mut out.faces_mut()[face].loops {
                 row.retain(|u| u.edge != edge);
             }
-            if out.faces[face].loops.iter().any(Vec::is_empty) {
+            if out.faces()[face].loops.iter().any(Vec::is_empty) {
                 return Ok(false);
             }
         }
-        let new = out.edges.len();
+        let new = out.edges().len();
         let line = Curve::Line {
             o: start,
             d: [0.0, 0.0, 1.0],
         };
-        out.edges.push(Edge {
+        out.edges_mut().push(Edge {
             curve: Arc::new(line),
             range: [0.0, 1.0],
             ends: [p, q],
             tol: 0.0,
         });
         for face in [c, d] {
-            let rows = std::mem::take(&mut out.faces[face].loops);
+            let rows = std::mem::take(&mut out.faces_mut()[face].loops);
             let rows = rows.into_iter().map(|row| {
                 let mut next = Vec::with_capacity(row.len() + 1);
                 for (k, u) in row.iter().enumerate() {
@@ -1909,7 +1910,7 @@ impl Events<'_, '_> {
                 }
                 next
             });
-            out.faces[face].loops = rows.collect();
+            out.faces_mut()[face].loops = rows.collect();
         }
         self.now.fresh.insert(new);
         self.now.folded.remove(&edge);
@@ -1925,20 +1926,20 @@ impl Events<'_, '_> {
     fn narrow(&self) -> Vec<BTreeSet<usize>> {
         let now = &self.now;
         let is_narrow = |f: &usize| {
-            let face = &now.out.faces[*f];
+            let face = &now.out.faces()[*f];
             let [row] = &face.loops[..] else {
                 return false;
             };
             let folded = row.iter().filter(|u| now.folded.contains(&u.edge)).count();
             folded > 1 && row.len() == folded + 2
         };
-        let mut left: BTreeSet<usize> = (0..now.out.faces.len()).filter(is_narrow).collect();
+        let mut left: BTreeSet<usize> = (0..now.out.faces().len()).filter(is_narrow).collect();
         let mut out = Vec::new();
         while let Some(first) = left.pop_first() {
             let mut group = BTreeSet::from([first]);
             let mut next = vec![first];
             while let Some(face) = next.pop() {
-                for u in now.out.faces[face].loops.iter().flatten() {
+                for u in now.out.faces()[face].loops.iter().flatten() {
                     if let Some(other) = self.beyond(u.edge, face)
                         && now.folded.contains(&u.edge)
                         && left.remove(&other)
@@ -1958,7 +1959,7 @@ impl Events<'_, '_> {
         let mut across = BTreeSet::new();
         let mut along = Vec::new();
         for face in group {
-            let row = self.now.out.faces[*face].loops[0].clone();
+            let row = self.now.out.faces()[*face].loops[0].clone();
             let mut sides = Vec::new();
             for u in row {
                 if self.now.folded.contains(&u.edge) {
@@ -1980,16 +1981,16 @@ impl Events<'_, '_> {
         }
         let mut moved = BTreeSet::new();
         for edge in &across {
-            let ends = self.now.out.edges[*edge].ends;
+            let ends = self.now.out.edges()[*edge].ends;
             let mut faces = self.faces_at(ends[0]);
             faces.append(&mut self.faces_at(ends[1]));
             faces.retain(|f| !group.contains(f));
-            let points = ends.map(|v| self.now.out.vertices[v].p);
+            let points = ends.map(|v| self.now.out.vertices()[v].p);
             let new = self.corner(mid(points[0], points[1]), &faces, dec)?;
             let Some(new) = new else {
                 return Ok(false);
             };
-            for (k, e) in self.now.out.edges.iter_mut().enumerate() {
+            for (k, e) in self.now.out.edges_mut().iter_mut().enumerate() {
                 for end in &mut e.ends {
                     if ends.contains(end) && !across.contains(&k) {
                         *end = new;
@@ -1999,21 +2000,21 @@ impl Events<'_, '_> {
             }
         }
         let out = &mut self.now.out;
-        for face in &mut out.faces {
+        for face in out.faces_mut() {
             for row in &mut face.loops {
                 row.retain(|u| !across.contains(&u.edge));
             }
         }
         for (x, y, b) in &along {
             let start = {
-                let mut uses = out.faces[*b].loops.iter().flatten();
+                let mut uses = out.faces()[*b].loops.iter().flatten();
                 let Some(u) = uses.find(|u| u.edge == *y) else {
                     return Ok(false);
                 };
                 out.run(*u)[0]
             };
-            let forward = out.edges[*x].ends[0] == start;
-            for u in out.faces[*b].loops.iter_mut().flatten() {
+            let forward = out.edges()[*x].ends[0] == start;
+            for u in out.faces_mut()[*b].loops.iter_mut().flatten() {
                 if u.edge == *y {
                     *u = Use { edge: *x, forward };
                 }
@@ -2022,9 +2023,13 @@ impl Events<'_, '_> {
             moved.insert(*x);
         }
         for face in group {
-            out.faces[*face].loops.clear();
+            out.faces_mut()[*face].loops.clear();
         }
-        if out.faces.iter().any(|f| f.loops.iter().any(Vec::is_empty)) {
+        if out
+            .faces()
+            .iter()
+            .any(|f| f.loops.iter().any(Vec::is_empty))
+        {
             return Ok(false);
         }
         self.now.gone.extend(group);
@@ -2045,7 +2050,7 @@ impl Events<'_, '_> {
     fn rings(&self) -> Vec<usize> {
         let out = &self.now.out;
         let passed = |f: &usize| -> Option<bool> {
-            let [a, b] = &out.faces[*f].loops[..] else {
+            let [a, b] = &out.faces()[*f].loops[..] else {
                 return None;
             };
             let ([a], [b]) = (&a[..], &b[..]) else {
@@ -2055,11 +2060,11 @@ impl Events<'_, '_> {
             surface.periods()[0]?;
             let same = match self.of.new.get(f) {
                 Some((_, same)) => *same,
-                None => out.faces[*f].same,
+                None => out.faces()[*f].same,
             };
             // How far along the axis each is, and whether it goes round forward.
             let read = |u: &Use| {
-                let e = &out.edges[u.edge];
+                let e = &out.edges()[u.edge];
                 let closed = e.ends[0] == e.ends[1];
                 let t = e.middle();
                 let step = 1e-3 * (e.range[1] - e.range[0]);
@@ -2076,13 +2081,13 @@ impl Events<'_, '_> {
             let high = if up { w } else { v };
             Some((low > high) == same)
         };
-        let faces = (0..out.faces.len()).filter(|f| !self.now.gone.contains(f));
+        let faces = (0..out.faces().len()).filter(|f| !self.now.gone.contains(f));
         faces.filter(|f| passed(f) == Some(true)).collect()
     }
 
     /// Takes a ring out, and lets the faces on its two sides meet all the way round.
     fn close_ring(&mut self, face: usize, dec: &mut Decider) -> Result<bool, Refusal> {
-        let uses: Vec<Use> = self.now.out.faces[face]
+        let uses: Vec<Use> = self.now.out.faces()[face]
             .loops
             .iter()
             .flatten()
@@ -2097,8 +2102,8 @@ impl Events<'_, '_> {
         if a == b {
             return Ok(false);
         }
-        let e = self.now.out.edges[x.edge].clone();
-        let start = self.now.out.vertices[e.ends[0]].p;
+        let e = self.now.out.edges()[x.edge].clone();
+        let start = self.now.out.vertices()[e.ends[0]].p;
         let Some(v) = self.corner(start, &BTreeSet::from([a, b]), dec)? else {
             return Ok(false);
         };
@@ -2107,7 +2112,7 @@ impl Events<'_, '_> {
             tol: 0.0,
             closed: true,
         };
-        let p = self.now.out.vertices[v].p;
+        let p = self.now.out.vertices()[v].p;
         let (near, _) = self.of.followed(e.curve.point(old.middle()), &[a, b]);
         let [s, w] = [a, b].map(|f| self.of.surface(f));
         let limits = [2.0 * self.of.reach, JOINT];
@@ -2115,12 +2120,12 @@ impl Events<'_, '_> {
             return Ok(false);
         };
         let out = &mut self.now.out;
-        for u in out.faces[b].loops.iter_mut().flatten() {
+        for u in out.faces_mut()[b].loops.iter_mut().flatten() {
             if u.edge == y.edge {
                 *u = x;
             }
         }
-        out.faces[face].loops.clear();
+        out.faces_mut()[face].loops.clear();
         relay(out, x.edge, &run, [v, v]);
         self.now.gone.insert(face);
         self.now.fresh.insert(x.edge);
@@ -2155,7 +2160,7 @@ fn breaks(
         }
     };
     for &a in &cycle.changed {
-        for b in 0..read.solid.faces.len() {
+        for b in 0..read.solid.faces().len() {
             if b == a
                 || b < a && cycle.changed.contains(&b)
                 || !read.boxes[a].meets(&read.boxes[b])
@@ -2170,12 +2175,12 @@ fn breaks(
                 pair(&mut out, a, b);
             }
         }
-        let surface = &read.solid.faces[a].surface;
+        let surface = &read.solid.faces()[a].surface;
         if Outline::of(read, a, surface).is_some_and(|outline| outline.turned())
             && !Outline::of(
                 before,
                 cycle.of[a],
-                &before.solid.faces[cycle.of[a]].surface,
+                &before.solid.faces()[cycle.of[a]].surface,
             )
             .is_some_and(|outline| outline.turned())
         {
@@ -2203,9 +2208,9 @@ fn breaks(
 /// Whether two faces go on into each other along an edge. Beside it they do not go
 /// through each other, however near they stay.
 fn goes_on(read: &Read<'_>, a: usize, b: usize) -> bool {
-    let mut uses = read.solid.faces[a].loops.iter().flatten();
+    let mut uses = read.solid.faces()[a].loops.iter().flatten();
     uses.any(|u| {
-        let e = &read.solid.edges[u.edge];
+        let e = &read.solid.edges()[u.edge];
         let p = e.curve.point(e.middle());
         read.users[u.edge].iter().any(|user| user.0 == b)
             && norm(cross(read.normal(a, p), read.normal(b, p))) < SMOOTH
@@ -2214,10 +2219,10 @@ fn goes_on(read: &Read<'_>, a: usize, b: usize) -> bool {
 
 /// The edges of a face that cross each other away from their corners.
 fn crossed(read: &Read<'_>, face: usize) -> Vec<[usize; 2]> {
-    let Some(plan) = Plan::of(read, face, &read.solid.faces[face].surface) else {
+    let Some(plan) = Plan::of(read, face, &read.solid.faces()[face].surface) else {
         return Vec::new();
     };
-    let edges: Vec<usize> = read.solid.faces[face]
+    let edges: Vec<usize> = read.solid.faces()[face]
         .loops
         .iter()
         .flatten()
@@ -2231,9 +2236,11 @@ fn crossed(read: &Read<'_>, face: usize) -> Vec<[usize; 2]> {
             if e == g || !c.bounds.meets(&d.bounds) {
                 continue;
             }
-            let ends = read.solid.edges[e].ends;
-            let common = ends.iter().filter(|v| read.solid.edges[g].ends.contains(v));
-            let common: Vec<V> = common.map(|v| read.solid.vertices[*v].p).collect();
+            let ends = read.solid.edges()[e].ends;
+            let common = ends
+                .iter()
+                .filter(|v| read.solid.edges()[g].ends.contains(v));
+            let common: Vec<V> = common.map(|v| read.solid.vertices()[*v].p).collect();
             let near = 1e-5 + 4.0 * (c.sag + d.sag);
             let crosses = c.p.windows(2).any(|s| {
                 let a = plan.flat(s[0], plan.seed);
@@ -2273,9 +2280,9 @@ struct Plan {
 impl Plan {
     /// "None" where a parameter has no length, as at a tip.
     fn of(read: &Read<'_>, face: usize, surface: &Arc<Surface>) -> Option<Self> {
-        let f = &read.solid.faces[face];
+        let f = &read.solid.faces()[face];
         let u = f.loops.first()?.first()?;
-        let e = &read.solid.edges[u.edge];
+        let e = &read.solid.edges()[u.edge];
         let uv = surface.foot(e.curve.point(e.middle()), None).uv;
         let (_, du, dv) = surface.at(uv);
         let scale = [norm(du), norm(dv)];
@@ -2334,10 +2341,10 @@ impl Outline {
         let plan = Plan::of(read, face, surface)?;
         let mut chords = Vec::new();
         let mut span = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
-        for row in &read.solid.faces[face].loops {
+        for row in &read.solid.faces()[face].loops {
             let mut last = plan.seed;
             for u in row {
-                let e = &read.solid.edges[u.edge];
+                let e = &read.solid.edges()[u.edge];
                 let straight = matches!(*plan.surface, Surface::Plane(_))
                     && matches!(*e.curve, Curve::Line { .. });
                 let (mut points, sag) = if straight {
@@ -2519,18 +2526,18 @@ impl Outline {
             })
         });
         let edge = |out: &mut Solid, curve: Curve, range: Uv, ends: [usize; 2]| {
-            out.edges.push(Edge {
+            out.edges_mut().push(Edge {
                 curve: Arc::new(curve),
                 range,
                 ends,
                 tol: 0.0,
             });
-            out.edges.len() - 1
+            out.edges().len() - 1
         };
         let vertex = |out: &mut Solid, uv: Uv| {
             let p = surface.point(uv);
-            out.vertices.push(Vertex { p, tol: 1e-9 });
-            out.vertices.len() - 1
+            out.vertices_mut().push(Vertex { p, tol: 1e-9 });
+            out.vertices().len() - 1
         };
         let along = [low[1], high[1]].map(|v| surface.iso(0, v));
         let [Some(below), Some(above)] = along else {
@@ -2598,7 +2605,7 @@ fn sides(
     let near = 1e-5;
     let far = 2.0 * read.bounds.size() + 1.0;
     'ways: for way in ways() {
-        let tame = (0..read.solid.faces.len()).filter(|f| !sheets.contains_key(f));
+        let tame = (0..read.solid.faces().len()).filter(|f| !sheets.contains_key(f));
         let Some(passes) = read.passes_of(tame, p, way, f64::NEG_INFINITY, dec)? else {
             continue;
         };
@@ -2668,8 +2675,8 @@ fn once_round(
         let room = 0.05 + 1e-2 * read.boxes[face].size();
         // A face of a file often ends where its surface does. The sheet goes on past
         // that, so that no edge of the face is on its border.
-        let own = &Arc::clone(&sheets.faces[face].surface);
-        let long = if Arc::ptr_eq(own, &whole.faces[face].surface) {
+        let own = &Arc::clone(&sheets.faces()[face].surface);
+        let long = if Arc::ptr_eq(own, &whole.faces()[face].surface) {
             own.carried_on(4.0 * room).map(Arc::new)
         } else {
             None
@@ -2687,13 +2694,13 @@ fn once_round(
         }
         if let Some(rows) = outline.sheet(room, &mut sheets) {
             // Faces of one surface still have one.
-            for f in &mut sheets.faces {
+            for f in sheets.faces_mut() {
                 if Arc::ptr_eq(&f.surface, own) {
                     f.surface = Arc::clone(&long);
                 }
             }
-            sheets.faces[face].loops = rows;
-            sheets.faces[face].points.clear();
+            sheets.faces_mut()[face].loops = rows;
+            sheets.faces_mut()[face].points.clear();
             outlines.insert(face, outline);
         }
     }
@@ -2704,24 +2711,24 @@ fn once_round(
     let mut linked: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut beside: BTreeMap<(usize, usize), Known> = BTreeMap::new();
     let corners = |face: usize| -> BTreeSet<usize> {
-        let uses = whole.faces[face].loops.iter().flatten();
-        uses.flat_map(|u| whole.edges[u.edge].ends).collect()
+        let uses = whole.faces()[face].loops.iter().flatten();
+        uses.flat_map(|u| whole.edges()[u.edge].ends).collect()
     };
     for &a in &breaks.faces {
         let own = corners(a);
-        for b in (0..whole.faces.len()).filter(|b| *b != a) {
+        for b in (0..whole.faces().len()).filter(|b| *b != a) {
             let pair = (a.min(b), a.max(b));
             if beside.contains_key(&pair) {
                 continue;
             }
             let both: Vec<V> = corners(b)
                 .intersection(&own)
-                .map(|v| whole.vertices[*v].p)
+                .map(|v| whole.vertices()[*v].p)
                 .collect();
             if both.is_empty() {
                 continue;
             }
-            let edges = whole.faces[a].loops.iter().flatten().map(|u| u.edge);
+            let edges = whole.faces()[a].loops.iter().flatten().map(|u| u.edge);
             let edges = edges.filter(|edge| read.users[*edge].iter().any(|u| u.0 == b));
             let edges: Vec<usize> = edges.collect();
             if !edges.is_empty() {
@@ -2786,10 +2793,11 @@ fn once_round(
     let made = made.ok_or_else(nothing)?;
     let mut made = made;
     for (face, from) in made.sources.iter().enumerate() {
-        let own = &whole.faces[*from].surface;
-        if !Arc::ptr_eq(own, &made.solid.faces[face].surface) && !goes_past(&made.solid, face, own)
+        let own = &whole.faces()[*from].surface;
+        if !Arc::ptr_eq(own, &made.solid.faces()[face].surface)
+            && !goes_past(&made.solid, face, own)
         {
-            made.solid.faces[face].surface = Arc::clone(own);
+            made.solid.faces_mut()[face].surface = Arc::clone(own);
         }
     }
     // Past the line or the tip that walls meet at they go round a part once more, with
@@ -2797,7 +2805,7 @@ fn once_round(
     // hole it is none of the hole.
     let mut out = Solid::default();
     for (lump, faces) in lumps(&made.solid, dec)? {
-        let turned = |f: usize| made.solid.faces[f].same != sheets.faces[made.sources[f]].same;
+        let turned = |f: usize| made.solid.faces()[f].same != sheets.faces()[made.sources[f]].same;
         let past = (0..faces.len())
             .filter(|k| walls.contains(&made.sources[faces[*k]]) && turned(faces[*k]));
         let mut past: BTreeSet<usize> = past.collect();
@@ -2806,12 +2814,12 @@ fn once_round(
         loop {
             let edges: BTreeSet<usize> = past
                 .iter()
-                .flat_map(|f| lump.faces[*f].loops.iter().flatten().map(|u| u.edge))
+                .flat_map(|f| lump.faces()[*f].loops.iter().flatten().map(|u| u.edge))
                 .collect();
             let more: Vec<usize> = (0..faces.len())
                 .filter(|k| !past.contains(k) && turned(faces[*k]))
                 .filter(|k| {
-                    let mut uses = lump.faces[*k].loops.iter().flatten();
+                    let mut uses = lump.faces()[*k].loops.iter().flatten();
                     uses.any(|u| edges.contains(&u.edge))
                 })
                 .collect();
@@ -2826,7 +2834,7 @@ fn once_round(
             without_past(lump, &past, dec)?
         });
     }
-    if out.faces.is_empty() {
+    if out.faces().is_empty() {
         return Err(nothing());
     }
     Ok(out)
@@ -2841,12 +2849,11 @@ fn lumps(solid: &Solid, dec: &mut Decider) -> Result<Vec<(Solid, Vec<usize>)>, R
             .chain(voids)
             .flat_map(|shell| shells[shell].iter().copied())
             .collect();
-        let mut own = Solid {
-            vertices: solid.vertices.clone(),
-            edges: solid.edges.clone(),
-            faces: faces.iter().map(|f| solid.faces[*f].clone()).collect(),
-            ..Solid::default()
-        };
+        let mut own = Solid::of(
+            solid.vertices().to_vec(),
+            solid.edges().to_vec(),
+            faces.iter().map(|f| solid.faces()[*f].clone()).collect(),
+        );
         own.compact();
         (own, faces)
     };
@@ -2857,7 +2864,7 @@ fn lumps(solid: &Solid, dec: &mut Decider) -> Result<Vec<(Solid, Vec<usize>)>, R
 fn comes_to_neutral(lump: &Solid, law: &Law, dec: &mut Decider) -> Result<bool, Refusal> {
     let read = Read::new(lump, dec)?;
     let mut span = [0.0f64; 2];
-    for face in 0..lump.faces.len() {
+    for face in 0..lump.faces().len() {
         for p in Law::points(&read, face) {
             let h = law.height(p);
             span = [span[0].min(h), span[1].max(h)];
@@ -2866,7 +2873,7 @@ fn comes_to_neutral(lump: &Solid, law: &Law, dec: &mut Decider) -> Result<bool, 
     let level = |frame: &Frame| {
         norm(cross(frame.z, law.normal)) <= 1e-9 && law.height(frame.o).abs() <= 1e-6
     };
-    let mut flats = lump.faces.iter().filter_map(|f| f.surface.plane_frame());
+    let mut flats = lump.faces().iter().filter_map(|f| f.surface.plane_frame());
     Ok(span[0] < -1e-6 && span[1] > 1e-6 || flats.any(level))
 }
 
@@ -2939,16 +2946,16 @@ fn kept(
 fn opened(given: &Solid, chosen: &BTreeSet<usize>) -> Solid {
     let mut out = given.clone();
     let corners = |face: usize| -> BTreeSet<usize> {
-        let f = &given.faces[face];
+        let f = &given.faces()[face];
         let uses = f.loops.iter().flatten();
-        let ends = uses.flat_map(|u| given.edges[u.edge].ends);
+        let ends = uses.flat_map(|u| given.edges()[u.edge].ends);
         ends.chain(f.points.iter().copied()).collect()
     };
     let near: BTreeSet<usize> = chosen.iter().flat_map(|f| corners(*f)).collect();
     let open = level::unseamed(given);
-    for (face, open) in open.faces.into_iter().enumerate() {
+    for (face, open) in open.faces().iter().enumerate() {
         if !corners(face).is_disjoint(&near) {
-            out.faces[face] = open;
+            out.faces_mut()[face] = open.clone();
         }
     }
     out
@@ -2967,11 +2974,11 @@ fn without_past(
         let first = past
             .iter()
             .next()
-            .and_then(|f| solid.faces[*f].loops.first()?.first());
+            .and_then(|f| solid.faces()[*f].loops.first()?.first());
         let p = first.map_or([f64::NAN; 3], |u| {
-            solid.edges[u.edge]
+            solid.edges()[u.edge]
                 .curve
-                .point(solid.edges[u.edge].middle())
+                .point(solid.edges()[u.edge].middle())
         });
         stop(format!(
             "tilted walls meet before they come to the face that they ended at, near {}",
@@ -2980,12 +2987,12 @@ fn without_past(
     };
     let uses = past
         .iter()
-        .flat_map(|f| solid.faces[*f].loops.iter().flatten());
+        .flat_map(|f| solid.faces()[*f].loops.iter().flatten());
     let edges: BTreeSet<usize> = uses.map(|u| u.edge).collect();
     let mut left = Vec::new();
-    for face in (0..solid.faces.len()).filter(|f| !past.contains(f)) {
+    for face in (0..solid.faces().len()).filter(|f| !past.contains(f)) {
         let mouth = |row: &Vec<Use>| row.iter().all(|u| edges.contains(&u.edge));
-        let rows = &solid.faces[face].loops;
+        let rows = &solid.faces()[face].loops;
         let mouths = rows.iter().filter(|row| mouth(row)).count();
         if mouths > 0 && mouths < rows.len() {
             let outer = super::write::outer_loop(&solid, face);
@@ -2994,15 +3001,15 @@ fn without_past(
             }
         }
         if mouths < rows.len() || rows.is_empty() {
-            let mut own = solid.faces[face].clone();
+            let mut own = solid.faces()[face].clone();
             own.loops.retain(|row| !mouth(row));
             left.push(own);
         }
     }
     let why = met(&solid);
-    solid.faces = left;
+    *solid.faces_mut() = left;
     solid.compact();
-    if solid.faces.is_empty() {
+    if solid.faces().is_empty() {
         return Ok(solid);
     }
     if solid.check_closed().is_err() {
@@ -3014,8 +3021,8 @@ fn without_past(
 
 /// Whether the boundary of a face goes past the end of a surface.
 fn goes_past(solid: &Solid, face: usize, surface: &Surface) -> bool {
-    solid.faces[face].loops.iter().flatten().any(|u| {
-        let e = &solid.edges[u.edge];
+    solid.faces()[face].loops.iter().flatten().any(|u| {
+        let e = &solid.edges()[u.edge];
         let near = e.tol.max(1e-6);
         let mut places = e.curve.samples(e.range).into_iter();
         places.any(|t| surface.foot(e.curve.point(t), None).signed.abs() > near)
@@ -3024,21 +3031,21 @@ fn goes_past(solid: &Solid, face: usize, surface: &Surface) -> bool {
 
 /// Takes out edges that corners which have come together leave no length to.
 fn without_short(solid: &mut Solid) {
-    for edge in 0..solid.edges.len() {
-        let e = &solid.edges[edge];
+    for edge in 0..solid.edges().len() {
+        let e = &solid.edges()[edge];
         let [a, b] = e.ends;
-        let off = dist(solid.vertices[a].p, solid.vertices[b].p);
+        let off = dist(solid.vertices()[a].p, solid.vertices()[b].p);
         let alone = |row: &Vec<Use>| row.len() < 3 && row.iter().any(|u| u.edge == edge);
         if a == b
             || off > 1e-6
             || e.curve.length(e.range) > 1e-5
-            || solid.faces.iter().any(|f| f.loops.iter().any(alone))
+            || solid.faces().iter().any(|f| f.loops.iter().any(alone))
         {
             continue;
         }
-        let tol = solid.vertices[a].tol.max(solid.vertices[b].tol + off);
-        solid.vertices[a].tol = tol;
-        for face in &mut solid.faces {
+        let tol = solid.vertices()[a].tol.max(solid.vertices()[b].tol + off);
+        solid.vertices_mut()[a].tol = tol;
+        for face in solid.faces_mut() {
             for row in &mut face.loops {
                 row.retain(|u| u.edge != edge);
             }
@@ -3046,7 +3053,7 @@ fn without_short(solid: &mut Solid) {
                 *v = a;
             }
         }
-        for v in solid.edges.iter_mut().flat_map(|e| &mut e.ends) {
+        for v in solid.edges_mut().iter_mut().flat_map(|e| &mut e.ends) {
             if *v == b {
                 *v = a;
             }
@@ -3058,7 +3065,7 @@ fn without_short(solid: &mut Solid) {
 fn one_surface(read: &Read<'_>, a: usize, b: usize) -> bool {
     let mut place = read.boxes[a];
     place.join(&read.boxes[b]);
-    let [s, w] = [a, b].map(|f| &read.solid.faces[f].surface);
+    let [s, w] = [a, b].map(|f| &read.solid.faces()[f].surface);
     Arc::ptr_eq(s, w)
         || s.same_over(w, &place, 1e-7).unwrap_or_else(|| {
             [(a, w), (b, s)].iter().all(|(f, other)| {
@@ -3083,22 +3090,22 @@ fn whole_faces(
         let corners = |faces: &BTreeSet<usize>| -> BTreeSet<usize> {
             let uses = faces
                 .iter()
-                .flat_map(|f| solid.faces[*f].loops.iter().flatten());
-            uses.flat_map(|u| solid.edges[u.edge].ends).collect()
+                .flat_map(|f| solid.faces()[*f].loops.iter().flatten());
+            uses.flat_map(|u| solid.edges()[u.edge].ends).collect()
         };
         let first = corners(chosen);
-        let next = (0..solid.faces.len()).filter(|f| {
-            let mut uses = solid.faces[*f].loops.iter().flatten();
-            uses.any(|u| solid.edges[u.edge].ends.iter().any(|v| first.contains(v)))
+        let next = (0..solid.faces().len()).filter(|f| {
+            let mut uses = solid.faces()[*f].loops.iter().flatten();
+            uses.any(|u| solid.edges()[u.edge].ends.iter().any(|v| first.contains(v)))
         });
         let near = corners(&next.collect());
-        let pair = solid.edges.iter().enumerate().find_map(|(edge, e)| {
+        let pair = solid.edges().iter().enumerate().find_map(|(edge, e)| {
             let [(a, _), (b, _)] = read.users[edge][..] else {
                 return None;
             };
             let beside = |f: usize| {
-                let mut uses = solid.faces[f].loops.iter().flatten();
-                uses.any(|u| solid.edges[u.edge].ends.iter().any(|v| near.contains(v)))
+                let mut uses = solid.faces()[f].loops.iter().flatten();
+                uses.any(|u| solid.edges()[u.edge].ends.iter().any(|v| near.contains(v)))
             };
             if a == b || chosen.contains(&a) != chosen.contains(&b) || !beside(a) && !beside(b) {
                 return None;
@@ -3111,9 +3118,9 @@ fn whole_faces(
         let Some((gone, stays)) = pair else {
             break;
         };
-        for origin in solid.faces[gone].origins.clone() {
-            if !solid.faces[stays].origins.contains(&origin) {
-                solid.faces[stays].origins.push(origin);
+        for origin in solid.faces()[gone].origins.clone() {
+            if !solid.faces()[stays].origins.contains(&origin) {
+                solid.faces_mut()[stays].origins.push(origin);
             }
         }
         unite(solid, gone, stays);
@@ -3141,17 +3148,17 @@ fn tips(solid: &Solid, new: &BTreeMap<usize, Side>) -> ([BTreeSet<usize>; 2], So
             continue;
         };
         let radius = |p: V| r + slope * dot(sub(p, f.o), f.z);
-        for (k, row) in solid.faces[*face].loops.iter().enumerate() {
+        for (k, row) in solid.faces()[*face].loops.iter().enumerate() {
             let past = row.iter().all(|u| {
-                let e = &solid.edges[u.edge];
+                let e = &solid.edges()[u.edge];
                 let at = [e.range[0], e.middle(), e.range[1]];
                 at.iter().all(|t| radius(e.curve.point(*t)) <= 1e-9)
             });
             let same = |own: &Vec<Use>| {
                 own.len() == row.len() && own.iter().all(|u| row.iter().any(|w| w.edge == u.edge))
             };
-            let end = (0..solid.faces.len()).find_map(|g| {
-                let other = &solid.faces[g];
+            let end = (0..solid.faces().len()).find_map(|g| {
+                let other = &solid.faces()[g];
                 let flat = g != *face && other.surface.plane_frame().is_some();
                 let own = other.loops.iter().position(same).filter(|_| flat)?;
                 Some((g, own))
@@ -3159,16 +3166,16 @@ fn tips(solid: &Solid, new: &BTreeMap<usize, Side>) -> ([BTreeSet<usize>; 2], So
             let (true, Some((end, own)), Some(first)) = (past, end, row.first()) else {
                 continue;
             };
-            if solid.faces[end].loops.len() == 1 {
+            if solid.faces()[end].loops.len() == 1 {
                 gone.insert(end);
             } else if super::write::outer_loop(solid, end) == Some(own) {
                 continue;
             } else {
-                out.faces[end].loops[own].clear();
+                out.faces_mut()[end].loops[own].clear();
             }
             closed.insert(*face);
-            out.faces[*face].points.push(solid.run(*first)[0]);
-            if out.faces[*face]
+            out.faces_mut()[*face].points.push(solid.run(*first)[0]);
+            if out.faces()[*face]
                 .loops
                 .iter()
                 .enumerate()
@@ -3178,14 +3185,14 @@ fn tips(solid: &Solid, new: &BTreeMap<usize, Side>) -> ([BTreeSet<usize>; 2], So
                 gone.insert(*face);
             }
             // Taken out below, when no later boundary is counted any more.
-            out.faces[*face].loops[k].clear();
+            out.faces_mut()[*face].loops[k].clear();
         }
     }
-    for f in &mut out.faces {
+    for f in out.faces_mut() {
         f.loops.retain(|row| !row.is_empty());
     }
     let mut k = 0;
-    out.faces.retain(|_| {
+    out.faces_mut().retain(|_| {
         k += 1;
         !gone.contains(&(k - 1))
     });
@@ -3286,9 +3293,11 @@ fn lump_drafted(
         .intersection(&gone)
         .map(|f| (*f, new[f].clone(), places[*f]))
         .collect();
-    let mut numbers: Vec<usize> = (0..own.faces.len()).collect();
+    let mut numbers: Vec<usize> = (0..own.faces().len()).collect();
     if !closed.is_empty() {
-        let left: Vec<usize> = (0..own.faces.len()).filter(|f| !gone.contains(f)).collect();
+        let left: Vec<usize> = (0..own.faces().len())
+            .filter(|f| !gone.contains(f))
+            .collect();
         let chosen = (0..left.len()).filter(|k| chosen.contains(&left[*k]));
         places = left.iter().map(|f| places[*f]).collect();
         numbers.clone_from(&left);
@@ -3367,10 +3376,10 @@ impl Given<'_> {
                     room.join(&after.boxes[k]);
                 }
                 let room = room.grown(2.0 * tilted.reach + JOINT);
-                (&own.faces[*face].surface, surface, room)
+                (&own.faces()[*face].surface, surface, room)
             })
             .chain(self.vanished.iter().map(|(face, (surface, _), room)| {
-                let old = &self.whole.faces[*face].surface;
+                let old = &self.whole.faces()[*face].surface;
                 (old, surface, room.grown(JOINT))
             }))
             .collect();
@@ -3410,14 +3419,14 @@ impl Given<'_> {
             )));
         }
         let walls = tilted.new.iter().map(|(face, (surface, same))| {
-            let old = &own.faces[*face];
+            let old = &own.faces()[*face];
             Wall {
                 face: self.numbers[*face],
                 places: [(&*old.surface, old.same), (&**surface, *same)],
             }
         });
         let vanished = self.vanished.iter().map(|(face, (surface, same), _)| {
-            let old = &self.whole.faces[*face];
+            let old = &self.whole.faces()[*face];
             Wall {
                 face: *face,
                 places: [(&*old.surface, old.same), (&**surface, *same)],

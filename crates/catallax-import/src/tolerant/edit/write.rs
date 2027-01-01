@@ -157,7 +157,7 @@ pub(crate) fn surface_written(solid: &Solid, face: usize) -> Surface {
 pub(super) const CLEAR: f64 = 0.3;
 
 fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
-    let f = &solid.faces[face];
+    let f = &solid.faces()[face];
     let uses: Vec<Use> = f.loops.iter().flatten().copied().collect();
     let seam = uses
         .iter()
@@ -169,7 +169,7 @@ fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
     let points: Vec<V> = uses
         .iter()
         .flat_map(|u| {
-            let e = &solid.edges[u.edge];
+            let e = &solid.edges()[u.edge];
             (0..=48).map(|k| {
                 e.curve
                     .point(e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0)
@@ -203,8 +203,8 @@ fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
 fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<bool, Refusal> {
     let mut again: BTreeSet<usize> = BTreeSet::new();
     let mut longer = false;
-    for i in 0..solid.faces.len() {
-        let face = &solid.faces[i];
+    for i in 0..solid.faces().len() {
+        let face = &solid.faces()[i];
         let Surface::Patch(patch) = &*face.surface else {
             continue;
         };
@@ -215,24 +215,24 @@ fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<bool, Refusal> {
             if grown.knots == patch.knots {
                 continue;
             }
-            solid.faces[i].surface = std::sync::Arc::new(Surface::Patch(grown));
+            solid.faces_mut()[i].surface = std::sync::Arc::new(Surface::Patch(grown));
             longer = true;
             let loose = uses.iter().map(|u| u.edge);
-            again.extend(loose.filter(|edge| solid.edges[*edge].tol > SHORT));
+            again.extend(loose.filter(|edge| solid.edges()[*edge].tol > SHORT));
         }
     }
     for edge in &again {
-        solid.edges[*edge].tol = 0.0;
+        solid.edges_mut()[*edge].tol = 0.0;
     }
-    let ends: BTreeSet<usize> = again.iter().flat_map(|e| solid.edges[*e].ends).collect();
+    let ends: BTreeSet<usize> = again.iter().flat_map(|e| solid.edges()[*e].ends).collect();
     for v in ends {
-        let at = solid.edges.iter().filter(|e| e.ends.contains(&v));
+        let at = solid.edges().iter().filter(|e| e.ends.contains(&v));
         let off = at.flat_map(|e| {
-            let from = |k: usize| dist(e.curve.point(e.range[k]), solid.vertices[v].p);
+            let from = |k: usize| dist(e.curve.point(e.range[k]), solid.vertices()[v].p);
             let own = [0, 1].into_iter().filter(|k| e.ends[*k] == v);
             own.map(|k| e.tol.max(1.1 * from(k))).collect::<Vec<_>>()
         });
-        solid.vertices[v].tol = off.fold(0.0, f64::max);
+        solid.vertices_mut()[v].tol = off.fold(0.0, f64::max);
     }
     if !again.is_empty() {
         solid.measure(&|edge| again.contains(&edge), dec)?;
@@ -270,7 +270,7 @@ pub(super) fn longer_or_own<T>(
 /// an edge is pressed onto the side, and that of the next one runs along the side too
 /// before it gets to their corner: the boundary then crosses itself there.
 fn past_side(solid: &Solid, uses: &[Use], surface: &Surface) -> f64 {
-    let loose = uses.iter().map(|u| &solid.edges[u.edge]);
+    let loose = uses.iter().map(|u| &solid.edges()[u.edge]);
     let points = loose.filter(|e| e.tol > SHORT).flat_map(|e| {
         let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 16.0;
         (0..=16).map(move |k| e.curve.point(at(k)))
@@ -352,7 +352,7 @@ fn trace(
     fine: f64,
     dec: &mut Decider,
 ) -> Result<Trace, Refusal> {
-    let e = &solid.edges[u.edge];
+    let e = &solid.edges()[u.edge];
     let [a, b] = e.range;
     let span = b - a;
     let periods = surface.periods();
@@ -389,7 +389,7 @@ fn trace(
     // seam, and a path that went on there would be a whole turn away.
     let loose = 2.0
         * (e.range.into_iter().zip(e.ends))
-            .map(|(t, v)| dist(e.curve.point(t), solid.vertices[v].p))
+            .map(|(t, v)| dist(e.curve.point(t), solid.vertices()[v].p))
             .fold(e.tol, f64::max)
         + beside_border;
     let past = |uv: Uv, i: usize, w: f64| -> f64 {
@@ -881,7 +881,7 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
             .map(|row| {
                 let mut range = [f64::INFINITY, f64::NEG_INFINITY];
                 for (edge, path) in row {
-                    let [a, b] = solid.edges[*edge].range;
+                    let [a, b] = solid.edges()[*edge].range;
                     for k in 0..=8 {
                         let x = path.at(a + (b - a) * f64::from(k) / 8.0)[axis];
                         range = [range[0].min(x), range[1].max(x)];
@@ -939,7 +939,7 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
         for row in traces.iter_mut() {
             let mut own = [f64::INFINITY, f64::NEG_INFINITY];
             for (edge, path) in row.iter() {
-                let [a, b] = solid.edges[*edge].range;
+                let [a, b] = solid.edges()[*edge].range;
                 for k in 0..=8 {
                     let x = path.at(a + (b - a) * f64::from(k) / 8.0)[1];
                     own = [own[0].min(x), own[1].max(x)];
@@ -1052,7 +1052,7 @@ fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
 /// repair moves the path. Read without that, eight of ten such files were not valid.
 fn in_first_turn(solid: &Solid) -> Solid {
     let mut out = solid.clone();
-    for e in &mut out.edges {
+    for e in out.edges_mut() {
         let Curve::Ellipse { f, a, b } = &*e.curve else {
             continue;
         };
@@ -1104,16 +1104,15 @@ pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refu
     Ok(lumps
         .into_iter()
         .map(|(outer, voids)| {
-            let mut part = Solid {
-                vertices: solid.vertices.clone(),
-                edges: solid.edges.clone(),
-                faces: std::iter::once(outer)
+            let mut part = Solid::of(
+                solid.vertices().to_vec(),
+                solid.edges().to_vec(),
+                std::iter::once(outer)
                     .chain(voids)
                     .flat_map(|shell| &shells[shell])
-                    .map(|face| solid.faces[*face].clone())
+                    .map(|face| solid.faces()[*face].clone())
                     .collect(),
-                ..Solid::default()
-            };
+            );
             part.compact();
             part
         })
@@ -1164,7 +1163,7 @@ pub(crate) fn lumps(
     dec: &mut Decider,
 ) -> Result<Vec<(usize, Vec<usize>)>, Refusal> {
     let read = Read::new(solid, dec)?;
-    let body = |shell: usize| solid.faces[shells[shell][0]].body;
+    let body = |shell: usize| solid.faces()[shells[shell][0]].body;
     let boxes: Vec<Bounds> = shells
         .iter()
         .map(|faces| {
@@ -1295,7 +1294,7 @@ pub(crate) fn ready(
     // A lone corner inside a face marks the tip of a cone or the pole of a turned or a
     // spline surface. On a smooth surface it says nothing, and a reader that works in
     // the parameters takes it for a second boundary.
-    for face in &mut solid.faces {
+    for face in solid.faces_mut() {
         let smooth = matches!(
             &*face.surface,
             Surface::Plane(_)
@@ -1315,7 +1314,7 @@ pub(crate) fn ready(
     }
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
-    let faces = solid.faces.len();
+    let faces = solid.faces().len();
     let sources = super::outline::close(&mut solid, tips, dec)?;
     if sources.len() > faces {
         // Parts of a face that touch at a corner are faces of their own now,
@@ -1340,8 +1339,8 @@ pub(crate) fn ready(
 /// cone, a dome, a spline ball and the pointed end of a drilled hole were each valid with
 /// nothing repaired so, and in no other listing.
 fn from_poles(solid: &mut Solid) {
-    for i in 0..solid.faces.len() {
-        let mut uses: Vec<usize> = (solid.faces[i].loops.iter().flatten())
+    for i in 0..solid.faces().len() {
+        let mut uses: Vec<usize> = (solid.faces()[i].loops.iter().flatten())
             .map(|u| u.edge)
             .collect();
         uses.sort_unstable();
@@ -1353,9 +1352,9 @@ fn from_poles(solid: &mut Solid) {
             continue;
         }
         let written = surface_written(solid, i);
-        let to_pole = [!solid.faces[i].same, solid.faces[i].same];
+        let to_pole = [!solid.faces()[i].same, solid.faces()[i].same];
         for edge in seams {
-            let e = &mut solid.edges[edge];
+            let e = &mut solid.edges_mut()[edge];
             let [low, high] = e.range;
             if [low, high].map(|t| pole_at(&written, e.curve.point(t))) != to_pole {
                 continue;
@@ -1363,7 +1362,7 @@ fn from_poles(solid: &mut Solid) {
             e.curve = std::sync::Arc::new(e.curve.reversed());
             e.range = [-high, -low];
             e.ends.reverse();
-            for u in &mut solid.faces[i].loops.iter_mut().flatten() {
+            for u in &mut solid.faces_mut()[i].loops.iter_mut().flatten() {
                 if u.edge == edge {
                     u.forward = !u.forward;
                 }
@@ -1383,7 +1382,7 @@ fn beside_border(solid: &Solid, i: usize, written: &Surface) -> f64 {
     let Surface::Patch(patch) = written else {
         return 0.0;
     };
-    let uses: Vec<usize> = (solid.faces[i].loops.iter().flatten())
+    let uses: Vec<usize> = (solid.faces()[i].loops.iter().flatten())
         .map(|u| u.edge)
         .collect();
     let mut far = 0.0f64;
@@ -1393,7 +1392,7 @@ fn beside_border(solid: &Solid, i: usize, written: &Surface) -> f64 {
             if uses.iter().filter(|other| *other == edge).count() < 2 {
                 continue;
             }
-            let e = &solid.edges[*edge];
+            let e = &solid.edges()[*edge];
             let places = [e.range[0], e.middle(), e.range[1]].map(|t| {
                 let uv = written.foot(e.curve.point(t), None).uv;
                 let (_, du, dv) = written.at(uv);
@@ -1404,7 +1403,7 @@ fn beside_border(solid: &Solid, i: usize, written: &Surface) -> f64 {
             if places.iter().all(|(off, _)| *off <= 1e-3 * (high - low)) {
                 let ends = e.range.into_iter().zip(e.ends);
                 let loose = ends
-                    .map(|(t, v)| dist(e.curve.point(t), solid.vertices[v].p))
+                    .map(|(t, v)| dist(e.curve.point(t), solid.vertices()[v].p))
                     .fold(e.tol, f64::max);
                 let off = places.iter().fold(0.0f64, |far, (_, mm)| far.max(*mm));
                 far = far.max(off + 2.0 * loose);
@@ -1424,7 +1423,7 @@ fn stretch_of(written: &Surface, solid: &Solid, traces: &[Vec<(usize, Trace)>]) 
     };
     let places = || {
         (traces.iter().flatten()).flat_map(|(edge, path)| {
-            let [low, high] = solid.edges[*edge].range;
+            let [low, high] = solid.edges()[*edge].range;
             (0..=8).map(move |k| path.at(low + (high - low) * f64::from(k) / 8.0))
         })
     };
@@ -1447,7 +1446,7 @@ pub(crate) fn paths(
     fine: f64,
     dec: &mut Decider,
 ) -> Result<Vec<Vec<(usize, Trace)>>, Refusal> {
-    let face = &solid.faces[i];
+    let face = &solid.faces()[i];
     // The parameters of every loop's edges, then the turns that bring
     // the face's loops into one window from zero up.
     let mut traces: Vec<Vec<(usize, Trace)>> = Vec::new();
@@ -1462,7 +1461,7 @@ pub(crate) fn paths(
         // one has its side of the surface from the use before it.
         let first = (0..row.len())
             .find(|k| {
-                let e = &solid.edges[row[*k].edge];
+                let e = &solid.edges()[row[*k].edge];
                 let start = if row[*k].forward {
                     e.range[0]
                 } else {
@@ -1476,7 +1475,7 @@ pub(crate) fn paths(
             let at = (first + n) % row.len();
             let u = &row[at];
             dec.charge_work(40)?;
-            let e = &solid.edges[u.edge];
+            let e = &solid.edges()[u.edge];
             let start = if u.forward { e.range[0] } else { e.range[1] };
             let p = e.curve.point(start);
             let n = read.normal(i, p);
@@ -1548,7 +1547,7 @@ pub(crate) fn paths(
     // then takes the wrong one of a seam's two sides.
     let turns = written.periods();
     for (edge, path) in traces.iter_mut().flatten() {
-        let e = &solid.edges[*edge];
+        let e = &solid.edges()[*edge];
         let middle = path.at(e.middle());
         if let Trace::Line { o, d } = path {
             let size = d[0].abs().max(d[1].abs());
@@ -1590,7 +1589,7 @@ pub(crate) fn paths(
                 if all[a].0 != all[b].0 {
                     continue;
                 }
-                let middle = solid.edges[all[a].0].middle();
+                let middle = solid.edges()[all[a].0].middle();
                 let (one, other) = (all[a].1.at(middle), all[b].1.at(middle));
                 let mut copy = all[a].1.clone();
                 let mut moved = false;
@@ -1649,8 +1648,8 @@ pub(crate) fn paths(
             let (last, first) = (row[k], row[next]);
             // Where the last path ends and the next starts, each on its
             // own edge.
-            let end = solid.edges[last.edge].range[usize::from(last.forward)];
-            let start = solid.edges[first.edge].range[usize::from(!first.forward)];
+            let end = solid.edges()[last.edge].range[usize::from(last.forward)];
+            let start = solid.edges()[first.edge].range[usize::from(!first.forward)];
             let (a, far) = (traces[r][k].1.at(end), traces[r][next].1.at(start));
             // How wide each parameter is where it comes back to its
             // start. A patch has no parameters past its borders, so a
@@ -1692,8 +1691,8 @@ pub(crate) fn paths(
             // seam still meets the path beside it, unless the two are as good as met.
             let seamed = seam(first) || seam(last);
             if !one_place && (!seamed || apart <= SEAM_LOOSE) {
-                let corner = solid.vertices[solid.run(first)[0]].p;
-                let off = |u: Use, t: f64| dist(solid.edges[u.edge].curve.point(t), corner);
+                let corner = solid.vertices()[solid.run(first)[0]].p;
+                let off = |u: Use, t: f64| dist(solid.edges()[u.edge].curve.point(t), corner);
                 let [u, v] = *stretch.get_or_insert_with(|| stretch_of(written, solid, &traces));
                 let long = (a[0] - b[0]).hypot(a[1] - b[1]) * u.min(v);
                 let width = off(last, end).max(off(first, start));
@@ -1752,7 +1751,7 @@ pub(crate) fn paths(
                     Surface::Patch(p) if p.closed()[i] && p.domain()[i].contains(&own[i]) => 0.0,
                     _ => by[i],
                 });
-                let range = solid.edges[u.edge].range;
+                let range = solid.edges()[u.edge].range;
                 for (edge, path) in traces.iter_mut().flatten() {
                     if *edge == u.edge {
                         path.move_end(range, low, by, written);
@@ -1798,7 +1797,7 @@ pub(crate) fn paths(
             } else {
                 (next, first, first.forward, sub2(a, b))
             };
-            let range = solid.edges[u.edge].range;
+            let range = solid.edges()[u.edge].range;
             traces[r][at].1.move_end(range, low, by, written);
         }
     }
@@ -1855,17 +1854,17 @@ pub(crate) fn body(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), 
 /// The solid as a body of the one solid with the faces and edges it has: nothing is cut or
 /// joined for a file. What an edit takes is what it gets back.
 pub(super) fn stored(solid: &Solid, dec: &mut Decider) -> Result<(Model, BodyId), Refusal> {
-    let paths = vec![None; solid.faces.len()];
+    let paths = vec![None; solid.faces().len()];
     let mut as_is = solid.clone();
     // The one solid has a cone from its tip up, and no ring that runs into itself.
-    for i in 0..as_is.faces.len() {
-        let other_form = match *as_is.faces[i].surface {
+    for i in 0..as_is.faces().len() {
+        let other_form = match *as_is.faces()[i].surface {
             Surface::Cone { slope, .. } => slope < 0.0,
             Surface::Torus { major, minor, .. } => major <= minor,
             _ => false,
         };
         if other_form {
-            as_is.faces[i].surface = std::sync::Arc::new(surface_written(&as_is, i));
+            as_is.faces_mut()[i].surface = std::sync::Arc::new(surface_written(&as_is, i));
         }
     }
     let drawn = Drawn {
@@ -1897,7 +1896,7 @@ fn tell(model: &mut Model, added: &super::model::Added, solid: &Solid) -> Result
             product_name: solid.name.product.clone(),
         },
     );
-    for (id, face) in added.faces.iter().zip(&solid.faces) {
+    for (id, face) in added.faces.iter().zip(solid.faces()) {
         if face.moved > 0.0 {
             model.set_face_moved(*id, exact(face.moved)?);
         }
@@ -1925,12 +1924,12 @@ fn longest_first(solid: &Solid) -> Solid {
         _ => None,
     };
     let mut solid = solid.clone();
-    for e in &mut solid.edges {
+    for e in solid.edges_mut() {
         if let Some((curve, range)) = turned(&e.curve, e.range) {
             (e.curve, e.range) = (std::sync::Arc::new(curve), range);
         }
     }
-    for face in &mut solid.faces {
+    for face in solid.faces_mut() {
         if let Surface::Revolution { curve, f, range } = &*face.surface
             && let Some((curve, range)) = turned(curve, *range)
         {
@@ -1947,13 +1946,13 @@ fn longest_first(solid: &Solid) -> Solid {
 /// A solid that is ready with its surfaces and curves as they are written, its boundaries
 /// in the order they are listed in, and the paths of their uses.
 fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
-    for i in 0..solid.faces.len() {
-        solid.faces[i].surface = std::sync::Arc::new(surface_written(&solid, i));
+    for i in 0..solid.faces().len() {
+        solid.faces_mut()[i].surface = std::sync::Arc::new(surface_written(&solid, i));
     }
     // A spline is written over the edge and no farther: one that comes by an end of the
     // edge again lets a reader take that place for the end, and nothing else in the file
     // says which is meant.
-    for e in &mut solid.edges {
+    for e in solid.edges_mut() {
         if let Curve::Spline(s) = &*e.curve {
             let ([low, high], [from, to]) = (s.domain(), e.range);
             let near = 1e-9 * (high - low);
@@ -1966,9 +1965,9 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     // Shells or boundaries that touch at a corner have one each in the one solid.
     solid.part_rounds();
     let read = Read::new(&solid, dec)?;
-    let mut found = Vec::with_capacity(solid.faces.len());
-    let mut rows = Vec::with_capacity(solid.faces.len());
-    for (i, face) in solid.faces.iter().enumerate() {
+    let mut found = Vec::with_capacity(solid.faces().len());
+    let mut rows = Vec::with_capacity(solid.faces().len());
+    for (i, face) in solid.faces().iter().enumerate() {
         let order = listed(&solid, i, &face.surface);
         let row = |(k, start): &(usize, usize)| {
             let mut row = face.loops[*k].clone();
@@ -1989,7 +1988,7 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
         });
     }
     drop(read);
-    for (face, rows) in solid.faces.iter_mut().zip(rows) {
+    for (face, rows) in solid.faces_mut().iter_mut().zip(rows) {
         face.loops = rows;
     }
     Ok(Drawn {
@@ -2002,7 +2001,7 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
 /// What reading the file back would find of its edges and paths.
 fn known(model: &Model, drawn: &Drawn, added: &Added, report: &MeasuredStepReport) -> Known {
     let mut known = Known::default();
-    for (e, id) in drawn.solid.edges.iter().zip(&added.edges) {
+    for (e, id) in drawn.solid.edges().iter().zip(&added.edges) {
         let Some(id) = id else { continue };
         let points = Known::stations(e.range).map(|t| e.curve.point(t));
         let range = e.range.map(|t| t * e.curve.read_unit());
@@ -2018,7 +2017,7 @@ fn known(model: &Model, drawn: &Drawn, added: &Added, report: &MeasuredStepRepor
             Some(height) => (height - &added.ups[i]).to_f64_nearest(),
             None => 0.0,
         };
-        for (k, row) in drawn.solid.faces[i].loops.iter().enumerate() {
+        for (k, row) in drawn.solid.faces()[i].loops.iter().enumerate() {
             let Loop::Coedges(coedges) = model.loop_(model.face(*face).loops[k]) else {
                 continue;
             };
@@ -2027,7 +2026,7 @@ fn known(model: &Model, drawn: &Drawn, added: &Added, report: &MeasuredStepRepor
                     let [u, v] = path.at(t);
                     [u, v - lower]
                 };
-                let stations = Known::stations(drawn.solid.edges[u.edge].range);
+                let stations = Known::stations(drawn.solid.edges()[u.edge].range);
                 let own = stations.map(at).collect();
                 known.pcurves.insert(report.pcurves[coedge], own);
             }
@@ -2039,7 +2038,7 @@ fn known(model: &Model, drawn: &Drawn, added: &Added, report: &MeasuredStepRepor
 /// How far a corner can lie from where the body has it once its numbers are those of
 /// the file, which are the nearest of binary64.
 pub(super) fn rounding(solid: &Solid) -> f64 {
-    let far = solid.vertices.iter().flat_map(|v| v.p);
+    let far = solid.vertices().iter().flat_map(|v| v.p);
     (far.fold(0.0, |far: f64, x| far.max(x.abs())) * f64::EPSILON).max(1e-12)
 }
 
@@ -2070,7 +2069,7 @@ pub(super) fn rounding(solid: &Solid) -> f64 {
 /// listed as it is, and the judgement of the written file refuses it. `written` is the
 /// surface of the face as the file has it.
 fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, usize)> {
-    let face = &solid.faces[at];
+    let face = &solid.faces()[at];
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
@@ -2118,7 +2117,7 @@ fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, usize)> {
         let ends_so = |start: &usize| {
             let last = (start + count - 1) % count;
             (own.iter()).any(|[_, late]| *late == last) && {
-                let e = &solid.edges[row[last].edge];
+                let e = &solid.edges()[row[last].edge];
                 (e.range.iter()).any(|t| pole_at(written, e.curve.point(*t)))
             }
         };
@@ -2150,7 +2149,7 @@ fn pole_at(s: &Surface, p: V) -> bool {
 /// The loop round the outside of a face, where one is. Bands and closed
 /// faces have none.
 pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
-    let f = &solid.faces[face];
+    let f = &solid.faces()[face];
     if f.loops.len() + f.points.len() == 1 && !f.loops.is_empty() {
         return Some(0);
     }
@@ -2203,14 +2202,14 @@ mod tests {
             solid: "pin".to_owned(),
             product: "pin-17".to_owned(),
         };
-        solid.faces[0].moved = 0.003;
+        solid.faces_mut()[0].moved = 0.003;
         let (model, id) = body(&solid, dec).unwrap();
         let back = super::super::taken::taken(&model, id, &|_| Vec::new(), dec).unwrap();
         assert_eq!(back.touches, solid.touches);
         assert_eq!(back.unsure, solid.unsure);
         assert_eq!(back.name, solid.name);
         let moved = back
-            .faces
+            .faces()
             .iter()
             .filter(|face| face.moved.total_cmp(&0.003).is_eq());
         assert_eq!(moved.count(), 1);
@@ -2253,20 +2252,20 @@ mod tests {
         for solid in [rod([0.0; 3], 4.0, 10.0), tube, crossed] {
             let (model, id) = stored(&solid, dec).unwrap();
             let back = super::super::taken::loaded(&model, id, dec).unwrap();
-            let counts = |s: &Solid| (s.faces.len(), s.edges.len(), s.vertices.len());
+            let counts = |s: &Solid| (s.faces().len(), s.edges().len(), s.vertices().len());
             assert_eq!(counts(&back), counts(&solid));
             let loops = |s: &Solid| -> Vec<Vec<usize>> {
-                (s.faces.iter())
+                (s.faces().iter())
                     .map(|face| face.loops.iter().map(Vec::len).collect())
                     .collect()
             };
             assert_eq!(loops(&back), loops(&solid));
             // No corner moves, and nothing is looser than it was.
-            for (a, b) in solid.vertices.iter().zip(&back.vertices) {
+            for (a, b) in solid.vertices().iter().zip(back.vertices()) {
                 let most = a.tol.max(1e-9) * (1.0 + 1e-9);
                 assert!(dist(a.p, b.p) <= 1e-12 && b.tol <= most, "{a:?} {b:?}");
             }
-            for (a, b) in solid.edges.iter().zip(&back.edges) {
+            for (a, b) in solid.edges().iter().zip(back.edges()) {
                 let most = a.tol.max(1e-9) * (1.0 + 1e-9);
                 assert!(b.tol <= most, "{:e} {:e}", a.tol, b.tol);
             }
@@ -2285,16 +2284,16 @@ mod tests {
                 p: curve.point(t),
                 tol: 1e-7,
             };
-            Solid {
-                vertices: vec![corner(start), corner(start + span)],
-                edges: vec![Edge {
+            Solid::of(
+                vec![corner(start), corner(start + span)],
+                vec![Edge {
                     ends: if span < turn { [0, 1] } else { [0, 0] },
                     range: [start, start + span],
                     tol: 1e-7,
                     curve: std::sync::Arc::new(curve),
                 }],
-                ..Solid::default()
-            }
+                Vec::new(),
+            )
         };
         for start in [
             0.0,
@@ -2308,19 +2307,19 @@ mod tests {
                 solid(5.0, start, turn),
                 in_first_turn(&solid(5.0, start, turn)),
             );
-            assert_eq!(put.edges[0].range, [0.0, turn], "{start}");
+            assert_eq!(put.edges()[0].range, [0.0, turn], "{start}");
             for part in [0.0, 0.1, 0.5, 0.9] {
                 let [a, b] = [(&own, start), (&put, 0.0)]
-                    .map(|(s, from)| s.edges[0].curve.point(from + part * turn));
+                    .map(|(s, from)| s.edges()[0].curve.point(from + part * turn));
                 assert!(dist(a, b) < 1e-13 * 100.0, "{start} {part}: {a:?} {b:?}");
             }
             let again = in_first_turn(&put);
-            assert_eq!(*again.edges[0].curve, *put.edges[0].curve, "{start}");
+            assert_eq!(*again.edges()[0].curve, *put.edges()[0].curve, "{start}");
         }
         for (b, span) in [(5.0, 1.0), (4.0, turn)] {
             let (own, put) = (solid(b, 1.0, span), in_first_turn(&solid(b, 1.0, span)));
-            assert_eq!(put.edges[0].range, own.edges[0].range);
-            assert_eq!(*put.edges[0].curve, *own.edges[0].curve);
+            assert_eq!(put.edges()[0].range, own.edges()[0].range);
+            assert_eq!(*put.edges()[0].curve, *own.edges()[0].curve);
         }
     }
 
@@ -2359,16 +2358,16 @@ mod tests {
             kept: Default::default(),
         };
         assert_eq!(curve.breaks([0.0, 0.0147]), [0.0, hair, 0.0147]);
-        let solid = Solid {
-            vertices: [from, to].map(|p| Vertex { p, tol: 1e-7 }).to_vec(),
-            edges: vec![Edge {
+        let solid = Solid::of(
+            [from, to].map(|p| Vertex { p, tol: 1e-7 }).to_vec(),
+            vec![Edge {
                 ends: [0, 1],
                 range: [0.0, 0.0147],
                 tol: 1e-7,
                 curve: std::sync::Arc::new(Curve::Spline(curve)),
             }],
-            ..Solid::default()
-        };
+            Vec::new(),
+        );
         let edge = Use {
             edge: 0,
             forward: true,
@@ -2387,7 +2386,7 @@ mod tests {
         )
         .unwrap();
         for t in [0.0, 0.5 * hair, hair, 1e-12, 1e-6, 0.004, 0.0147] {
-            let off = dist(sheet.point(path.at(t)), solid.edges[0].curve.point(t));
+            let off = dist(sheet.point(path.at(t)), solid.edges()[0].curve.point(t));
             assert!(off < 1e-6, "{t:e}: {off:e}");
         }
     }
@@ -2424,15 +2423,15 @@ mod tests {
             edge,
             forward: true,
         });
-        let mut solid = Solid {
-            vertices: (0..4)
+        let mut solid = Solid::of(
+            (0..4)
                 .map(|i| Vertex {
                     p: corners[i],
                     tol: if i == 1 || i == 2 { 0.06 } else { 1e-6 },
                 })
                 .collect(),
-            edges: (0..4).map(edge).collect(),
-            faces: vec![Face {
+            (0..4).map(edge).collect(),
+            vec![Face {
                 surface: std::sync::Arc::new(Surface::Patch(patch)),
                 same: true,
                 loops: vec![row.collect()],
@@ -2442,17 +2441,16 @@ mod tests {
                 moved: 0.0,
                 body: 0,
             }],
-            ..Solid::default()
-        };
+        );
         let middle = [10.0 + past, 5.0, 0.1 * (10.0 + past)];
-        assert!(solid.faces[0].surface.foot(middle, None).border);
+        assert!(solid.faces()[0].surface.foot(middle, None).border);
         let short = solid.clone();
         assert!(lengthen(&mut solid, &mut Decider::default()).unwrap());
         let foot = surface_of(&solid, 0).foot(middle, None);
         assert!(!foot.border && foot.signed.abs() < 1e-9, "{foot:?}");
         // The patch is as plain as it was: a knot where it ended would be a line that the
         // other edges run along, as in public part 00000421.
-        let Surface::Patch(longer) = &*solid.faces[0].surface else {
+        let Surface::Patch(longer) = &*solid.faces()[0].surface else {
             panic!("a patch");
         };
         assert_eq!(longer.controls.len(), 2);
@@ -2497,13 +2495,13 @@ mod tests {
                 row.reverse();
                 row.iter_mut().for_each(|u| u.forward = !u.forward);
             }
-            let mut solid = Solid {
-                vertices: [rim, tip].map(|p| Vertex { p, tol: 1e-7 }).to_vec(),
-                edges: vec![
+            let mut solid = Solid::of(
+                [rim, tip].map(|p| Vertex { p, tol: 1e-7 }).to_vec(),
+                vec![
                     edge(Curve::circle(f, 5.0), turn, [0, 0]),
                     edge(line, range, ends),
                 ],
-                faces: vec![Face {
+                vec![Face {
                     surface: std::sync::Arc::new(Surface::Cone {
                         f,
                         r: 5.0,
@@ -2517,15 +2515,14 @@ mod tests {
                     moved: 0.0,
                     body: 0,
                 }],
-                ..Solid::default()
-            };
+            );
             from_poles(&mut solid);
-            let e = &solid.edges[1];
+            let e = &solid.edges()[1];
             for (t, end) in e.range.into_iter().zip(e.ends) {
-                assert!(dist(e.curve.point(t), solid.vertices[end].p) < 1e-13);
+                assert!(dist(e.curve.point(t), solid.vertices()[end].p) < 1e-13);
             }
             let rows = listed(&solid, 0, &surface_written(&solid, 0));
-            let mut row = solid.faces[0].loops[0].clone();
+            let mut row = solid.faces()[0].loops[0].clone();
             row.rotate_left(rows[0].1);
             let last = row[2];
             assert_eq!((last.edge, last.forward), (1, same), "{same} {up}");
@@ -2553,19 +2550,19 @@ mod tests {
             );
             let r = (100.0 - away * away).sqrt();
             let circle = Curve::circle(f.unwrap(), r);
-            let solid = Solid {
-                vertices: vec![Vertex {
+            let solid = Solid::of(
+                vec![Vertex {
                     p: circle.point(0.0),
                     tol: 1e-7,
                 }],
-                edges: vec![Edge {
+                vec![Edge {
                     curve: std::sync::Arc::new(circle),
                     range: [0.0, std::f64::consts::TAU],
                     ends: [0, 0],
                     tol: 1e-7,
                 }],
-                ..Solid::default()
-            };
+                Vec::new(),
+            );
             let used = Use {
                 edge: 0,
                 forward: true,

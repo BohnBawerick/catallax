@@ -35,19 +35,19 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
             o: along(f.o, f.z, h),
             ..f
         };
-        out.vertices.push(Vertex {
+        out.vertices_mut().push(Vertex {
             p: along(at.o, f.x, r),
             tol: 0.0,
         });
-        let v = out.vertices.len() - 1;
-        out.edges.push(Edge {
+        let v = out.vertices().len() - 1;
+        out.edges_mut().push(Edge {
             curve: Arc::new(Curve::circle(at, r)),
             range: [0.0, std::f64::consts::TAU],
             ends: [v, v],
             tol: 0.0,
         });
-        rings.push(([h, r], out.edges.len() - 1));
-        out.edges.len() - 1
+        rings.push(([h, r], out.edges().len() - 1));
+        out.edges().len() - 1
     };
     let one = |edge: usize, forward: bool| Use { edge, forward };
     let flat = |h: f64, same: bool, loops: Vec<Vec<Use>>, origins: Vec<Origin>| Face {
@@ -65,7 +65,7 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
     };
     let first = bands.first()?;
     let low = ring(&mut out, first.depth[0], first.radius[0]);
-    out.faces.push(flat(
+    out.faces_mut().push(flat(
         first.depth[0],
         false,
         vec![vec![one(low, false)]],
@@ -99,19 +99,19 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
             body: 0,
         };
         if s < 1e-9 {
-            out.vertices.push(Vertex {
+            out.vertices_mut().push(Vertex {
                 p: along(f.o, f.z, k),
                 tol: 0.0,
             });
             face.loops.push(vec![one(low, true)]);
-            face.points.push(out.vertices.len() - 1);
-            out.faces.push(face);
+            face.points.push(out.vertices().len() - 1);
+            out.faces_mut().push(face);
             return Some(out);
         }
         let high = ring(&mut out, k, s);
-        let ends = [out.edges[low].ends[0], out.edges[high].ends[0]];
-        let (p, q) = (out.vertices[ends[0]].p, out.vertices[ends[1]].p);
-        out.edges.push(Edge {
+        let ends = [out.edges()[low].ends[0], out.edges()[high].ends[0]];
+        let (p, q) = (out.vertices()[ends[0]].p, out.vertices()[ends[1]].p);
+        out.edges_mut().push(Edge {
             curve: Arc::new(Curve::Line {
                 o: p,
                 d: unit(sub(q, p))?,
@@ -120,14 +120,14 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
             ends,
             tol: 0.0,
         });
-        let seam = out.edges.len() - 1;
+        let seam = out.edges().len() - 1;
         face.loops.push(vec![
             one(low, true),
             one(seam, true),
             one(high, false),
             one(seam, false),
         ]);
-        out.faces.push(face);
+        out.faces_mut().push(face);
         let end = if band.end.is_empty() {
             band.wall.clone()
         } else {
@@ -135,12 +135,12 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
         };
         match bands.get(i + 1) {
             None => out
-                .faces
+                .faces_mut()
                 .push(flat(k, true, vec![vec![one(high, true)]], end)),
             Some(next) if (next.radius[0] - s).abs() > 1e-9 => {
                 let other = ring(&mut out, k, next.radius[0]);
                 let narrows = next.radius[0] < s;
-                out.faces.push(flat(
+                out.faces_mut().push(flat(
                     k,
                     narrows,
                     vec![vec![one(high, true)], vec![one(other, false)]],

@@ -99,7 +99,7 @@ impl Lines<'_> {
     fn borders(&self) -> BTreeSet<usize> {
         let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
         for face in &self.faces {
-            for u in self.body.solid.faces[*face].loops.iter().flatten() {
+            for u in self.body.solid.faces()[*face].loops.iter().flatten() {
                 *uses.entry(u.edge).or_default() += 1;
             }
         }
@@ -124,11 +124,11 @@ impl Lines<'_> {
         let mut out = Vec::new();
         for edge in self.borders() {
             dec.charge_work(4)?;
-            let e = &self.body.solid.edges[edge];
+            let e = &self.body.solid.edges()[edge];
             let bounds = self.body.chords[edge].bounds.grown(clear);
             let mut at = e.curve.samples(e.range);
             let mut cut = e.range.to_vec();
-            for (face, wall) in self.sweep.solid.faces.iter().enumerate() {
+            for (face, wall) in self.sweep.solid.faces().iter().enumerate() {
                 if self.starts.contains(&face) || !bounds.meets(&self.sweep.boxes[face]) {
                     continue;
                 }
@@ -218,8 +218,8 @@ fn flat(
     let near = lines.beside();
     let mut far = f64::NEG_INFINITY;
     for start in &lines.starts {
-        for u in sweep.faces[*start].loops.iter().flatten() {
-            let e = &sweep.edges[u.edge];
+        for u in sweep.faces()[*start].loops.iter().flatten() {
+            let e = &sweep.edges()[u.edge];
             for t in e.curve.samples(e.range) {
                 let p = e.curve.point(t);
                 let ahead = dot(sub(point, p), normal) / lean;
@@ -239,16 +239,16 @@ fn flat(
     let moved = lines
         .faces
         .iter()
-        .map(|own| lines.body.solid.faces[*own].moved);
+        .map(|own| lines.body.solid.faces()[*own].moved);
     let moved = moved.fold(0.0, f64::max);
-    for face in &mut block.faces {
+    for face in block.faces_mut() {
         face.moved = moved;
     }
     let solid = boolean(sweep, &block, Kind::Intersect, dec)?;
     let read = Read::new(&solid, dec)?;
-    let ends: Vec<usize> = (0..solid.faces.len())
+    let ends: Vec<usize> = (0..solid.faces().len())
         .filter(|face| {
-            let mut own = solid.faces[*face].origins.iter();
+            let mut own = solid.faces()[*face].origins.iter();
             own.any(|own| end.contains(own))
         })
         .collect();
@@ -279,17 +279,17 @@ fn flat(
 fn curved(lines: &Lines<'_>, end: &[Origin], dec: &mut Decider) -> Result<EditSolid, Refusal> {
     lines.all_end(dec)?;
     let sweep = lines.sweep.solid;
-    let own = sweep.faces.len();
-    let mut limits = Solid {
-        vertices: lines.body.solid.vertices.clone(),
-        edges: lines.body.solid.edges.clone(),
-        ..Solid::default()
-    };
+    let own = sweep.faces().len();
+    let mut limits = Solid::of(
+        lines.body.solid.vertices().to_vec(),
+        lines.body.solid.edges().to_vec(),
+        Vec::new(),
+    );
     for face in &lines.faces {
-        let mut face = lines.body.solid.faces[*face].clone();
+        let mut face = lines.body.solid.faces()[*face].clone();
         face.origins = end.to_vec();
         face.body = 0;
-        limits.faces.push(face);
+        limits.faces_mut().push(face);
     }
     limits.compact();
     // The end looks on along the lines. Which side of a face that is, is read
@@ -299,7 +299,7 @@ fn curved(lines: &Lines<'_>, end: &[Origin], dec: &mut Decider) -> Result<EditSo
         let mut sheets = sweep.clone();
         sheets.append(&limits);
         for face in &turned {
-            sheets.faces[*face].turn_over();
+            sheets.faces_mut()[*face].turn_over();
         }
         let mut wrong: BTreeSet<usize> = BTreeSet::new();
         let mut open: Option<V> = None;
@@ -402,7 +402,7 @@ fn defined(lines: &Lines<'_>, made: &Solid, dec: &mut Decider) -> Result<(), Ref
         Err(refusal) if refusal.code == "tolerant.side" => Ok(None),
         Err(refusal) => Err(refusal),
     };
-    for face in 0..made.faces.len() {
+    for face in 0..made.faces().len() {
         let points = read.points_in(face);
         let mut told = [false; 2];
         // Nearer to the face where the body is too thin to step far from it.
@@ -461,12 +461,16 @@ fn defined(lines: &Lines<'_>, made: &Solid, dec: &mut Decider) -> Result<(), Ref
 
 /// The plane that some faces share.
 fn one_plane(body: &Read<'_>, faces: &[usize]) -> Option<(V, V)> {
-    let first = body.solid.faces[*faces.first()?].surface.plane_frame()?;
+    let first = body.solid.faces()[*faces.first()?].surface.plane_frame()?;
     let near = |face: &usize| {
-        let f = &body.solid.faces[*face];
+        let f = &body.solid.faces()[*face];
         let within = 10.0 * JOIN + f.tol;
         f.surface.plane_frame().is_some_and(|own| {
-            let mut edges = f.loops.iter().flatten().map(|u| &body.solid.edges[u.edge]);
+            let mut edges = f
+                .loops
+                .iter()
+                .flatten()
+                .map(|u| &body.solid.edges()[u.edge]);
             unit(cross(own.z, first.z)).is_none_or(|_| dot(own.z, first.z).abs() > 1.0 - 1e-12)
                 && edges.all(|e| {
                     let off = dot(sub(e.curve.point(e.middle()), first.o), first.z);
@@ -495,15 +499,15 @@ impl EditSolid {
             .into_iter()
             .collect();
         let whole = Read::new(&sweep.solid, dec)?;
-        let starts: Vec<usize> = (0..sweep.solid.faces.len())
+        let starts: Vec<usize> = (0..sweep.solid.faces().len())
             .filter(|face| {
-                let mut own = sweep.solid.faces[*face].origins.iter();
+                let mut own = sweep.solid.faces()[*face].origins.iter();
                 own.any(|own| own.role == Role::Start)
             })
             .collect();
         let start = starts
             .first()
-            .and_then(|face| sweep.solid.faces[*face].surface.plane_frame());
+            .and_then(|face| sweep.solid.faces()[*face].surface.plane_frame());
         let (Some(start), Some(way)) = (start, unit(way)) else {
             return Err(refuse(
                 "extrude.zero-direction",
@@ -512,8 +516,8 @@ impl EditSolid {
         };
         let loose = faces
             .iter()
-            .flat_map(|face| self.solid.faces[*face].loops.iter().flatten())
-            .map(|u| self.solid.edges[u.edge].tol)
+            .flat_map(|face| self.solid.faces()[*face].loops.iter().flatten())
+            .map(|u| self.solid.edges()[u.edge].tol)
             .fold(0.0, f64::max);
         let lines = Lines {
             body: &body,

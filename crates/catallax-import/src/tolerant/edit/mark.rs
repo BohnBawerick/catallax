@@ -29,8 +29,8 @@ impl EditSolid {
     ) -> Result<Self, Refusal> {
         let read = Read::new(&self.solid, dec)?;
         let on = |p: V| {
-            (0..self.solid.faces.len()).find(|&f| {
-                let face = &self.solid.faces[f];
+            (0..self.solid.faces().len()).find(|&f| {
+                let face = &self.solid.faces()[f];
                 face.surface.foot(p, None).signed.abs() <= ON && read.beside(f, p, ON) != Place::Out
             })
         };
@@ -94,7 +94,7 @@ impl EditSolid {
                     let share = |k: u32| a + (b - a) * f64::from(k) / 3.0;
                     stand(
                         &mut sheet,
-                        &self.solid.faces[f],
+                        &self.solid.faces()[f],
                         &curve,
                         [share(third), share(third + 1)],
                         dec,
@@ -102,7 +102,7 @@ impl EditSolid {
                 }
             }
         }
-        if sheet.faces.is_empty() {
+        if sheet.faces().is_empty() {
             return Err(refuse("imprint.no-contact", "an empty path marks nothing"));
         }
         let tool = Self {
@@ -132,10 +132,10 @@ fn stand(
     let fit = fitted(&both, dec)?;
     let ends = [both(0.0), both(1.0)];
     let mut vertex = |p: V| {
-        let found = sheet.vertices.iter().position(|v| dist(v.p, p) < 1e-7);
+        let found = sheet.vertices().iter().position(|v| dist(v.p, p) < 1e-7);
         found.unwrap_or_else(|| {
-            sheet.vertices.push(Vertex { p, tol: 2.0 * FIT });
-            sheet.vertices.len() - 1
+            sheet.vertices_mut().push(Vertex { p, tol: 2.0 * FIT });
+            sheet.vertices().len() - 1
         })
     };
     let corners = [0, 1].map(|end: usize| {
@@ -143,8 +143,8 @@ fn stand(
     });
     let mut rails = [0usize; 2];
     for (side, k) in [0usize, 3].into_iter().enumerate() {
-        rails[side] = sheet.edges.len();
-        sheet.edges.push(Edge {
+        rails[side] = sheet.edges().len();
+        sheet.edges_mut().push(Edge {
             curve: Arc::new(Curve::Spline(Spline {
                 degree: 3,
                 knots: fit.knots.clone(),
@@ -163,23 +163,23 @@ fn stand(
     }
     // The line across at an end, which the piece before may have made.
     let mut upright = |ends: [usize; 2]| -> Result<usize, Refusal> {
-        if let Some(found) = sheet.edges.iter().position(|e| e.ends == ends) {
+        if let Some(found) = sheet.edges().iter().position(|e| e.ends == ends) {
             return Ok(found);
         }
-        let [p, q] = ends.map(|v| sheet.vertices[v].p);
+        let [p, q] = ends.map(|v| sheet.vertices()[v].p);
         let way = unit(sub(q, p))
             .ok_or_else(|| refuse("imprint.no-contact", "the path's faces have no side"))?;
-        sheet.edges.push(Edge {
+        sheet.edges_mut().push(Edge {
             curve: Arc::new(Curve::Line { o: p, d: way }),
             range: [0.0, dist(p, q)],
             ends,
             tol: 2.0 * FIT,
         });
-        Ok(sheet.edges.len() - 1)
+        Ok(sheet.edges().len() - 1)
     };
     let (first, last) = (upright(corners[0])?, upright(corners[1])?);
     let one = |edge: usize, forward: bool| Use { edge, forward };
-    sheet.faces.push(Face {
+    sheet.faces_mut().push(Face {
         surface: Arc::new(Surface::Patch(Patch {
             degree: [3, 1],
             knots: [fit.knots, vec![0.0, 0.0, 1.0, 1.0]],

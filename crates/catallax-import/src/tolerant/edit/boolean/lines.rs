@@ -54,13 +54,13 @@ pub(in crate::tolerant::edit) fn parted(
     lines: &[Line],
     dec: &mut Decider,
 ) -> Result<Parted, Refusal> {
-    let f = &read.solid.faces[face];
+    let f = &read.solid.faces()[face];
     let surface = &f.surface;
-    let mut vertices = read.solid.vertices.clone();
+    let mut vertices = read.solid.vertices().to_vec();
     let mut near: BTreeSet<usize> = f.points.iter().copied().collect();
     let mut paves: BTreeMap<usize, Vec<(f64, usize)>> = BTreeMap::new();
     for u in f.loops.iter().flatten() {
-        let e = &read.solid.edges[u.edge];
+        let e = &read.solid.edges()[u.edge];
         near.extend(e.ends);
         paves.insert(
             u.edge,
@@ -123,9 +123,9 @@ pub(in crate::tolerant::edit) fn parted(
     }
     let mut pieces: Vec<Piece> = Vec::new();
     let mut stretches: Vec<Stretch> = Vec::new();
-    let mut parts: Vec<Vec<usize>> = vec![Vec::new(); read.solid.edges.len()];
+    let mut parts: Vec<Vec<usize>> = vec![Vec::new(); read.solid.edges().len()];
     for (edge, row) in &mut paves {
-        let e = &read.solid.edges[*edge];
+        let e = &read.solid.edges()[*edge];
         row.sort_by(|a, b| a.0.total_cmp(&b.0));
         for pair in row.windows(2) {
             let piece = Piece {

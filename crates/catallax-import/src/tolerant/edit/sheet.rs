@@ -141,10 +141,10 @@ pub(super) fn fan(
 ) -> Option<(Vec<usize>, Vec<usize>)> {
     // Where an edge ends at the vertex in the boundary of a face.
     let place = |face: usize, edge: usize, but: Option<[usize; 2]>| -> Option<[usize; 2]> {
-        let loops = read.solid.faces[face].loops.iter().enumerate();
+        let loops = read.solid.faces()[face].loops.iter().enumerate();
         let mut all = loops.flat_map(|(i, row)| (0..row.len()).map(move |k| [i, k]));
         all.find(|at| {
-            let u = read.solid.faces[face].loops[at[0]][at[1]];
+            let u = read.solid.faces()[face].loops[at[0]][at[1]];
             u.edge == edge && Some(*at) != but && read.solid.run(u).contains(&v)
         })
     };
@@ -152,7 +152,7 @@ pub(super) fn fan(
     let mut face = first;
     let mut at = place(face, edge, None)?;
     for _ in 0..64 {
-        let row = &read.solid.faces[face].loops[at[0]];
+        let row = &read.solid.faces()[face].loops[at[0]];
         let [from, to] = read.solid.run(row[at[1]]);
         let step = if to == v { 1 } else { row.len() - 1 };
         let k = (at[1] + step) % row.len();
@@ -245,16 +245,16 @@ fn meet(a: &Curve, b: &Curve, [mut s, mut t]: [f64; 2], far: f64) -> Option<[f64
 
 impl Builder<'_> {
     fn vertex(&mut self, p: V, tol: f64) -> usize {
-        self.solid.vertices.push(Vertex { p, tol });
-        self.solid.vertices.len() - 1
+        self.solid.vertices_mut().push(Vertex { p, tol });
+        self.solid.vertices().len() - 1
     }
 
     /// Adds an edge from one vertex to another along a curve, whichever way
     /// the curve runs.
     fn edge(&mut self, curve: Arc<Curve>, [a, b]: [f64; 2], ends: [usize; 2], tol: f64) -> Use {
         for (t, v) in [(a, ends[0]), (b, ends[1])] {
-            let gap = dist(spine(&curve, t).0, self.solid.vertices[v].p);
-            let tol = &mut self.solid.vertices[v].tol;
+            let gap = dist(spine(&curve, t).0, self.solid.vertices()[v].p);
+            let tol = &mut self.solid.vertices_mut()[v].tol;
             *tol = tol.max(1.1 * gap);
         }
         let forward = a <= b;
@@ -265,14 +265,14 @@ impl Builder<'_> {
             }
             _ => curve,
         };
-        self.solid.edges.push(Edge {
+        self.solid.edges_mut().push(Edge {
             curve,
             range: if forward { [a, b] } else { [b, a] },
             ends: if forward { ends } else { [ends[1], ends[0]] },
             tol,
         });
         Use {
-            edge: self.solid.edges.len() - 1,
+            edge: self.solid.edges().len() - 1,
             forward,
         }
     }
@@ -280,7 +280,7 @@ impl Builder<'_> {
     /// How a run ends at the end of a piece where nothing goes on.
     fn stop(&self, piece: &Piece<'_>, k: usize, dec: &mut Decider) -> Result<Stop, Refusal> {
         let adds = piece.side.ball > 0.0;
-        let e = &self.read.solid.edges[piece.side.edge];
+        let e = &self.read.solid.edges()[piece.side.edge];
         let (v, t) = (e.ends[k], e.range[k]);
         let kind = &self.blend;
         let (p, w) = spine(&e.curve, t);
@@ -317,7 +317,7 @@ impl Builder<'_> {
         // into it, and one beside a face that goes on never leaves it.
         let way = if k == 1 { 1.0 } else { -1.0 };
         // The first place that is clear, since other parts may stand close.
-        let loose = e.tol.max(self.read.solid.vertices[v].tol);
+        let loose = e.tol.max(self.read.solid.vertices()[v].tol);
         let mut over = (1e-3 * wide).max(1e-4 + 4.0 * loose);
         // What is left of the body past the end lies behind the faces across
         // it. Once the strip is well past them all, whatever it meets is
@@ -329,7 +329,7 @@ impl Builder<'_> {
             let left = piece.side.section(to).is_some_and(|s| {
                 (0..2).all(|i| {
                     let on = &piece.side.on[i];
-                    let foot = self.read.solid.faces[on.face].surface.foot(s.q[i], None);
+                    let foot = self.read.solid.faces()[on.face].surface.foot(s.q[i], None);
                     foot.border || self.read.place(on.face, s.q[i], 1e-6) == Place::Out
                 })
             });
@@ -387,11 +387,11 @@ impl Builder<'_> {
     /// A piece of a surface that closes the gap beside a strip.
     fn wall(&mut self, own: usize, uses: Vec<Use>, settled: &[usize]) -> Result<(), Refusal> {
         let g = self.supports.of(own);
-        let face = &self.read.solid.faces[own];
+        let face = &self.read.solid.faces()[own];
         let points: Vec<V> = uses
             .iter()
             .flat_map(|u| {
-                let e = &self.solid.edges[u.edge];
+                let e = &self.solid.edges()[u.edge];
                 let at = |s: f64| {
                     let s = if u.forward { s } else { 1.0 - s };
                     e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]))
@@ -421,11 +421,11 @@ impl Builder<'_> {
             }
         }
         for other in settled {
-            let own = &self.read.solid.faces[*other].surface;
+            let own = &self.read.solid.faces()[*other].surface;
             self.settled.push([Arc::clone(own), Arc::clone(&surface)]);
         }
-        self.walls.push(self.solid.faces.len());
-        self.solid.faces.push(Face {
+        self.walls.push(self.solid.faces().len());
+        self.solid.faces_mut().push(Face {
             surface,
             same: face.same,
             loops: vec![row],
@@ -450,17 +450,17 @@ impl Builder<'_> {
         to: usize,
         dec: &mut Decider,
     ) -> Result<Use, Refusal> {
-        let e = &self.read.solid.edges[edge];
-        let q = self.solid.vertices[to].p;
+        let e = &self.read.solid.edges()[edge];
+        let q = self.solid.vertices()[to].p;
         let near = self.read.nearest_on(edge, q);
-        let slack = 1e-5 + 2.0 * (e.tol + self.read.solid.vertices[v].tol).min(0.01);
+        let slack = 1e-5 + 2.0 * (e.tol + self.read.solid.vertices()[v].tol).min(0.01);
         let k = usize::from(e.ends[0] != v);
         if near.gap <= slack {
             let curve = Arc::clone(&e.curve);
             return Ok(self.edge(curve, [e.range[k], near.t], [from, to], e.tol));
         }
         let [a, b] = faces.map(|face| self.supports.of(face).surface);
-        let p = self.solid.vertices[from].p;
+        let p = self.solid.vertices()[from].p;
         let place = {
             let mut place = Bounds::EMPTY;
             place.take(p);
@@ -494,9 +494,9 @@ impl Builder<'_> {
     ) -> Result<End, Refusal> {
         let kind = self.blend;
         let solid = self.read.solid;
-        let e = &solid.edges[piece.side.edge];
+        let e = &solid.edges()[piece.side.edge];
         let (v, t) = (e.ends[k], e.range[k]);
-        let p = solid.vertices[v].p;
+        let p = solid.vertices()[v].p;
         let missed = || kind.end("the strip does not reach the wall at its end");
         let far = piece
             .side
@@ -521,7 +521,7 @@ impl Builder<'_> {
             let [a, b] = [0, 1].map(|i: usize| self.supports.of(pair[i]).surface);
             // From a little way along the edge between the two: at the corner
             // itself the three may lie alike to either side.
-            let e = &solid.edges[*edge];
+            let e = &solid.edges()[*edge];
             let j = usize::from(e.ends[0] != v);
             let speed = norm(e.curve.at(e.range[j]).1);
             let long = (e.range[1] - e.range[0]) * speed;
@@ -537,7 +537,7 @@ impl Builder<'_> {
             corners.push(made);
         }
         corners.push(end.at[1].1);
-        let start = self.vertex(p, solid.vertices[v].tol);
+        let start = self.vertex(p, solid.vertices()[v].tol);
         let own = [piece.side.own[0].face, piece.side.own[1].face];
         let mut row: Vec<usize> = vec![own[0]];
         row.extend(walls);
@@ -550,7 +550,7 @@ impl Builder<'_> {
         }
         for (j, wall) in walls.iter().enumerate() {
             let ends = [corners[j], corners[j + 1]];
-            let at = ends.map(|v| self.solid.vertices[v].p);
+            let at = ends.map(|v| self.solid.vertices()[v].p);
             let surface = self.supports.of(*wall).surface;
             let foot = strip.surface.foot(mid(at[0], at[1]), None);
             let near = strip.surface.point(foot.uv);
@@ -564,7 +564,7 @@ impl Builder<'_> {
             };
             let others: Vec<usize> = row.iter().copied().filter(|face| face != wall).collect();
             self.wall(*wall, vec![lines[j], cap, back], &others)?;
-            let wall = &solid.faces[*wall].surface;
+            let wall = &solid.faces()[*wall].surface;
             self.settled
                 .push([Arc::clone(wall), Arc::clone(&strip.surface)]);
         }
@@ -581,14 +581,14 @@ impl Builder<'_> {
             return Some(None);
         }
         let middle = mid(q[0], q[1]);
-        let near = self.read.solid.faces[faces[0]]
+        let near = self.read.solid.faces()[faces[0]]
             .loops
             .iter()
             .flatten()
             .filter(|u| self.read.users[u.edge].iter().any(|(f, _)| *f == faces[1]))
             .map(|u| (self.read.nearest_on(u.edge, middle), u.edge))
             .min_by(|a, b| a.0.gap.total_cmp(&b.0.gap))?;
-        let p = self.read.solid.edges[near.1].curve.point(near.0.t);
+        let p = self.read.solid.edges()[near.1].curve.point(near.0.t);
         (near.0.gap <= dist(q[0], q[1])).then_some(Some(p))
     }
 
@@ -689,7 +689,7 @@ impl Builder<'_> {
                 if from == foot {
                     continue;
                 }
-                let [p, x] = [from, foot].map(|v| self.solid.vertices[v].p);
+                let [p, x] = [from, foot].map(|v| self.solid.vertices()[v].p);
                 let Some((curve, range)) = arc(p, x) else {
                     return Ok(None);
                 };
@@ -702,7 +702,7 @@ impl Builder<'_> {
                 ways[n][side] = Some(way);
             }
         }
-        let [p, q] = feet.map(|v| self.solid.vertices[v].p);
+        let [p, q] = feet.map(|v| self.solid.vertices()[v].p);
         let Some((curve, range)) = arc(p, q) else {
             return Ok(None);
         };
@@ -807,14 +807,14 @@ impl Builder<'_> {
             // Where the faces open towards the strips, the other's face goes on
             // past the edge between them, up to the cut.
             if dot(on[1].off(p).1, ahead) * ball > 0.0 {
-                let v = self.read.solid.edges[own[0].side.edge].ends[k[0]];
+                let v = self.read.solid.edges()[own[0].side.edge].ends[k[0]];
                 let (from, to) = (own[0].side.edge, own[1].side.edge);
                 let first = own[0].side.own[side].face;
                 let round = fan(self.read, from, first, v, &|_, edge| edge == to);
                 let Some(&edge) = round.as_ref().and_then(|(edges, _)| edges.first()) else {
                     return Ok(None);
                 };
-                let e = &self.read.solid.edges[edge];
+                let e = &self.read.solid.edges()[edge];
                 let near = [q[deep], q[high]].map(|q| self.read.nearest_on(edge, q));
                 let top = self.vertex(q[high], 0.0);
                 let along = if near.iter().all(|near| near.gap <= 1e-5 + 2.0 * e.tol) {
@@ -843,7 +843,7 @@ impl Builder<'_> {
                 self.wall(on[high].face, vec![along, rail, back], &settled)?;
             }
         }
-        let [a, b] = joints.map(|v| self.solid.vertices[v].p);
+        let [a, b] = joints.map(|v| self.solid.vertices()[v].p);
         let Some((curve, range, off)) = shared_edge(own, strip, t, [a, b], dec)? else {
             return Ok(None);
         };
@@ -1043,7 +1043,7 @@ fn place(p: V) -> String {
 /// The angle between the ways of two links where they meet.
 pub(super) fn turn_at(read: &Read<'_>, a: &Link, b: &Link) -> f64 {
     let way = |link: &Link, start: bool| {
-        let e = &read.solid.edges[link.edge];
+        let e = &read.solid.edges()[link.edge];
         let k = usize::from(link.forward != start);
         let d = spine(&e.curve, e.range[k]).1;
         unit(mul(d, if link.forward { 1.0 } else { -1.0 })).unwrap_or([0.0; 3])
@@ -1097,7 +1097,7 @@ impl Ball {
         if sides.iter().any(|side| side.ball * ball < 0.0) {
             return None;
         }
-        let p = solid.vertices[vertex].p;
+        let p = solid.vertices()[vertex].p;
         let on = faces.map(|face| supports.of(face));
         let mut c = p;
         for _ in 0..60 {
@@ -1117,7 +1117,7 @@ impl Ball {
         // Each strip has its section round the ball before the edge ends.
         let mut sections = Vec::new();
         for side in &sides {
-            let e = &solid.edges[side.edge];
+            let e = &solid.edges()[side.edge];
             let mut t = e.range[usize::from(e.ends[0] != vertex)];
             for _ in 0..40 {
                 let (p, d) = spine(&e.curve, t);
@@ -1160,7 +1160,7 @@ impl Ball {
         // The ball touches each face in one point.
         for on in &self.faces {
             let (_, n) = on.off(self.centre);
-            solid.vertices.push(Vertex {
+            solid.vertices_mut().push(Vertex {
                 p: sub(self.centre, mul(n, self.ball * radius)),
                 tol: 1e-9,
             });
@@ -1175,10 +1175,10 @@ impl Ball {
                 ends.iter()
                     .all(|k| faces.iter().any(|face| at(*face) == Some(*k)))
             })?;
-            let q = ends.map(|k| solid.vertices[k].p);
+            let q = ends.map(|k| solid.vertices()[k].p);
             let turned = Section { q, ..*section };
             let (curve, range) = square(&turned, q, &blend)?;
-            solid.edges.push(Edge {
+            solid.edges_mut().push(Edge {
                 curve: Arc::new(curve),
                 range,
                 ends,
@@ -1189,7 +1189,7 @@ impl Ball {
                 forward: true,
             });
         }
-        let p = [0, 1, 2].map(|k: usize| solid.vertices[k].p);
+        let p = [0, 1, 2].map(|k: usize| solid.vertices()[k].p);
         let middle = p.iter().fold([0.0; 3], |s, p| add(s, sub(*p, self.centre)));
         // Out of the material: from the centre of a ball inside it.
         let out = -self.ball;
@@ -1216,7 +1216,7 @@ impl Ball {
         // The strips are the faces that hold the arcs. They and the three
         // faces touch the ball and no more.
         let holds = |face: &Face, i: usize| {
-            let e = &solid.edges[i];
+            let e = &solid.edges()[i];
             (0..=4).all(|k| {
                 let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 4.0;
                 let foot = face.surface.foot(e.curve.point(t), None);
@@ -1228,18 +1228,18 @@ impl Ball {
                             < 1e-3 * radius)
             })
         };
-        let strips: Vec<usize> = (0..body.faces.len())
+        let strips: Vec<usize> = (0..body.faces().len())
             .filter(|f| {
-                (0..3).any(|i| holds(&body.faces[*f], i))
+                (0..3).any(|i| holds(&body.faces()[*f], i))
                     && !self.faces.iter().any(|on| {
-                        let own = &body.faces[*f].surface;
+                        let own = &body.faces()[*f].surface;
                         Arc::ptr_eq(own, &on.own)
                     })
             })
             .collect();
         let mut settled: Vec<[Arc<Surface>; 2]> = strips
             .iter()
-            .map(|f| [Arc::clone(&body.faces[*f].surface), Arc::clone(&surface)])
+            .map(|f| [Arc::clone(&body.faces()[*f].surface), Arc::clone(&surface)])
             .collect();
         settled.extend(
             self.faces
@@ -1247,15 +1247,15 @@ impl Ball {
                 .map(|on| [Arc::clone(&on.own), Arc::clone(&surface)]),
         );
         // What goes is round the edges between two strips.
-        let mut users: Vec<Vec<usize>> = vec![Vec::new(); body.edges.len()];
-        for (f, face) in body.faces.iter().enumerate() {
+        let mut users: Vec<Vec<usize>> = vec![Vec::new(); body.edges().len()];
+        for (f, face) in body.faces().iter().enumerate() {
             for u in face.loops.iter().flatten() {
                 users[u.edge].push(f);
             }
         }
         let reach = 4.0 * dist(self.centre, p[0]).max(radius);
         let gone: Vec<_> = body
-            .edges
+            .edges()
             .iter()
             .zip(&users)
             .filter(|(e, users)| {
@@ -1266,7 +1266,7 @@ impl Ball {
             })
             .map(|(e, _)| (Arc::clone(&e.curve), e.range))
             .collect();
-        solid.faces.push(Face {
+        solid.faces_mut().push(Face {
             surface,
             same,
             loops: vec![row],
@@ -1298,7 +1298,7 @@ fn named(read: &Read<'_>, side: &Side<'_>, blend: Blend, step: &StepId) -> Optio
     let [a, b] = side
         .own
         .each_ref()
-        .map(|on| &read.solid.faces[on.face].origins);
+        .map(|on| &read.solid.faces()[on.face].origins);
     a.iter()
         .flat_map(|a| b.iter().map(move |b| (a, b)))
         .find_map(|(a, b)| EdgeName::new(a.clone(), b.clone()).ok())
@@ -1360,7 +1360,7 @@ pub(super) fn sheet<'a>(
             .links
             .iter()
             .map(|link| {
-                let e = &supports.read.solid.edges[link.edge];
+                let e = &supports.read.solid.edges()[link.edge];
                 (Arc::clone(&e.curve), e.range)
             })
             .collect();
@@ -1443,7 +1443,7 @@ impl<'a> Builder<'a> {
                 // over, the other comes up to there, however little that is.
                 let cut = |n: usize, k: usize| {
                     let side = &pieces[n].side;
-                    let e = &read.solid.edges[side.edge];
+                    let e = &read.solid.edges()[side.edge];
                     side.on_path() || (pieces[n].range[k] - e.range[k]).abs() > 0.0
                 };
                 let moved = match (cut(n, k[0]), cut(m, k[1])) {
@@ -1583,7 +1583,7 @@ impl<'a> Builder<'a> {
             for m in near {
                 let side = &pieces[m].side;
                 for on in side.on.iter().chain(&side.own) {
-                    let surface = Arc::clone(&read.solid.faces[on.face].surface);
+                    let surface = Arc::clone(&read.solid.faces()[on.face].surface);
                     make.settled.push([surface, Arc::clone(&strips[n].surface)]);
                 }
             }
@@ -1598,9 +1598,9 @@ impl<'a> Builder<'a> {
                     }
                     Stop::Square(_) => ends[n][k] = make.squared(piece, &strips[n], k, dec)?,
                     Stop::Point => {
-                        let (t, edge) = (piece.range[k], &read.solid.edges[piece.side.edge]);
+                        let (t, edge) = (piece.range[k], &read.solid.edges()[piece.side.edge]);
                         let p = strips[n].rails[0].point(t);
-                        let v = make.vertex(p, read.solid.vertices[edge.ends[k]].tol.max(1e-6));
+                        let v = make.vertex(p, read.solid.vertices()[edge.ends[k]].tol.max(1e-6));
                         ends[n][k] = End {
                             at: [(t, v); 2],
                             path: Vec::new(),
@@ -1650,7 +1650,7 @@ impl<'a> Builder<'a> {
                     let t = pieces[m].range[k[1]];
                     let mut other = own.clone();
                     let gaps = [0, 1].map(|i: usize| {
-                        let end = make.solid.vertices[own.at[i].1].p;
+                        let end = make.solid.vertices()[own.at[i].1].p;
                         (dist(strips[m].rails[i].point(t), end), end)
                     });
                     let (gap, at) = if gaps[0].0 > gaps[1].0 {
@@ -1678,15 +1678,15 @@ impl<'a> Builder<'a> {
                     for i in 0..2 {
                         let v = own.at[i].1;
                         let gap = gaps[i].0;
-                        let tol = &mut make.solid.vertices[v].tol;
+                        let tol = &mut make.solid.vertices_mut()[v].tol;
                         *tol = tol.max(1.1 * gap);
                         other.at[i].0 = t;
                     }
                     let cap = own.path[0].edge;
-                    let gap = make.solid.vertices[own.at[0].1]
+                    let gap = make.solid.vertices()[own.at[0].1]
                         .tol
-                        .max(make.solid.vertices[own.at[1].1].tol);
-                    let tol = &mut make.solid.edges[cap].tol;
+                        .max(make.solid.vertices()[own.at[1].1].tol);
+                    let tol = &mut make.solid.edges_mut()[cap].tol;
                     *tol = tol.max(gap);
                     [own, other]
                 }
@@ -1740,7 +1740,7 @@ impl Builder<'_> {
         let along = |end: &End, start: f64| -> Vec<(f64, f64)> {
             let mut out = Vec::new();
             for u in &end.path {
-                let e = &self.solid.edges[u.edge];
+                let e = &self.solid.edges()[u.edge];
                 for k in 0..=12 {
                     let s = f64::from(k) / 12.0;
                     let s = if u.forward { s } else { 1.0 - s };
@@ -1786,12 +1786,12 @@ impl Builder<'_> {
         };
         let chords = Chords::of(&rail, 1e-3);
         let mut out: Vec<Crossing> = Vec::new();
-        for (row, uses) in self.read.solid.faces[face].loops.iter().enumerate() {
+        for (row, uses) in self.read.solid.faces()[face].loops.iter().enumerate() {
             for (k, u) in uses.iter().enumerate() {
                 if own.contains(&u.edge) || self.read.is_seam(face, u.edge) {
                     continue;
                 }
-                let e = &self.read.solid.edges[u.edge];
+                let e = &self.read.solid.edges()[u.edge];
                 let other = &self.read.chords[u.edge];
                 if !chords.bounds.grown(1e-6 + e.tol).meets(&other.bounds) {
                     continue;
@@ -1950,7 +1950,7 @@ impl Builder<'_> {
     ) -> Option<Vec<(usize, Vec<(usize, [f64; 2])>)>> {
         let solid = self.read.solid;
         let face = piece.side.on[side].face;
-        let row = &solid.faces[face].loops[start.row];
+        let row = &solid.faces()[face].loops[start.row];
         let q = strip.rails[side].point(start.at);
         let edge = if piece.side.on_path() {
             piece.side.section(start.at)?.m
@@ -1959,7 +1959,7 @@ impl Builder<'_> {
         };
         let towards = sub(edge, q);
         let ways = |u: Use| {
-            let e = &solid.edges[u.edge];
+            let e = &solid.edges()[u.edge];
             if u.forward {
                 e.range
             } else {
@@ -1967,7 +1967,7 @@ impl Builder<'_> {
             }
         };
         let first = row[start.k];
-        let way = solid.edges[first.edge].curve.tangent(start.on)?;
+        let way = solid.edges()[first.edge].curve.tangent(start.on)?;
         let way = if first.forward { way } else { mul(way, -1.0) };
         let on = dot(way, towards) > 0.0;
         let mut out: Vec<(usize, Vec<(usize, [f64; 2])>)> = Vec::new();
@@ -1980,7 +1980,7 @@ impl Builder<'_> {
             // The other crossing, if it is on the way along this edge.
             let done = stop.filter(|stop| stop.k == k && (stop.on - from) * (far - from) > 0.0);
             let to = done.map_or(far, |stop| stop.on);
-            let e = &solid.edges[u.edge];
+            let e = &solid.edges()[u.edge];
             let t = 0.5 * (from + to);
             let (p, d) = e.curve.at(t);
             let wall = self.read.users[u.edge]
@@ -2068,7 +2068,7 @@ impl Builder<'_> {
             let mut row: Vec<Use> = Vec::new();
             let mut at = top;
             for (m, (edge, [a, b])) in feet.iter().enumerate() {
-                let e = &solid.edges[*edge];
+                let e = &solid.edges()[*edge];
                 let ends_all = j + 1 == walls.len() && m + 1 == feet.len() && flat.is_none();
                 let next = if ends_all {
                     last
@@ -2080,7 +2080,7 @@ impl Builder<'_> {
                 row.push(foot);
                 at = next;
             }
-            let p = self.solid.vertices[at].p;
+            let p = self.solid.vertices()[at].p;
             // Where this wall's piece ends.
             let (bottom, side_line) = if j + 1 < walls.len() {
                 let Some(q) = corner([&surfaces[j], &surfaces[j + 1], &strip.surface], p, far)
@@ -2116,12 +2116,12 @@ impl Builder<'_> {
             } else {
                 (at, None)
             };
-            let [p, q] = [low, bottom].map(|v| self.solid.vertices[v].p);
+            let [p, q] = [low, bottom].map(|v| self.solid.vertices()[v].p);
             // The curve goes round the wall on the side of its foot: by way of the
             // strip's point nearest the middle of that.
             let mut along: Vec<V> = Vec::new();
             for (edge, [a, b]) in feet {
-                let curve = &solid.edges[*edge].curve;
+                let curve = &solid.edges()[*edge].curve;
                 along.extend((0..=16).map(|k| curve.point(a + (b - a) * f64::from(k) / 16.0)));
             }
             let steps: Vec<f64> = along.windows(2).map(|w| dist(w[0], w[1])).collect();
@@ -2145,15 +2145,15 @@ impl Builder<'_> {
             let mut others = vec![face];
             others.extend(walls.iter().map(|(w, _)| *w).filter(|w| w != wall));
             self.wall(*wall, row, &others)?;
-            let own = Arc::clone(&solid.faces[*wall].surface);
+            let own = Arc::clone(&solid.faces()[*wall].surface);
             self.settled.push([own, Arc::clone(&strip.surface)]);
             (top, low, line) = (at, bottom, side_line);
         }
         if let Some(end) = end {
             // The end's way across starts, or stops, at the wall.
             let [arc] = end.path[..] else { return Ok(None) };
-            let e = self.solid.edges[arc.edge].clone();
-            let p = self.solid.vertices[tip].p;
+            let e = self.solid.edges()[arc.edge].clone();
+            let p = self.solid.vertices()[tip].p;
             let t = e
                 .curve
                 .refine(p, e.curve.project(p, e.middle()), Some(e.range));
@@ -2205,7 +2205,7 @@ impl Builder<'_> {
         dec: &mut Decider,
     ) -> Result<End, Refusal> {
         let kind = self.blend;
-        let e = &self.read.solid.edges[piece.side.edge];
+        let e = &self.read.solid.edges()[piece.side.edge];
         let v = e.ends[k];
         let way = if k == 1 { 1.0 } else { -1.0 };
         let lost = || kind.end("the strip cannot end square to its edge");
@@ -2233,7 +2233,7 @@ impl Builder<'_> {
         }
         let flat = Surface::Plane(Frame::new(p, d, None).ok_or_else(lost)?);
         let end = self.across(piece, strip, t)?;
-        let corner = self.vertex(p, self.read.solid.vertices[v].tol);
+        let corner = self.vertex(p, self.read.solid.vertices()[v].tol);
         let mut lines: [Vec<Use>; 2] = Default::default();
         for i in 0..2 {
             let (own, on) = (&piece.side.own[i], &piece.side.on[i]);
@@ -2242,17 +2242,17 @@ impl Builder<'_> {
             // The contact may be on the next face, past the edge between.
             if own.face != on.face {
                 let faces = [own.face, on.face];
-                let uses = self.read.solid.faces[own.face].loops.iter().flatten();
+                let uses = self.read.solid.faces()[own.face].loops.iter().flatten();
                 let mut best: Option<(f64, V)> = None;
                 for u in uses {
                     let users = &self.read.users[u.edge];
                     if !faces.iter().all(|f| users.iter().any(|(g, _)| g == f)) {
                         continue;
                     }
-                    let h = &self.read.solid.edges[u.edge];
+                    let h = &self.read.solid.edges()[u.edge];
                     for hit in roots::crossings(&h.curve, h.range, &flat, 1e-7, dec)? {
                         let x = h.curve.point(hit.t);
-                        let far = dist(x, p) + dist(x, self.solid.vertices[to].p);
+                        let far = dist(x, p) + dist(x, self.solid.vertices()[to].p);
                         if best.is_none_or(|b| far < b.0) {
                             best = Some((far, x));
                         }
@@ -2266,7 +2266,7 @@ impl Builder<'_> {
                 lines[i].push(line);
                 from = made;
             }
-            let ends = [from, to].map(|v| self.solid.vertices[v].p);
+            let ends = [from, to].map(|v| self.solid.vertices()[v].p);
             let curve = pulled(&on.surface, &flat, ends).ok_or_else(lost)?;
             let line = self.edge(Arc::new(curve), [0.0, 1.0], [from, to], 4.0 * FIT);
             self.on.insert(line.edge);
@@ -2275,7 +2275,7 @@ impl Builder<'_> {
         // The flat piece faces the way the strip came from where material was
         // taken, and away from it where some was added.
         let out = way * piece.side.ball;
-        let [a, b] = [0, 1].map(|i: usize| self.solid.vertices[end.at[i].1].p);
+        let [a, b] = [0, 1].map(|i: usize| self.solid.vertices()[end.at[i].1].p);
         let mut row = lines[0].clone();
         row.push(end.path[0]);
         row.extend(lines[1].iter().rev().map(|u| Use {
@@ -2290,13 +2290,13 @@ impl Builder<'_> {
         }
         let surface = Arc::new(flat);
         for on in piece.side.on.iter().chain(&piece.side.own) {
-            let own = &self.read.solid.faces[on.face].surface;
+            let own = &self.read.solid.faces()[on.face].surface;
             self.settled.push([Arc::clone(own), Arc::clone(&surface)]);
         }
         let origins = named(self.read, &piece.side, self.blend, self.step)
             .into_iter()
             .collect();
-        self.solid.faces.push(Face {
+        self.solid.faces_mut().push(Face {
             surface,
             same: out > 0.0,
             loops: vec![row],
@@ -2364,7 +2364,7 @@ impl Builder<'_> {
                     continue;
                 }
                 // The rail beside a wall is there already.
-                let there = self.solid.edges.iter().position(|e| {
+                let there = self.solid.edges().iter().position(|e| {
                     Arc::ptr_eq(&e.curve, &strip.rails[i])
                         && (e.ends == [v, w] || e.ends == [w, v])
                         && v != w
@@ -2372,7 +2372,7 @@ impl Builder<'_> {
                 let rail = match there {
                     Some(edge) => Use {
                         edge,
-                        forward: self.solid.edges[edge].ends[0] == v,
+                        forward: self.solid.edges()[edge].ends[0] == v,
                     },
                     None => self.edge(Arc::clone(&strip.rails[i]), [a, b], [v, w], strip.off),
                 };
@@ -2414,7 +2414,7 @@ impl Builder<'_> {
         let origins = named(self.read, &piece.side, self.blend, self.step)
             .into_iter()
             .collect();
-        self.solid.faces.push(Face {
+        self.solid.faces_mut().push(Face {
             surface: Arc::clone(&strip.surface),
             same: strip.same,
             loops,
@@ -2438,7 +2438,7 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
     let mut next: BTreeMap<Use, Use> = BTreeMap::new();
     let mut last: BTreeMap<Use, Use> = BTreeMap::new();
     for face in [one, other] {
-        for row in &solid.faces[face].loops {
+        for row in &solid.faces()[face].loops {
             for (k, u) in row.iter().enumerate() {
                 let after = row[(k + 1) % row.len()];
                 next.insert(*u, after);
@@ -2446,13 +2446,13 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
             }
         }
     }
-    let both: Vec<Use> = solid.faces[one]
+    let both: Vec<Use> = solid.faces()[one]
         .loops
         .iter()
         .flatten()
         .copied()
         .filter(|u| {
-            solid.faces[other]
+            solid.faces()[other]
                 .loops
                 .iter()
                 .flatten()
@@ -2486,12 +2486,12 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
         }
         loops.push(row);
     }
-    let points = std::mem::take(&mut solid.faces[one].points);
-    solid.faces[other].loops = loops;
-    solid.faces[other].points.extend(points);
-    let gone = solid.faces[one].moved;
-    solid.faces[other].moved = solid.faces[other].moved.max(gone);
-    solid.faces.remove(one);
+    let points = std::mem::take(&mut solid.faces_mut()[one].points);
+    solid.faces_mut()[other].loops = loops;
+    solid.faces_mut()[other].points.extend(points);
+    let gone = solid.faces()[one].moved;
+    solid.faces_mut()[other].moved = solid.faces()[other].moved.max(gone);
+    solid.faces_mut().remove(one);
 }
 
 /// The section's own arc or line from its first point to its second.

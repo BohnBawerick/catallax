@@ -5,11 +5,11 @@
 //! every edge that is not known to lie on its faces, and the body gets the
 //! tolerances of rules T1, T3 and T4 (`tolerance.rs`).
 
-use super::gap::{self, EdgeCopies, FaceCopyRef, GapCurve, GapSurface, Hints, Limits};
+use super::gap::{self, EdgeCopies, FaceCopyRef, GapSurface, Hints, Limits};
 use super::tolerance::{BodyFrame, floor_minimum_mm};
 use super::*;
 use crate::transform::{Tolerances, toleranced_body};
-use crate::{CoedgeId, EdgeId, FaceId, Loop, TracePath};
+use crate::{BodyEdit, BodyKind, CoedgeId, EdgeId, FaceId, Loop, Shells, TracePath};
 use catallax_numbers::FactKind;
 use catallax_shapes::GeomKey;
 
@@ -26,6 +26,58 @@ pub struct MeasuredBody {
     pub faces: BTreeMap<FaceId, FaceId>,
     /// The frame its least tolerance is taken from.
     pub frame: BodyFrame,
+}
+
+/// A body of a model within a stated tolerance, with what it was measured under.
+#[derive(Clone, Debug)]
+pub struct FittedBody {
+    /// The model that holds it.
+    pub model: Model,
+    /// The body.
+    pub body: BodyId,
+    /// The largest tolerances it may have.
+    pub options: NumericalOptions,
+    /// Rule T1's floor in the frame of its vertices.
+    pub floor_mm: Rational,
+}
+
+impl FittedBody {
+    /// Measures a laid-out body ([`measured_body`]) with its faces in these shells.
+    pub fn measured(
+        edit: BodyEdit,
+        kind: BodyKind,
+        shells: &Shells,
+        options: NumericalOptions,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let (mut model, body) = edit.finish(kind, shells)?;
+        let cap = &options.tolerance_mm;
+        let vertex_cap = options.vertex_tolerance_mm.as_ref().unwrap_or(cap);
+        let out = measured_body(&mut model, body, cap, vertex_cap, dec)?;
+        Ok(Self {
+            model,
+            body: out.body,
+            options,
+            floor_mm: out.frame.floor_mm(),
+        })
+    }
+
+    /// The body as one that can be changed.
+    pub fn edit(&self) -> Result<BodyEdit, Refusal> {
+        BodyEdit::of(&self.model, self.body)
+    }
+
+    /// The largest tolerance of its vertices and edges, zero where all are exact.
+    pub fn largest_mm(&self) -> Rational {
+        let edges = self.model.edges_of_body(self.body).into_iter();
+        let vertices = self.model.vertices_of_body(self.body).into_iter();
+        edges
+            .filter_map(|edge| self.model.edge(edge).tolerance.as_ref())
+            .chain(vertices.filter_map(|vertex| self.model.vertex(vertex).tolerance.as_ref()))
+            .map(|tolerance| tolerance.mm().clone())
+            .max()
+            .unwrap_or_else(Rational::zero)
+    }
 }
 
 /// Measures a body and gives its vertices and edges their tolerances.
@@ -109,6 +161,7 @@ fn with_tolerances(
     if let Some(fault) = crate::check::structure(model, body).into_iter().next() {
         return Err(Refusal::new(fault.code, fault.detail));
     }
+    charts(model, body, dec)?;
     let (frame, found) = guarded(|| {
         let frame = BodyFrame::of_body(model, body, dec)?;
         let floor = frame.floor_mm();
@@ -134,6 +187,84 @@ fn with_tolerances(
         }
     };
     Ok(out)
+}
+
+/// Refuses a face on a part of a spline surface whose copies of its edges, or whose
+/// inside, leave that part: the surface goes on under other faces.
+fn charts(model: &Model, body: BodyId, dec: &mut Decider) -> Result<(), Refusal> {
+    const BITS: u32 = 64;
+    const STEPS: i64 = 16;
+    for face in model.faces_of_body(body) {
+        let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+            model.geom().surface(model.face(face).surface)
+        else {
+            continue;
+        };
+        if atlas.covers_source() {
+            continue;
+        }
+        let coedges = model.face(face).loops.iter().filter_map(|boundary| {
+            let Loop::Coedges(coedges) = model.loop_(*boundary) else {
+                return None;
+            };
+            Some(coedges.iter().copied())
+        });
+        let coedges: Vec<CoedgeId> = coedges.flatten().collect();
+        // The cover of a rolled strip is proved between its rails only.
+        let rolled = coedges.iter().any(|coedge| {
+            let tag = model.trace(*coedge).map(|trace| &trace.tag);
+            matches!(
+                tag,
+                Some(CopyTag::Derived {
+                    rule: CopyRule::BlendRow,
+                    ..
+                })
+            )
+        });
+        if rolled {
+            atlas::check_sampled(atlas, dec)?;
+        } else {
+            atlas::check_filled(atlas, dec)?;
+        }
+        let charts = atlas.charts().iter().map(|chart| chart.patch().domain());
+        let slack = Rational::from_ratio(1, 1 << 40).expect("a share");
+        let bounds: [[Rational; 2]; 2] = std::array::from_fn(|axis| {
+            let sides = charts.clone().map(|chart| &chart[axis]);
+            let low = sides.clone().map(|side| &side[0]).min().expect("a chart");
+            let high = sides.map(|side| &side[1]).max().expect("a chart");
+            let slack = &(high - low) * &slack;
+            [low - &slack, high + &slack]
+        });
+        let inside = |uv: &[Rational; 2]| {
+            (0..2).all(|axis| bounds[axis][0] <= uv[axis] && uv[axis] <= bounds[axis][1])
+        };
+        for coedge in coedges {
+            let edge = model.coedge(coedge).edge;
+            let held = match model.trace(coedge).map(|trace| &trace.path) {
+                Some(TracePath::Straight(ends)) => ends.iter().all(inside),
+                Some(TracePath::Curve(copy)) => {
+                    dec.charge_work(STEPS as u64)?;
+                    let [low, high] = range(model, edge)?;
+                    let mut held = true;
+                    for step in 0..=STEPS {
+                        let share = Rational::from_ratio(step, STEPS).expect("a share");
+                        let at = low + &(&(high - low) * &share);
+                        let [u, v, _] = copy.sample(&at, BITS, dec)?;
+                        held &= inside(&[u.mid(), v.mid()]);
+                    }
+                    held
+                }
+                None => true,
+            };
+            if !held {
+                return Err(bad(
+                    "trim",
+                    format!("the copy of edge {edge:?} leaves the charts of its face {face:?}"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn same<T: Copy + Ord>(all: Vec<T>) -> BTreeMap<T, T> {
@@ -261,7 +392,7 @@ pub fn audit_traces(
                 )
             })?;
             let copies = EdgeCopies {
-                curve: GapCurve::Kernel(curve),
+                curve,
                 parameters: ends,
                 surface: GapSurface::Kernel(surface),
                 face_copy: copy,
@@ -415,7 +546,7 @@ fn widest_gap(
             )
         })?;
         let copies = EdgeCopies {
-            curve: GapCurve::Kernel(curve),
+            curve,
             parameters: ends,
             surface: GapSurface::Kernel(surface),
             face_copy: copy,

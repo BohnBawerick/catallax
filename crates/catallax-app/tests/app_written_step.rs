@@ -359,7 +359,13 @@ fn edit(solid: &DirectSolid, edit: Edit) -> (DirectSolid, Vec<[Rational; 3]>) {
         )
         .unwrap();
     let body = after.admission().expect("an edited solid is fitted").body();
-    let file = write_fitted(body, None, &mut Decider::default()).unwrap();
+    let file = write_fitted(
+        &body.model,
+        body.body,
+        &body.options.tolerance_mm,
+        &mut Decider::default(),
+    )
+    .unwrap();
     let read = catallax_import::read_step(&file.bytes).unwrap();
     let points = read.solids[0]
         .faces

@@ -25,8 +25,7 @@ use super::*;
 use catallax_recipe::{EdgeName, Origin, Role, StepId};
 use catallax_shapes::{Circle, Cylinder, Line, PointDef, Torus, Vector3};
 use catallax_topology::{
-    BodyId, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Shell, Vertex, VertexId,
-    numerical::NumericalOptions,
+    BodyId, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Shell, Shells, Vertex, VertexId,
 };
 
 pub(crate) type V = [f64; 3];
@@ -1539,19 +1538,11 @@ fn walk(
     }
 }
 
-/// The admitted body and the origins of its faces by numerical face key.
-pub(crate) type Built = (Admission, BTreeMap<String, Vec<Origin>>);
-
 /// A strip network beside its source. Every position in it is a proposal:
 /// nothing is embedded or admitted.
 struct Network {
     pub model: Model,
     pub body: BodyId,
-    /// Each face of the source, in the source's order, and the face that
-    /// replaces it, on the same surface under the same origins.
-    pub kept: Vec<(FaceId, FaceId)>,
-    /// The strips' faces, in the order of the selected edges.
-    pub strips: Vec<FaceId>,
 }
 
 /// Rounds the selected edges where every one of them rolls a native strip
@@ -1567,40 +1558,17 @@ pub(crate) fn build(
     selected: &[EdgeId],
     radius: &Rational,
     step: &StepId,
-    name: String,
     tolerance: &Rational,
-    cap: &NumericalOptions,
     dec: &mut Decider,
-) -> Result<Option<Built>, Refusal> {
+) -> Result<Option<(BodyEdit, Shells)>, Refusal> {
     let Some(network) = construct(model, body, selected, radius, step, dec)? else {
         return Ok(None);
     };
-    let (definition, trims) = catallax_numbers::Ball::with_series_reciprocals(|| {
-        crate::numerical_embedding::definition_from_exact_model(
-            &network.model,
-            network.body,
-            name,
-            tolerance,
-            dec,
-        )
+    catallax_numbers::Ball::with_series_reciprocals(|| {
+        crate::numerical_embedding::embedded(&network.model, network.body, tolerance, dec)
     })
-    .map_err(|error| at_stage("native strip embedding", error))?;
-    let admitted =
-        catallax_topology::numerical::build_with_native_trims(definition, trims, cap.clone(), dec)
-            .map_err(|error| at_stage("native strip admission", error))?;
-    let origins = network
-        .kept
-        .iter()
-        .map(|(_, face)| *face)
-        .chain(network.strips.iter().copied())
-        .map(|face| {
-            (
-                format!("{face:?}"),
-                network.model.face_origins(face).to_vec(),
-            )
-        })
-        .collect();
-    Ok(Some((admitted, origins)))
+    .map(Some)
+    .map_err(|error| at_stage("native strip embedding", error))
 }
 
 /// The strip network of the selected edges: every input face again with its
@@ -1930,9 +1898,9 @@ fn construct(
         .map(|(index, strip)| (strip.edge, index))
         .collect();
     // Every input face again, its boundary following the rails.
-    let mut faces = Vec::new();
-    let mut kept = Vec::new();
-    let mut made = Vec::with_capacity(strips.len());
+    let mut faces = BTreeMap::new();
+    // The strips, by a face that each rolls on.
+    let mut made: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     let mut rail_uses: BTreeMap<(usize, usize), Sense> = BTreeMap::new();
     for old in model.faces_of_body(body) {
         let mut face = model.face(old).clone();
@@ -1982,9 +1950,7 @@ fn construct(
         }
         face.loops = loops;
         let origins = model.face_origins(old).to_vec();
-        let new = scratch.model.add_named_face(face, origins);
-        kept.push((old, new));
-        faces.push(new);
+        faces.insert(old, scratch.model.add_named_face(face, origins));
     }
     // The strips themselves.
     for (index, strip) in strips.iter().enumerate() {
@@ -2043,15 +2009,20 @@ fn construct(
                 role: Role::Blend { edge },
             }],
         );
-        made.push(new);
-        faces.push(new);
+        made.entry(strip.faces[0]).or_default().push(new);
     }
-    let shell = scratch.model.add_shell(Shell { faces });
-    let lump = scratch.model.add_lump(Lump {
-        shells: vec![shell],
-    });
     let mut rounded = scratch.model.body(body).clone();
-    rounded.lumps = vec![lump];
+    for lump in &mut rounded.lumps {
+        let mut shells = model.lump(*lump).shells.clone();
+        for shell in &mut shells {
+            let old = &model.shell(*shell).faces;
+            let kept = old.iter().map(|face| faces[face]);
+            let strips = old.iter().filter_map(|face| made.get(face)).flatten();
+            let faces = kept.chain(strips.copied()).collect();
+            *shell = scratch.model.add_shell(Shell { faces });
+        }
+        *lump = scratch.model.add_lump(Lump { shells });
+    }
     let rounded = scratch.model.add_body(rounded);
     // The proposals carry no exact incidence facts, and claim none: admission
     // measures every incidence instead. The topology itself has to be sound.
@@ -2068,8 +2039,6 @@ fn construct(
     Ok(Some(Network {
         model: scratch_model,
         body: rounded,
-        kept,
-        strips: made,
     }))
 }
 
@@ -2077,6 +2046,15 @@ fn construct(
 mod tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
+
+    /// The rounded body once it is measured.
+    fn measured(edit: BodyEdit, shells: Shells) -> BodyEdit {
+        let tolerance = Rational::parse("0.0000001").unwrap();
+        let mut dec = Decider::default();
+        super::super::tag_audit::measured(edit, shells, &tolerance, &mut dec)
+            .edit()
+            .unwrap()
+    }
 
     const TOP: &str = "top";
     const ROUND: &str = "right-round";
@@ -2204,26 +2182,22 @@ mod tests {
                     &selected,
                     &Rational::parse(radius).unwrap(),
                     &StepId::new("round").unwrap(),
-                    "flatted disc".into(),
                     &Rational::parse("0.0000001").unwrap(),
-                    &NumericalOptions {
-                        tolerance_mm: Rational::parse("0.0000001").unwrap(),
-                        vertex_tolerance_mm: None,
-                    },
                     &mut dec,
                 )
                 .unwrap()
             });
             assert!(!work.exhausted, "R{radius}: {work:?}");
-            let (body, _) = built.unwrap_or_else(|| panic!("R{radius}: native strips apply"));
+            let (edit, shells) = built.unwrap_or_else(|| panic!("R{radius}: native strips apply"));
+            let body = measured(edit, shells);
             // Top, bottom, flat, round wall and the strip.
-            assert_eq!(body.definition().faces.len(), 5, "R{radius}");
+            assert_eq!(body.faces().len(), 5, "R{radius}");
         }
     }
 
     /// Rounds rim edges of the owner's pocket, each named by the outer face
     /// and the pocket wall it lies between.
-    fn rim(radius: &str, edges: &[(&str, &str)]) -> (Option<Built>, u64) {
+    fn rim(radius: &str, edges: &[(&str, &str)]) -> (Option<BodyEdit>, u64) {
         let recipe = catallax_recipe::Recipe::parse(include_str!(
             "../tests/fixtures/owner-curved-pocket.json"
         ))
@@ -2256,18 +2230,16 @@ mod tests {
                 &selected,
                 &Rational::parse(radius).unwrap(),
                 &StepId::new("round").unwrap(),
-                "rim".into(),
                 &Rational::parse("0.0000001").unwrap(),
-                &NumericalOptions {
-                    tolerance_mm: Rational::parse("0.0000001").unwrap(),
-                    vertex_tolerance_mm: None,
-                },
                 &mut dec,
             )
             .unwrap()
         });
         assert!(!work.exhausted, "{work:?}");
-        (built, work.used)
+        (
+            built.map(|(edit, shells)| measured(edit, shells)),
+            work.used,
+        )
     }
 
     const WHOLE_RIM: [(&str, &str); 6] = [
@@ -2279,18 +2251,14 @@ mod tests {
         (ROUND, "far"),
     ];
 
-    fn blends(built: &Built) -> Vec<&NumericalFace> {
-        built
-            .0
-            .definition()
-            .faces
-            .iter()
-            .filter(|face| {
-                built.1[&face.key]
-                    .iter()
-                    .any(|origin| matches!(origin.role, Role::Blend { .. }))
-            })
-            .collect()
+    /// The places of the faces that a round made.
+    fn blends(built: &BodyEdit) -> Vec<usize> {
+        let mut faces = 0..built.faces().len();
+        let round = |face: &usize| {
+            let mut origins = built.origins(*face).iter();
+            origins.any(|origin| matches!(origin.role, Role::Blend { .. }))
+        };
+        faces.by_ref().filter(round).collect()
     }
 
     #[test]
@@ -2303,13 +2271,13 @@ mod tests {
             println!("pocket rim R{radius}: {work} work");
             // Thirteen input faces and one strip an edge: the corners are
             // curves the strips share, not faces.
-            assert_eq!(built.0.definition().faces.len(), 19, "R{radius}");
+            assert_eq!(built.faces().len(), 19, "R{radius}");
             let strips = blends(&built);
             assert_eq!(strips.len(), 6, "R{radius}");
             let expected = Rational::parse(radius).unwrap();
             let mut tori = 0;
             for strip in strips {
-                match &strip.surface {
+                match built.surface(strip) {
                     Surface::Cylinder(cylinder) => assert_eq!(
                         cylinder.radius_sq.as_rational(),
                         Some(&expected * &expected),
@@ -2345,12 +2313,12 @@ mod tests {
             .collect();
         let (built, _) = rim("1", &five);
         let built = built.expect("an open end against a plane is cut by it");
-        assert_eq!(built.0.definition().faces.len(), 18);
+        assert_eq!(built.faces().len(), 18);
         assert_eq!(blends(&built).len(), 5);
         // The thin-wall edge alone ends on the two walls beside it.
         let (built, _) = rim("1", &[(ROUND, "right")]);
         let built = built.expect("one straight strip with two open ends");
-        assert_eq!(built.0.definition().faces.len(), 14);
+        assert_eq!(built.faces().len(), 14);
         assert_eq!(blends(&built).len(), 1);
     }
 }

@@ -4,7 +4,6 @@
 //!
 //! Set `CATALLAX_G2_PROOF` to a directory to keep the STEP files for the raw
 //! OpenCASCADE check in `tools/step-regressions/test_g2_fillets.py`.
-use catallax_import::tolerant::edit::write_fitted;
 use std::{collections::BTreeMap, sync::Arc};
 
 use catallax_boolean::{Containment, classify_point};
@@ -19,7 +18,7 @@ use catallax_numbers::{
 };
 use catallax_recipe::{Recipe, RecipeError, Role};
 use catallax_shapes::{Point3, RPoint3, SplineSupport, Surface};
-use catallax_topology::RationalPatchFace;
+use catallax_topology::{BodyEdit, RationalPatchFace};
 use serde_json::{Value, json};
 
 fn q(s: &str) -> Rational {
@@ -446,6 +445,20 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
     assert!(parse(&rounded(&["x_max"], "2", Some("0"))).is_err());
 }
 
+/// The body of a result by its parts.
+fn laid_out(result: &ModelBody) -> BodyEdit {
+    BodyEdit::of(result.model().unwrap(), result.body().unwrap()).unwrap()
+}
+
+/// The places of the faces that the round made in this role.
+fn faces_of_role(body: &BodyEdit, wanted: impl Fn(&Role) -> bool) -> Vec<usize> {
+    let made = |face: &usize| {
+        let mut origins = body.origins(*face).iter();
+        origins.any(|o| o.step.as_str() == "round" && wanted(&o.role))
+    };
+    (0..body.faces().len()).filter(made).collect()
+}
+
 /// The fitted outcome of a G2 fillet the exact builders refuse, and its one
 /// blend face's carrier.
 fn fitted(
@@ -462,20 +475,9 @@ fn fitted(
         result.checkpoint().is_none() && result.opened().is_none(),
         "a fitted body"
     );
-    let blends: Vec<_> = result
-        .admission()
-        .unwrap()
-        .definition()
-        .faces
-        .iter()
-        .enumerate()
-        .filter(|(_, face)| {
-            result.face_origins()[&face.key]
-                .iter()
-                .any(|o| o.step.as_str() == "round" && matches!(o.role, Role::Blend { .. }))
-        })
-        .map(|(index, _)| index)
-        .collect();
+    let blends = faces_of_role(&laid_out(&result), |role| {
+        matches!(role, Role::Blend { .. })
+    });
     let [blend] = blends[..] else {
         panic!("one blend face, found {}", blends.len());
     };
@@ -523,8 +525,8 @@ fn carrier_and_boundary(
     result: &catallax_features::model_body::ModelBody,
     blend: usize,
 ) -> (Vec<[f64; 3]>, Vec<Vec<[f64; 3]>>) {
-    let face = &result.admission().unwrap().definition().faces[blend];
-    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &face.surface else {
+    let body = laid_out(result);
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = body.surface(blend) else {
         panic!("the band is a fitted spline");
     };
     let mut dec = Decider::default();
@@ -546,20 +548,22 @@ fn carrier_and_boundary(
             }
         }
     }
-    let definition = result.admission().unwrap().definition();
-    let boundary = face
-        .loops
+    let boundary = body
+        .uses(blend)
+        .unwrap()
         .iter()
         .flatten()
-        .map(|trim| {
-            let edge = &definition.edges[trim.edge];
+        .map(|own| {
+            let [from, to] = body.parameters(own.edge);
             (0..=16)
                 .map(|i| {
                     let share = Rational::from_ratio(i, 16).unwrap();
-                    let t = &edge.parameters[0]
-                        + &(&(&edge.parameters[1] - &edge.parameters[0]) * &share);
-                    let catallax_shapes::Curve::BSpline(curve) = &edge.curve else {
-                        panic!("band edge {} is not a fitted curve", edge.key);
+                    let t = from + &(&(to - from) * &share);
+                    let catallax_shapes::Curve::BSpline(curve) = body.curve(own.edge) else {
+                        panic!(
+                            "band edge {} is not a fitted curve",
+                            body.edge_key(own.edge)
+                        );
                     };
                     curve
                         .evaluate_box([&t, &t], 128, &dec)
@@ -676,9 +680,8 @@ fn a_pipe_root_takes_the_pipe_curvature_at_its_contact() {
 fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
     let (result, blend) = fitted(recipe);
     // The application writes the fitted body as STEP.
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
-    });
+    let (step, export) =
+        with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     let step = step.unwrap();
     println!("{}: STEP export work {}", recipe.name, export.used);
@@ -776,19 +779,18 @@ fn a_rods_two_rims_round_in_one_step() {
         result.checkpoint().is_none() && result.opened().is_none(),
         "a fitted body"
     );
-    let blends = result
-        .admission()
-        .unwrap()
-        .definition()
-        .faces
-        .iter()
-        .filter(|face| {
-            result.face_origins()[&face.key]
-                .iter()
-                .any(|o| o.step.as_str() == "round" && matches!(o.role, Role::Blend { .. }))
-        })
-        .count();
-    assert_eq!(blends, 2);
+    let blends = faces_of_role(&laid_out(&result), |role| {
+        matches!(role, Role::Blend { .. })
+    });
+    assert_eq!(blends.len(), 2);
+}
+
+/// Where a band's seam was given a vertex of its own.
+fn seam_vertices(body: &BodyEdit) -> Vec<[f64; 3]> {
+    (0..body.vertices().len())
+        .filter(|vertex| body.vertex_key(*vertex).ends_with(":seam-vertex"))
+        .map(|vertex| body.position(vertex).unwrap().map(|x| x.to_f64_nearest()))
+        .collect()
 }
 
 fn stepped_band(a: [&str; 2], b: [&str; 2]) -> Value {
@@ -810,22 +812,16 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
     // target, the stepped rim starts at its upper end (z=15), clear of
     // the axial edge below it. The upper ring is at z=30.
     for (a, b, expected_work, builds) in [
-        (["10", "0"], ["-10", "0"], 7_456_269, true),
+        (["10", "0"], ["-10", "0"], 7_398_982, true),
         (["0", "-10"], ["0", "10"], 12_892_985, false),
     ] {
         let doc = stepped_band(a, b);
         let (outcome, work) = build(&parse(&doc).unwrap());
         assert_eq!(work.used, expected_work, "{a:?}");
         match (builds, outcome) {
-            (true, Ok(EvaluationOutcome::Model(result))) => assert!(
-                result
-                    .admission()
-                    .unwrap()
-                    .definition()
-                    .vertices
-                    .iter()
-                    .all(|v| !v.key.ends_with(":seam-vertex"))
-            ),
+            (true, Ok(EvaluationOutcome::Model(result))) => {
+                assert!(seam_vertices(&laid_out(&result)).is_empty());
+            }
             (false, Err(BuildError::Geometry { refusal, .. })) => {
                 assert!(
                     refusal.code == "shapes.rational-atlas-unproven"
@@ -908,15 +904,7 @@ fn a_block_edge_running_into_a_cylinder_wall_is_fitted() {
     let (result, blend) = fitted(&recipe);
     // The wall's seam ends at a vertex of its own in the middle of the rim's
     // long arc, at (-10, 0, 0).
-    let cuts: Vec<_> = result
-        .admission()
-        .unwrap()
-        .definition()
-        .vertices
-        .iter()
-        .filter(|vertex| vertex.key.ends_with(":seam-vertex"))
-        .map(|vertex| vertex.position.each_ref().map(Rational::to_f64_nearest))
-        .collect();
+    let cuts = seam_vertices(&laid_out(&result));
     let [at] = cuts[..] else {
         panic!("one seam vertex, found {cuts:?}");
     };
@@ -924,9 +912,8 @@ fn a_block_edge_running_into_a_cylinder_wall_is_fitted() {
         (at[0] + 10.0).abs() <= 1e-9 && at[1].abs() <= 1e-9 && at[2].abs() <= 1e-9,
         "{at:?}"
     );
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
-    });
+    let (step, export) =
+        with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
     keep("g2-block-into-cylinder.step", &step.unwrap().bytes);
@@ -1028,18 +1015,9 @@ fn a_bar_edge_running_tangent_into_a_peg_is_fitted() {
     // still cuts the strip off: the front rail touches it at (40, 0, 8).
     let recipe = parse(&peg()).unwrap();
     let (result, blend) = fitted(&recipe);
-    let cuts = result
-        .admission()
-        .unwrap()
-        .definition()
-        .vertices
-        .iter()
-        .filter(|vertex| vertex.key.ends_with(":seam-vertex"))
-        .count();
-    assert_eq!(cuts, 1);
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
-    });
+    assert_eq!(seam_vertices(&laid_out(&result)).len(), 1);
+    let (step, export) =
+        with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
     keep("g2-peg-front.step", &step.unwrap().bytes);
@@ -1104,9 +1082,9 @@ fn corner_rounds(size: [&str; 3], round: Value) -> Value {
 }
 
 /// A fitted face's carrier at an `n` by `n` grid of its whole domain.
-fn carrier_grid(face: &catallax_topology::numerical::NumericalFace, n: i64) -> Vec<[f64; 3]> {
-    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &face.surface else {
-        panic!("{} is a fitted spline", face.key);
+fn carrier_grid(surface: &Surface, n: i64) -> Vec<[f64; 3]> {
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface else {
+        panic!("the face is a fitted spline");
     };
     let carrier = atlas.source();
     let domain = carrier.domain();
@@ -1159,31 +1137,19 @@ fn assert_corner(recipe: &Recipe, step_name: &str, at: &Corner, own: &dyn Fn([f6
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
-    let definition = result.admission().unwrap().definition();
-    let with_role = |wanted: &dyn Fn(&Role) -> bool| -> Vec<_> {
-        definition
-            .faces
-            .iter()
-            .filter(|face| {
-                result.face_origins()[&face.key]
-                    .iter()
-                    .any(|o| o.step.as_str() == "round" && wanted(&o.role))
-            })
-            .collect()
-    };
-    assert_eq!(definition.faces.len(), 10);
-    let blends = with_role(&|role| matches!(role, Role::Blend { .. }));
-    let corners = with_role(&|role| matches!(role, Role::Corner { .. }));
+    let body = laid_out(&result);
+    assert_eq!(body.faces().len(), 10);
+    let blends = faces_of_role(&body, |role| matches!(role, Role::Blend { .. }));
+    let corners = faces_of_role(&body, |role| matches!(role, Role::Corner { .. }));
     assert_eq!((blends.len(), corners.len()), (3, 1));
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
-    });
+    let (step, export) =
+        with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", step_name, export.used);
     keep(&format!("{step_name}.step"), &step.unwrap().bytes);
     let smooth = quintic_points(&section(at.radius, at.fullness));
     for blend in &blends {
-        let points = carrier_grid(blend, 24);
+        let points = carrier_grid(body.surface(*blend), 24);
         // The strip runs along the axis its points spread most on.
         let spread = |axis: usize| {
             let values = points.iter().map(|p| p[axis]);
@@ -1214,15 +1180,17 @@ fn assert_corner(recipe: &Recipe, step_name: &str, at: &Corner, own: &dyn Fn([f6
     let [corner] = corners[..] else {
         unreachable!()
     };
-    let [boundary] = &corner.loops[..] else {
+    let [boundary] = &body.uses(corner).unwrap()[..] else {
         panic!("the patch has one boundary");
     };
     assert_eq!(boundary.len(), 3);
     let mut planes = Vec::new();
     for trim in boundary {
-        let edge = &definition.edges[trim.edge];
-        let catallax_shapes::Curve::BSpline(curve) = &edge.curve else {
-            panic!("patch edge {} is not a fitted curve", edge.key);
+        let catallax_shapes::Curve::BSpline(curve) = body.curve(trim.edge) else {
+            panic!(
+                "patch edge {} is not a fitted curve",
+                body.edge_key(trim.edge)
+            );
         };
         let points: Vec<[f64; 3]> = (0..=16)
             .map(|i| {
@@ -1253,7 +1221,7 @@ fn assert_corner(recipe: &Recipe, step_name: &str, at: &Corner, own: &dyn Fn([f6
     // carrier is level there, so the nearest sample of a grid some 0.03
     // radius apart is the middle's to second order.
     let middle = at.vertex.map(|v| v - at.radius * (1.0 - at.middle));
-    let nearest = carrier_grid(corner, 48)
+    let nearest = carrier_grid(body.surface(corner), 48)
         .into_iter()
         .map(|p| {
             (0..3)
@@ -1338,12 +1306,11 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<ModelBody> {
         .filter(|uses| uses.iter().any(|o| matches!(o.role, Role::Corner { .. })))
         .count();
     assert_eq!(count, patches, "{name}: corner origins");
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
-    });
+    let (step, export) =
+        with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
     println!(
         "{name}: {} faces, STEP export work {}",
-        result.admission().unwrap().definition().faces.len(),
+        laid_out(&result).faces().len(),
         export.used
     );
     let step = step.unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -1760,30 +1727,21 @@ fn a_pockets_inner_corner_closes_on_a_fitted_patch() {
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
-    let definition = result.admission().unwrap().definition();
+    let body = laid_out(&result);
     // The plate's six faces, the pocket's five, three rounds and the patch.
-    assert_eq!(definition.faces.len(), 15);
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
-    });
+    assert_eq!(body.faces().len(), 15);
+    let (step, export) =
+        with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
     keep("g2-pocket-corner.step", &step.unwrap().bytes);
     // The patch fills the corner the three rounds leave at (15, 10, 5): it
     // lies in the cube of side 2 there, and its middle is the definition's,
     // on the diagonal from the corner ball's centre (17, 12, 7).
-    let corner = definition
-        .faces
-        .iter()
-        .find(|face| {
-            result.face_origins()[&face.key]
-                .iter()
-                .any(|o| matches!(o.role, Role::Corner { .. }))
-        })
-        .expect("a corner patch");
+    let corner = faces_of_role(&body, |role| matches!(role, Role::Corner { .. }))[0];
     let vertex = [15.0, 10.0, 5.0];
     let middle = vertex.map(|v| v + 2.0 * (1.0 - 0.690_852_946_480_32));
-    let nearest = carrier_grid(corner, 48)
+    let nearest = carrier_grid(body.surface(corner), 48)
         .into_iter()
         .map(|p| {
             (0..3)
@@ -1818,32 +1776,23 @@ fn a_bars_corner_beside_its_peg_closes_on_a_fitted_patch() {
         Ok(_) => panic!("a curvature-continuous corner is fitted"),
         Err(error) => panic!("{error:?}"),
     };
-    let definition = result.admission().unwrap().definition();
+    let body = laid_out(&result);
     // Six planes and the wall, three rounds and the patch.
-    assert_eq!(definition.faces.len(), 11);
-    let (step, export) = with_operation_budget(100_000_000, || {
-        write_fitted(result.admission().unwrap(), None, &mut Decider::default())
-    });
+    assert_eq!(body.faces().len(), 11);
+    let (step, export) =
+        with_operation_budget(100_000_000, || result.publish(&mut Decider::default()));
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
     keep("g2-bar-corner.step", &step.unwrap().bytes);
     // The patch's middle is the definition's, on the diagonal from the
     // corner ball's centre (2, 2, 8).
-    let corner = definition
-        .faces
-        .iter()
-        .find(|face| {
-            result.face_origins()[&face.key]
-                .iter()
-                .any(|o| matches!(o.role, Role::Corner { .. }))
-        })
-        .expect("a corner patch");
+    let corner = faces_of_role(&body, |role| matches!(role, Role::Corner { .. }))[0];
     let middle = [
         2.0 * (1.0 - 0.690_852_946_480_32),
         2.0 * (1.0 - 0.690_852_946_480_32),
         10.0 - 2.0 * (1.0 - 0.690_852_946_480_32),
     ];
-    let nearest = carrier_grid(corner, 48)
+    let nearest = carrier_grid(body.surface(corner), 48)
         .into_iter()
         .map(|p| {
             (0..3)
@@ -1926,24 +1875,15 @@ fn mixed_corner_at_a_boss_foot() {
         result.checkpoint().is_none() && result.opened().is_none(),
         "a fitted body"
     );
-    let definition = result.admission().unwrap().definition();
-    let patch = definition
-        .faces
-        .iter()
-        .find(|face| {
-            result.face_origins()[&face.key]
-                .iter()
-                .any(|o| matches!(o.role, Role::Corner { .. }))
-        })
-        .expect("a mixed patch at the foot of the boss");
-    assert_eq!(patch.loops.len(), 1);
-    assert_eq!(patch.loops[0].len(), 4);
-    for trim in &patch.loops[0] {
-        let others: Vec<_> = definition
-            .faces
-            .iter()
-            .filter(|face| face.key != patch.key)
-            .flat_map(|face| face.loops.iter().flatten())
+    let body = laid_out(&result);
+    let patch = faces_of_role(&body, |role| matches!(role, Role::Corner { .. }))[0];
+    let loops = body.uses(patch).unwrap();
+    assert_eq!(loops.len(), 1);
+    assert_eq!(loops[0].len(), 4);
+    for trim in &loops[0] {
+        let others: Vec<_> = (0..body.faces().len())
+            .filter(|face| *face != patch)
+            .flat_map(|face| body.uses(face).unwrap().concat())
             .filter(|other| other.edge == trim.edge)
             .collect();
         let [other] = others.as_slice() else {
@@ -2101,19 +2041,9 @@ fn scalar_tangent_end_refuses_on_a_strip_without_a_corner_run() {
 #[test]
 fn square_within_solver_residue() {
     let result = exported_case(bar_corner(false, true, false), "g2-residue", 1);
-    let corner = result
-        .admission()
-        .unwrap()
-        .definition()
-        .faces
-        .iter()
-        .find(|face| {
-            result.face_origins()[&face.key]
-                .iter()
-                .any(|origin| matches!(origin.role, Role::Corner { .. }))
-        })
-        .unwrap();
-    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &corner.surface else {
+    let body = laid_out(&result);
+    let corner = faces_of_role(&body, |role| matches!(role, Role::Corner { .. }))[0];
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = body.surface(corner) else {
         panic!("expected a fitted corner carrier");
     };
     let carrier = atlas.source();

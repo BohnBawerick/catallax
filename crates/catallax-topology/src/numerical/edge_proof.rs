@@ -3,18 +3,14 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
 use catallax_shapes::{BSplineCurve, Circle, Curve, ParamKind, Point3, Surface, Vector3};
 
-use super::edge_gap::{face_copy, traversal};
+use super::BITS;
 use super::gap::FaceCopyRef;
 use super::measure::{model_copy, on_all, uses};
-use super::{
-    BITS, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
-};
 use crate::{BodyId, EdgeId, Model, Tolerance};
 
 /// The edge's identifier in the part passed to the proof request.
@@ -164,9 +160,8 @@ pub fn prove_edges(
                     ends: ends.each_ref(),
                     copy: model_copy(model, *coedge, surface)
                         .ok_or(EdgeProofFailure::Unsupported)?,
-                    declared: None,
                 };
-                let squared = prove_use_on(copies, &limit_sq, work, dec, ProofMode::General)?;
+                let squared = prove_use_on(copies, &limit_sq, work, dec)?;
                 upper = upper.max(squared);
             }
             Ok(if upper.is_zero() {
@@ -190,68 +185,26 @@ pub fn prove_edges(
     }
 }
 
-pub(super) type FaceUse = (usize, usize, usize);
-pub(super) type UseBounds = BTreeMap<FaceUse, Rational>;
-pub(super) type EdgeUseBounds = BTreeMap<usize, UseBounds>;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProofMode {
-    General,
-    Boolean,
-    /// As [`ProofMode::Boolean`], with each use proved cell by cell from a
-    /// predicted depth. Only for new edges on certified sections.
-    Sectioned,
-    EdgeEdit,
+/// An edge and its copies on faces, as [`proved_gaps`] is asked about them.
+pub struct AskedEdge<'a> {
+    /// What a refusal calls the edge.
+    pub name: String,
+    /// Its curve.
+    pub curve: &'a Curve,
+    /// The part of the curve that it is, from the low end to the high one.
+    pub range: [&'a Rational; 2],
+    /// Each surface it is on, with its copy there at the same parameters.
+    pub copies: Vec<(&'a Surface, &'a BSplineCurve)>,
 }
 
-impl ProofMode {
-    /// Whether the Boolean enclosures apply.
-    fn boolean(self) -> bool {
-        matches!(self, Self::Boolean | Self::Sectioned)
-    }
-}
-
-pub(super) fn certified_bounds(
-    definition: &NumericalDefinition,
-    native_trims: &[NumericalNativeTrim],
-    selected: &BTreeSet<usize>,
+/// Proves for each edge a bound on its distance to all its copies over its whole range,
+/// no greater than `limit` millimetres. Refuses the first edge without one.
+pub fn proved_gaps(
+    edges: &[AskedEdge<'_>],
     limit: &Rational,
-    mode: ProofMode,
     dec: &mut Decider,
-) -> Result<EdgeUseBounds, Refusal> {
-    if selected.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    if selected
-        .last()
-        .is_some_and(|last| *last >= definition.edges.len())
-    {
-        return Err(Refusal::new(
-            "numerical.edge-proof",
-            "a selected edge is absent",
-        ));
-    }
-    let native: BTreeMap<_, _> = native_trims
-        .iter()
-        .map(|trim| {
-            (
-                (trim.face.as_str(), trim.boundary, trim.use_index),
-                &trim.curve,
-            )
-        })
-        .collect();
-    let mut uses = Vec::new();
-    for (face_index, face) in definition.faces.iter().enumerate() {
-        for (boundary, trims) in face.loops.iter().enumerate() {
-            for (slot, trim) in trims.iter().enumerate() {
-                if selected.contains(&trim.edge) {
-                    uses.push((trim.edge, face_index, boundary, slot));
-                }
-            }
-        }
-    }
-    uses.sort_unstable();
-    let mut uses = uses.as_slice();
+) -> Result<Vec<Rational>, Refusal> {
+    dec.charge_work(edges.len() as u64)?;
     let cap = Tolerance::new(limit.clone())?;
     let limit_sq = cap.mm() * cap.mm();
     let mut work = Work {
@@ -259,72 +212,35 @@ pub(super) fn certified_bounds(
         cancel: &AtomicBool::new(false),
         charged: true,
     };
-    let mut bounds = BTreeMap::new();
-    for (done, &i) in selected.iter().enumerate() {
-        let edge = &definition.edges[i];
-        let (adjacent, rest) = uses.split_at(uses.partition_point(|&(edge, ..)| edge <= i));
-        uses = rest;
-        let proof = work.edge(selected.len() - done, |work| {
-            if adjacent.is_empty() {
-                return Err(EdgeProofFailure::Unsupported);
-            }
-            let mut of = UseBounds::new();
-            for &(_, face_index, boundary, slot) in adjacent {
+    let mut bounds = Vec::with_capacity(edges.len());
+    for (done, edge) in edges.iter().enumerate() {
+        let proof = work.edge(edges.len() - done, |work| {
+            let mut upper = Rational::zero();
+            for (surface, copy) in &edge.copies {
                 work.check_cancel()?;
-                let face = &definition.faces[face_index];
-                let trim = &face.loops[boundary][slot];
-                let native = native.get(&(face.key.as_str(), boundary, slot)).copied();
-                let copies = UseCopies::of_trim(edge, face, trim, native);
-                let squared = prove_use_on(copies, &limit_sq, work, dec, mode)?;
-                of.insert(
-                    (face_index, boundary, slot),
-                    distance_bound(&squared, cap.mm()),
-                );
+                let copies = UseCopies {
+                    curve: edge.curve,
+                    surface,
+                    ends: edge.range,
+                    copy: FaceCopyRef::Native(copy),
+                };
+                let squared = prove_use_on(copies, &limit_sq, work, dec)?;
+                upper = upper.max(distance_bound(&squared, cap.mm()));
             }
-            Ok(of)
+            Ok(upper)
         });
         dec.charge_traversal(0)?;
-        let proof = proof.map_err(|failure| {
+        bounds.push(proof.map_err(|failure| {
             Refusal::new(
                 "numerical.edge-proof",
                 format!(
-                    "no whole-edge bound within the cap for {:?}: {failure:?}",
-                    edge.key
+                    "no whole-edge bound within the cap for {}: {failure:?}",
+                    edge.name
                 ),
             )
-        })?;
-        bounds.insert(i, proof);
+        })?);
     }
     Ok(bounds)
-}
-
-pub(super) fn certified_refit_bound(
-    edge: &NumericalEdge,
-    face: &NumericalFace,
-    trim: &NumericalTrim,
-    curve: &BSplineCurve,
-    cap: &Rational,
-    account: &mut super::edge_gap::UseDraw<'_>,
-    dec: &mut Decider,
-) -> Result<Option<Rational>, Refusal> {
-    account.draw_on(|limits, spent| {
-        let mut work = Work {
-            left: limits.work,
-            cancel: &AtomicBool::new(false),
-            charged: true,
-        };
-        catallax_numbers::reuse_operation_enclosures();
-        let proof = prove_use_on(
-            UseCopies::of_trim(edge, face, trim, Some(curve)),
-            &(cap * cap),
-            &mut work,
-            dec,
-            ProofMode::General,
-        );
-        *spent = limits.work - work.left;
-        dec.charge_traversal(0)?;
-        Ok(proof.ok().map(|squared| distance_bound(&squared, cap)))
-    })
 }
 
 fn distance_bound(squared: &Rational, cap: &Rational) -> Rational {
@@ -428,34 +344,6 @@ struct PlaneProjection {
 }
 
 impl ParameterMap<'_> {
-    fn monotone_uv(&self) -> bool {
-        let Self::Native(spline) = self else {
-            return false;
-        };
-        let one = Rational::one();
-        if !spline
-            .weights()
-            .all(|weight| weight.rational_ref() == Some(&one))
-        {
-            return false;
-        }
-        let Some(controls): Option<Vec<_>> = spline
-            .controls()
-            .map(|p| Some([p.x.rational_ref()?, p.y.rational_ref()?]))
-            .collect()
-        else {
-            return false;
-        };
-        (0..2).all(|axis| {
-            controls
-                .windows(2)
-                .all(|pair| pair[0][axis] <= pair[1][axis])
-                || controls
-                    .windows(2)
-                    .all(|pair| pair[0][axis] >= pair[1][axis])
-        })
-    }
-
     fn uv(&self, t: [&Rational; 2], bits: u32, dec: &Decider) -> Result<UvBox, Refusal> {
         Ok(match self {
             Self::Linear { start, uv, slope } => {
@@ -469,17 +357,6 @@ impl ParameterMap<'_> {
             Self::Native(spline) => {
                 let [u, v, _] = spline.evaluate_box(t, bits, dec)?;
                 [[u.lo(), u.hi()], [v.lo(), v.hi()]]
-            }
-            Self::Projected(_) => unreachable!(),
-        })
-    }
-
-    fn slope(&self, t: [&Rational; 2], dec: &Decider) -> Result<[Ball; 2], Refusal> {
-        Ok(match self {
-            Self::Linear { slope, .. } => slope.each_ref().map(ball),
-            Self::Native(spline) => {
-                let [u, v, _] = spline.jet_box(t, BITS, dec)?.first;
-                [u, v]
             }
             Self::Projected(_) => unreachable!(),
         })
@@ -503,8 +380,6 @@ struct Copies<'a> {
     curve: &'a Curve,
     surface: &'a Surface,
     map: ParameterMap<'a>,
-    optimized: bool,
-    monotone_uv: bool,
 }
 
 fn normal_residual(vector: &[Ball; 3], normal: &[Ball; 3]) -> [Ball; 3] {
@@ -520,27 +395,14 @@ impl Copies<'_> {
             // For the plane's orthogonal projection the residual is the signed normal distance.
             return Ok(normal_residual(&delta(&c, &plane.origin), &plane.normal));
         }
-        let uv = if self.monotone_uv
-            && let ParameterMap::Native(spline) = &self.map
-        {
-            let first = spline.evaluate_box([t[0]; 2], bits, dec)?;
-            let last = spline.evaluate_box([t[1]; 2], bits, dec)?;
-            std::array::from_fn(|i| {
-                [
-                    first[i].lo().min(last[i].lo()),
-                    first[i].hi().max(last[i].hi()),
-                ]
-            })
-        } else {
-            self.map.uv(t, bits, dec)?
-        };
+        let uv = self.map.uv(t, bits, dec)?;
         Ok(delta(&c, &chart(self.surface, &uv, bits, dec)?))
     }
 
     fn derivative(&self, t: [&Rational; 2], dec: &Decider) -> Result<Option<[Ball; 3]>, Refusal> {
         let tangent = match self.curve {
             Curve::Line(line) => vector([&line.dir.x, &line.dir.y, &line.dir.z], dec)?,
-            Curve::Circle(circle) if self.optimized => position(
+            Curve::Circle(circle) => position(
                 &Curve::Circle(Circle {
                     center: Point3::origin(),
                     ref_dir: circle.normal.cross(&circle.ref_dir),
@@ -556,11 +418,7 @@ impl Copies<'_> {
         if let ParameterMap::Projected(plane) = &self.map {
             return Ok(Some(normal_residual(&tangent, &plane.normal)));
         }
-        let (uv, [u, v]) = if self.optimized {
-            self.map.first(t, dec)?
-        } else {
-            (self.map.uv(t, BITS, dec)?, self.map.slope(t, dec)?)
-        };
+        let (uv, [u, v]) = self.map.first(t, dec)?;
         let [su, sv] = match self.surface {
             Surface::BSpline(s) => {
                 s.carrier()
@@ -636,25 +494,6 @@ impl Copies<'_> {
     }
 }
 
-#[cfg(test)]
-fn prove_use(
-    edge: &NumericalEdge,
-    face: &NumericalFace,
-    trim: &NumericalTrim,
-    native: Option<&BSplineCurve>,
-    limit_sq: &Rational,
-    work: &mut Work<'_>,
-    dec: &mut Decider,
-) -> Result<Rational, EdgeProofFailure> {
-    prove_use_on(
-        UseCopies::of_trim(edge, face, trim, native),
-        limit_sq,
-        work,
-        dec,
-        ProofMode::General,
-    )
-}
-
 /// The two copies of an edge at one of its uses.
 #[derive(Clone, Copy)]
 struct UseCopies<'a> {
@@ -663,25 +502,6 @@ struct UseCopies<'a> {
     /// The parameters where the face copy begins and ends.
     ends: [&'a Rational; 2],
     copy: FaceCopyRef<'a>,
-    /// The ends that a projected trim declares beside its curve.
-    declared: Option<&'a [[Rational; 2]; 2]>,
-}
-
-impl<'a> UseCopies<'a> {
-    fn of_trim(
-        edge: &'a NumericalEdge,
-        face: &'a NumericalFace,
-        trim: &'a NumericalTrim,
-        native: Option<&'a BSplineCurve>,
-    ) -> Self {
-        Self {
-            curve: &edge.curve,
-            surface: &face.surface,
-            ends: traversal(trim, edge),
-            copy: face_copy(face, trim, edge, native),
-            declared: Some(&trim.uv),
-        }
-    }
 }
 
 fn prove_use_on(
@@ -690,21 +510,17 @@ fn prove_use_on(
         surface,
         ends: [first, last],
         copy,
-        declared,
     }: UseCopies<'_>,
     limit_sq: &Rational,
     work: &mut Work<'_>,
     dec: &mut Decider,
-    mode: ProofMode,
 ) -> Result<Rational, EdgeProofFailure> {
-    let optimized = mode != ProofMode::General;
     if !matches!(
         curve,
         Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) | Curve::BSpline(_)
     ) {
         return Err(EdgeProofFailure::Unsupported);
     }
-    let mut upper = Rational::zero();
     let projection;
     let map = match copy {
         FaceCopyRef::Linear(uv) => {
@@ -723,27 +539,6 @@ fn prove_use_on(
             let Surface::Plane(plane) = surface else {
                 return Err(EdgeProofFailure::Unsupported);
             };
-            for (t, uv) in [first, last]
-                .into_iter()
-                .zip(declared.into_iter().flatten())
-            {
-                work.spend(Some(dec))?;
-                let residual = position(curve, [t, t], BITS, dec)
-                    .and_then(|c| {
-                        let uv = uv.each_ref().map(|x| [x.clone(), x.clone()]);
-                        Ok(delta(&c, &chart(surface, &uv, BITS, dec)?))
-                    })
-                    .map_err(|_| EdgeProofFailure::Unresolved)?;
-                let squared = norm_squared(&residual);
-                if squared.lo() > *limit_sq {
-                    return Err(EdgeProofFailure::AboveLimit);
-                }
-                let bound = squared.hi();
-                if bound > *limit_sq {
-                    return Err(EdgeProofFailure::Unresolved);
-                }
-                upper = upper.max(bound);
-            }
             let normal = &plane.normal;
             let origin = &plane.origin;
             let components = vector([&normal.x, &normal.y, &normal.z], dec)
@@ -761,8 +556,8 @@ fn prove_use_on(
             ParameterMap::Projected(&projection)
         }
     };
-    if optimized && let (ParameterMap::Projected(plane), Curve::BSpline(curve)) = (&map, curve) {
-        let mut hull = upper.clone();
+    if let (ParameterMap::Projected(plane), Curve::BSpline(curve)) = (&map, curve) {
+        let mut hull = Rational::zero();
         for p in curve.controls() {
             work.spend(Some(dec))?;
             let point =
@@ -774,7 +569,7 @@ fn prove_use_on(
             return Ok(hull);
         }
     }
-    if optimized && let (ParameterMap::Projected(plane), Curve::Circle(_)) = (&map, curve) {
+    if let (ParameterMap::Projected(plane), Curve::Circle(_)) = (&map, curve) {
         let mut values = Vec::with_capacity(3);
         for t in cardinal_angles() {
             work.spend(Some(dec))?;
@@ -782,25 +577,23 @@ fn prove_use_on(
                 .map_err(|_| EdgeProofFailure::Unresolved)?;
             values.push(normal_residual(&delta(&p, &plane.origin), &plane.normal));
         }
-        let bound = upper.clone().max(harmonic_bound(&values));
+        let bound = harmonic_bound(&values);
         if bound <= *limit_sq {
             return Ok(bound);
         }
     }
     let (lo, hi) = (first.min(last), first.max(last));
-    if optimized && carrier_row(curve, surface, &map, [lo, hi]) {
-        return Ok(upper);
+    if carrier_row(curve, surface, &map, [lo, hi]) {
+        return Ok(Rational::zero());
     }
-    if optimized
-        && matches!(curve, Curve::Circle(_))
+    if matches!(curve, Curve::Circle(_))
         && !matches!(map, ParameterMap::Projected(_))
-        && let Some(bound) = circular_copy(curve, surface, &map, [lo, hi], work, dec, mode)?
+        && let Some(bound) = circular_copy(curve, surface, &map, [lo, hi], work, dec)?
         && bound <= *limit_sq
     {
         return Ok(bound);
     }
-    if optimized
-        && matches!(surface, Surface::Cylinder(_) | Surface::Torus(_))
+    if matches!(surface, Surface::Cylinder(_) | Surface::Torus(_))
         && let (Curve::BSpline(curve), ParameterMap::Native(uv)) = (curve, &map)
     {
         let preferred = limit_sq / &Rational::from(10_000);
@@ -811,23 +604,9 @@ fn prove_use_on(
     let copies = Copies {
         curve,
         surface,
-        monotone_uv: work.charged
-            && !mode.boolean()
-            && matches!(curve, Curve::Circle(_))
-            && map.monotone_uv(),
         map,
-        optimized: optimized && (!matches!(curve, Curve::Circle(_)) || mode.boolean()),
     };
-    let bound = match mode {
-        // The tests are not monotone under halving: a cell can stay unproved
-        // where its parent passes. The plain halving then decides.
-        ProofMode::Sectioned => match predicted(&copies, lo, hi, limit_sq, work, dec) {
-            Err(EdgeProofFailure::Unresolved) => bisect(&copies, lo, hi, limit_sq, work, dec, 0)?,
-            found => found?,
-        },
-        _ => bisect(&copies, lo, hi, limit_sq, work, dec, 0)?,
-    };
-    Ok(upper.max(bound))
+    bisect(&copies, lo, hi, limit_sq, work, dec, 0)
 }
 
 /// Whether the edge curve is its face carrier's own end row, traced at the
@@ -922,7 +701,6 @@ fn circular_copy(
     [lo, hi]: [&Rational; 2],
     work: &mut Work<'_>,
     dec: &mut Decider,
-    mode: ProofMode,
 ) -> Result<Option<Rational>, EdgeProofFailure> {
     let unproved = |_| EdgeProofFailure::Unresolved;
     if !matches!(surface, Surface::Cylinder(_) | Surface::Torus(_)) {
@@ -930,16 +708,7 @@ fn circular_copy(
     }
     work.spend(Some(dec))?;
     let mid = &(lo + hi) / &Rational::from(2);
-    let (uv, slope) = if mode.boolean() {
-        map.first([&mid, &mid], dec).map_err(unproved)?
-    } else {
-        let first = map.uv([lo, lo], BITS, dec).map_err(unproved)?;
-        let last = map.uv([hi, hi], BITS, dec).map_err(unproved)?;
-        (
-            map.uv([&mid, &mid], BITS, dec).map_err(unproved)?,
-            std::array::from_fn(|i| &range(last[i].each_ref()) - &range(first[i].each_ref())),
-        )
-    };
+    let (uv, slope) = map.first([&mid, &mid], dec).map_err(unproved)?;
     let (along, rates) = match surface {
         Surface::Cylinder(cylinder) => (
             0,
@@ -981,50 +750,6 @@ fn circular_copy(
     let around = dec.enclose_at(&rates[along], BITS).map_err(unproved)?;
     let across = dec.enclose_at(&rates[other], BITS).map_err(unproved)?;
     let magnitude = |x: Ball| ball(&x.lo().abs().max(x.hi().abs()));
-    if mode == ProofMode::EdgeEdit {
-        let error_at = |at: &Rational, actual: [Ball; 2]| {
-            let du = &actual[along] - &ball(&(&offset + &(&sign * at)));
-            let dv = &actual[other] - &ball(fixed);
-            (&around * &magnitude(du) + &across * &magnitude(dv)).hi()
-        };
-        let mut error = Rational::zero();
-        match map {
-            ParameterMap::Linear { .. } => {
-                for t in [lo, hi] {
-                    let uv = map.uv([t, t], BITS, dec).map_err(unproved)?;
-                    error = error.max(error_at(
-                        t,
-                        uv.each_ref().map(|axis| range(axis.each_ref())),
-                    ));
-                }
-            }
-            ParameterMap::Native(uv) => {
-                let one = Rational::one();
-                let degree = uv.degree();
-                if degree == 0
-                    || !uv
-                        .weights()
-                        .all(|weight| weight.rational_ref() == Some(&one))
-                {
-                    return Ok(None);
-                }
-                for (index, point) in uv.controls().enumerate() {
-                    work.spend(Some(dec))?;
-                    let at = uv.knots()[index + 1..=index + degree]
-                        .iter()
-                        .fold(Rational::zero(), |sum, knot| &sum + knot)
-                        / Rational::from(degree as i64);
-                    let (Some(u), Some(v)) = (point.x.rational_ref(), point.y.rational_ref())
-                    else {
-                        return Ok(None);
-                    };
-                    error = error.max(error_at(&at, [ball(u), ball(v)]));
-                }
-            }
-            ParameterMap::Projected(_) => unreachable!(),
-        };
-        return Ok(Some((fixed_error + ball(&error)).square().hi()));
-    }
     let mut knots = vec![lo, hi];
     if let ParameterMap::Native(uv) = map {
         knots.extend(uv.knots().iter().filter(|&t| lo < t && t < hi));
@@ -1214,49 +939,6 @@ impl<'a> RoundFit<'a> {
     }
 }
 
-// Each accepted leaf covers a closed interval. The maximum of all accepted
-// leaves bounds the whole use; no point test can accept a non-point interval.
-/// The proof of [`bisect`] over `[lo, hi]`, cell by cell from left to right.
-/// A cell its tests do not prove is halved and its left half tried next.
-/// After a proved cell the next starts one level coarser where the cell
-/// there begins at its end, so a gap of steady size skips many of the cells
-/// that would only be halved. The cells are
-/// the same halvings of the range and pass the same tests, so the bound holds
-/// as `bisect`'s does.
-fn predicted(
-    copies: &Copies<'_>,
-    lo: &Rational,
-    hi: &Rational,
-    limit_sq: &Rational,
-    work: &mut Work<'_>,
-    dec: &mut Decider,
-) -> Result<Rational, EdgeProofFailure> {
-    const DEEPEST: u8 = 32;
-    let width = hi - lo;
-    let unit = 1u64 << DEEPEST;
-    let at = |position: u64| -> Rational {
-        let share = Rational::from_ratio(position as i64, unit as i64).expect("a nonzero unit");
-        lo + &(&width * &share)
-    };
-    let mut upper = Rational::zero();
-    let mut position = 0;
-    let mut depth = 0;
-    while position < unit {
-        let end = position + (unit >> depth);
-        match cell(copies, &at(position), &at(end), limit_sq, work, dec, depth)? {
-            Some(bound) => {
-                upper = upper.max(bound);
-                position = end;
-                if depth > 0 && position % (unit >> (depth - 1)) == 0 {
-                    depth -= 1;
-                }
-            }
-            None => depth += 1,
-        }
-    }
-    Ok(upper)
-}
-
 /// One cell's tests: its bound when one of them proves the cell, `None`
 /// when it must be halved.
 fn cell(
@@ -1269,34 +951,21 @@ fn cell(
     depth: u8,
 ) -> Result<Option<Rational>, EdgeProofFailure> {
     work.spend(Some(dec))?;
-    if copies.optimized && dec.check_deadline().is_err() {
+    if dec.check_deadline().is_err() {
         return Err(EdgeProofFailure::WorkCap);
     }
-    let interval_only =
-        work.charged && !copies.optimized && matches!(copies.curve, Curve::Circle(_));
-    let bits = if interval_only && depth < 18 {
-        24
-    } else if interval_only && depth < 20 {
-        64
-    } else {
-        BITS
-    };
-    if let Ok(residual) = copies.residual([lo, hi], bits, dec) {
+    if let Ok(residual) = copies.residual([lo, hi], BITS, dec) {
         let squared = norm_squared(&residual);
         if squared.hi() <= *limit_sq {
             return Ok(Some(squared.hi()));
         }
-        if interval_only && squared.lo() > *limit_sq {
-            return Err(EdgeProofFailure::AboveLimit);
-        }
     }
     let mid = &(lo + hi) / &Rational::from(2);
-    if !interval_only && let Ok(center) = copies.residual([&mid, &mid], BITS, dec) {
+    if let Ok(center) = copies.residual([&mid, &mid], BITS, dec) {
         if norm_squared(&center).lo() > *limit_sq {
             return Err(EdgeProofFailure::AboveLimit);
         }
-        if copies.optimized
-            && let Some(acceleration) = copies.spline_residual_acceleration([lo, hi], dec)
+        if let Some(acceleration) = copies.spline_residual_acceleration([lo, hi], dec)
             && let Ok(Some(slope)) = copies.derivative([&mid, &mid], dec)
         {
             let offset = range([&(lo - &mid), &(hi - &mid)]);
@@ -1327,7 +996,8 @@ fn cell(
 }
 
 /// The largest squared gap over `[lo, hi]`, halving each cell its tests do
-/// not prove.
+/// not prove. Each accepted leaf covers a closed interval, so the largest of all
+/// accepted leaves bounds the whole use.
 fn bisect(
     copies: &Copies<'_>,
     lo: &Rational,

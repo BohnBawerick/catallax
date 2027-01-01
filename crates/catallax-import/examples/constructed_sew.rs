@@ -103,8 +103,9 @@ fn main() {
         let sewn =
             sew_constructed_surfaces("constructed-box", &faces, tolerances, options, &mut dec)
                 .unwrap();
-        assert_eq!(sewn.body().kind(), BodyKind::Solid);
-        let counts = sewn.body().counts();
+        let body = sewn.body();
+        assert_eq!(body.model.body(body.body).kind, BodyKind::Solid);
+        let counts = body.model.counts(body.body);
         assert_eq!((counts.faces, counts.edges, counts.vertices), (6, 12, 8));
         let seam_count = sewn
             .changes()
@@ -112,7 +113,8 @@ fn main() {
             .filter(|change| matches!(change, Change::EdgesSewn { .. }))
             .count();
         assert_eq!(seam_count, 12);
-        let exported = write_fitted(sewn.body(), None, &mut dec).unwrap();
+        let exported =
+            write_fitted(&body.model, body.body, &body.options.tolerance_mm, &mut dec).unwrap();
         std::fs::write(folder.join("sewn-solid.step"), &exported.bytes).unwrap();
         serde_json::json!({"exports":[{"name":"sewn-solid","kind":"Solid","faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices,"bytes":exported.bytes.len()}],"seams":seam_count,"changes":sewn.changes(),"source_pair_checks":sewn.source_pair_checks(),"source_pair_summary":sewn.source_pair_summary(),"topology_repairs":sewn.topology_repairs()})
     });

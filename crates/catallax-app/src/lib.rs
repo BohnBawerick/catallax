@@ -21,30 +21,29 @@ pub use edge_proof::{
 };
 pub mod loops;
 mod outcome;
-/// Separate numerical admission and continuation, with finite trims and actual checks.
+/// Bodies within a tolerance, and what to build on them.
 /// Numerical results never enter the exact evaluation checkpoint. Export is separate.
 /// These producers never label their output exact or bounded. The shared generic
 /// result constructors still trust callers, who can explicitly mislabel a body
-/// or its sampled values. See [`Admission`] for this guarantee's limits.
+/// or its sampled values. A body is laid out with [`BodyEdit`] and measured by
+/// [`FittedBody::measured`], which says what it checks.
 ///
 /// ```compile_fail
-/// use catallax_app::Admission;
+/// use catallax_app::FittedBody;
 /// use catallax_features::EvaluationCheckpoint;
-/// fn promote(body: Admission) -> EvaluationCheckpoint { body.into() }
+/// fn promote(body: FittedBody) -> EvaluationCheckpoint { body.into() }
 /// ```
 ///
 /// ```compile_fail
-/// use catallax_app::Admission;
+/// use catallax_app::FittedBody;
 /// use catallax_numbers::Decider;
-/// fn export(body: Admission) {
+/// fn export(body: FittedBody) {
 ///     catallax_step::write_step(&body, &[], &Default::default(),
 ///         &mut Decider::default(), &mut Vec::new()).unwrap();
 /// }
 /// ```
-pub use catallax_topology::numerical::{
-    Admission, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions, NumericalTrim,
-    NumericalVertex, build as build_numerical,
-};
+pub use catallax_topology::numerical::{FittedBody, NumericalOptions};
+pub use catallax_topology::{BodyEdit, EdgeUse, Shells, UseCopy, UseEnds};
 /// Numerical helical sweep builds, display and properties of their retained fits.
 pub mod numerical_sweeps;
 /// Saved feature-pattern editing with explicit per-instance bindings.

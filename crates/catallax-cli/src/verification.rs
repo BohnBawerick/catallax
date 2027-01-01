@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 pub const DEFAULT_WORK: u64 = 100_000_000;
 
 /// Separate delivery summaries for proven, bounded and checked numerical results.
-pub use crate::{numerical_build_summary, numerical_evidence_summary, operation_result_summary};
+pub use crate::{numerical_build_summary, numerical_summary, operation_result_summary};
 
 /// One synchronous stream request. Workers run independent requests.
 #[derive(Deserialize)]

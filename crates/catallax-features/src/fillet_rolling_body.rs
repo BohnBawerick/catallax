@@ -3,22 +3,7 @@
 use super::rolling::RolledStrip;
 use super::*;
 use catallax_shapes::NumericalSurfaceCut;
-
-pub(super) fn occurrence(
-    d: &NumericalDefinition,
-    face: usize,
-    edge: usize,
-) -> Result<(usize, usize), Refusal> {
-    let mut found = None;
-    for (boundary, row) in d.faces[face].loops.iter().enumerate() {
-        for (use_index, trim) in row.iter().enumerate() {
-            if trim.edge == edge && found.replace((boundary, use_index)).is_some() {
-                return Err(bad("a support repeats the selected edge in its boundary"));
-            }
-        }
-    }
-    found.ok_or_else(|| bad("a rolling support lost its selected boundary occurrence"))
-}
+use catallax_topology::FaceId;
 
 pub(super) fn material_sense(
     strip: &RolledStrip,
@@ -59,426 +44,334 @@ pub(super) fn material_sense(
     })
 }
 
-/// Clips a strip to its two incident neighbouring faces and publishes the edit.
-/// Junction sections are supplied separately by the network publication layer.
+/// Where a strip goes: its edge in the body, the two supports and where each uses the edge.
+pub(super) struct Seat {
+    pub edge: usize,
+    pub sides: [usize; 2],
+    pub at: [[usize; 2]; 2],
+    pub senses: [Sense; 2],
+}
+
+/// A strip between its two ends.
+pub(super) struct Laid<'a> {
+    pub strip: &'a RolledStrip,
+    pub seat: Seat,
+    /// The vertices and the strip's parameters of each rail, by side and end.
+    pub vertices: [[usize; 2]; 2],
+    pub taus: [[Rational; 2]; 2],
+    /// Where the ends of each rail are on its support.
+    pub places: [UseEnds; 2],
+    /// The edge that closes the strip at each end, with its copy on the strip.
+    pub ends: [(usize, BSplineCurve); 2],
+}
+
+impl Cut {
+    /// The face of the body that a face of the exact body was laid out as.
+    pub(super) fn support(&self, id: FaceId) -> Result<usize, Refusal> {
+        self.face(&format!("{id:?}"))
+            .ok_or_else(|| bad("a rolling support has no retained source face"))
+    }
+
+    pub(super) fn seat(&self, strip: &RolledStrip) -> Result<Seat, Refusal> {
+        let edge = self
+            .edge(&format!("{:?}", strip.source.edge))
+            .ok_or_else(|| bad("the rolling strip has no retained source edge"))?;
+        let [first, second] = strip.source.faces;
+        let sides = [self.support(first)?, self.support(second)?];
+        let at = [
+            self.occurrence(sides[0], edge)?,
+            self.occurrence(sides[1], edge)?,
+        ];
+        let senses = [0, 1].map(|side| {
+            let [row, place] = at[side];
+            self.uses[sides[side]][row][place].used.sense
+        });
+        Ok(Seat {
+            edge,
+            sides,
+            at,
+            senses,
+        })
+    }
+
+    /// Ends one rail of a strip on the border edge beside that end, and returns the new
+    /// vertex. A straight border may be run past its own end by `beyond` mm.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn end_rail(
+        &mut self,
+        original: &Cut,
+        (strip, seat): (&RolledStrip, &Seat),
+        key: &str,
+        [side, end]: [usize; 2],
+        tau: &Rational,
+        beyond: Option<&Rational>,
+        tolerance: &Rational,
+        places: &mut Parameters,
+        dec: &mut Decider,
+    ) -> Result<usize, Refusal> {
+        let rail = strip
+            .fillet
+            .rail(side)
+            .ok_or_else(|| bad("a rolling rail is missing"))?;
+        let position = rail
+            .evaluate_box([tau, tau], 128, dec)?
+            .map(|value| value.mid());
+        let source = &original.edit;
+        let name = format!(
+            "{key}/{}/rail/{}/end/{end}",
+            source.edge_key(seat.edge),
+            source.face_key(seat.sides[side])
+        );
+        let vertex = self.edit.add_vertex(&name, position.clone());
+        let corner = source.edge_ends(seat.edge)[end];
+        let border = neighbour(original, seat.sides[side], seat.edge, corner)?;
+        let slot = usize::from(source.edge_ends(border)[1] == corner);
+        let mut bounds = source.parameters(border).map(Clone::clone);
+        if let (Some(beyond), Curve::Line(line)) = (beyond, source.curve(border)) {
+            let speed = scalar(&line.dir.norm_squared().sqrt(), dec)?;
+            if speed.is_zero() {
+                return Err(bad("a border has no direction"));
+            }
+            let extra = beyond / &speed;
+            bounds[slot] = if bounds[slot] < bounds[1 - slot] {
+                &bounds[slot] - &extra
+            } else {
+                &bounds[slot] + &extra
+            };
+        }
+        let t = project_with_bounds(source.curve(border), &position, bounds, tolerance, dec)
+            .map_err(|error| {
+                at_stage(
+                    &format!("border {} contact", source.edge_key(border)),
+                    error,
+                )
+            })?;
+        let moved = |face: usize, uv: &[Rational; 2]| {
+            places.insert((face, vertex), uv.clone());
+        };
+        self.end_at([border, slot], vertex, &t, moved, dec)?;
+        Ok(vertex)
+    }
+
+    /// Puts the rails of a strip in the place of its edge and adds its face.
+    pub(super) fn lay(
+        &mut self,
+        key: &str,
+        laid: Laid<'_>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let Laid {
+            strip,
+            seat,
+            vertices,
+            taus,
+            places,
+            ends,
+        } = laid;
+        let edge_key = self.edit.edge_key(seat.edge).to_owned();
+        let mut rails = [0; 2];
+        for (side, places) in places.into_iter().enumerate() {
+            if taus[side][0] >= taus[side][1] {
+                return Err(bad(
+                    "the ends of a rolling strip consume or reverse its rail",
+                ));
+            }
+            let support = seat.sides[side];
+            let rail = strip
+                .fillet
+                .rail(side)
+                .ok_or_else(|| bad("a rolling rail is missing"))?;
+            let copy = if self.flat(support) {
+                None
+            } else {
+                let surface = self.edit.surface(support);
+                Some(contact(strip, side, surface, &taus[side], &places, dec)?)
+            };
+            rails[side] = self.edit.add_edge(
+                &format!("{key}/{edge_key}/rail/{}", self.edit.face_key(support)),
+                Curve::BSpline(rail.clone()),
+                vertices[side],
+                taus[side].clone(),
+            )?;
+            let sense = seat.senses[side];
+            let [from, to] = places;
+            let places = if sense == Sense::Same {
+                [from, to]
+            } else {
+                [to, from]
+            };
+            let [row, at] = seat.at[side];
+            self.uses[support][row][at] = Placed::new(rails[side], sense, places, copy);
+        }
+        let boundary = blend_boundary(&strip.fillet, rails, seat.senses, &taus, ends, dec)?;
+        let middle = (&taus[0][0] + &taus[0][1]).mul_pow2(-1);
+        self.add_face(
+            &format!("{key}/blend/{edge_key}"),
+            Surface::BSpline(SplineSupport::RationalAtlas(strip.fillet.surface().clone())),
+            material_sense(strip, &middle, dec)?,
+            boundary,
+        )
+    }
+}
+
+/// The copy of a rail on a support that is not flat, between the places of its ends.
+fn contact(
+    strip: &RolledStrip,
+    side: usize,
+    surface: &Surface,
+    taus: &[Rational; 2],
+    places: &UseEnds,
+    dec: &mut Decider,
+) -> Result<BSplineCurve, Refusal> {
+    let mut rail = strip
+        .fillet
+        .parameter_rail(side)
+        .ok_or_else(|| bad("a rolling contact pcurve is missing"))?;
+    let lifted;
+    if matches!(surface, Surface::Cylinder(_)) {
+        let start = uv_at(rail, &taus[0], dec)?;
+        let shift = nearest_turn(&start[0], &places[0][0]);
+        if !shift.is_zero() {
+            let delta = Real::from_rational(shift);
+            lifted = BSplineCurve::new(
+                rail.degree(),
+                rail.knots().to_vec(),
+                rail.controls()
+                    .map(|p| Point3::new(&p.x + &delta, p.y.clone(), p.z.clone()))
+                    .collect(),
+                rail.weights().cloned().collect(),
+                dec,
+            )?;
+            rail = &lifted;
+        }
+    }
+    Ok(constrained_rail(rail, taus, places, None, dec)?.0)
+}
+
+/// Cuts a strip into a laid-out body, up to its two neighbouring faces. Junction sections
+/// are supplied separately by the network.
 pub(crate) fn cap_strip(
-    source: &Admission,
+    source: &BodyEdit,
     strip: &RolledStrip,
     touching: &super::rolling::TouchingEnds,
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<Admission, Refusal> {
-    let original = source.definition();
-    let edge_key = format!("{:?}", strip.source.edge);
-    let selected = original
-        .edges
-        .iter()
-        .position(|edge| edge.key == edge_key)
-        .ok_or_else(|| bad("the rolling strip has no retained source edge"))?;
-    let input = &original.edges[selected];
-    let face_index = |id| {
-        let face_key = format!("{id:?}");
-        original
-            .faces
-            .iter()
-            .position(|face| face.key == face_key)
-            .ok_or_else(|| bad("a rolling support has no retained source face"))
-    };
-    let sides = [
-        face_index(strip.source.faces[0])?,
-        face_index(strip.source.faces[1])?,
-    ];
-    let occurrences = [
-        occurrence(original, sides[0], selected)?,
-        occurrence(original, sides[1], selected)?,
-    ];
-    let senses = std::array::from_fn::<_, 2, _>(|side| {
-        original.faces[sides[side]].loops[occurrences[side].0][occurrences[side].1].sense
-    });
+) -> Result<BodyEdit, Refusal> {
+    let mut cut = Cut::of(source, dec)?;
+    let original = cut.clone();
+    let seat = original.seat(strip)?;
+    let input = source.edge_ends(seat.edge);
     let caps = [
-        end_face(original, input.vertices[0], sides)?,
-        end_face(original, input.vertices[1], sides)?,
+        end_face(&original, input[0], seat.sides)?,
+        end_face(&original, input[1], seat.sides)?,
     ];
-    let cut = |end: usize, dec: &mut Decider| -> Result<NumericalSurfaceCut, Refusal> {
-        let face = &original.faces[caps[end]];
-        let xyz = &original.vertices[input.vertices[end]].position;
-        let point = Point3::new(
-            xyz[0].clone().into(),
-            xyz[1].clone().into(),
-            xyz[2].clone().into(),
-        );
-        let seed =
-            crate::numerical_embedding::surface_parameters(&face.surface, &point, tolerance, dec)?;
-        strip
-            .cut_end(
-                touching,
-                end,
-                &face.surface,
-                [q(end as i64), seed[0].clone(), seed[1].clone()],
-                dec,
-            )
-            .map_err(|error| at_stage(&format!("neighbour {} intersection", face.key), error))
+    let at_end = |end: usize, dec: &mut Decider| -> Result<NumericalSurfaceCut, Refusal> {
+        let surface = source.surface(caps[end]);
+        let point = point3(source.position(input[end])?);
+        let seed = crate::numerical_embedding::surface_parameters(surface, &point, tolerance, dec)?;
+        let seed = [q(end as i64), seed[0].clone(), seed[1].clone()];
+        let cut = strip.cut_end(touching, end, surface, seed, dec);
+        cut.map_err(|error| {
+            let face = source.face_key(caps[end]);
+            at_stage(&format!("neighbour {face} intersection"), error)
+        })
     };
-    let cuts = [cut(0, dec)?, cut(1, dec)?];
-    let mut d = original.clone();
-    // As in `fillet_numerical::build_impl`: earlier derived copies are
-    // measured again.
-    d.reset_copy_tags();
-    d.name = format!("{} / {key}", original.name);
-    let mut native = native_rows(source)?;
-    let mut parameters: Parameters = BTreeMap::new();
+    let cuts = [at_end(0, dec)?, at_end(1, dec)?];
+    let taus = [0, 1].map(|side| [0, 1].map(|end| cuts[end].tau_ends()[side].clone()));
+    if taus.iter().any(|[from, to]| from >= to) {
+        return Err(bad(
+            "neighbour contacts consume or reverse the rolling rail interval",
+        ));
+    }
+    let mut places = Parameters::new();
     let mut vertices = [[0; 2]; 2];
     for side in 0..2 {
-        let rail = strip
-            .fillet
-            .rail(side)
-            .ok_or_else(|| bad("a rolling rail is missing"))?;
-        if cuts[0].tau_ends()[side] >= cuts[1].tau_ends()[side] {
-            return Err(bad(
-                "neighbour contacts consume or reverse the rolling rail interval",
-            ));
-        }
         for end in 0..2 {
-            let tau = &cuts[end].tau_ends()[side];
-            let point = rail
-                .evaluate_box([tau, tau], 128, dec)?
-                .map(|value| value.mid());
-            let vertex = d.vertices.len();
-            vertices[side][end] = vertex;
-            d.vertices.push(NumericalVertex {
-                key: format!(
-                    "{key}/{edge_key}/rail/{}/end/{end}",
-                    original.faces[sides[side]].key
-                ),
-                position: point,
-            });
-            let border = neighbour(original, sides[side], selected, input.vertices[end])?;
-            let t = project(
-                &original.edges[border],
-                &d.vertices[vertex].position,
+            vertices[side][end] = cut.end_rail(
+                &original,
+                (strip, &seat),
+                key,
+                [side, end],
+                &taus[side][end],
+                None,
                 tolerance,
+                &mut places,
                 dec,
-            )
-            .map_err(|error| {
-                at_stage(
-                    &format!("border {} contact", original.edges[border].key),
-                    error,
-                )
-            })?;
-            let slot = usize::from(original.edges[border].vertices[1] == input.vertices[end]);
-            d.edges[border].vertices[slot] = vertex;
-            d.edges[border].parameters[slot] = t.clone();
-            for (face_index, face) in d.faces.iter_mut().enumerate() {
-                for (boundary, row) in face.loops.iter_mut().enumerate() {
-                    for (use_index, trim) in row.iter_mut().enumerate() {
-                        if trim.edge != border {
-                            continue;
-                        }
-                        let uv = match &native[face_index][boundary][use_index] {
-                            Some(curve) => uv_at(curve, &t, dec)?,
-                            None => plane_uv(&face.surface, &d.vertices[vertex].position, dec)?,
-                        };
-                        let endpoint = if trim.sense == Sense::Same {
-                            slot
-                        } else {
-                            1 - slot
-                        };
-                        trim.uv[endpoint] = uv.clone();
-                        parameters.insert((face_index, vertex), uv);
-                    }
-                }
-            }
+            )?;
         }
     }
-    let mut rails = [0; 2];
-    for side in 0..2 {
-        let interval = [
-            cuts[0].tau_ends()[side].clone(),
-            cuts[1].tau_ends()[side].clone(),
-        ];
-        let endpoints = vertices[side].map(|vertex| parameters[&(sides[side], vertex)].clone());
-        let (pcurve, _) = constrained_rail(
-            strip
-                .fillet
-                .parameter_rail(side)
-                .ok_or_else(|| bad("a rolling contact pcurve is missing"))?,
-            &interval,
-            &endpoints,
-            None,
-            dec,
-        )?;
-        let (boundary, use_index) = occurrences[side];
-        native[sides[side]][boundary][use_index] = Some(pcurve);
-        rails[side] = d.edges.len();
-        d.edges.push(NumericalEdge {
-            key: format!("{key}/{edge_key}/rail/{}", original.faces[sides[side]].key),
-            curve: Curve::BSpline(strip.fillet.rail(side).unwrap().clone()),
-            vertices: vertices[side],
-            parameters: interval,
-        });
-        let uv = walked(&d.edges[rails[side]], senses[side])
-            .map(|vertex| parameters[&(sides[side], vertex)].clone());
-        d.faces[sides[side]].loops[boundary][use_index] = new_trim(rails[side], senses[side], uv);
-    }
-    let mut cut_edges = [0; 2];
-    for end in 0..2 {
+    let mut ends = Vec::with_capacity(2);
+    let mut closings = Vec::with_capacity(2);
+    for (end, own) in cuts.iter().enumerate() {
         let face = caps[end];
-        cut_edges[end] = d.edges.len();
-        d.edges.push(NumericalEdge {
-            key: format!("{key}/{edge_key}/end/{end}/{}", original.faces[face].key),
-            curve: Curve::BSpline(cuts[end].curve().clone()),
-            vertices: [vertices[0][end], vertices[1][end]],
-            parameters: [q(0), q(1)],
-        });
-        let endpoints = [vertices[0][end], vertices[1][end]];
-        let uv = endpoints.map(|vertex| parameters[&(face, vertex)].clone());
-        let (pcurve, _) =
-            constrained_rail(&cuts[end].parameters()[1], &[q(0), q(1)], &uv, None, dec)?;
-        let old_loops = std::mem::take(&mut d.faces[face].loops);
-        let old_native = std::mem::take(&mut native[face]);
-        for (boundary, bindings) in old_loops.into_iter().zip(old_native) {
-            let first = boundary
-                .first()
-                .ok_or_else(|| bad("a neighbour boundary is empty"))?;
-            let first_uv = first.uv[0].clone();
-            let first_vertex = walked(&d.edges[first.edge], first.sense)[0];
-            let mut replacement = Vec::with_capacity(boundary.len() + 1);
-            let mut replacement_native = Vec::with_capacity(boundary.len() + 1);
-            let mut uses = boundary.into_iter().zip(bindings).peekable();
-            while let Some((trim, curve)) = uses.next() {
-                let a = walked(&d.edges[trim.edge], trim.sense)[1];
-                let b = uses.peek().map_or(first_vertex, |(next, _)| {
-                    walked(&d.edges[next.edge], next.sense)[0]
-                });
-                replacement.push(trim);
-                replacement_native.push(curve);
-                if a != b {
-                    let sense = if [a, b] == endpoints {
-                        Sense::Same
-                    } else if [b, a] == endpoints {
-                        Sense::Reversed
-                    } else {
-                        return Err(bad(
-                            "a neighbour loop has a gap unrelated to this rolling strip",
-                        ));
-                    };
-                    let next_uv = uses
-                        .peek()
-                        .map_or_else(|| first_uv.clone(), |(next, _)| next.uv[0].clone());
-                    replacement.push(new_trim(
-                        cut_edges[end],
-                        sense,
-                        [replacement.last().unwrap().uv[1].clone(), next_uv],
-                    ));
-                    replacement_native.push(Some(pcurve.clone()));
-                }
-            }
-            d.faces[face].loops.push(replacement);
-            native[face].push(replacement_native);
-        }
+        let edge = cut.edit.add_edge(
+            &format!(
+                "{key}/{}/end/{end}/{}",
+                source.edge_key(seat.edge),
+                source.face_key(face)
+            ),
+            Curve::BSpline(own.curve().clone()),
+            [vertices[0][end], vertices[1][end]],
+            [q(0), q(1)],
+        )?;
+        ends.push((edge, own.parameters()[0].clone()));
+        let copy = (!cut.flat(face)).then(|| own.parameters()[1].clone());
+        closings.push(Closing { face, edge, copy });
     }
-    let face_index = d.faces.len();
-    for side in 0..2 {
-        for end in 0..2 {
-            parameters.insert(
-                (face_index, vertices[side][end]),
-                [cuts[end].tau_ends()[side].clone(), q(side as i64)],
-            );
-        }
-    }
-    let first = (rails[0], flip(senses[0]));
-    let reaches = usize::from(first.1 == Sense::Same);
-    let path = [
-        first,
-        (cut_edges[reaches], Sense::Same),
-        (rails[1], flip(senses[1])),
-        (cut_edges[1 - reaches], Sense::Reversed),
-    ];
-    let mut blend_native = Vec::with_capacity(4);
-    let mut boundary = Vec::with_capacity(4);
-    for (edge, sense) in path {
-        let pcurve = if edge == rails[0] {
-            parameter_line(strip.fillet.rail(0).unwrap().domain(), 0, dec)?
-        } else if edge == rails[1] {
-            parameter_line(strip.fillet.rail(1).unwrap().domain(), 1, dec)?
-        } else {
-            cuts[usize::from(edge == cut_edges[1])].parameters()[0].clone()
-        };
-        blend_native.push(Some(pcurve));
-        let mut trim = new_trim(
-            edge,
-            sense,
-            walked(&d.edges[edge], sense).map(|vertex| parameters[&(face_index, vertex)].clone()),
-        );
-        if rails.contains(&edge) {
-            trim.tag = blend_row();
-        }
-        boundary.push(trim);
-    }
-    let face_key = format!("{key}/blend/{edge_key}");
-    let tau = (&cuts[0].tau_ends()[0] + &cuts[1].tau_ends()[0]).mul_pow2(-1);
-    d.faces.push(NumericalFace {
-        key: face_key.clone(),
-        surface: Surface::BSpline(SplineSupport::RationalAtlas(strip.fillet.surface().clone())),
-        sense: material_sense(strip, &tau, dec)?,
-        loops: vec![boundary],
-    });
-    native.push(vec![blend_native]);
-    let mut sampled = source.sampled_carriers().clone();
-    sampled.insert(face_key);
-    publish(source, d, native, sampled, dec)
-}
-
-pub(super) fn publish(
-    source: &Admission,
-    mut d: NumericalDefinition,
-    native: NativeRows,
-    sampled: BTreeSet<String>,
-    dec: &mut Decider,
-) -> Result<Admission, Refusal> {
-    let mut bindings = Vec::new();
-    for (face, rows) in d.faces.iter().zip(native) {
-        for (boundary, (row, curves)) in face.loops.iter().zip(rows).enumerate() {
-            for (use_index, (trim, curve)) in row.iter().zip(curves).enumerate() {
-                if let Some(curve) = curve {
-                    bindings.push(NumericalNativeTrim {
-                        // The u/v curve of a use is made by the same rule
-                        // as its endpoints.
-                        tag: trim.tag.clone(),
-                        face: face.key.clone(),
-                        boundary,
-                        use_index,
-                        edge: d.edges[trim.edge].key.clone(),
-                        curve,
-                    });
-                }
-            }
-        }
-    }
-    compact(&mut d);
-    source
-        .rebuild_with_sampled_carriers(
-            d,
-            bindings,
-            sampled,
-            // The class cap of the body the strip is cut into (rule T2):
-            // the fit aimed at `tolerance`, and admission measures again.
-            source.options().clone(),
-            dec,
-        )
-        .map_err(|error| at_stage("real-domain publication", error))
+    let on_support =
+        [0, 1].map(|side| vertices[side].map(|vertex| places[&(seat.sides[side], vertex)].clone()));
+    let laid = Laid {
+        strip,
+        seat,
+        vertices,
+        taus,
+        places: on_support,
+        ends: ends.try_into().expect("two ends"),
+    };
+    cut.lay(key, laid, dec)?;
+    cut.close(closings, &places, dec)?;
+    cut.finish()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tag_audit::{Stream, assert_blend_rows, flat_area, measured};
     use super::*;
     use catallax_numbers::{BudgetPolicy, with_operation_budget};
     use catallax_shapes::Pose;
-    use catallax_topology::Model;
-    use catallax_topology::numerical::NumericalOptions;
+    use catallax_topology::numerical::FittedBody;
+    use catallax_topology::{EdgeId, Model};
 
-    fn planar_area(body: &Admission, face: &NumericalFace, dec: &Decider) -> f64 {
-        let mut integral = 0.0;
-        let definition = body.definition();
-        for (boundary, row) in face.loops.iter().enumerate() {
-            for (use_index, trim) in row.iter().enumerate() {
-                let binding = body.native_trims().iter().find(|binding| {
-                    binding.face == face.key
-                        && binding.boundary == boundary
-                        && binding.use_index == use_index
-                });
-                let Some(binding) = binding else {
-                    let uv = &trim.uv;
-                    integral += uv[0][0].to_f64_nearest() * uv[1][1].to_f64_nearest()
-                        - uv[1][0].to_f64_nearest() * uv[0][1].to_f64_nearest();
-                    continue;
-                };
-                let edge = &definition.edges[trim.edge];
-                let mut range = edge.parameters.clone();
-                if trim.sense == Sense::Reversed {
-                    range.reverse();
-                }
-                let direction = if range[0] < range[1] { 1.0 } else { -1.0 };
-                range.sort();
-                for (_, span) in binding.curve.spans() {
-                    let lo = span[0].clone().max(range[0].clone());
-                    let hi = span[1].clone().min(range[1].clone());
-                    if lo >= hi {
-                        continue;
-                    }
-                    let (lo, hi) = (lo.to_f64_nearest(), hi.to_f64_nearest());
-                    let middle = (lo + hi) * 0.5;
-                    let half = (hi - lo) * 0.5;
-                    for (node, weight) in [
-                        (-(3.0f64 / 5.0).sqrt(), 5.0 / 9.0),
-                        (0.0, 8.0 / 9.0),
-                        ((3.0f64 / 5.0).sqrt(), 5.0 / 9.0),
-                    ] {
-                        let t = Rational::from_f64_exact(middle + half * node).unwrap();
-                        let jet = binding.curve.jet_box([&t, &t], 64, dec).unwrap();
-                        let value = jet.value.map(|v| v.mid().to_f64_nearest());
-                        let first = jet.first.map(|v| v.mid().to_f64_nearest());
-                        integral +=
-                            direction * half * weight * (value[0] * first[1] - value[1] * first[0]);
-                    }
-                }
-            }
-        }
-        integral.abs() * 0.5
-    }
-
-    #[test]
-    fn rolling_caps_replace_the_sharp_corner_in_every_original_plane_domain() {
+    /// A block of `size` with one edge, which `pick` names, rounded at `radius` and capped
+    /// by its neighbours.
+    fn rolled_block_edge(
+        size: &[Rational; 3],
+        radius: &Rational,
+        pick: impl FnOnce(&Model, &[EdgeId]) -> EdgeId,
+    ) -> FittedBody {
         let (body, work) = with_operation_budget(100_000_000, || {
             let mut dec = Decider::new(BudgetPolicy {
                 max_work: 100_000_000,
                 ..Default::default()
             });
             let mut model = Model::default();
-            let body = catallax_topology::block(&mut model, [20, 30, 40].map(q), &Pose::identity())
-                .unwrap();
-            let edge = model
-                .edges_of_body(body)
-                .into_iter()
-                .find(|id| {
-                    let edge = model.edge(*id);
-                    [edge.start, edge.end].into_iter().all(|vertex| {
-                        let p = model.geom().position(model.vertex(vertex.unwrap()).point);
-                        p.x.as_rational().is_some_and(|v| v.is_zero())
-                            && p.y.as_rational().is_some_and(|v| v.is_zero())
-                    })
-                })
-                .unwrap();
+            let body =
+                catallax_topology::block(&mut model, size.clone(), &Pose::identity()).unwrap();
+            let edge = pick(&model, &model.edges_of_body(body));
             let tolerance = Rational::parse("0.0000001").unwrap();
-            let (definition, native) = crate::numerical_embedding::definition_from_exact_model(
-                &model,
-                body,
-                "one rolling edge".into(),
-                &tolerance,
-                &mut dec,
-            )
-            .unwrap();
-            let source = catallax_topology::numerical::build_with_native_trims(
-                definition,
-                native,
-                NumericalOptions {
-                    tolerance_mm: tolerance.clone(),
-                    vertex_tolerance_mm: None,
-                },
-                &mut dec,
-            )
-            .unwrap();
+            let (source, shells) =
+                crate::numerical_embedding::embedded(&model, body, &tolerance, &mut dec).unwrap();
             let chains = super::super::rolling::construct(
                 &model,
                 body,
                 &[edge],
-                &q(1),
+                radius,
                 &tolerance,
                 &mut dec,
             )
             .unwrap();
-            cap_strip(
+            let edit = cap_strip(
                 &source,
                 &chains[0].strips[0],
                 &Default::default(),
@@ -486,12 +379,29 @@ mod tests {
                 &tolerance,
                 &mut dec,
             )
-            .unwrap()
+            .unwrap();
+            measured(edit, shells, &tolerance, &mut dec)
         });
         assert!(!work.exhausted, "{work:?}");
-        let dec = Decider::new(BudgetPolicy {
-            max_work: 100_000_000,
-            ..Default::default()
+        println!(
+            "one rolling edge, real-domain caps and publication work={}",
+            work.used
+        );
+        body
+    }
+
+    #[test]
+    fn rolling_caps_replace_the_sharp_corner_in_every_original_plane_domain() {
+        let body = rolled_block_edge(&[20, 30, 40].map(q), &q(1), |model, edges| {
+            let on_axis = |id: &&EdgeId| {
+                let edge = model.edge(**id);
+                [edge.start, edge.end].into_iter().all(|vertex| {
+                    let p = model.geom().position(model.vertex(vertex.unwrap()).point);
+                    p.x.as_rational().is_some_and(|v| v.is_zero())
+                        && p.y.as_rational().is_some_and(|v| v.is_zero())
+                })
+            };
+            *edges.iter().find(on_axis).unwrap()
         });
         let cap_area = 600.0 - (1.0 - std::f64::consts::FRAC_PI_4);
         for (axis, coordinate, expected) in [
@@ -502,89 +412,12 @@ mod tests {
             (2, 0.0, cap_area),
             (2, 40.0, cap_area),
         ] {
-            let face = body
-                .definition()
-                .faces
-                .iter()
-                .find(|face| {
-                    let Surface::Plane(plane) = &face.surface else {
-                        return false;
-                    };
-                    let origin = [&plane.origin.x, &plane.origin.y, &plane.origin.z];
-                    let normal = [&plane.normal.x, &plane.normal.y, &plane.normal.z];
-                    normal[axis].as_rational().is_some_and(|v| !v.is_zero())
-                        && origin[axis]
-                            .as_rational()
-                            .is_some_and(|v| (v.to_f64_nearest() - coordinate).abs() < 1e-12)
-                })
-                .unwrap();
-            let area = planar_area(&body, face, &dec);
+            let area = flat_area(&body, axis, coordinate);
             assert!(
                 (area - expected).abs() <= 0.00001,
                 "axis={axis}, coordinate={coordinate}: area={area}, expected={expected}"
             );
         }
-        println!(
-            "one rolling edge, real-domain caps and publication work={}",
-            work.used
-        );
-    }
-
-    /// A block of `size` with one edge, chosen by `pick` from the block's
-    /// edge count, rounded at `radius` and capped by its neighbours.
-    fn rolled_block_edge(
-        size: &[Rational; 3],
-        radius: &Rational,
-        pick: impl FnOnce(usize) -> usize,
-    ) -> (Admission, catallax_numbers::OperationWork) {
-        with_operation_budget(100_000_000, || {
-            let mut dec = Decider::new(BudgetPolicy {
-                max_work: 100_000_000,
-                ..Default::default()
-            });
-            let mut model = Model::default();
-            let body =
-                catallax_topology::block(&mut model, size.clone(), &Pose::identity()).unwrap();
-            let edges = model.edges_of_body(body);
-            let edge = edges[pick(edges.len())];
-            let tolerance = Rational::parse("0.0000001").unwrap();
-            let (definition, native) = crate::numerical_embedding::definition_from_exact_model(
-                &model,
-                body,
-                "one rolling edge".into(),
-                &tolerance,
-                &mut dec,
-            )
-            .unwrap();
-            let source = catallax_topology::numerical::build_with_native_trims(
-                definition,
-                native,
-                NumericalOptions {
-                    tolerance_mm: tolerance.clone(),
-                    vertex_tolerance_mm: None,
-                },
-                &mut dec,
-            )
-            .unwrap();
-            let chains = super::super::rolling::construct(
-                &model,
-                body,
-                &[edge],
-                radius,
-                &tolerance,
-                &mut dec,
-            )
-            .unwrap();
-            cap_strip(
-                &source,
-                &chains[0].strips[0],
-                &Default::default(),
-                "round",
-                &tolerance,
-                &mut dec,
-            )
-            .unwrap()
-        })
     }
 
     /// Property test of the producer of blend-row tags on one rolled edge
@@ -592,7 +425,7 @@ mod tests {
     /// rounded at a random radius, and the full check on both rails.
     #[test]
     fn the_rails_of_a_rolled_edge_are_rows_of_their_blend_face() {
-        let mut random = super::super::tag_audit::Stream::seeded("rolled edge");
+        let mut random = Stream::seeded("rolled edge");
         for _ in 0..2 {
             let size = [(); 3].map(|()| q(random.between(8, 40)));
             // A radius between 1/4 and 3 mm, in quarters.
@@ -601,11 +434,10 @@ mod tests {
                 "size={:?} radius={radius}",
                 size.each_ref().map(ToString::to_string)
             );
-            let (body, work) = rolled_block_edge(&size, &radius, |count| {
-                random.between(0, count as i64 - 1) as usize
+            let body = rolled_block_edge(&size, &radius, |_, edges| {
+                edges[random.between(0, edges.len() as i64 - 1) as usize]
             });
-            assert!(!work.exhausted, "{work:?}");
-            super::super::tag_audit::assert_blend_rows(&body, 1);
+            assert_blend_rows(&body, 1);
         }
     }
 
@@ -614,8 +446,8 @@ mod tests {
     /// is not dyadic, and in binary64 it falls in the chart on the wrong side.
     #[test]
     fn a_contact_on_a_rounded_chart_bound_takes_the_chart_that_holds_it() {
-        let (body, work) = rolled_block_edge(&[31, 11, 33].map(q), &q(11).mul_pow2(-2), |_| 4);
-        assert!(!work.exhausted, "{work:?}");
-        super::super::tag_audit::assert_blend_rows(&body, 1);
+        let size = [31, 11, 33].map(q);
+        let body = rolled_block_edge(&size, &q(11).mul_pow2(-2), |_, edges| edges[4]);
+        assert_blend_rows(&body, 1);
     }
 }

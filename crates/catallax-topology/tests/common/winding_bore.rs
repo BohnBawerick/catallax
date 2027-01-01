@@ -1,12 +1,14 @@
 //! Authored stock with full circular trims on a rational spline wall.
 use super::{fixture, unit_circle};
+use crate::parts::{PartCopy, PartVertex, Parts, within};
 use catallax_numbers::{Decider, Rational, Real};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Point3, RationalAtlas, SplineSupport, Surface,
 };
-use catallax_topology::{Sense, numerical as n};
+use catallax_topology::Sense;
+use catallax_topology::numerical::{CopyTag, FittedBody};
 
-pub fn body(axis: usize, split: bool, dec: &mut Decider) -> n::Admission {
+pub fn body(axis: usize, split: bool, dec: &mut Decider) -> FittedBody {
     let uv = |u: Rational, v: Rational| {
         if axis == 0 {
             [u, v]
@@ -77,8 +79,8 @@ pub fn body(axis: usize, split: bool, dec: &mut Decider) -> n::Admission {
         let points = ends
             .map(|[x, y]| Point3::new(x.into(), y.into(), 0.into()))
             .to_vec();
-        bindings.push(n::NumericalNativeTrim {
-            tag: n::CopyTag::Independent,
+        bindings.push(PartCopy {
+            tag: CopyTag::Independent,
             face: face.key.clone(),
             boundary: 0,
             use_index,
@@ -93,19 +95,13 @@ pub fn body(axis: usize, split: bool, dec: &mut Decider) -> n::Admission {
             .unwrap(),
         });
     }
-    n::build_with_native_trims(
-        definition,
-        bindings,
-        n::NumericalOptions {
-            tolerance_mm: fixture::q("0.02"),
-            vertex_tolerance_mm: None,
-        },
-        dec,
-    )
-    .unwrap()
+    definition
+        .with(bindings)
+        .solid(within("0.02"), dec)
+        .unwrap()
 }
 
-fn split_winding_rims(definition: &mut n::NumericalDefinition, wall: usize) {
+fn split_winding_rims(definition: &mut Parts, wall: usize) {
     use fixture::q;
 
     for height in (0..2).rev() {
@@ -115,7 +111,7 @@ fn split_winding_rims(definition: &mut n::NumericalDefinition, wall: usize) {
         let half = &second_edge.parameters[1] / &q("2");
         let opposite = definition.vertices.len();
         let z = Rational::from_i64(height as i64);
-        definition.vertices.push(n::NumericalVertex {
+        definition.vertices.push(PartVertex {
             key: format!("opposite-{height}"),
             position: [q("-1"), q("0"), z.clone()],
         });

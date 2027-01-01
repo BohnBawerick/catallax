@@ -1,5 +1,7 @@
 # Numerical circular hole nesting
 
+Since 2 January 2027 the one check of bodies with tolerances decides this, on every surface and with no case of its own for arcs ([topology](../pieces/03-topology.md#when-a-solid-with-tolerances-is-valid)). The code described here is gone.
+
 Numerical admission samples each arc of a planar boundary into eight chords. It decided whether a hole lies inside another boundary from one point of the hole against that chord polygon. A point between a chord and its arc gets the wrong answer. Base `fec6609e0675f531935dddd1c4d94acf46c86bb1` therefore admitted two kinds of invalid face:
 
 - a complete circular hole inside another hole whose rim is two semicircles, placed between a chord and its arc
@@ -13,7 +15,7 @@ All three now refuse with `numerical.invalid-trim`.
 
 A complete rim reaches the nesting check only after disk clearance. For each arc of the other boundary, clearance proves that the rim's disk lies outside the arc's carrier disk or inside it, with the tolerance to spare. So all of the rim is on one side of every arc. For a line, clearance proves that the disk misses the chord between the trim's declared ends. It proves nothing about the line as the polygon check samples it: that polygon's first and last chords run to the declared ends and can pass through the rim.
 
-[`ClearedCircles::inside`](../../crates/catallax-topology/src/numerical/analytic.rs) is therefore the polygon check with each arc's chords replaced by the arc, and nothing else. The polygon check tests one point of the hole, the first declared point of its rim, against the other boundary's chords. A line keeps that witness, those chords and that check's crossing rule, so a line is judged exactly as on the base. An arc is judged at the rim's centre.
+`ClearedCircles::inside` is therefore the polygon check with each arc's chords replaced by the arc, and nothing else. The polygon check tests one point of the hole, the first declared point of its rim, against the other boundary's chords. A line keeps that witness, those chords and that check's crossing rule, so a line is judged exactly as on the base. An arc is judged at the rim's centre.
 
 An arc runs from one declared end of its trim to the other, as the chord between them does, and it winds round the centre once more than that chord when the region between the arc and the chord holds the centre. A carrier that is clear of the rim holds its arc and its chord, so that region cannot hold the centre. For a carrier that holds the rim, take the ray from the rim's centre straight away from the carrier's centre. It leaves the carrier once, and it meets the arc exactly when its direction lies in the angle the arc turns through. The region holds the centre when the ray meets exactly one of the arc and the chord. The chord itself is counted from the witness, like the lines. Where it lies between the witness and the centre, one exact test of whether two segments cross corrects that count.
 
@@ -35,7 +37,7 @@ The check runs for a pair of one complete rim and one other boundary that has an
 
 ## Tests
 
-The tests are in [`analytic/tests.rs`](../../crates/catallax-topology/src/numerical/analytic/tests.rs). The base column was measured by adding the same fixtures to the base revision's copy of that file and calling the same entry point with `u64::MAX` as the allowance. Each valid fixture now runs inside an allowance equal to the base figure and must use exactly that much.
+The tests are in `analytic/tests.rs`. The base column was measured by adding the same fixtures to the base revision's copy of that file and calling the same entry point with `u64::MAX` as the allowance. Each valid fixture now runs inside an allowance equal to the base figure and must use exactly that much.
 
 | Fixture | Entry point | Base | Head |
 | --- | --- | --- | --- |

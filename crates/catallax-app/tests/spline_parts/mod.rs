@@ -86,25 +86,22 @@ fn export_fitted(name: &str, body: &ApplicationBody) {
     let tolerance = Rational::parse("1e-4").unwrap();
     let (written, work) = with_operation_budget(WORK, || {
         let mut dec = Decider::default();
-        let (definition, trims) =
-            catallax_features::numerical_embedding::definition_from_exact_model(
-                &body.built.model,
-                body.built.result,
-                name.into(),
-                &tolerance,
-                &mut dec,
-            )?;
-        let embedded = catallax_topology::numerical::build_with_native_trims(
-            definition,
-            trims,
-            catallax_topology::numerical::NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
+        let (edit, shells) = catallax_features::numerical_embedding::embedded(
+            &body.built.model,
+            body.built.result,
+            &tolerance,
             &mut dec,
         )?;
+        let options = catallax_topology::numerical::NumericalOptions {
+            tolerance_mm: tolerance.clone(),
+            vertex_tolerance_mm: None,
+        };
+        let solid = catallax_topology::BodyKind::Solid;
+        let embedded = catallax_topology::numerical::FittedBody::measured(
+            edit, solid, &shells, options, &mut dec,
+        )?;
         // Building checks the written file by itself.
-        let step = write_fitted(&embedded, None, &mut dec)?;
+        let step = write_fitted(&embedded.model, embedded.body, &tolerance, &mut dec)?;
         Ok::<_, catallax_numbers::Refusal>(step.bytes.len())
     });
     eprintln!("{name}: exported in {:?}, {work:?}", start.elapsed());

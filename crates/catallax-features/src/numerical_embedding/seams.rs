@@ -40,25 +40,25 @@ impl Cut {
 /// No edge that the operation needs whole can host a cut.
 pub(super) fn plan(
     id: FaceId,
-    face: &NumericalFace,
+    loops: &[Vec<EdgeUse>],
     rim: usize,
-    edges: &[NumericalEdge],
+    edit: &BodyEdit,
     edge_ids: &[EdgeId],
     keep: &BTreeSet<EdgeId>,
     dec: &mut Decider,
 ) -> Result<Option<Cut>, Refusal> {
-    let row = &face.loops[rim];
-    let Some(ring) = face.loops[1 - rim].first() else {
+    let row = &loops[rim];
+    let Some(ring) = loops[1 - rim].first() else {
         return Ok(None);
     };
-    let u = |trim: &NumericalTrim, end: usize| trim.uv[end][0].to_f64_nearest();
+    let u = |trim: &EdgeUse, end: usize| ends(trim)[end][0].to_f64_nearest();
     let mut arcs: Vec<_> = row
         .iter()
         .enumerate()
         .filter(|(_, trim)| {
             trim.edge < edge_ids.len()
                 && !keep.contains(&edge_ids[trim.edge])
-                && matches!(edges[trim.edge].curve, Curve::Circle(_))
+                && matches!(edit.curve(trim.edge), Curve::Circle(_))
         })
         .map(|(i, trim)| ((u(trim, 1) - u(trim, 0)).abs(), i))
         .collect();
@@ -66,7 +66,7 @@ pub(super) fn plan(
     arcs.sort_by(|a, b| b.0.total_cmp(&a.0));
     let winding = u(row.last().expect("finite rim"), 1) - u(&row[0], 0);
     let start = if keep.contains(&edge_ids[ring.edge])
-        && let Curve::Circle(circle) = &edges[ring.edge].curve
+        && let Curve::Circle(circle) = edit.curve(ring.edge)
     {
         Some(Circle64::new(circle, dec)?.point(0.0))
     } else {
@@ -79,8 +79,7 @@ pub(super) fn plan(
         if turn <= 2.0 * CLEAR {
             break;
         }
-        let edge = &edges[trim.edge];
-        let Curve::Circle(circle) = &edge.curve else {
+        let Curve::Circle(circle) = edit.curve(trim.edge) else {
             unreachable!("filtered above")
         };
         // With the cut as origin, every vertex must be in (0, one turn).
@@ -101,9 +100,9 @@ pub(super) fn plan(
         let clear = |at: f64| {
             low <= at
                 && at <= high
-                && !rings::seam_meets(row, sign * at, [&ring.uv[0][1], &trim.uv[0][1]])
+                && !rings::seam_meets(row, sign * at, [&ends(ring)[0][1], &ends(trim)[0][1]])
         };
-        let [from, to] = edge.parameters.each_ref().map(Rational::to_f64_nearest);
+        let [from, to] = edit.parameters(trim.edge).map(Rational::to_f64_nearest);
         let middle = 0.5 * (a + b);
         let cut = |share: f64, dec: &mut Decider| -> Result<Cut, Refusal> {
             let share = if trim.sense == Sense::Same {
@@ -160,58 +159,22 @@ pub(super) struct Names {
 }
 
 impl Names {
-    /// Writes the keys into a definition embedded from the scratch body.
-    pub(super) fn restore(
-        &self,
-        model: &Model,
-        body: BodyId,
-        definition: &mut NumericalDefinition,
-        trims: &mut [NumericalNativeTrim],
-    ) {
-        if self.faces.is_empty() {
-            return;
-        }
-        let mut faces = BTreeMap::new();
-        let mut edges = BTreeMap::new();
-        for (id, face) in model.faces_of_body(body).iter().zip(&mut definition.faces) {
-            if let Some(key) = self.faces.get(id) {
-                let scratch = std::mem::replace(&mut face.key, key.clone());
-                edges.insert(
-                    format!("{scratch}:periodic-seam"),
-                    format!("{key}:periodic-seam"),
-                );
-                faces.insert(scratch, key.clone());
-            }
-        }
-        let own = model.edges_of_body(body);
-        for (index, edge) in definition.edges.iter_mut().enumerate() {
-            let key = match own.get(index) {
-                Some(id) => self.edges.get(id),
-                // A band's seam is named after its face.
-                None => edges.get(&edge.key),
-            };
-            if let Some(key) = key {
-                let scratch = std::mem::replace(&mut edge.key, key.clone());
-                edges.insert(scratch, key.clone());
-            }
-        }
-        for (id, vertex) in model
-            .vertices_of_body(body)
-            .iter()
-            .zip(&mut definition.vertices)
-        {
-            if let Some(key) = self.vertices.get(id) {
-                vertex.key.clone_from(key);
-            }
-        }
-        for trim in trims {
-            if let Some(key) = faces.get(&trim.face) {
-                trim.face.clone_from(key);
-            }
-            if let Some(key) = edges.get(&trim.edge) {
-                trim.edge.clone_from(key);
-            }
-        }
+    /// The name of a face of the scratch body.
+    pub(super) fn face(&self, id: FaceId) -> String {
+        let own = self.faces.get(&id).cloned();
+        own.unwrap_or_else(|| format!("{id:?}"))
+    }
+
+    /// The name of an edge of the scratch body.
+    pub(super) fn edge(&self, id: EdgeId) -> String {
+        let own = self.edges.get(&id).cloned();
+        own.unwrap_or_else(|| format!("{id:?}"))
+    }
+
+    /// The name of a vertex of the scratch body.
+    pub(super) fn vertex(&self, id: VertexId) -> String {
+        let own = self.vertices.get(&id).cloned();
+        own.unwrap_or_else(|| format!("{id:?}"))
     }
 }
 
@@ -321,7 +284,8 @@ pub(super) fn cut(
                 .get(slot)
                 .cloned()
                 .unwrap_or_else(|| format!("{slot:?}"));
-            *slot = scratch.add_face(Face { loops, ..face });
+            let origins = model.face_origins(*slot).to_vec();
+            *slot = scratch.add_named_face(Face { loops, ..face }, origins);
             names.faces.insert(*slot, key);
         }
     }

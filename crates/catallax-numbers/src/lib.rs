@@ -100,10 +100,7 @@ pub use guard::{INTERNAL_FAULT, guard};
 pub use integer::{Integer, ParseErrorKind, ParseNumberError, Sign};
 pub use interval::Interval;
 pub use marks::{BoundKind, Mark, MarkLog};
-pub use numerical::{
-    NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample, WHOLE_RANGE_DERIVED_USE,
-    WHOLE_RANGE_USE,
-};
+pub use numerical::{NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample};
 pub use outcome::{
     Answer, Answered, Coincidence, NotExact, Outcome, Refusal, StrictOrder, StrictSign, ZeroProof,
 };

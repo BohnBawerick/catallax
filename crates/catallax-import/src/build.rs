@@ -1081,9 +1081,9 @@ impl Builder<'_> {
             }
         }
         // A pointed cone may close at its apex through a seam instead of a
-        // vertex loop: one rim, and a seam ending at the apex.
+        // vertex loop: a seam ending at the apex, beside the rim and any holes.
         if let Some(apex) = &apex
-            && loops.len() == 1
+            && !loops.is_empty()
             && !face.loops.iter().any(|b| b.vertex.is_some())
             && seam_points(face).contains(apex)
         {
@@ -1297,7 +1297,7 @@ pub(crate) fn seam_points(face: &StepFace) -> Vec<Vec3> {
 }
 
 /// The apex of a conical face, where a vertex loop may bound it.
-fn cone_apex(face: &StepFace) -> Result<Option<Vec3>, ImportRefusal> {
+pub(crate) fn cone_apex(face: &StepFace) -> Result<Option<Vec3>, ImportRefusal> {
     Ok(match &face.surface {
         Surface::Cone45(p, r) => {
             let axis = unit(&p.axis).ok_or_else(|| {

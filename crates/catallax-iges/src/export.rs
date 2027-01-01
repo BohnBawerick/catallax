@@ -462,6 +462,17 @@ impl Exporter<'_> {
         self.trim_error = self.trim_error.clone().max(residual);
         true
     }
+    /// Admits a residual that a file's binary64 numbers leave, as when a part
+    /// read from one is saved, and adds it to the bound.
+    fn read_from(&mut self, residual: Rational) -> bool {
+        let residual = residual.abs();
+        let binary = Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero denominator");
+        if residual > &binary * &(&(&self.bound + &self.reach) + &Rational::one()) {
+            return self.settles(residual);
+        }
+        self.trim_error = self.trim_error.clone().max(residual);
+        true
+    }
     fn include(&mut self, p: &[Rational; 3]) {
         self.bound = self.bound.clone().max(ex::bound(p));
     }
@@ -1010,7 +1021,7 @@ impl Exporter<'_> {
         let mut x = ex::sub(&self.points[start - 1], &center).map(|v| &v / &radius);
         let off = &(&ex::dot(&x, &x) - &Rational::one()) * &radius;
         let tilt = &ex::dot(&x, &z) * &radius;
-        if !self.settles(off) || !self.settles(tilt) {
+        if !self.read_from(off) || !self.read_from(tilt) {
             return Err(IgesError::UnrepresentableDefinition(
                 "arc start is not on its circle",
             ));

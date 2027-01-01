@@ -73,12 +73,7 @@ impl Trace {
         let path = match &self.path {
             path if turned == [false; 2] => path.clone(),
             TracePath::Straight(ends) => {
-                TracePath::Straight(Arc::new(ends.as_ref().clone().map(|[u, v]| {
-                    [
-                        if turned[0] { -u } else { u },
-                        if turned[1] { -v } else { v },
-                    ]
-                })))
+                TracePath::Straight(Arc::new(turned_ends(ends.as_ref().clone(), turned)))
             }
             TracePath::Curve(curve) => {
                 let one = |on: bool| Rational::from_i64(i64::from(on));
@@ -95,6 +90,28 @@ impl Trace {
             path,
             tag: self.tag.clone(),
         }
+    }
+}
+
+fn turned_ends(ends: crate::UseEnds, turned: [bool; 2]) -> crate::UseEnds {
+    ends.map(|[u, v]| {
+        [
+            if turned[0] { -u } else { u },
+            if turned[1] { -v } else { v },
+        ]
+    })
+}
+
+/// The two places on the image of their surface, as [`Trace::moved`] has a path.
+pub(crate) fn moved_ends(
+    ends: crate::UseEnds,
+    surface: &Surface,
+    map: &Isometry,
+) -> crate::UseEnds {
+    if map.reversing() {
+        turned_ends(ends, surface.mirrored_parameters())
+    } else {
+        ends
     }
 }
 

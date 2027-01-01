@@ -15,6 +15,7 @@ mod bezier_extrusion;
 mod build;
 mod check;
 mod crossing;
+mod edit;
 mod entity;
 mod fit;
 mod follow;
@@ -41,6 +42,7 @@ mod wire;
 
 pub use bezier_extrusion::{BezierExtrusionBand, BezierExtrusionWall, WallStep};
 pub use build::{block, block_in_frame, cone, cylinder, empty, sphere, torus};
+pub use edit::{BodyEdit, EdgeUse, Shells, UseEnds};
 pub use entity::{
     Body, BodyId, BodyKind, Coedge, CoedgeId, Edge, EdgeId, Face, FaceId, Loop, LoopId, Lump,
     LumpId, Sense, Shell, ShellId, Tolerance, ToleranceBasis, Vertex, VertexId, Wire,

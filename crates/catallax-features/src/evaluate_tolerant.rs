@@ -293,6 +293,7 @@ impl numerical_fillet::Context {
             | Operation::Split { .. }
             | Operation::ExtrudeTo { .. }
             | Operation::ExtrudeNext { .. }
+            | Operation::ExtrudeOnFace { .. }
             | Operation::Twist { .. }
             | Operation::Bend { .. }
             | Operation::Fill { .. }
@@ -636,6 +637,43 @@ impl numerical_fillet::Context {
                     role: Role::End,
                 };
                 source.sweep_up_to(limit, &sweep, along, &[end], dec)?
+            }
+            // The prism is exact; its sketch plane is the support's face as it stands.
+            Operation::ExtrudeOnFace {
+                profile,
+                body,
+                face,
+                normal_direction,
+                x_direction,
+                offset,
+                distance,
+                placement,
+            } => {
+                let profile = &inputs.profiles[profile];
+                crate::check_face_profile(&profile.pose, dec)?;
+                let (support, id) = self.solid_of(body, bodies, model, dec)?.to_model(dec)?;
+                let planes = step::support_planes(&support, id, face)?;
+                let map = crate::face_placement(
+                    &planes,
+                    &step::vector(normal_direction),
+                    &step::vector(x_direction),
+                    offset.value(),
+                    placement,
+                    dec,
+                )?;
+                let mut own = Model::default();
+                let local = crate::extrude::extrude_with_decider(
+                    &mut own,
+                    profile,
+                    &step.id,
+                    distance.value(),
+                    None,
+                    dec,
+                )?;
+                let map = Isometry::from(&map);
+                let placed =
+                    catallax_topology::transformed_body(&mut own, local, &map, Clone::clone);
+                EditSolid::of_model(&own, placed, dec)?.named(&self.name)
             }
             // The exact filler, on the body's own edges.
             Operation::Fill {

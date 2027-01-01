@@ -10,6 +10,7 @@ use catallax_import::tolerant::opened::{OpenedStep, open_step};
 use catallax_measure::weigh::{WITHIN, weigh_body};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
+use catallax_shapes::Surface;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -196,4 +197,47 @@ fn a_twist_and_a_bend_keep_the_volume_of_an_opened_part() {
             );
         }
     }
+}
+
+/// A sketch on the highest flat face of an opened part: a prism on it holds what its
+/// square and its length say.
+#[test]
+fn a_prism_stands_on_a_face_of_an_opened_part() {
+    let mut stood = 0;
+    for part in parts() {
+        let dec = &mut Decider::default();
+        let held = part.opened.solid(0, dec).unwrap();
+        let level = |face: &catallax_topology::FaceId| {
+            let surface = held.model.face(*face).surface;
+            let Surface::Plane(plane) = held.model.geom().surface(surface) else {
+                return None;
+            };
+            let [x, y, z] = [&plane.normal.x, &plane.normal.y, &plane.origin.z]
+                .map(|v| v.rational_f64().unwrap_or(f64::NAN));
+            (x == 0.0 && y == 0.0).then_some(z)
+        };
+        let top = (held.faces.iter())
+            .filter_map(|(name, face)| level(face).map(|z| (name, z)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((name, _)) = top else {
+            continue;
+        };
+        let steps = [
+            json!({"id": "profile", "op": "sketch",
+                "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+                "loops": [[
+                    {"kind": "line", "id": "a", "to": ["1", "-1"]},
+                    {"kind": "line", "id": "b", "to": ["1", "1"]},
+                    {"kind": "line", "id": "c", "to": ["-1", "1"]},
+                    {"kind": "line", "id": "d", "to": ["-1", "-1"]}]]}),
+            json!({"id": "x", "op": "extrude_on_face", "profile": "profile", "body": "part",
+                "face": {"step": "part", "role": {"imported": {"key": name}}},
+                "normal_direction": ["0", "0", "1"], "x_direction": ["1", "0", "0"],
+                "offset": "0", "distance": "3"}),
+        ];
+        let found = volume(&part, &steps).unwrap_or_else(|why| panic!("{}: {why}", part.name));
+        assert!((found - 12.0).abs() < 1e-6, "{}: {found}", part.name);
+        stood += 1;
+    }
+    assert!(stood >= 3, "{stood}");
 }

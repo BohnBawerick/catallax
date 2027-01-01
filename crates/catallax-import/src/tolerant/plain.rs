@@ -1103,6 +1103,18 @@ impl PlainSurface {
             _ => [self.angle, self.length],
         }
     }
+    /// The normal by the surface's own sense where the surface is nearest to `target`.
+    /// `None` where it has none, as at a pole.
+    pub(super) fn normal_near(&self, target: V3, meter: &mut Meter) -> Option<V3> {
+        let uv = self.project(target, None, meter).uv;
+        let jet = self.jet(uv);
+        let normal = unit(cross(jet.d[0], jet.d[1]))?;
+        Some(if self.back {
+            scale(normal, -1.0)
+        } else {
+            normal
+        })
+    }
     /// The point with its derivatives. The second ones of an offset are left
     /// out: they need the parent's third.
     fn jet(&self, [u, v]: [f64; 2]) -> Jet {

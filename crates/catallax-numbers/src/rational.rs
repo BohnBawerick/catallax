@@ -107,6 +107,42 @@ impl Rational {
     pub fn from_ratio(numerator: i64, denominator: i64) -> Option<Self> {
         Self::new(numerator.into(), denominator.into())
     }
+    /// [`Self::parse`] of a decimal whose digits and power of ten fit a machine number, as
+    /// nearly all that files write do. The fraction comes to lowest terms by the twos and
+    /// fives that ten is made of, so no common divisor is searched for.
+    fn short_decimal(negative: bool, whole: &str, fraction: &str, scale: i64) -> Option<Self> {
+        const DIGITS: usize = 38;
+        if whole.len() + fraction.len() > DIGITS || scale.unsigned_abs() > DIGITS as u64 {
+            return None;
+        }
+        let places = scale.unsigned_abs() as u32;
+        let digits = whole.bytes().chain(fraction.bytes());
+        let mut n = digits.fold(0_u128, |n, c| n * 10 + u128::from(c - b'0'));
+        let power = 10_u128.pow(places);
+        let limbs = |x: u128| u64::from((u128::BITS - x.leading_zeros()).div_ceil(64).max(1)) + 1;
+        let price = limbs(n) * limbs(power);
+        let mut d = 1_u128;
+        if scale >= 0 {
+            n = n.checked_mul(power)?;
+        } else if n != 0 {
+            let twos = n.trailing_zeros().min(places);
+            n >>= twos;
+            let mut fives = 0;
+            while fives < places && n.is_multiple_of(5) {
+                n /= 5;
+                fives += 1;
+            }
+            d = (1_u128 << (places - twos)) * 5_u128.pow(places - fives);
+        }
+        // Counted as the one product of the general path, so that a step that is charged
+        // for its arithmetic is charged what it was.
+        crate::operation::count_arithmetic(price);
+        let n = BigInt::from(n);
+        Some(Self {
+            n: Integer(if negative { -n } else { n }),
+            d: Integer(BigInt::from(d)),
+        })
+    }
     /// Exact decimal or fraction parse using the piece's grammar.
     pub fn parse(s: &str) -> Result<Self, ParseNumberError> {
         let err = |kind| ParseNumberError { kind };
@@ -156,9 +192,12 @@ impl Rational {
             0
         };
         let fraction = fraction.unwrap_or("");
+        let scale = exp - i64::try_from(fraction.len()).expect("decimal length fits i64");
+        if let Some(short) = Self::short_decimal(negative, whole, fraction, scale) {
+            return Ok(short);
+        }
         let n = Integer::parse(&format!("{whole}{fraction}"))?;
         let r = Self::from_integer(if negative { -n } else { n });
-        let scale = exp - i64::try_from(fraction.len()).expect("decimal length fits i64");
         let ten = Self::from_integer(
             Integer::from_i64(10).pow(
                 scale

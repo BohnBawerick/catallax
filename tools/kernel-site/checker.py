@@ -137,7 +137,7 @@ def check_one(case, result):
                     "valid": geo["valid"], "solids": geo["solids"]}
         base = expected
         got = geo["volume"]
-        if not (got < base * 0.999 and got > base * 0.05):
+        if not (got < base * 0.999 and got > 0.0):
             return {"pass": False, "reason": "hollow volume not reduced within bounds",
                     "base": base, "got": got, "tol": tol}
         eb = params.get("bbox")

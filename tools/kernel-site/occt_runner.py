@@ -333,6 +333,13 @@ def read_file(path):
     return reader.OneShape()
 
 
+def as_solid(shape):
+    if shape.ShapeType() == 5:
+        return shape
+    sols = walk(shape, "solid")
+    return sols[0] if sols else shape
+
+
 def section_length(shape, origin, normal):
     pln = gp_Pln(gp_Pnt(*[float(v) for v in origin]), gp_Dir(*[float(v) for v in normal]))
     sec = BRepAlgoAPI_Section(shape, pln)
@@ -539,7 +546,7 @@ def public_occt(case, outdir):
         lst = List_TopoDS_Shape(); lst.Append(face)
         maker = BRepOffsetAPI_MakeThickSolid()
         maker.MakeThickSolidByJoin(shape, lst, -float(p.get("thickness", 1.0)), 1e-5,
-                                   BRepOffset_Mode.BRepOffset_Skin, False, False, GeomAbs_Arc)
+                                   BRepOffset_Mode.BRepOffset_Skin, False, False, GeomAbs_Intersection)
         if not maker.IsDone():
             raise RuntimeError("shell not done")
         made = maker.Shape()
@@ -601,8 +608,8 @@ def hard_occt(case, outdir):
         return finish(maker.Shape())
     if kind == "hard_hollow_rounded":
         shape = build_primitive({"type": "box", "size": [40, 30, 20]})
-        edges = [nearest_edge(shape, pt) for pt in ([20, 0, 20], [20, 30, 20], [0, 15, 20], [40, 15, 20])]
-        shape = fillet(shape, edges, "constant", 2.0)
+        edges = [nearest_edge(shape, pt) for pt in ([0, 0, 10], [40, 0, 10], [0, 30, 10], [40, 30, 10])]
+        shape = as_solid(fillet(shape, edges, "constant", 2.0))
         face = find_planar_face(shape, [20, 15, 20], [0, 0, 1])
         from OCP.OCP.collections import List_TopoDS_Shape
         lst = List_TopoDS_Shape(); lst.Append(face)
@@ -619,8 +626,8 @@ def hard_occt(case, outdir):
         return finish(made)
     if kind == "hard_draft_after_round":
         shape = build_primitive({"type": "box", "size": [30, 20, 10]})
-        shape = fillet(shape, [nearest_edge(shape, [15, 0, 10])], "constant", 2.0)
-        face = find_planar_face(shape, [15, 0, 5], [0, -1, 0])
+        shape = as_solid(fillet(shape, [nearest_edge(shape, [15, 0, 10])], "constant", 2.0))
+        face = find_planar_face(shape, [15, 20, 5], [0, 1, 0])
         maker = BRepOffsetAPI_DraftAngle(shape)
         maker.Add(face, gp_Dir(0, 0, 1), math.radians(5.0),
                   gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), True)

@@ -143,7 +143,7 @@ def public_recipe(case):
                       "target": "part", "tool": "tool"})
         result = "cut"
     elif op in ("round_edge", "round_rim"):
-        if op == "round_rim" and p.get("face_keys"):
+        if p.get("face_keys"):
             refs = [{"step": "part", "role": {"imported": {"key": k}}} for k in p["face_keys"]]
             edges = [{"between": refs}]
         else:
@@ -170,30 +170,27 @@ def hard_recipe(case):
     kind = case["kind"]
     p = case["params"]
     if kind == "hard_corner_three_radii":
-        corner = {"faces": [{"step": "b", "role": "start"},
-                            {"step": "b", "role": {"side": {"segment": "x_min"}}},
-                            {"step": "b", "role": {"side": {"segment": "y_min"}}}]}
-        edges = [
-            {"edge": {"between": [{"step": "b", "role": "start"},
-                                  {"step": "b", "role": {"side": {"segment": "y_min"}}}],
-                      "near": ["10", "0", "0"]},
-             "from": corner, "radius": {"kind": "linear", "start": "1", "end": "1"}},
-            {"edge": {"between": [{"step": "b", "role": "start"},
-                                  {"step": "b", "role": {"side": {"segment": "x_min"}}}],
-                      "near": ["0", "10", "0"]},
-             "from": corner, "radius": {"kind": "linear", "start": "2", "end": "2"}},
-            {"edge": {"between": [{"step": "b", "role": {"side": {"segment": "x_min"}}},
-                                  {"step": "b", "role": {"side": {"segment": "y_min"}}}],
-                      "near": ["0", "0", "10"]},
-             "from": corner, "radius": {"kind": "linear", "start": "3", "end": "3"}},
+        steps = [
+            block([20, 20, 20], "b"),
+            {"id": "f1", "op": "fillet", "body": "b", "radius": "1",
+             "edges": [{"between": [{"step": "b", "role": {"side": {"segment": "x_min"}}},
+                                     {"step": "b", "role": {"side": {"segment": "y_min"}}}],
+                        "near": ["0", "0", "10"]}]},
+            {"id": "f2", "op": "fillet", "body": "f1", "radius": "2",
+             "edges": [{"between": [{"step": "b", "role": "start"},
+                                     {"step": "b", "role": {"side": {"segment": "y_min"}}}],
+                        "near": ["10", "0", "0"]}]},
+            {"id": "f3", "op": "fillet", "body": "f2", "radius": "3",
+             "edges": [{"between": [{"step": "b", "role": "start"},
+                                     {"step": "b", "role": {"side": {"segment": "x_min"}}}],
+                        "near": ["0", "10", "0"]}]},
         ]
-        steps = [block([20, 20, 20], "b"),
-                 {"id": "f", "op": "fillet_variable", "body": "b", "edges": edges}]
-        return recipe("hard_corner", steps, "f", 5)
+        return recipe("hard_corner", steps, "f3", 5)
     if kind == "hard_hollow_rounded":
-        edges = [{"between": [{"step": "b", "role": "end"},
-                              {"step": "b", "role": {"side": {"segment": seg}}}]}
-                 for seg in ("x_min", "x_max", "y_min", "y_max")]
+        edges = [{"between": [{"step": "b", "role": {"side": {"segment": a}}},
+                              {"step": "b", "role": {"side": {"segment": c}}}]}
+                 for a, c in (("x_min", "y_min"), ("x_max", "y_min"),
+                              ("x_min", "y_max"), ("x_max", "y_max"))]
         steps = [
             block([40, 30, 20], "b"),
             {"id": "r", "op": "fillet", "body": "b", "radius": "2", "edges": edges},
@@ -209,7 +206,7 @@ def hard_recipe(case):
                                      {"step": "b", "role": {"side": {"segment": "y_min"}}}],
                         "near": ["15", "0", "10"]}]},
             {"id": "d", "op": "draft", "body": "r",
-             "faces": [{"near": ["15", "0", "5"]}],
+             "faces": [{"face": {"step": "b", "role": {"side": {"segment": "y_max"}}}}],
              "pull": ["0", "0", "1"],
              "neutral": {"point": ["0", "0", "0"], "normal": ["0", "0", "1"]},
              "angle": "5"},
@@ -229,7 +226,8 @@ def hard_recipe(case):
                      "direction": ["0", "0", "-1"]}],
              "diameter": "4", "depth": "through", "tip": "flat"},
             {"id": "f", "op": "fillet", "body": "h", "radius": "1",
-             "edges": [{"between": [{"step": "e"}, {"step": "e"}],
+             "edges": [{"between": [{"step": "e", "role": {"side": {"segment": "bottom"}}},
+                                    {"step": "e", "role": {"side": {"segment": "arch"}}}],
                         "near": ["0", "0", "5"]}]},
         ]
         return recipe("hard_freeform", steps, "f", 5)

@@ -227,6 +227,13 @@ def parse_dxf_view(path, cx, cy, radius=None):
             continue
         if radius is not None and any(abs(px - cx) > radius or abs(py - cy) > radius for px, py in pts):
             continue
+        if radius is None and all(
+            abs(px - 5) < 0.2 or abs(px - 10) < 0.2 or abs(px - 410) < 0.2
+            or abs(px - 415) < 0.2 or abs(px - 420) < 0.2
+            or abs(py - 5) < 0.2 or abs(py - 10) < 0.2 or abs(py - 287) < 0.2
+            or abs(py - 292) < 0.2 or abs(py - 297) < 0.2
+            for px, py in pts):
+            continue
         length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
         if layer in ("VISIBLE", "THIN", "OUTLINE"):
             vis += length
@@ -364,7 +371,7 @@ def run_hard(spec, out, home, timeout, export_step, measure):
         cmds.append({"command": "solid.box", "params": {"length": 40, "width": 30, "height": 20,
                                                        "corner": [0, 0, 0], "body_name": "Body1"}})
         cmds.append({"command": "solid.fillet",
-                     "params": {"edges": [[20, 0, 20], [20, 30, 20], [0, 15, 20], [40, 15, 20]],
+                     "params": {"edges": [[0, 0, 10], [40, 0, 10], [0, 30, 10], [40, 30, 10]],
                                 "radius": 2.0, "body": "Body1"}})
         cmds.append({"command": "solid.shell",
                      "params": {"body": "Body1", "faces": [[20, 15, 20]], "thickness": 1.5}})
@@ -374,7 +381,7 @@ def run_hard(spec, out, home, timeout, export_step, measure):
         cmds.append({"command": "solid.fillet",
                      "params": {"edges": [[15, 0, 10]], "radius": 2.0, "body": "Body1"}})
         cmds.append({"command": "solid.draft",
-                     "params": {"body": "Body1", "faces": [[15, 0, 5]], "pull": [0, 0, 1],
+                     "params": {"body": "Body1", "faces": [[15, 20, 5]], "pull": [0, 0, 1],
                                 "neutral": {"origin": [0, 0, 0], "normal": [0, 0, 1]},
                                 "angle": 5.0}})
     elif kind == "hard_freeform_hole_round":

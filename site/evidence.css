@@ -177,3 +177,28 @@ math { color: var(--bone); font-family: "STIX Two Math", "Cambria Math", "Latin 
 .ev details td.yes { color: var(--bone); }
 .ev details td.no { color: var(--slate); }
 .ev__table td a { white-space: nowrap; }
+
+/* Compare page: compact first screen, best marks and timing bars. */
+.ev.compare-page { gap: clamp(32px, 4.5vh, 56px); padding-top: clamp(84px, 10vh, 112px); }
+.compare__head { display: block; }
+.compare__head .ev__lede { max-width: 88ch; font-size: clamp(1.05rem, 1.55vw, 1.32rem); line-height: 1.42; color: var(--fog); margin: 0; }
+.ev.compare-page > section { gap: 12px; }
+.ev.compare-page .ev__h { font-size: clamp(1.65rem, 2.5vw, 2.3rem); }
+.compare__note { max-width: 78ch; margin: 0; font-size: var(--text-small); color: var(--slate); line-height: 1.5; }
+.compare__table th, .compare__table td { padding-top: 6px; padding-bottom: 6px; }
+.compare__table td a { text-decoration: none; color: var(--bone); }
+.compare__table td b { font-weight: 600; color: var(--bone); }
+.compare__total th, .compare__total td { border-top: 1px solid var(--slate); }
+.best-mark { display: inline-block; margin-left: 7px; padding: 1px 5px; font: 500 0.6rem/1.3 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink); background: var(--signal); border-radius: 2px; vertical-align: 1px; }
+.ev.compare-page .timing td.k-occt .num-bar i { background: var(--signal); }
+.ev.compare-page .timing td.k-solidcraft .num-bar i { background: var(--datum); }
+.compare__note .best-mark { margin-left: 3px; }
+@media (max-width: 760px) {
+  .ev.compare-page { padding-top: 78px; gap: 28px; }
+  .ev.compare-page .ev__h { font-size: 1.5rem; }
+  .compare__table { table-layout: fixed; width: 100%; font-size: 0.72rem; }
+  .compare__table thead th { white-space: normal; font-size: 0.58rem; letter-spacing: 0.04em; line-height: 1.25; }
+  .compare__table th, .compare__table td { padding: 6px 5px 6px 0; overflow-wrap: anywhere; }
+  .compare__table th:first-child, .compare__table td:first-child { width: 34%; }
+  .compare__table td .best-mark { margin-left: 2px; padding: 1px 2px; font-size: 0.48rem; }
+}

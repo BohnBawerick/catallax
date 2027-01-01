@@ -66,6 +66,16 @@ def sanitize(value):
     return value
 
 
+def shown(value):
+    s = str(value)
+    s = s.replace("tools/guard/list", "guard list")
+    s = s.replace("parts/fillets/cases.jsonl", "fillet cases")
+    s = s.replace("RECIPE.md 4.5.3", "recipe section 4.5.3")
+    s = re.sub(r"\bDraft\b", "Taper", s)
+    s = re.sub(r"\bdraft\b", "taper", s)
+    return escape(s)
+
+
 def short_outcome(check, result):
     if check.get("pass"):
         if "second program" in (check.get("reason") or ""):
@@ -142,6 +152,8 @@ def load_raw(raw_dir, soliddraft_path, labels, measured_on, machine_note):
                 "id": case["id"],
                 "title": case["title"],
                 "kind": case["kind"],
+                "op": case["params"].get("op"),
+                "model_id": case["params"].get("model_id"),
                 "method": case["truth"]["method"],
                 "expected": case["expected"],
                 "tol_rel": case["truth"]["tol_rel"],
@@ -156,6 +168,9 @@ def load_raw(raw_dir, soliddraft_path, labels, measured_on, machine_note):
                 check = item["check"]
                 outcome = short_outcome(check, result)
                 passed = bool(check.get("pass"))
+                if (case["kind"] == "public_op" and case["params"].get("op") == "mirror_unite"
+                        and not passed and "one solid" in str(check.get("reason") or "")):
+                    outcome = "not one solid after unite"
                 case_record["kernels"][kernel] = {
                     "pass": passed,
                     "outcome": outcome,
@@ -297,207 +312,246 @@ def method_link(text, anchor=""):
     return link(text, RAW_BLOB + "v0.9.0-comparison.md" + anchor)
 
 
+def bar(value, scale, unit="ms", digits=None):
+    if value is None:
+        return '<span class="unmeasured">not timed</span>'
+    ratio = max(0.012, min(1.0, value / scale if scale else 0.0))
+    text = fmt_ms(value) if unit == "ms" else fmt_s(value) + " s"
+    return (f'<span class="num-bar" style="--v:{ratio:.3f}">'
+            f'<b>{text}</b><i></i></span>')
+
+
+LINE_LABEL = {
+    "open": "Open STEP and IGES files",
+    "save": "Save files another program opens",
+    "opened": "Edit opened parts and move faces",
+    "booleans": "Cut, unite, drill and mirror",
+    "rounds": "Round edges and rims",
+    "corners": "Rounds where edges meet",
+    "hollow": "Hollow and thicken",
+    "draft": "Taper a shape",
+    "deform": "Bend and twist",
+    "loft": "Loft, sweep, spring and thread",
+    "freeform": "Freeform shapes",
+    "views": "Sections and hidden-line drawings",
+    "weight": "Weight with a stated error",
+}
+
+
 def render_page(data):
     labels = data["labels"]
     totals = data["totals"]
     machine = data["machine"]
-    cat = labels
-    head_html = pages.heading(["Kernel <em>comparison</em>."])
-    pinned = "" if "pinned" in machine["description"].lower() else ", one pinned core"
-    lede = (
-        f'Catallax {escape(cat["catallax"])} at <code>{escape(cat["catallax_revision"][:12])}</code>, '
-        f'OpenCASCADE {escape(cat["occt"])} and SolidCraft {escape(cat["solidcraft"])} ran the same '
-        f'{totals["catallax"]["total"]} fixed capability cases, ten ordinary jobs and 300 public STEP files. '
-        f'Measured on {escape(data["measured_on"])} on {escape(machine["description"])}{pinned}; no other jobs.'
-    )
-    status = (
-        f'<div class="scope"><p><b>Draft until the release tag.</b> Catallax {escape(cat["catallax"])} is the '
-        f'upcoming release built from main at <code>{escape(cat["catallax_revision"][:12])}</code>; Cargo still '
-        f'reports 0.8.0. These numbers are held in a draft pull request and rerun from the release tag with one '
-        f'command before publication. {method_link("Method, versions and raw data")}.</p></div>'
+    total_cases = totals["catallax"]["total"]
+    sentence = (
+        f'Catallax {escape(labels["catallax"])}, OpenCASCADE {escape(labels["occt"])} '
+        f'and SolidCraft {escape(labels["solidcraft"])} ran the same {total_cases} fixed cases, '
+        f'ten ordinary jobs and 300 public STEP files; a case counts only when the outside '
+        f'check fixed before the run passes.'
     )
 
-    # Capability table
     rows = []
+    line_count = {line["id"]: line for line in data["lines"]}
+    display_order = [line["id"] for line in data["lines"]]
     for line in data["lines"]:
-        cells = "".join(
-            f'<td>{link(f"{line["counts"][k]["passed"]} / {line["counts"][k]["total"]}", "#line-" + line["id"])}</td>'
-            for k in KERNEL_ORDER
+        counts = line["counts"]
+        best = max(counts[k]["passed"] for k in KERNEL_ORDER)
+        cells = []
+        for k in KERNEL_ORDER:
+            passed = counts[k]["passed"]
+            total = counts[k]["total"]
+            mark = '<span class="best-mark">best</span>' if passed == best and best > 0 else ""
+            cells.append(f'<td>{"<b>" if passed == best else ""}'
+                         f'<a href="#line-{line["id"]}">{passed} / {total}</a>'
+                         f'{"</b>" if passed == best else ""}{mark}</td>')
+        rows.append(
+            f'<tr><th scope="row"><a href="#line-{line["id"]}">'
+            f'{shown(LINE_LABEL.get(line["id"], line["title"]))}</a></th>'
+            + "".join(cells) + '</tr>'
         )
-        rows.append(f'<tr><th scope="row">{link(escape(line["title"]), "#line-" + line["id"])}</th>{cells}</tr>')
-    total_cells = "".join(
-        f'<td>{link(f"{totals[k]["passed"]} / {totals[k]["total"]}", "#lines")}</td>'
-        for k in KERNEL_ORDER
-    )
+    best_total = max(totals[k]["passed"] for k in KERNEL_ORDER)
+    total_cells = []
+    for k in KERNEL_ORDER:
+        passed = totals[k]["passed"]
+        mark = '<span class="best-mark">best</span>' if passed == best_total else ""
+        total_cells.append(f'<td>{"<b>" if passed == best_total else ""}'
+                           f'<a href="#cases">{passed} / {total_cases}</a>'
+                           f'{"</b>" if passed == best_total else ""}{mark}</td>')
     cap_table = (
-        '<div class="table-wrap"><table class="ev__table ev__table--num">'
-        '<thead><tr><th scope="col">Line</th><th scope="col">Catallax 0.9.0</th>'
-        '<th scope="col">OpenCASCADE 8.0.1.2.0</th><th scope="col">SolidCraft v0.79.0</th></tr></thead>'
-        f'<tbody>{"".join(rows)}<tr><th scope="row">All lines</th>{total_cells}</tr></tbody></table></div>'
-    )
-    cap_lede = (
-        f'Each line has five fixed cases (six for lofts and sweeps), declared in '
-        f'<code>tools/kernel-site/cases.py</code> before the run. A case counts only when the kernel answers '
-        f'and the answer passes an outside check fixed with the case: a closed-form volume, a stored '
-        f'reference, a section or drawing length, or a stated error interval that contains the formula. '
-        f'OpenCASCADE reads every exported STEP and IGES; for SolidCraft, Catallax is a second outside '
-        f'reader when OpenCASCADE and the formula disagree. Cases whose answer is a different shape or '
-        f'cannot be expressed by the tool fail; the case table below states why.'
+        '<div class="table-wrap"><table class="ev__table ev__table--num compare__table">'
+        '<thead><tr><th scope="col">Task</th><th scope="col">Catallax '
+        f'{escape(labels["catallax"])}</th><th scope="col">OpenCASCADE {escape(labels["occt"])}</th>'
+        f'<th scope="col">SolidCraft {escape(labels["solidcraft"])}</th></tr></thead>'
+        f'<tbody>{"".join(rows)}'
+        f'<tr class="compare__total"><th scope="row">All cases</th>{"".join(total_cells)}</tr>'
+        '</tbody></table></div>'
     )
 
-    # Line details
+    # Opening bars
+    op = data["opening"]["kernels"]
+    max_med = max((op[k]["median_s"] or 0) for k in KERNEL_ORDER) or 1.0
+    max_p90 = max((op[k]["p90_s"] or 0) for k in KERNEL_ORDER) or 1.0
+    op_rows = []
+    for k in KERNEL_ORDER:
+        o = op[k]
+        op_rows.append(
+            f'<tr><th scope="row">{escape(KERNEL_NAMES[k])}</th>'
+            f'<td>{o["opened"]} / {data["opening"]["files"]}'
+            f'<small>{o["timeouts"]} timeout, {o["failed"]} failed</small></td>'
+            f'<td class="k-{k}">{bar(o["median_s"], max_med, "s")}</td>'
+            f'<td class="k-{k}">{bar(o["p90_s"], max_p90, "s")}</td></tr>'
+        )
+    opening_table = (
+        '<div class="table-wrap"><table class="ev__table ev__table--num timing">'
+        '<thead><tr><th scope="col">Kernel</th><th scope="col">Opened, 30 s limit</th>'
+        '<th scope="col">Median time</th><th scope="col">Slowest tenth (90th percentile)</th>'
+        '</tr></thead><tbody>' + "".join(op_rows) + '</tbody></table></div>'
+    )
+
+    # Ordinary job bars
+    job_rows = []
+    for job in data["timing"]["jobs"]:
+        vals = {k: job["kernels"].get(k, {}).get("median_ms") for k in KERNEL_ORDER}
+        finite = [v for v in vals.values() if v is not None and v > 0]
+        scale = max(finite) if finite else 1.0
+        job_rows.append(
+            f'<tr><th scope="row">{shown(job["title"])}</th>'
+            + "".join(f'<td class="k-{k}">{bar(vals[k], scale, "ms")}</td>' for k in KERNEL_ORDER)
+            + '</tr>'
+        )
+    jobs_table = (
+        '<div class="table-wrap"><table class="ev__table ev__table--num timing">'
+        f'<thead><tr><th scope="col">Ordinary job</th><th scope="col">Catallax {escape(labels["catallax"])}</th>'
+        f'<th scope="col">OpenCASCADE {escape(labels["occt"])}</th>'
+        f'<th scope="col">SolidCraft {escape(labels["solidcraft"])}</th></tr></thead>'
+        '<tbody>' + "".join(job_rows) + '</tbody></table></div>'
+    )
+
+    # SolidDraft steps
+    sd_rows = []
+    sd_max = max((step["median_ms"] or 0) for step in data["soliddraft"]["steps"]) or 1.0
+    for step in data["soliddraft"]["steps"]:
+        sd_rows.append(
+            f'<tr><th scope="row">{shown(step["name"])}</th>'
+            f'<td>{bar(step["median_ms"], sd_max, "ms")}</td></tr>'
+        )
+    sd_table = (
+        '<div class="table-wrap"><table class="ev__table ev__table--num timing">'
+        '<thead><tr><th scope="col">Whole step in SolidDraft v0.11.2</th>'
+        '<th scope="col">Median time</th></tr></thead><tbody>' + "".join(sd_rows) + '</tbody></table></div>'
+    )
+
+    # Cases behind a click
     detail_blocks = []
     for line in data["lines"]:
         case_rows = []
         for case in line["cases"]:
             cells = []
             for kernel in KERNEL_ORDER:
-                outcome = case["kernels"].get(kernel, {}).get("outcome", "missing")
-                passed = case["kernels"].get(kernel, {}).get("pass", False)
-                cls = "yes" if passed else "no"
-                detail = case["kernels"].get(kernel, {}).get("detail") or ""
+                item = case["kernels"].get(kernel, {})
+                outcome = item.get("outcome", "missing")
+                cls = "yes" if item.get("pass") else "no"
+                detail = item.get("detail") or ""
                 title = f' title="{escape(detail)}"' if detail else ""
                 cells.append(f'<td class="{cls}"{title}>{escape(outcome)}</td>')
             case_rows.append(
-                f'<tr><th scope="row">{escape(case["title"])}</th>'
-                f'<td><small>{escape(case["method"])}; tolerance {escape(str(case["tol_rel"]))} relative'
+                f'<tr><th scope="row">{shown(case["title"])}</th>'
+                f'<td><small>{shown(case["method"])}; tolerance {escape(str(case["tol_rel"]))} relative'
                 f'{", " + escape(str(case["tol_abs"])) + " absolute" if case["tol_abs"] else ""}</small></td>'
                 + "".join(cells) + "</tr>"
             )
         detail_blocks.append(
-            f'<details id="line-{line["id"]}"><summary>{escape(line["title"])} '
-            f'({line["counts"]["catallax"]["passed"]} / {line["counts"]["catallax"]["total"]} Catallax, '
-            f'{line["counts"]["occt"]["passed"]} / {line["counts"]["occt"]["total"]} OpenCASCADE, '
-            f'{line["counts"]["solidcraft"]["passed"]} / {line["counts"]["solidcraft"]["total"]} SolidCraft)</summary>'
+            f'<details id="line-{line["id"]}"><summary>{shown(LINE_LABEL.get(line["id"], line["title"]))} '
+            f'— Catallax {line["counts"]["catallax"]["passed"]} of {line["counts"]["catallax"]["total"]}, '
+            f'OpenCASCADE {line["counts"]["occt"]["passed"]} of {line["counts"]["occt"]["total"]}, '
+            f'SolidCraft {line["counts"]["solidcraft"]["passed"]} of {line["counts"]["solidcraft"]["total"]}</summary>'
             '<div class="table-wrap"><table class="ev__table"><thead><tr><th scope="col">Case</th>'
             '<th scope="col">Outside check</th><th scope="col">Catallax</th>'
             '<th scope="col">OpenCASCADE</th><th scope="col">SolidCraft</th></tr></thead>'
-            f'<tbody>{"".join(case_rows)}</tbody></table></div>'
-            f'<p class="mono ev__tags">Case list and checks: {raw_link("raw data", "#capability")} · '
-            f'{method_link("method", "#capability")}.</p></details>'
+            f'<tbody>{"".join(case_rows)}</tbody></table></div></details>'
         )
 
-    # Opening table
-    opening_rows = []
-    for kernel in KERNEL_ORDER:
-        o = data["opening"]["kernels"][kernel]
-        opening_rows.append(
-            f'<tr class="k-{kernel}"><th scope="row">{escape(KERNEL_NAMES[kernel])}</th>'
-            f'<td>{o["opened"]} / {data["opening"]["files"]}</td>'
-            f'<td>{o["timeouts"]}</td><td>{o["failed"]}</td>'
-            f'<td>{fmt_s(o["median_s"])} s</td><td>{fmt_s(o["p90_s"])} s</td>'
-            f'<td>{fmt_s(o["max_s"])} s</td></tr>'
-        )
-    opening_table = (
-        '<div class="table-wrap"><table class="ev__table ev__table--num">'
-        '<thead><tr><th scope="col">Kernel</th><th scope="col">Opened</th><th scope="col">Timeouts at 30 s</th>'
-        '<th scope="col">Other failures</th><th scope="col">Median</th><th scope="col">90th percentile (slowest tenth)</th>'
-        '<th scope="col">Slowest</th></tr></thead><tbody>' + "".join(opening_rows) + '</tbody></table></div>'
-    )
-
-    # Ordinary jobs
-    job_rows = []
-    for job in data["timing"]["jobs"]:
-        values = {k: job["kernels"].get(k, {}).get("median_ms") for k in KERNEL_ORDER}
-        finite = [v for v in values.values() if v is not None and v > 0]
-        scale = max(finite) if finite else 1.0
-        cells = []
-        for kernel in KERNEL_ORDER:
-            value = values[kernel]
-            if value is None:
-                cells.append(f'<td class="k-{kernel}"><span class="no">not timed</span></td>')
-            else:
-                ratio = max(0.015, min(1.0, value / scale))
-                cells.append(
-                    f'<td class="k-{kernel}"><span class="num-bar" style="--v:{ratio:.3f}">'
-                    f'<b>{fmt_ms(value)}</b><i></i></span></td>'
-                )
-        job_rows.append(
-            f'<tr><th scope="row">{escape(job["title"])}</th>{"".join(cells)}</tr>'
-        )
-    jobs_table = (
-        '<div class="table-wrap"><table class="ev__table ev__table--num timing">'
-        '<thead><tr><th scope="col">Ordinary job</th><th scope="col">Catallax 0.9.0</th>'
-        '<th scope="col">OpenCASCADE 8.0.1.2.0</th><th scope="col">SolidCraft v0.79.0</th></tr></thead>'
-        '<tbody>' + "".join(job_rows) + '</tbody></table></div>'
-    )
-    jobs_lede = (
-        f'Median of {data["timing"]["repeats"]} measured runs after one warm-up job per kernel, '
-        f'tools used in the same order. Bars are relative to the largest median in the same row only; '
-        f'a shorter bar is less elapsed time on that job, not a claim of general speed. Save jobs include '
-        f'building the solid and writing the file. The last job changes one width early in a 20-step part: '
-        f'Catallax and OpenCASCADE rebuild the edited part, while SolidCraft applies its native parameter change. '
-        f'Exact samples and whole-process walls are in {raw_link("the raw data", "#timing")}.'
-    )
-
-    # SolidDraft table
-    sd_rows = []
-    for step in data["soliddraft"]["steps"]:
-        sd_rows.append(
-            f'<tr><th scope="row">{escape(step["name"])}</th>'
-            f'<td>{fmt_ms(step["median_ms"])}</td>'
-            f'<td><small>{escape(", ".join(fmt_ms(v) for v in step["samples_ms"]))}</small></td></tr>'
-        )
-    sd_table = (
-        '<div class="table-wrap"><table class="ev__table ev__table--num">'
-        '<thead><tr><th scope="col">Whole step in SolidDraft v0.11.2</th><th scope="col">Median</th>'
-        f'<th scope="col">Three runs</th></tr></thead><tbody>{"".join(sd_rows)}</tbody></table></div>'
-    )
-    sd_lede = (
-        f'SolidDraft v0.11.2 is the application built on Catallax. These are whole person steps driven over '
-        f'its local MCP server, as client round-trip wall time: new part, sketch and extrude a 40 × 30 mm '
-        f'plate 10 mm deep, round one edge 2 mm, drill an 8 mm hole, check the part, save STEP, and reopen '
-        f'the saved file and measure it. The application ran under a virtual display on the same machine; '
-        f'each run started the app afresh. These are not kernel bars and are not mixed into the job table. '
-        f'Raw calls are in {raw_link("the raw data", "#soliddraft")}.'
-    )
-
-    # Method / caveats
     versions_rows = "".join(
-        f'<tr><th scope="row">{escape(KERNEL_SHORT[k])}</th><td>{escape(KERNEL_NAMES[k])}</td>'
-        f'<td>{escape(data["labels"].get("catallax_revision" if k == "catallax" else ("occt" if k == "occt" else "solidcraft"), ""))}</td></tr>'
+        f'<tr><th scope="row">{escape(KERNEL_NAMES[k])}</th>'
+        f'<td>{escape(KERNEL_NAMES[k])}</td>'
+        f'<td>{escape({"catallax": "release-candidate build", "occt": "cadquery-ocp bindings", "solidcraft": "published command-line release"}[k])}</td></tr>'
         for k in KERNEL_ORDER
+    ) + (
+        '<tr><th scope="row">SolidDraft v0.11.2</th><td>SolidDraft v0.11.2</td>'
+        '<td>desktop application driven over its local MCP server</td></tr>'
     )
+
+    # Failure summary bullet
+    def failures(kernel):
+        out = []
+        for line in data["lines"]:
+            for case in line["cases"]:
+                item = case["kernels"].get(kernel, {})
+                if not item.get("pass"):
+                    out.append(f'{case["id"]}: {item.get("outcome", "failed")}')
+        return out
+
+    fail_text = []
+    for k in KERNEL_ORDER:
+        bad = failures(k)
+        if not bad:
+            fail_text.append(f'{KERNEL_SHORT[k]} passed every case.')
+        else:
+            sample = "; ".join(bad[:6])
+            more = f"; and {len(bad) - 6} more" if len(bad) > 6 else ""
+            fail_text.append(f'{KERNEL_SHORT[k]} failed {len(bad)} case{"s" if len(bad) != 1 else ""}: {sample}{more}.')
+
     caveats = [
-        f'Catallax {escape(cat["catallax"])} passed {totals["catallax"]["passed"]} of {totals["catallax"]["total"]} cases. '
-        f'It wrote STEP and IGES for every save case except the cone frustum, whose IGES export is refused '
-        f'(<code>iges.unrepresentable-definition</code>). All other Catallax lines passed every case.',
-        f'OpenCASCADE passed {totals["occt"]["passed"]} of {totals["occt"]["total"]}. It has no bend or twist command, '
-        f'no G2 edge blend, failed the unequal-mitre fillet, and reports no error bound for weight; those cases fail.',
-        f'SolidCraft passed {totals["solidcraft"]["passed"]} of {totals["solidcraft"]["total"]}. It has no bend or twist '
-        f'command, reported a circular section where the G2 case asks for a smooth section, refused the loose cone cut, '
-        f'and its IGES cylinder read back 0.9% high; those cases fail. It reports no error bound for weight.',
-        'On the ellipse loft case, SolidCraft reports the exact formula volume and Catallax reads the same value '
-        'from its STEP; OpenCASCADE 8.0.1.2.0 reads that STEP 0.24% high. The case counts for SolidCraft because '
-        'a second program reads the formula volume; the OpenCASCADE reading is recorded in the raw data.',
-        'Capability cases are a fixed sample of five per line, not a full feature matrix or a proof for all inputs. '
-        'Outside checks use closed forms or independent readers; they do not prove set equality.',
-        'Timings are one Oracle Cloud worker with one pinned core and no other jobs; they are not a general '
-        'speed ranking. Opening coverage is reported with timeouts and failures so a missing file cannot hide '
-        'behind a median. Whole-process walls and every opening record are in the raw data.',
+        f'Catallax {escape(labels["catallax"])} is a release-candidate build measured before the release tag; '
+        f'the numbers are rerun on the release tag before publication.',
+        'Public-part picks were fixed before any kernel ran: the first 20 valid single solids meeting the '
+        'operation precondition in byte-size order from the 300-file public selection, the same files for '
+        'every kernel. Formulas and reference lengths for those cases are computed from the input geometry, '
+        'never from a kernel answer.',
+        'Chosen harder shapes are fixed cases too: three radii at one corner, hollowing a rounded part, '
+        'taper after a round, a freeform body with a hole and a round, and a spring through a plate.',
+        'Hollowing and the harder shapes without a closed-form volume are checked by a valid single solid, '
+        'fixed volume bounds or second-program reading, and the case list states which check applied.',
+        f'Failures: {" ".join(fail_text)}',
+        'Every value on this page comes from the committed results; the bound method note and raw '
+        'measurements are linked below. Cases are a fixed sample, not a full feature matrix or a proof '
+        'for all inputs.',
+        'Timings are one machine and one pinned core, not a general speed ranking. Opening coverage is '
+        'reported with timeouts and failures so a missing file cannot hide behind a median. Process start '
+        'is excluded from internal open time and kept in raw wall times.',
     ]
     caveat_html = "".join(f"<li>{item}</li>" for item in caveats)
+
     method_html = (
-        f'<div class="table-wrap"><table class="ev__table"><thead><tr><th scope="col">Kernel</th>'
-        f'<th scope="col">Version</th><th scope="col">Revision / build</th></tr></thead>'
+        f'<div class="table-wrap"><table class="ev__table">'
+        '<thead><tr><th scope="col">Program</th><th scope="col">Version</th>'
+        '<th scope="col">How it ran</th></tr></thead>'
         f'<tbody>{versions_rows}</tbody></table></div>'
         f'<p><b>Machine.</b> {escape(machine["description"])}; {escape(str(machine.get("cpu") or ""))}; '
         f'{escape(str(machine.get("cpus") or ""))} logical CPUs. Core {escape(str(machine.get("core")))} pinned '
         f'with taskset; one-minute load average {load1(machine.get("loadavg_start"))} at start and '
-        f'{load1(machine.get("loadavg_end"))} after opening. One thread per tool where the tool exposes it. '
-        f'{method_link("Method and raw data", "")}.</p>'
-        f'<p><b>Opening.</b> 300 public STEP files, every tenth file of the P1 3,000-file selection sorted by '
-        f'size, each with a recorded SHA-256; the same 30 s wall limit applies to every kernel. The displayed '
-        f'time is each tool\'s internal open time; process start is excluded and recorded as wall time in the '
-        f'raw data. Median and 90th percentile use only files opened within the limit; timeouts and failures are '
-        f'listed separately.</p>'
-        f'<p><b>Jobs.</b> Ten jobs with three measured runs after one warm-up job per kernel. Construction is '
-        f'timed for build jobs; Save jobs include export. Catallax uses <code>site_probe build</code>, '
-        f'OpenCASCADE its runner and SolidCraft its CLI timings; measurement and inspection calls are excluded '
-        f'from the build timers. The 20-step edit is a full rebuild for Catallax and OpenCASCADE and a native '
-        f'<code>parameters.change</code> for SolidCraft.</p>'
+        f'{load1(machine.get("loadavg_end"))} after opening. One thread per program where it exposes the choice.</p>'
+        f'<p><b>Capability cases.</b> {total_cases} cases: 65 base cases, 220 public-part cases '
+        f'(20 picks for each of 11 operations) and five harder shapes. Each case carries its outside check '
+        f'fixed with the case: a closed-form volume, a stored reference, a section or drawing length, '
+        f'a weight error interval containing the formula, or a valid STEP opened by an outside program. '
+        f'OpenCASCADE reads exported STEP and IGES; Catallax is a second reader for SolidCraft where a reader '
+        f'and the formula disagree.</p>'
+        f'<p><b>Opening.</b> 300 public STEP files, every tenth file of the P1 selection sorted by size, '
+        f'each pinned by SHA-256 in the raw data. The same 30 s wall limit applies to every program. '
+        f'The displayed time is each program\'s internal open time; process start is excluded and recorded '
+        f'as wall time in raw data. Median and 90th percentile use files opened within the limit; timeouts '
+        f'and failures are listed separately.</p>'
+        f'<p><b>Jobs.</b> Ten jobs with {data["timing"]["repeats"]} measured runs after one warm-up job per '
+        f'program, tools used in the same order. Save jobs include building the part and writing the file. '
+        f'Catallax and OpenCASCADE rebuild the edited 20-step part; SolidCraft uses its native parameter '
+        f'change. Measurement and inspection calls are excluded from build timers.</p>'
         f'<p><b>SolidDraft.</b> Rows are MCP round-trip wall times of whole person steps on three fresh '
-        f'application runs under xvfb; they are not kernel measurements and are not included in the job bars.</p>'
+        f'application runs under a virtual display; they are not kernel measurements and are not mixed into '
+        f'the job bars.</p>'
+        f'<p class="mono ev__tags"><a href="{RAW_BLOB}v0.9.0-comparison.md">Method and notes</a> · '
+        f'<a href="{RAW_BLOB}v0.9.0-comparison.json">Raw measurements</a> · '
+        f'<a href="compare-results.json">Committed results</a></p>'
     )
 
     older = (
@@ -508,46 +562,38 @@ def render_page(data):
     )
 
     body = f'''
-<main id="main" class="read ev">
-  <header class="read__head">
-    {head_html}
+<main id="main" class="read ev compare-page">
+  <header class="compare__head">
+    <p class="ev__lede">{sentence}</p>
   </header>
-  <p class="ev__lede">{lede}</p>
-  {status}
 
   <section id="capability" aria-labelledby="capability-h">
-    <h2 class="ev__h" id="capability-h">Capability cases</h2>
-    <p>{cap_lede}</p>
+    <h1 class="ev__h" id="capability-h">What each one can do</h1>
+    <p class="compare__note">Cases passed of cases tried, by task. The best result on each line is marked <span class="best-mark">best</span>. Click a task for its single cases.</p>
     {cap_table}
-    <p class="mono ev__tags">{raw_link("Raw capability records", "#capability")} · {method_link("Cases, truth and tolerances", "#capability")}</p>
   </section>
 
-  <section id="lines" aria-labelledby="lines-h">
-    <h2 class="ev__h" id="lines-h">Each line and case</h2>
-    <p>The line names link to the fixed cases below. Every number on this page is generated from <a href="compare-results.json">compare-results.json</a> and the <a href="{RAW_BLOB}v0.9.0-comparison.json">raw run file</a>; the method is in the <a href="{RAW_BLOB}v0.9.0-comparison.md">evidence note</a>.</p>
-    {''.join(detail_blocks)}
-  </section>
-
-  <section id="opening" aria-labelledby="opening-h">
-    <h2 class="ev__h" id="opening-h">Opening 300 public STEP files</h2>
-    <p>Same files, same 30 s limit, one pinned core. The 300 files are every tenth file of the P1 selection, sorted by size; each is pinned by SHA-256 in the raw data. {raw_link("Per-file records and walls", "#opening")} · {method_link("Opening method", "#opening")}.</p>
+  <section id="speed" aria-labelledby="speed-h">
+    <h2 class="ev__h" id="speed-h">How long it takes</h2>
+    <h3>Opening 300 public STEP files</h3>
+    <p class="compare__note">Same files, same 30 s limit, one pinned core. Bars are time; shorter is less wait. The time is the program's internal open time, not process start.</p>
     {opening_table}
-  </section>
-
-  <section id="jobs" aria-labelledby="jobs-h">
-    <h2 class="ev__h" id="jobs-h">Ordinary jobs</h2>
-    <p>{jobs_lede}</p>
+    <h3>Ten ordinary jobs</h3>
+    <p class="compare__note">Median of {data["timing"]["repeats"]} measured runs after one warm-up job per program; bars are relative within each job row. Save jobs include building and writing the file. The last job changes one width early in a 20-step part.</p>
     {jobs_table}
-  </section>
-
-  <section id="soliddraft" aria-labelledby="soliddraft-h">
-    <h2 class="ev__h" id="soliddraft-h">SolidDraft v0.11.2 whole steps</h2>
-    <p>{sd_lede}</p>
+    <h3>SolidDraft whole steps</h3>
+    <p class="compare__note">Round-trip time for whole person steps in the desktop application over its local MCP server; not part of the kernel bars.</p>
     {sd_table}
   </section>
 
+  <section id="cases" aria-labelledby="cases-h">
+    <h2 class="ev__h" id="cases-h">The single cases</h2>
+    <p class="mono ev__tags">Click a task to see every case, its outside check and each program's outcome. Full details are in <a href="{RAW_BLOB}v0.9.0-comparison.md">method and notes</a> and <a href="{RAW_BLOB}v0.9.0-comparison.json">raw measurements</a>.</p>
+    {''.join(detail_blocks)}
+  </section>
+
   <section id="method" aria-labelledby="method-h">
-    <h2 class="ev__h" id="method-h">Versions and method</h2>
+    <h2 class="ev__h" id="method-h">How it was measured and versions</h2>
     {method_html}
     <h3>What this run does not claim</h3>
     <ul class="ev__list">{caveat_html}</ul>
@@ -557,7 +603,7 @@ def render_page(data):
 </main>
 '''
     source = ("Method and raw data", RAW_BLOB + "v0.9.0-comparison.md", "v0.9.0 comparison")
-    return pages.chrome("Compare", "Catallax 0.9.0, OpenCASCADE 8.0.1.2.0 and SolidCraft v0.79.0 on 65 fixed capability cases, ten ordinary jobs, 300 public STEP files and SolidDraft whole steps.", "compare.html", 0, "compare.html", body, source)
+    return pages.chrome("Compare", "Catallax, OpenCASCADE and SolidCraft on the same fixed capability cases, ordinary jobs, public STEP files and SolidDraft steps.", "compare.html", 0, "compare.html", body, source)
 
 
 def index_section(data):
@@ -638,9 +684,38 @@ def apply_index(data, text):
     return new_text
 
 
+def write_our_failures(data):
+    out_dir = ROOT / "data" / "cx-kernel-site-comparison"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Catallax failures on the new cases",
+        "",
+        "One line per failing public-part or harder case from the fixed list, with its input file; these are to be cured before the release.",
+        "",
+    ]
+    count = 0
+    for line in data["lines"]:
+        for case in line["cases"]:
+            if not (case.get("kind") == "public_op" or case.get("kind", "").startswith("hard_")):
+                continue
+            item = case.get("kernels", {}).get("catallax", {})
+            if item.get("pass"):
+                continue
+            source = (case.get("model_id", "") + ".step") if case.get("kind") == "public_op" else case["id"]
+            detail = (item.get("detail") or "").replace("\n", " ").strip()
+            text = f"{item.get('outcome', 'failed')}" + (f" — {detail}" if detail else "")
+            lines.append(f"- `{case['id']}` ({source}): {text}")
+            count += 1
+    if count == 0:
+        lines.append("- None: every new case passed for Catallax.")
+    (out_dir / "our-failures.md").write_text("\n".join(lines) + "\n")
+
+
 def write_evidence(data, raw_path):
     lines = []
     labels = data["labels"]
+    totals = data["totals"]
+    total_cases = totals["catallax"]["total"]
     lines.append("# Kernel comparison, Catallax 0.9.0 (pre-release)\n")
     lines.append(f"Measured {data['measured_on']} on {data['machine']['description']} "
                  f"({data['machine'].get('cpu') or ''}), one pinned core, no other jobs. "
@@ -655,11 +730,16 @@ def write_evidence(data, raw_path):
     lines.append(f"| SolidCraft | {labels['solidcraft']} | published Linux x86_64 release archive |")
     lines.append(f"| SolidDraft | {labels['soliddraft']} | published Linux x86_64 release tarball, app under xvfb |")
     lines.append("\n## Capability cases\n")
-    lines.append("Thirteen lines, five fixed cases each (loft has six), 65 cases total, declared in "
-                 "`tools/kernel-site/cases.py` before the run. A case counts only when the kernel answers and "
-                 "the result passes the outside check recorded with that case: formula, stored reference, "
-                 "section or drawing length, or stated error interval. OpenCASCADE reads exported STEP and "
-                 "IGES. For SolidCraft, Catallax is a second outside reader where OpenCASCADE and the formula "
+    lines.append(f"{total_cases} fixed cases declared before the run: 65 base cases on the 13 lines "
+                 "(five each, six for lofts and sweeps), 220 public-part cases (20 picks for each of 11 "
+                 "operations) and five harder own shapes. Public picks were fixed before any kernel ran: "
+                 "from the 300-file public selection sorted by size (then model id), the first 20 valid "
+                 "single solids meeting each operation's geometric precondition, the same files for every "
+                 "kernel; `tools/kernel-site/public-picks.json` records them. A case counts only when the "
+                 "kernel answers and the result passes the outside check recorded with that case: formula "
+                 "volume difference, stored reference, section or drawing length, stated error interval, "
+                 "or valid STEP opened by an outside program. OpenCASCADE reads exported STEP and IGES. "
+                 "For SolidCraft, Catallax is a second outside reader where OpenCASCADE and the formula "
                  "differ.\n")
     lines.append("| Line | Catallax 0.9.0 | OpenCASCADE 8.0.1.2.0 | SolidCraft v0.79.0 |")
     lines.append("|---|---|---|---|")
@@ -668,10 +748,9 @@ def write_evidence(data, raw_path):
         lines.append(f"| {line['title']} | {c['catallax']['passed']} / {c['catallax']['total']} | "
                      f"{c['occt']['passed']} / {c['occt']['total']} | "
                      f"{c['solidcraft']['passed']} / {c['solidcraft']['total']} |")
-    t = data["totals"]
-    lines.append(f"| All lines | {t['catallax']['passed']} / {t['catallax']['total']} | "
-                 f"{t['occt']['passed']} / {t['occt']['total']} | "
-                 f"{t['solidcraft']['passed']} / {t['solidcraft']['total']} |")
+    lines.append(f"| All lines | {totals['catallax']['passed']} / {total_cases} | "
+                 f"{totals['occt']['passed']} / {total_cases} | "
+                 f"{totals['solidcraft']['passed']} / {total_cases} |")
     lines.append("\n### Failed cases and reasons\n")
     lines.append("| Case | Kernel | Reason |")
     lines.append("|---|---|---|")
@@ -688,7 +767,9 @@ def write_evidence(data, raw_path):
     lines.append("300 files, every tenth file of the P1 3,000-file selection sorted by size, SHA-256 pinned in "
                  "the raw data. Same 30 s limit for every kernel; one pinned core. Times are each tool's "
                  "internal open time; process start is excluded and kept as wall time. Median and 90th "
-                 "percentile use files opened within the limit; timeouts and failures are counted separately.\n")
+                 "percentile use files opened within the limit; timeouts and failures are counted separately. "
+                 "A profile of ten files and what Catallax does in the time is in "
+                 "`data/cx-kernel-site-comparison/opening-time.md`.\n")
     lines.append("| Kernel | Opened | Timeouts | Other failures | Median | 90th percentile | Slowest |")
     lines.append("|---|---|---|---|---|---|---|")
     for kernel in KERNEL_ORDER:
@@ -714,16 +795,25 @@ def write_evidence(data, raw_path):
         samples = ", ".join(fmt_ms(v) for v in step["samples_ms"])
         lines.append(f"| {step['name']} | {fmt_ms(step['median_ms'])} | {samples} |")
     lines.append("\n## Caveats\n")
-    lines.append("- Cases are a fixed sample of five per line, not a complete feature matrix.")
-    lines.append("- Catallax passes all capability lines except IGES export of the cone frustum "
-                 "(`iges.unrepresentable-definition`).")
-    lines.append("- OpenCASCADE 8.0.1.2.0 has no bend/twist command, no G2 edge blend, failed the unequal-mitre "
-                 "fillet, and states no weight error bound; those cases fail.")
-    lines.append("- SolidCraft v0.79.0 has no bend/twist command, reported a circular section for the G2 case, "
-                 "refused the loose cone cut, and its IGES cylinder reads back 0.9% high; those cases fail. It "
-                 "states no weight error bound.")
-    lines.append("- SolidCraft ellipse loft: SolidCraft reports the formula volume and Catallax reads the same "
-                 "from its STEP; OpenCASCADE reads that STEP 0.24% high. The raw data records both readings.")
+    def failed_summary(kernel):
+        parts = []
+        for line in data["lines"]:
+            bad = [c for c in line["cases"] if not c["kernels"].get(kernel, {}).get("pass")]
+            if bad:
+                outcomes = sorted({c["kernels"][kernel]["outcome"] for c in bad})
+                parts.append(f"{LINE_LABEL.get(line['id'], line['title'])} ({len(bad)}: {', '.join(outcomes)})")
+        return "; ".join(parts)
+    lines.append(f"- Catallax 0.9.0 passed {totals['catallax']['passed']} of {total_cases}. "
+                 f"Failing new cases for Catallax are listed with their files in "
+                 f"`data/cx-kernel-site-comparison/our-failures.md`. Lines with failures: "
+                 + (failed_summary("catallax") or "none") + ".")
+    lines.append(f"- OpenCASCADE {labels['occt']} passed {totals['occt']['passed']} of {total_cases}. "
+                 "Lines with failures: " + (failed_summary("occt") or "none") + ".")
+    lines.append(f"- SolidCraft {labels['solidcraft']} passed {totals['solidcraft']['passed']} of {total_cases}. "
+                 "Lines with failures: " + (failed_summary("solidcraft") or "none") + ".")
+    lines.append("- Public-part cases judge the same fixed 20 picks per operation; a public part that a "
+                 "program cannot import or operate on counts as a failure for that program.")
+    lines.append("- Cases are a fixed sample of 13 lines and 11 public operations, not a complete feature matrix.")
     lines.append("- Timings are one machine and one pinned core, not a general speed ranking.")
     lines.append("\n## Raw data and rerun\n")
     lines.append(f"Raw measurements: [`{raw_path.relative_to(ROOT)}`]({raw_path.name}). "
@@ -764,6 +854,7 @@ def main():
     RAW_PATH.parent.mkdir(parents=True, exist_ok=True)
     RAW_PATH.write_text(json.dumps(public_raw, indent=1) + "\n")
     write_evidence(data, RAW_PATH)
+    write_our_failures(data)
     PAGE_PATH.write_text(render_page(data))
     INDEX_PATH.write_text(apply_index(data, INDEX_PATH.read_text()))
     print("wrote compare-results.json, compare.html, index.html, raw evidence and note")

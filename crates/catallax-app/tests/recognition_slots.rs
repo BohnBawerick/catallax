@@ -3,8 +3,9 @@
 
 use catallax_app::recognition::{Recognised, recognise};
 use catallax_features::evaluate;
-use catallax_numbers::Decider;
-use catallax_recipe::Recipe;
+use catallax_import::{sha256_hex, tolerant::opened::open_step};
+use catallax_numbers::{Decider, with_operation_budget};
+use catallax_recipe::{Recipe, StepId};
 use serde_json::{Value, json};
 
 fn num(value: f64) -> String {
@@ -16,52 +17,89 @@ fn num(value: f64) -> String {
     if text.ends_with('.') {
         text.pop();
     }
-    if text == "-0" {
-        "0".to_owned()
-    } else {
-        text
-    }
+    if text == "-0" { "0".to_owned() } else { text }
 }
 
-/// A rigid placement: `raw` is the quaternion written to the recipe and `q`
-/// is its unit copy, used to place coordinates in the rotated part.
+/// A rigid placement. `raw` is the integer quaternion written to the recipe;
+/// integer coordinates are turned by the same exact rational matrix, so the
+/// primitives of a rotated part stay exactly aligned and tangent.
 #[derive(Clone, Copy)]
 struct Frame {
-    raw: [f64; 4],
-    q: [f64; 4],
+    raw: [i128; 4],
+}
+
+fn frac(num: i128, den: i128) -> String {
+    if num % den == 0 {
+        (num / den).to_string()
+    } else {
+        format!("{num}/{den}")
+    }
 }
 
 impl Frame {
-    fn new(raw: [f64; 4]) -> Self {
-        let length = raw.iter().map(|x| x * x).sum::<f64>().sqrt();
-        let q = raw.map(|x| x / length);
-        Self { raw, q }
+    fn new(raw: [i128; 4]) -> Self {
+        Self { raw }
     }
 
     fn identity() -> Self {
-        Self::new([1.0, 0.0, 0.0, 0.0])
+        Self::new([1, 0, 0, 0])
     }
 
-    fn rotate(&self, p: [f64; 3]) -> [f64; 3] {
-        let [w, x, y, z] = self.q;
+    fn norm(&self) -> i128 {
+        self.raw.iter().map(|x| x * x).sum()
+    }
+
+    fn matrix(&self) -> [[i128; 3]; 3] {
+        let [w, x, y, z] = self.raw;
         [
-            (1.0 - 2.0 * (y * y + z * z)) * p[0]
-                + 2.0 * (x * y - z * w) * p[1]
-                + 2.0 * (x * z + y * w) * p[2],
-            2.0 * (x * y + z * w) * p[0]
-                + (1.0 - 2.0 * (x * x + z * z)) * p[1]
-                + 2.0 * (y * z - x * w) * p[2],
-            2.0 * (x * z - y * w) * p[0]
-                + 2.0 * (y * z + x * w) * p[1]
-                + (1.0 - 2.0 * (x * x + y * y)) * p[2],
+            [
+                w * w + x * x - y * y - z * z,
+                2 * (x * y - w * z),
+                2 * (x * z + w * y),
+            ],
+            [
+                2 * (x * y + w * z),
+                w * w - x * x + y * y - z * z,
+                2 * (y * z - w * x),
+            ],
+            [
+                2 * (x * z - w * y),
+                2 * (y * z + w * x),
+                w * w - x * x - y * y + z * z,
+            ],
         ]
     }
 
+    /// The exact numerator of each turned coordinate, over `norm`.
+    fn turn_num(&self, p: [i128; 3]) -> [i128; 3] {
+        self.matrix()
+            .map(|row| row[0] * p[0] + row[1] * p[1] + row[2] * p[2])
+    }
+
+    fn rotate_f64(&self, p: [f64; 3]) -> [f64; 3] {
+        let n = self.norm() as f64;
+        let m = self.matrix();
+        std::array::from_fn(|i| {
+            (m[i][0] as f64 * p[0] + m[i][1] as f64 * p[1] + m[i][2] as f64 * p[2]) / n
+        })
+    }
+
+    fn rotation(&self) -> [String; 4] {
+        self.raw.map(|value| value.to_string())
+    }
+
     fn pose(&self, at: [f64; 3]) -> Value {
-        let t = self.rotate(at);
+        let whole = at.iter().all(|v| (v - v.round()).abs() < 1e-9);
+        let translation: Vec<String> = if whole {
+            let point = at.map(|v| v.round() as i128);
+            let turned = self.turn_num(point);
+            turned.map(|n| frac(n, self.norm())).to_vec()
+        } else {
+            self.rotate_f64(at).map(num).to_vec()
+        };
         json!({
-            "rotation": self.raw.map(num),
-            "translation": t.map(num),
+            "rotation": self.rotation(),
+            "translation": translation,
         })
     }
 }
@@ -107,6 +145,24 @@ fn recognise_steps(name: &str, steps: Vec<Value>, result: &str) -> Recognised {
     let built = evaluate(&recipe, &mut Decider::default())
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));
     recognise(&built.model, built.result, &mut Decider::default())
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+}
+
+/// A STEP file opened the way the application opens it, on the same work
+/// allowance, and read for its slots.
+fn opened(name: &str, step: &[u8]) -> Recognised {
+    let mut dec = Decider::default();
+    let opened = with_operation_budget(20_000_000, || {
+        let id = StepId::new("part").unwrap();
+        open_step(step, &sha256_hex(step), &id, Default::default(), &mut dec)
+    })
+    .0
+    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    assert_eq!(opened.bodies().len(), 1, "{name}");
+    let solid = opened
+        .solid(0, &mut dec)
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    recognise(&solid.model, solid.body, &mut dec)
         .unwrap_or_else(|error| panic!("{name}: {error:?}"))
 }
 
@@ -182,7 +238,11 @@ fn through_slot(
 }
 
 fn check(name: &str, found: &Recognised, count: usize, width: f64, length: f64, through: bool) {
-    assert!(found.unread.is_empty(), "{name}: unread faces: {:?}", found.unread);
+    assert!(
+        found.unread.is_empty(),
+        "{name}: unread faces: {:?}",
+        found.unread
+    );
     assert_eq!(
         found.slots.len(),
         count,
@@ -231,7 +291,7 @@ fn a_blind_slot_with_a_split_floor_is_blind() {
 
 #[test]
 fn a_blind_slot_at_an_odd_angle_is_blind() {
-    let found = blind_slot("blind rotated", Frame::new([7.0, 2.0, 3.0, 5.0]));
+    let found = blind_slot("blind rotated", Frame::new([7, 2, 3, 5]));
     check("blind odd angle", &found, 1, 8.0, 28.0, false);
 }
 
@@ -293,16 +353,16 @@ fn a_blind_slot_with_a_stepped_floor_is_blind() {
 
 #[test]
 fn a_blind_slot_open_at_one_side_is_blind() {
-    // The capsule is tangent to the block's y = 0 side, so one side of the
-    // slot is open and its floor still closes the other end.
+    // A 90-degree turn puts the slot axis along x, so it opens on the block's
+    // side face at x = 70 and is floored 30 mm in at x = 40.
     let found = blind_or_through(
         "open side blind",
-        [70.0, 40.0, 18.0],
-        Frame::identity(),
+        [40.0, 70.0, 70.0],
+        Frame::new([1, 0, 1, 0]),
         4.0,
-        [[20.0, 4.0], [40.0, 4.0]],
-        4.0,
-        7.0,
+        [[10.0, 35.0], [30.0, 35.0]],
+        35.0,
+        30.0,
     );
     check("open side blind", &found, 1, 8.0, 28.0, false);
 }
@@ -323,12 +383,18 @@ fn a_blind_slot_with_a_slanted_floor_is_blind() {
         frame,
     );
     steps.extend(tool_steps);
-    let tilt = Frame::new([10.0, 0.0, 2.0, 0.0]);
-    let plane = [30.0, 20.0, 12.0];
+    let tilt = Frame::new([20, 0, 1, 0]);
+    let plane = [30_i128, 20, 12];
     let size = [300.0, 200.0, 100.0];
-    let half = tilt.rotate([size[0] / 2.0, size[1] / 2.0, 0.0]);
-    let origin = std::array::from_fn(|i| plane[i] - half[i]);
-    steps.push(block("tilt", size, origin, tilt));
+    let half = tilt.turn_num([(size[0] / 2.0) as i128, (size[1] / 2.0) as i128, 0]);
+    let n = tilt.norm();
+    let translation: Vec<String> = (0..3).map(|i| frac(plane[i] * n - half[i], n)).collect();
+    steps.push(json!({
+        "id": "tilt",
+        "op": "block",
+        "size": size.map(num),
+        "pose": {"rotation": tilt.rotation(), "translation": translation},
+    }));
     steps.push(boolean("slanted", "intersect", &tool, "tilt"));
     steps.push(boolean("cut", "subtract", "base", "slanted"));
     let found = recognise_steps("slanted floor", steps, "cut");
@@ -353,7 +419,7 @@ fn a_through_slot_at_an_odd_angle_stays_through() {
     let found = through_slot(
         "through rotated",
         [100.0, 60.0, 20.0],
-        Frame::new([5.0, 1.0, 2.0, 3.0]),
+        Frame::new([5, 1, 2, 3]),
         6.0,
         [[38.0, 30.0], [62.0, 30.0]],
         30.0,
@@ -363,15 +429,16 @@ fn a_through_slot_at_an_odd_angle_stays_through() {
 
 #[test]
 fn a_through_slot_open_at_one_side_stays_through() {
+    // The same turned block, the slot open on both side faces.
     let found = through_slot(
         "through open side",
-        [70.0, 40.0, 14.0],
-        Frame::identity(),
-        5.0,
-        [[22.0, 5.0], [44.0, 5.0]],
-        5.0,
+        [40.0, 70.0, 70.0],
+        Frame::new([1, 0, 1, 0]),
+        4.0,
+        [[10.0, 35.0], [30.0, 35.0]],
+        35.0,
     );
-    check("through open side", &found, 1, 10.0, 32.0, true);
+    check("through open side", &found, 1, 8.0, 28.0, true);
 }
 
 #[test]
@@ -419,4 +486,40 @@ fn a_slot_through_two_walls_stays_through() {
     steps.push(boolean("cut", "subtract", "shell", &tool));
     let found = recognise_steps("through two walls", steps, "cut");
     check("two walls", &found, 2, 8.0, 28.0, true);
+}
+
+#[test]
+fn the_readers_check_blind_slot_is_blind_in_exact_step() {
+    let found = opened(
+        "blind exact import",
+        include_bytes!("fixtures/blind-slot-exact.step"),
+    );
+    check("blind exact import", &found, 1, 8.0, 28.0, false);
+}
+
+#[test]
+fn the_readers_check_blind_slot_is_blind_when_its_faces_are_loose() {
+    let found = opened(
+        "blind loose import",
+        include_bytes!("fixtures/blind-slot-loose.step"),
+    );
+    check("blind loose import", &found, 1, 8.0, 28.0, false);
+}
+
+#[test]
+fn the_readers_check_blind_slot_is_blind_when_its_faces_are_splines() {
+    let found = opened(
+        "blind spline import",
+        include_bytes!("fixtures/blind-slot-spline.step"),
+    );
+    check("blind spline import", &found, 1, 8.0, 28.0, false);
+}
+
+#[test]
+fn a_blind_slot_open_at_one_side_in_a_step_file_is_blind() {
+    let found = opened(
+        "open side import",
+        include_bytes!("fixtures/blind-slot-side.step"),
+    );
+    check("open side import", &found, 1, 8.0, 28.0, false);
 }

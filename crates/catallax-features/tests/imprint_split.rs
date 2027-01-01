@@ -31,8 +31,7 @@ fn build(recipe: &Recipe, prefix: Option<EvaluationCheckpoint>) -> EvaluationChe
     });
     assert!(!work.exhausted, "{work:?}");
     let EvaluationOutcome::Model(checkpoint) = outcome.unwrap();
-    let checkpoint = checkpoint.checkpoint().expect("an exact body").clone();
-    checkpoint
+    checkpoint.checkpoint().expect("an exact body").clone()
 }
 
 fn origin(step: &str, role: Role) -> Origin {

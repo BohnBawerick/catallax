@@ -803,7 +803,6 @@ impl<'a> Reader<'a> {
                 let held: BTreeSet<u64> = self
                     .representation_links
                     .related(*representation)
-                    .into_iter()
                     .flat_map(|related| self.faces_in(related).iter().copied().collect::<Vec<_>>())
                     .collect();
                 for item in items {

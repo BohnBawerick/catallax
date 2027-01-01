@@ -216,7 +216,8 @@ pub(super) fn view(
     let mut scratch = model.clone();
     let covered = |_: V, off: V| sheet.covered(off, 1e-9 * skin.size, |_| true);
     let onto = |p: V| [dot(p, sheet.u), dot(p, sheet.v)];
-    let strokes = strokes(model, &skin, &onto, &covered, &mut scratch, dec)?;
+    let cuts = crossings(&flat(&skin.runs, &onto), skin.size);
+    let strokes = strokes(model, &skin, &cuts, &onto, &covered, &mut scratch, dec)?;
     marks.push(mark(skin.off)?);
     Ok(Answer::with_marks(
         HiddenLineView {
@@ -280,6 +281,17 @@ pub(super) fn assembly(
     let size = far(bounds[0], bounds[1]);
     let widest = skins.iter().map(|(_, skin)| skin.off).fold(0.0, f64::max);
     let sheet = Sheet::new(d, &positions, &triangles, owner, size);
+    let onto = |placement: &DrawingPlacement, p: V| {
+        let p = placed(placement, p);
+        [dot(p, sheet.u), dot(p, sheet.v)]
+    };
+    // What another part hides, it may begin to hide where its own lines cross: the lines of
+    // all parts cross each other.
+    let lines: Vec<Vec<[f64; 2]>> = skins
+        .iter()
+        .flat_map(|(placement, skin)| flat(&skin.runs, &|p| onto(placement, p)))
+        .collect();
+    let mut together = crossings(&lines, size).into_iter();
     let mut views = Vec::with_capacity(instances.len());
     let mut shown = Vec::with_capacity(instances.len());
     let mut all = Vec::new();
@@ -294,12 +306,27 @@ pub(super) fn assembly(
         let among = |on: V, off: V| {
             alone(on, off) || sheet.covered(placed(placement, on), widest, |of| of != k)
         };
-        let onto = |p: V| {
-            let p = placed(placement, p);
-            [dot(p, sheet.u), dot(p, sheet.v)]
-        };
-        let own = strokes(definition.model, skin, &onto, &alone, &mut scratch, dec)?;
-        for stroke in strokes(definition.model, skin, &onto, &among, &mut scratch, dec)? {
+        let onto = |p: V| onto(placement, p);
+        let cuts = crossings(&flat(&skin.runs, &onto), size);
+        let own = strokes(
+            definition.model,
+            skin,
+            &cuts,
+            &onto,
+            &alone,
+            &mut scratch,
+            dec,
+        )?;
+        let cuts: Vec<_> = together.by_ref().take(skin.runs.len()).collect();
+        for stroke in strokes(
+            definition.model,
+            skin,
+            &cuts,
+            &onto,
+            &among,
+            &mut scratch,
+            dec,
+        )? {
             let faces = match stroke.source {
                 StrokeSource::Edge(edge) => edge_faces(definition.model, edge).0,
                 StrokeSource::Contour(face) => vec![face],
@@ -793,13 +820,16 @@ impl Beside {
     }
 }
 
+/// The runs as they lie on the sheet.
+fn flat(runs: &[Run], onto: &dyn Fn(V) -> [f64; 2]) -> Vec<Vec<[f64; 2]>> {
+    runs.iter()
+        .map(|run| run.points.iter().map(|(p, _)| onto(*p)).collect())
+        .collect()
+}
+
 /// For each segment of each run, the places along it where another line crosses it on the
 /// sheet.
-fn crossings(runs: &[Run], onto: &dyn Fn(V) -> [f64; 2], size: f64) -> Vec<Vec<Vec<f64>>> {
-    let flat: Vec<Vec<[f64; 2]>> = runs
-        .iter()
-        .map(|run| run.points.iter().map(|(p, _)| onto(*p)).collect())
-        .collect();
+fn crossings(flat: &[Vec<[f64; 2]>], size: f64) -> Vec<Vec<Vec<f64>>> {
     let width = size / 64.0;
     let mut cells: HashMap<(i64, i64), Vec<(usize, usize)>> = HashMap::new();
     let mut cuts: Vec<Vec<Vec<f64>>> = flat
@@ -915,6 +945,8 @@ fn settle(pieces: &mut [(V, V, bool, bool)], step: f64) {
 fn strokes(
     model: &Model,
     skin: &Skin,
+    // The places along each run where another line crosses it.
+    cuts: &[Vec<Vec<f64>>],
     onto: &dyn Fn(V) -> [f64; 2],
     covered: &dyn Fn(V, V) -> bool,
     scratch: &mut Model,
@@ -923,13 +955,13 @@ fn strokes(
     let (size, off) = (skin.size, skin.off);
     let step = size / STEPS;
     let mut strokes = Vec::new();
-    let cuts = crossings(&skin.runs, onto, size);
     for (run, cuts) in skin.runs.iter().zip(cuts) {
         // The run in pieces no longer than a step, each with whether it is hidden and
         // whether another line crosses the run where it starts.
         let mut pieces: Vec<(V, V, bool, bool)> = Vec::new();
         let mut crossed = false;
-        for (k, (pair, mut cuts)) in run.points.windows(2).zip(cuts).enumerate() {
+        for (k, (pair, cuts)) in run.points.windows(2).zip(cuts).enumerate() {
+            let mut cuts = cuts.clone();
             let [(a, m), (b, n)] = [pair[0], pair[1]];
             let [from, to] = (run.shown.as_ref()).map_or([a, b], |shown| [shown[k], shown[k + 1]]);
             let length = far(a, b);

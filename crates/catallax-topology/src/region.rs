@@ -750,10 +750,10 @@ impl<'a> Region<'a> {
                     let slope = length(self.surface.jet(uv).d[along]);
                     let wide = (to - from) * slope;
                     let half = 0.5 * wide;
-                    // Between two loops with different rooms the place that is clear
-                    // of both is not in the middle.
+                    // Between two loops with different rooms the place farthest from
+                    // what either takes is not in the middle.
                     let free = wide - before - after;
-                    if free > 0.0 && (0.48 * wide <= before || 0.52 * wide <= after) {
+                    if free > 0.0 && before != after {
                         uv[along] = from + (before + 0.48 * free) / slope;
                     }
                     if half > 0.0 {

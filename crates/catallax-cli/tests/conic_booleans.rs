@@ -363,26 +363,7 @@ fn closed_form_conic_booleans_preserve_shells_and_pose_covariance() {
                 assert!(answer.marks.is_empty());
                 let expected = closed_expected(case, op);
                 let actual = measured(&model, answer.body, expected.chi, &mut dec);
-                if matches!(case, ClosedCase::TorusVertical) {
-                    // The old legacy files fail raw validity, volume and material checks.
-                    let mut bytes = b"untouched".to_vec();
-                    let refusal = write_step(
-                        &model,
-                        &[answer.body],
-                        &StepOptions::default(),
-                        &mut dec,
-                        &mut bytes,
-                    )
-                    .unwrap_err();
-                    assert_eq!(refusal.code, "step.budget-exhausted");
-                    assert_eq!(
-                        refusal.detail,
-                        "no transverse periodic meridian certificate"
-                    );
-                    assert_eq!(bytes, b"untouched");
-                } else {
-                    exported(&model, answer.body, &mut dec);
-                }
+                exported(&model, answer.body, &mut dec);
                 properties_match(&actual, &expected, &pose);
             }
         }

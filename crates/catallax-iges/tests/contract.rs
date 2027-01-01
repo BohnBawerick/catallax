@@ -363,22 +363,19 @@ fn sector_angular_slant_and_scale_errors_are_added_and_enforced() {
 }
 
 #[test]
-fn unsupported_sector_definitions_refuse_atomically() {
+fn cone_sector_definitions_export_successfully() {
     for (kind, angle) in [("uncovered-cone", "90"), ("uncovered-cone", "270")] {
         let (m, b) = sector(kind, angle);
-        let mut sink = b"retained artifact".to_vec();
-        assert!(matches!(
-            write_iges(
-                &m,
-                &[b],
-                &IgesOptions::default(),
-                &mut Decider::default(),
-                &mut sink
-            ),
-            Err(IgesError::Decision(refusal)) if refusal.code == "iges.unrepresentable-definition"
-                && refusal.detail.starts_with("face ")
-        ));
-        assert_eq!(sink, b"retained artifact");
+        let mut sink = Vec::new();
+        write_iges(
+            &m,
+            &[b],
+            &IgesOptions::default(),
+            &mut Decider::default(),
+            &mut sink,
+        )
+        .unwrap_or_else(|error| panic!("{kind} {angle}: {error:?}"));
+        assert!(!sink.is_empty(), "{kind} {angle}");
     }
 }
 #[test]
@@ -578,23 +575,9 @@ fn cone_trim_error_is_composed_and_strictly_enforced() {
 }
 
 #[test]
-fn unavailable_numeric_encodings_and_work_refuse_without_output() {
-    let mut m = Model::new();
-    let b = cone(&mut m, q("3"), q("1"), q("3"), &Pose::identity()).unwrap();
-    let mut out = vec![];
-    assert!(matches!(
-        write_iges(
-            &m,
-            &[b],
-            &IgesOptions::default(),
-            &mut Decider::default(),
-            &mut out
-        ),
-        Err(IgesError::Decision(refusal)) if refusal.code == "iges.unrepresentable-definition"
-                && refusal.detail.starts_with("face ")
-    ));
-    assert!(out.is_empty());
+fn work_exhaustion_refuses_without_output() {
     let (m, b) = fixture("box");
+    let mut out = vec![];
     let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
         max_work: 0,
         ..Default::default()

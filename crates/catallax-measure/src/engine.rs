@@ -424,8 +424,7 @@ pub(crate) fn measure_with_work(
         let face = model.face(id);
         let surface = model.geom().surface(face.surface);
         if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface
-            && face.loops.is_empty()
-            && atlas.covers_source()
+            && crate::rational_patch::atlas_is_whole_face(model, id, atlas, dec)?
         {
             if let Some(band) = crate::rational_patch::prepare_atlas(
                 model,

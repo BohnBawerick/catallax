@@ -8,17 +8,17 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use catallax_numbers::Rational;
+use catallax_numbers::{Decider, Rational};
 
 use crate::step_text::{StepText, list};
-use crate::{Curve, Face, ImportRefusal, Placement, Solid, Surface, Vec3, Vertex, read_iges};
+use crate::{Curve, Face, ImportRefusal, Placement, Solid, Surface, SurfaceModel, Vec3, Vertex};
 
 /// The solids of an IGES file as a STEP file in millimetres, each a
 /// `MANIFOLD_SOLID_BREP` or, with hollows, a `BREP_WITH_VOIDS`, its faces named
 /// by their IGES entities. A file without a solid refuses. Nothing is checked
 /// or moved here; opening the result does that.
 pub fn iges_solids_as_step(bytes: &[u8]) -> Result<Vec<u8>, ImportRefusal> {
-    let file = read_iges(bytes)?;
+    let (file, resolution) = file_and_resolution(bytes)?;
     if file.solids.is_empty() {
         return Err(unsupported("an IGES file without a solid"));
     }
@@ -32,7 +32,47 @@ pub fn iges_solids_as_step(bytes: &[u8]) -> Result<Vec<u8>, ImportRefusal> {
         .iter()
         .map(|solid| out.solid(solid))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(out.text.finish(&solids))
+    Ok(out.text.finish_with_accuracy(&solids, resolution.as_ref()))
+}
+
+/// Every body of an IGES file, solids and surface models, as a STEP file in
+/// millimetres. A solid is a `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS` and a
+/// surface model a `SHELL_BASED_SURFACE_MODEL`; their faces keep their IGES
+/// names. The file's global resolution, when it states one, is the uncertainty
+/// the STEP file states. Nothing is checked or moved here; opening the result
+/// does that.
+pub fn iges_bodies_as_step(bytes: &[u8]) -> Result<Vec<u8>, ImportRefusal> {
+    let (file, resolution) = file_and_resolution(bytes)?;
+    if file.solids.is_empty() && file.surface_models.is_empty() {
+        return Err(unsupported("an IGES file without a body"));
+    }
+    let mut out = Writer {
+        text: StepText::new("bodies of an IGES file"),
+        vertices: BTreeMap::new(),
+        edges: BTreeMap::new(),
+    };
+    let solids = file
+        .solids
+        .iter()
+        .map(|solid| out.solid(solid))
+        .collect::<Result<Vec<_>, _>>()?;
+    let surfaces = file
+        .surface_models
+        .iter()
+        .map(|surface| out.surface_model(surface))
+        .collect::<Result<Vec<_>, _>>()?;
+    let bodies: Vec<u32> = solids.into_iter().chain(surfaces).collect();
+    Ok(out.text.finish_with_accuracy(&bodies, resolution.as_ref()))
+}
+
+/// Reads the file strictly, and keeps the stated resolution to put in the STEP
+/// file's own context.
+fn file_and_resolution(bytes: &[u8]) -> Result<(crate::StepFile, Option<Rational>), ImportRefusal> {
+    let parsed = crate::iges::parse(bytes)?;
+    let resolution = parsed.resolution.clone();
+    let dec = Decider::default();
+    let file = parsed.reader(&dec, &crate::iges::Strict).file()?;
+    Ok((file, resolution))
 }
 
 fn unsupported(what: &str) -> ImportRefusal {
@@ -264,5 +304,18 @@ impl Writer {
             );
         }
         Ok(self.text.solid(&solid.name, &shells[0], &shells[1..]))
+    }
+
+    fn surface_model(&mut self, model: &SurfaceModel) -> Result<u32, ImportRefusal> {
+        let mut shells = Vec::with_capacity(model.shells.len());
+        for shell in &model.shells {
+            let faces = shell
+                .faces
+                .iter()
+                .map(|face| self.face(face))
+                .collect::<Result<Vec<_>, _>>()?;
+            shells.push((shell.closed, faces));
+        }
+        Ok(self.text.surface_model(&model.name, &shells))
     }
 }

@@ -43,6 +43,8 @@ pub struct StepSplineSurface {
     pub closed: [Option<bool>; 2],
     /// Declared self-intersection.
     pub self_intersect: Option<bool>,
+    /// Made by the reader from a swept surface, not written as a spline.
+    pub swept: bool,
 }
 
 /// An exact point or vector, in millimetres for points.

@@ -293,6 +293,12 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
         "{}; within a tolerance the step refused: {}",
         exact.detail, within.detail
     );
+    if exact.code == "boolean.merge-ambiguous" {
+        exact.detail.push_str(
+            ". Rounded numbers in the part's file can cause this; for a part read from IGES, \
+             a STEP file of it may take the step",
+        );
+    }
     exact.with_cause(within)
 }
 

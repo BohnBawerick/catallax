@@ -99,12 +99,13 @@ fn volume(part: &Part, steps: &[Value]) -> Result<f64, String> {
     });
     let dec = &mut Decider::default();
     let weight = match built.map_err(|error| format!("{error:?}"))? {
-        EvaluationOutcome::Tolerant(made) => weigh_opened(made.opened(), 0, WITHIN, dec).unwrap().0,
+        EvaluationOutcome::Model(made) if made.opened().is_some() => {
+            weigh_opened(made.opened().unwrap(), 0, WITHIN, dec)
+                .unwrap()
+                .0
+        }
         EvaluationOutcome::Model(made) => {
             weigh_body(made.model(), made.body(), WITHIN, dec).unwrap()
-        }
-        EvaluationOutcome::Exact(made) => {
-            weigh_body(&made.built().model, made.built().result, WITHIN, dec).unwrap()
         }
     };
     Ok(weight.volume.value)

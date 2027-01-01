@@ -89,9 +89,11 @@ fn bend_recipe_builds_through_catallax_verify() {
                     )
                 });
                 assert!(!work.exhausted);
-                let EvaluationOutcome::Model(body) = result.unwrap() else {
-                    panic!("deformation must produce a body of the model");
-                };
+                let EvaluationOutcome::Model(body) = result.unwrap();
+                assert!(
+                    body.checkpoint().is_none() && body.opened().is_none(),
+                    "a fitted body"
+                );
                 body.deform_bounds().unwrap().clone()
             })
             .unwrap()

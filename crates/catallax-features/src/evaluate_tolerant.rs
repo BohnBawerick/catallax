@@ -14,6 +14,8 @@ use catallax_import::tolerant::{
 };
 use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
 
+use crate::model_body::{self, ModelBody};
+
 /// STEP files the caller has already opened, by the SHA-256 in the recipe.
 /// A part in here is never opened again.
 pub type OpenedFiles = BTreeMap<String, Arc<OpenedStep>>;
@@ -21,45 +23,28 @@ pub type OpenedFiles = BTreeMap<String, Arc<OpenedStep>>;
 /// The result of a recipe that goes on from an imported part that is not
 /// exact. It always states a tolerance.
 #[derive(Clone, Debug)]
-pub struct TolerantEvaluation {
+pub(crate) struct TolerantEvaluation {
     recipe: Arc<Recipe>,
     opened: Arc<OpenedStep>,
     origins: BTreeMap<String, Vec<Origin>>,
     tolerance_mm: Rational,
     touches: Vec<[f64; 3]>,
     step: Option<Arc<Vec<u8>>>,
+    /// The same body as one of a model.
+    model: Model,
+    body: BodyId,
 }
 
 impl TolerantEvaluation {
-    /// The body as an opened file gives it, one entry for each lump. Display,
-    /// measuring and export read it as they read any import.
-    pub fn opened(&self) -> &Arc<OpenedStep> {
-        &self.opened
-    }
-    /// The authored controls.
-    pub fn recipe(&self) -> &Recipe {
-        &self.recipe
-    }
-    /// The origins of each face, by its name in the opened body.
-    pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
-        &self.origins
-    }
-    /// The largest distance, in millimetres, that an edge or a vertex of the
-    /// body was measured from its faces, with a margin.
-    pub fn tolerance_mm(&self) -> &Rational {
-        &self.tolerance_mm
-    }
-    /// Where the body touches itself, or two of its lumps touch, without a
-    /// shared edge, such as two bores that meet along a line: one point for
-    /// each contact of two faces. The wall or the gap has no thickness there,
-    /// so a maker should be told.
-    pub fn touches(&self) -> &[[f64; 3]] {
-        &self.touches
-    }
-    /// The STEP file the result was written to and opened from. `None` for an
-    /// import that no later step has changed.
-    pub fn step_bytes(&self) -> Option<&[u8]> {
-        self.step.as_deref().map(Vec::as_slice)
+    /// The result as a recipe gives it out.
+    pub(super) fn into_model(self) -> ModelBody {
+        let file = model_body::FileBody {
+            opened: self.opened,
+            origins: self.origins,
+            touches: self.touches,
+            step: self.step,
+        };
+        ModelBody::filed(self.recipe, self.model, self.body, self.tolerance_mm, file)
     }
 }
 
@@ -730,6 +715,7 @@ fn written(
                 _ => None,
             })
             .collect();
+        let (model, body) = solid.to_model(dec)?;
         return Ok(TolerantEvaluation {
             recipe,
             opened: Arc::clone(opened),
@@ -738,10 +724,15 @@ fn written(
                 .unwrap_or_else(Rational::zero),
             touches: Vec::new(),
             step: None,
+            model,
+            body,
         });
     }
     let published = solid.publish(dec)?;
+    let (model, body) = solid.to_model(dec)?;
     Ok(TolerantEvaluation {
+        model,
+        body,
         recipe,
         opened: published.opened,
         origins: published.origins,

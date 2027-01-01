@@ -257,7 +257,8 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
     use catallax_features::{EvaluationOutcome, evaluate_incremental_outcome};
     // Feature evaluation verifies imported bytes against the recipe digest.
     match evaluate_incremental_outcome(&recipe, None, &files, &mut Decider::default()) {
-        Ok(EvaluationOutcome::Exact(checkpoint)) => {
+        Ok(EvaluationOutcome::Model(checkpoint)) if checkpoint.checkpoint().is_some() => {
+            let checkpoint = checkpoint.checkpoint().expect("matched as exact").clone();
             eprintln!("Corpus {id}: exact");
             body_faces(checkpoint.built(), visit);
         }
@@ -268,6 +269,9 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
             }
         }
         // Its surfaces are read from its file and are none of these carriers.
+        Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => {
+            eprintln!("Corpus {id}: tolerant");
+        }
         Ok(EvaluationOutcome::Model(result)) => {
             eprintln!("Corpus {id}: model");
             let model = result.model();
@@ -278,7 +282,6 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
                 );
             }
         }
-        Ok(EvaluationOutcome::Tolerant(_)) => eprintln!("Corpus {id}: tolerant"),
         Err(reason) => {
             let reason = reason.to_string();
             assert!(!reason.contains("sha256 mismatch"), "{id}: {reason}");

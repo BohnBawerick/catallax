@@ -39,18 +39,23 @@ fn built(steps: &[Value]) -> (Built, catallax_numbers::OperationWork) {
 fn weight(outcome: EvaluationOutcome) -> (f64, f64) {
     let dec = &mut Decider::default();
     let weight = match outcome {
-        EvaluationOutcome::Exact(checkpoint) => {
+        EvaluationOutcome::Model(checkpoint) if checkpoint.checkpoint().is_some() => {
+            let checkpoint = checkpoint.checkpoint().expect("matched as exact").clone();
             let built = checkpoint.into_built();
             EditSolid::of_model(&built.model, built.result, dec)
                 .unwrap()
                 .weigh(1e-9, dec)
                 .unwrap()
         }
+        EvaluationOutcome::Model(built) if built.opened().is_some() => {
+            weigh_opened(built.opened().unwrap(), 0, 1e-9, dec)
+                .unwrap()
+                .0
+        }
         EvaluationOutcome::Model(built) => EditSolid::of_model(built.model(), built.body(), dec)
             .unwrap()
             .weigh(1e-9, dec)
             .unwrap(),
-        EvaluationOutcome::Tolerant(built) => weigh_opened(built.opened(), 0, 1e-9, dec).unwrap().0,
     };
     (weight.volume.value, weight.area.value)
 }

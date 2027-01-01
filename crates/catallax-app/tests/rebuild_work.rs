@@ -92,10 +92,8 @@ fn changing_an_extrusion_reuses_the_checkpoint_after_its_sketch() {
             &mut Decider::default(),
         )
         .unwrap();
-        let EvaluatedApplicationOutcome::Exact(body) = outcome else {
-            panic!("bracket build should remain exact");
-        };
-        body
+        let EvaluatedApplicationOutcome::Model(body) = outcome;
+        catallax_app::EvaluatedApplicationBody::of(&body).expect("an exact body")
     };
     let previous = build(&recipe, None);
     let catallax_recipe::Operation::Extrude { distance, .. } = &mut recipe.steps[3].op else {
@@ -315,9 +313,11 @@ fn approximate_loft_fillet_reaches_the_ordinary_application_result() {
     });
     println!("ordinary numerical fillet request {work:?}");
     assert!(!work.exhausted, "{work:?}");
-    let EvaluatedApplicationOutcome::Model(result) = answer.unwrap() else {
-        panic!("finite numerical checks must not be promoted to an exact checkpoint");
-    };
+    let EvaluatedApplicationOutcome::Model(result) = answer.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     let model = result.model();
     assert_eq!(
         model.body(result.body()).kind,

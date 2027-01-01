@@ -120,9 +120,8 @@ fn the_route_is_the_exact_one(shift: &str, tier: Tier, limbs: u64) {
     assert_eq!(look.read, 1 + 12 + 24 + 12 + 6 * 10);
     assert!(look.read <= predictor::LOOK_READS);
     // What is accepted is decided as before: the one checker, on the same body.
-    let EvaluationOutcome::Exact(checkpoint) = outcome else {
-        panic!("the exact builders finish this fillet");
-    };
+    let EvaluationOutcome::Model(checkpoint) = outcome;
+    let checkpoint = checkpoint.checkpoint().expect("an exact body").clone();
     let built = checkpoint.built();
     assert!(built.model.check(built.result).is_empty());
     assert_eq!(

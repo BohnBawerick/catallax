@@ -441,8 +441,8 @@ impl Part {
             evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
         });
         let mut found = match &built {
-            Ok(EvaluationOutcome::Exact(done)) => {
-                let done = done.built();
+            Ok(EvaluationOutcome::Model(done)) if done.checkpoint().is_some() => {
+                let done = done.checkpoint().expect("matched as exact").built();
                 result(
                     &[Body {
                         form: Form::Exact(&done.model, done.result),
@@ -462,21 +462,23 @@ impl Part {
                 &self.chord,
                 keep,
             ),
-            Ok(EvaluationOutcome::Model(done)) => result(
-                &[Body {
-                    form: Form::Exact(done.model(), done.body()),
-                    solid: true,
-                }],
-                None,
-                &self.chord,
-                keep,
-            ),
-            Ok(EvaluationOutcome::Tolerant(done)) => result(
-                &bodies(done.opened()),
-                done.step_bytes().map(<[u8]>::to_vec),
-                &self.chord,
-                keep,
-            ),
+            Ok(EvaluationOutcome::Model(done)) => match done.opened() {
+                Some(opened) => result(
+                    &bodies(opened),
+                    done.step_bytes().map(<[u8]>::to_vec),
+                    &self.chord,
+                    keep,
+                ),
+                None => result(
+                    &[Body {
+                        form: Form::Exact(done.model(), done.body()),
+                        solid: true,
+                    }],
+                    None,
+                    &self.chord,
+                    keep,
+                ),
+            },
             Err(catallax_features::BuildError::Geometry { refusal, .. }) => refused(refusal.code),
             Err(catallax_features::BuildError::Recipe(_)) => refused("recipe"),
         };

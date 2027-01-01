@@ -219,9 +219,11 @@ fn fitted_admission_tolerance_and_checks_survive() {
         &Default::default(),
         &mut Decider::default(),
     )
-    .unwrap() else {
-        panic!("the exact builders refuse this round");
-    };
+    .unwrap();
+    assert!(
+        source.checkpoint().is_none() && source.opened().is_none(),
+        "a fitted body"
+    );
     let bytes = write_model(&source, &mut Decider::default()).unwrap();
     let imported = read_model(&bytes, &mut Decider::default()).unwrap();
     assert_eq!(
@@ -444,9 +446,11 @@ fn a_form_and_a_bend_of_it_are_saved_and_reopened_as_they_were() {
             &mut Decider::default(),
         )
         .unwrap();
-        let EvaluatedApplicationOutcome::Model(source) = built else {
-            panic!("a form and its bend are bodies of the model");
-        };
+        let EvaluatedApplicationOutcome::Model(source) = built;
+        assert!(
+            source.checkpoint().is_none() && source.opened().is_none(),
+            "a fitted body"
+        );
         let bytes = write_model(&source, &mut Decider::default()).unwrap();
         let back = read_model(&bytes, &mut Decider::default()).unwrap();
         assert_eq!(back.counts(), source.counts());

@@ -118,9 +118,11 @@ fn largest_mm(body: &ModelBody) -> Rational {
 fn fitted(recipe: &Recipe) -> (Arc<ModelBody>, OperationWork) {
     let (outcome, work) = build(recipe);
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Model(result) = outcome.unwrap() else {
-        panic!("bend and twist build only as a body with tolerances");
-    };
+    let EvaluationOutcome::Model(result) = outcome.unwrap();
+    assert!(
+        result.checkpoint().is_none() && result.opened().is_none(),
+        "a fitted body"
+    );
     (result, work)
 }
 
@@ -597,32 +599,31 @@ fn cut_and_bent(name: &str, tool: Value, faces: usize) {
         Recipe::parse(&text.to_string()).unwrap()
     };
     let (cut, _) = build(&result(&mut text, "cut"));
-    let EvaluationOutcome::Tolerant(cut) = cut.unwrap() else {
-        panic!("{name}: a cut of a refitted body is a body within a tolerance");
-    };
+    let EvaluationOutcome::Model(cut) = cut.unwrap();
+    assert!(cut.opened().is_some(), "a file holds the body");
     let (bent, work) = build(&result(&mut text, "bent"));
     assert!(!work.exhausted, "{name}: {work:?}");
-    let EvaluationOutcome::Tolerant(bent) = bent.unwrap() else {
-        panic!("{name}: the bend of a body within a tolerance is one too");
-    };
+    let EvaluationOutcome::Model(bent) = bent.unwrap();
+    assert!(bent.opened().is_some(), "a file holds the body");
     // The faces keep the names of the cut: a warp makes no faces of its own.
     for origins in bent.face_origins().values() {
         assert!(!origins.is_empty(), "{name}");
         assert!(origins.iter().all(|o| o.step.as_str() != "bent"), "{name}");
     }
-    let [(before, _), (after, found)] = [cut.opened(), bent.opened()].map(|opened| {
-        let dec = &mut Decider::default();
-        let step = StepId::new("read").unwrap();
-        let solid = EditSolid::of_opened(opened, &step, None, dec).unwrap();
-        let (model, body) = solid.to_model(dec).unwrap();
-        let places: Vec<[f64; 3]> = (model.vertices_of_body(body).into_iter())
-            .map(|id| {
-                let p = model.geom().position(model.vertex(id).point);
-                [&p.x, &p.y, &p.z].map(|x| x.plain_rational().unwrap().to_f64_nearest())
-            })
-            .collect();
-        (places, model.faces_of_body(body).len())
-    });
+    let [(before, _), (after, found)] =
+        [cut.opened().unwrap(), bent.opened().unwrap()].map(|opened| {
+            let dec = &mut Decider::default();
+            let step = StepId::new("read").unwrap();
+            let solid = EditSolid::of_opened(opened, &step, None, dec).unwrap();
+            let (model, body) = solid.to_model(dec).unwrap();
+            let places: Vec<[f64; 3]> = (model.vertices_of_body(body).into_iter())
+                .map(|id| {
+                    let p = model.geom().position(model.vertex(id).point);
+                    [&p.x, &p.y, &p.z].map(|x| x.plain_rational().unwrap().to_f64_nearest())
+                })
+                .collect();
+            (places, model.faces_of_body(body).len())
+        });
     assert_eq!(found, faces, "{name}");
     for corner in before.into_iter().map(bent_bar) {
         let off = |p: &[f64; 3]| (0..3).map(|i| (p[i] - corner[i]).powi(2)).sum::<f64>();
@@ -685,9 +686,11 @@ fn measured(name: &str, recipe: &Recipe) {
     let (outcome, work) = with_operation_budget(2_000_000_000, || {
         evaluate_incremental_outcome(recipe, None, &Default::default(), &mut Decider::default())
     });
-    let EvaluationOutcome::Model(body) = outcome.unwrap() else {
-        panic!("bend and twist build only as a body with tolerances");
-    };
+    let EvaluationOutcome::Model(body) = outcome.unwrap();
+    assert!(
+        body.checkpoint().is_none() && body.opened().is_none(),
+        "a fitted body"
+    );
     let (step, export) =
         with_operation_budget(2_000_000_000, || body.publish(&mut Decider::default()));
     step.unwrap();

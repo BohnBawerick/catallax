@@ -187,8 +187,8 @@ fn record_mesh<T: std::fmt::Debug>(mesh: impl FnOnce() -> Result<T, String>) -> 
 fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Value {
     let options = catallax_mesh::PreviewOptions::default();
     match outcome {
-        EvaluatedApplicationOutcome::Exact(body) => {
-            let built = body.checkpoint.built();
+        EvaluatedApplicationOutcome::Model(body) if body.checkpoint().is_some() => {
+            let built = body.checkpoint().expect("matched as exact").built();
             let preview = record_mesh(|| {
                 catallax_app::preview_body(built, &options, &mut Decider::default())
                     .map(|display| display.mesh)
@@ -214,9 +214,9 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
             });
             json!({"preview": preview, "certified": mesh})
         }
-        EvaluatedApplicationOutcome::Tolerant(result) => {
+        EvaluatedApplicationOutcome::Model(result) if result.opened().is_some() => {
             let preview = record_mesh(|| {
-                let opened = result.opened();
+                let opened = result.opened().expect("matched as filed");
                 (0..opened.bodies().len())
                     .map(|body| {
                         let dec = &mut Decider::default();
@@ -356,9 +356,13 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
         .collect();
     let (status, refusal) = match &outcome {
         _ if work.exhausted => ("refused", Some("numbers.operation-budget".to_owned())),
-        Ok(EvaluatedApplicationOutcome::Exact(_)) => ("exact", None),
+        Ok(EvaluatedApplicationOutcome::Model(body)) if body.checkpoint().is_some() => {
+            ("exact", None)
+        }
+        Ok(EvaluatedApplicationOutcome::Model(body)) if body.opened().is_some() => {
+            ("tolerant", None)
+        }
         Ok(EvaluatedApplicationOutcome::Model(_)) => ("fitted", None),
-        Ok(EvaluatedApplicationOutcome::Tolerant(_)) => ("tolerant", None),
         Err(catallax_app::Error::Build(catallax_features::BuildError::Geometry {
             refusal,
             ..
@@ -386,8 +390,8 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
         Value::Null
     } else {
         match &outcome {
-            Ok(EvaluatedApplicationOutcome::Exact(body)) => {
-                let built = body.checkpoint.built();
+            Ok(EvaluatedApplicationOutcome::Model(body)) if body.checkpoint().is_some() => {
+                let built = body.checkpoint().expect("matched as exact").built();
                 let options = StepOptions {
                     product_name: "Part1".into(),
                     ..StepOptions::default()
@@ -411,7 +415,7 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
                 )
             }
             // The build has already written its file and opened it.
-            Ok(EvaluatedApplicationOutcome::Tolerant(body)) => {
+            Ok(EvaluatedApplicationOutcome::Model(body)) if body.opened().is_some() => {
                 let started = Instant::now();
                 let (bytes, work) = with_operation_budget(max_work, || body.step_bytes());
                 let refusal = bytes.is_none().then_some("step.unchanged-import");
@@ -454,11 +458,12 @@ fn describe_outcome(outcome: &EvaluatedApplicationOutcome) -> Value {
     }
     let options = DisplayOptions::default();
     match outcome {
-        EvaluatedApplicationOutcome::Exact(body) => {
-            record(|| display_description(body.checkpoint.built(), &options))
+        EvaluatedApplicationOutcome::Model(body) if body.checkpoint().is_some() => {
+            let built = body.checkpoint().expect("matched as exact").built();
+            record(|| display_description(built, &options))
         }
         // The mesh is the only display of a body that states a tolerance.
-        EvaluatedApplicationOutcome::Tolerant(_) => {
+        EvaluatedApplicationOutcome::Model(body) if body.opened().is_some() => {
             json!({"refusal": "a body with a stated tolerance has no display description"})
         }
         EvaluatedApplicationOutcome::Model(body) => {

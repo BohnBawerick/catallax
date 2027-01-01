@@ -511,12 +511,12 @@ fn an_opened_part_takes_a_draft() {
     let mut walls = [0; 3];
     for face in named(&solid, |_| true) {
         match build(&face, "10") {
-            Ok(EvaluationOutcome::Tolerant(result)) => {
+            Ok(EvaluationOutcome::Model(result)) if result.opened().is_some() => {
                 // Opening took the loose corner 0.003 mm to its faces, and a draft
                 // knows the part no better.
                 let known = result.tolerance_mm().to_f64_nearest();
                 assert!((0.003..0.0031).contains(&known), "{known}");
-                let lost = whole - drawn(result.opened());
+                let lost = whole - drawn(result.opened().unwrap());
                 // A wall 20 or 16 mm long, or the bore's.
                 let t = slope(10.0);
                 let bore = summed(|z| PI * ((3.0 + t * z).powi(2) - 9.0), [0.0, 6.0]);

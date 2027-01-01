@@ -523,10 +523,13 @@ fn check(case: &Case) -> Result<bool, String> {
     let within = within.map_err(|e| format!("within a tolerance: {e}, {work:?}"))?;
     // A file that is off in one corner may be read exact. The hole is the same.
     let (loose, bytes) = match &within {
-        EvaluationOutcome::Tolerant(within) => {
+        EvaluationOutcome::Model(within) if within.opened().is_some() => {
             (true, within.step_bytes().expect("a changed part").to_vec())
         }
-        EvaluationOutcome::Exact(built) => (false, written(built.built())),
+        EvaluationOutcome::Model(built) if built.checkpoint().is_some() => {
+            let built = built.checkpoint().expect("matched as exact").clone();
+            (false, written(built.built()))
+        }
         _ => return Err("within a tolerance: another outcome".into()),
     };
     // The exact result as its own file says it.

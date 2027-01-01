@@ -287,7 +287,7 @@ fn a_path_that_stops_inside_a_face_is_refused() {
         "segments": [{"kind": "line", "id": "short", "to": ["6", "3", "6"]}]});
     let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
     let why = built(&[path, mark]).unwrap_err();
-    assert!(why.contains("imprint.path-end"), "{why}");
+    assert!(why.contains("boolean.imprint-open-end"), "{why}");
 }
 
 /// A sketch on a plane beside the bore wraps onto its wall, by arc length: 2 by 2 on a

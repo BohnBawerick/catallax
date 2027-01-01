@@ -146,53 +146,6 @@ pub(super) fn wrap(
         None => target.imprint(&sweep, dec),
     }
 }
-
-/// The way out of the flat face of the body that a path of straight segments lies on,
-/// which is the way such a path is swept to mark the face.
-pub(super) fn face_under(
-    target: &EditSolid,
-    path: &crate::sweep::Path,
-    dec: &mut Decider,
-) -> Result<RVector3, Refusal> {
-    let mut own = Model::default();
-    let wire = crate::surface_tools::path_wire(&mut own, path, dec)?;
-    let straight = own.edges_of_body(wire).into_iter().all(|edge| {
-        let curve = own.geom().curve(own.edge(edge).curve);
-        matches!(curve, catallax_shapes::Curve::Line(_))
-    });
-    let corners: Vec<[f64; 3]> = (own.vertices_of_body(wire).into_iter())
-        .map(|vertex| {
-            let at = own.geom().position(own.vertex(vertex).point);
-            [&at.x, &at.y, &at.z].map(|x| x.to_f64())
-        })
-        .collect();
-    let holds = |(point, out): &([f64; 3], [f64; 3])| {
-        corners.iter().all(|c| {
-            (0..3)
-                .map(|i| (c[i] - point[i]) * out[i])
-                .sum::<f64>()
-                .abs()
-                < 1e-6
-        })
-    };
-    let found = target.flat_faces().filter(|_| straight).find(holds);
-    let way = found.and_then(|(_, out)| {
-        let whole = |x: f64| Rational::from_f64_exact(x);
-        Some(RVector3::new(
-            whole(out[0])?,
-            whole(out[1])?,
-            whole(out[2])?,
-        ))
-    });
-    way.ok_or_else(|| {
-        Refusal::new(
-            "imprint.tool",
-            "Coming soon: without a direction, a part that is not exact takes a path of \
-             straight segments on one of its flat faces",
-        )
-    })
-}
-
 /// A sketch wrapped onto a cylinder or a cone of a body with tolerances: the pad that it
 /// makes on the face is joined to the body, cut out of it, or marks it.
 pub(super) fn wrap_round(

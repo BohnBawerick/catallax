@@ -1365,12 +1365,16 @@ pub(crate) fn boolean(
     Ok(all)
 }
 
+/// A face that an imprint is to cut, by its surface and its names.
+pub(crate) type Marked = (*const Surface, Vec<catallax_recipe::Origin>);
+
 /// The first solid with its faces cut where the faces of the second cross them, and
 /// nothing added or taken away. Each lump is taken by itself. `None` where the second
 /// cuts no face of it.
 pub(crate) fn imprinted(
     target: &Solid,
     tool: &Solid,
+    only: Option<&[Marked]>,
     dec: &mut Decider,
 ) -> Result<Option<Solid>, Refusal> {
     let mut all = Solid::default();
@@ -1389,7 +1393,18 @@ pub(crate) fn imprinted(
                 };
                 let mut regions = Vec::new();
                 for (face, across) in cuts.inner[0].iter().enumerate() {
-                    let across: Vec<usize> = across.iter().copied().collect();
+                    let own = &lump.faces[face];
+                    let marked = only.is_none_or(|only| {
+                        only.iter().any(|(surface, origins)| {
+                            std::ptr::eq(*surface, Arc::as_ptr(&own.surface))
+                                && *origins == own.origins
+                        })
+                    });
+                    let across: Vec<usize> = if marked {
+                        across.iter().copied().collect()
+                    } else {
+                        Vec::new()
+                    };
                     regions.extend(cuts.regions(0, face, &across, dec)?);
                 }
                 if regions.len() == lump.faces.len() {

@@ -758,6 +758,45 @@ fn edge_between(
     ))
 }
 
+/// The curves of a wire of the model, each with the stretch its edge runs over.
+pub(super) fn wire(
+    model: &Model,
+    body: BodyId,
+    dec: &mut Decider,
+) -> Result<Vec<(Curve, [f64; 2])>, Refusal> {
+    let geometry = model.geom();
+    let mut out = Vec::new();
+    for id in model.edges_of_body(body) {
+        dec.charge_work(4)?;
+        let e = model.edge(id);
+        let mut vertices = Vec::new();
+        for v in [e.start, e.end].into_iter().flatten() {
+            let p = position(&geometry.position(model.vertex(v).point), dec)?;
+            vertices.push(Vertex { p, tol: 0.0 });
+        }
+        let form = geometry
+            .curve_form(e.curve, dec)?
+            .ok_or_else(|| unread("a path's curve has no form"))?;
+        let curve = curve_of(form)
+            .ok_or_else(|| unread("a path's curve could not be followed closely enough"))?
+            .shape;
+        if vertices.len() < 2 {
+            // A full turn without a vertex.
+            let turn = match &curve {
+                Curve::Spline(s) => s.domain(),
+                _ => [0.0, curve.period().unwrap_or(0.0)],
+            };
+            out.push((curve, turn));
+            continue;
+        }
+        let closed = e.start == e.end;
+        let ends = [0, usize::from(!closed)];
+        let (edge, _) = edge_between(curve, ends, e.sense == Sense::Same, &vertices, 0.0)?;
+        out.push((Arc::unwrap_or_clone(edge.curve), edge.range));
+    }
+    Ok(out)
+}
+
 /// Takes a body of the model. `origin` names a face.
 pub(crate) fn taken(
     model: &Model,

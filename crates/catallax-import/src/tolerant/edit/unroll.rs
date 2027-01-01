@@ -127,12 +127,13 @@ impl Roll {
 }
 
 /// A piece as it is fitted on both ends of the pad.
-struct Fitted {
-    knots: Vec<f64>,
-    controls: Vec<[f64; 6]>,
+pub(super) struct Fitted {
+    pub knots: Vec<f64>,
+    pub controls: Vec<[f64; 6]>,
 }
 
-fn fitted(at: &dyn Fn(f64) -> [f64; 6], dec: &mut Decider) -> Result<Fitted, Refusal> {
+/// Two curves over one parameter from 0 to 1, fitted together.
+pub(super) fn fitted(at: &dyn Fn(f64) -> [f64; 6], dec: &mut Decider) -> Result<Fitted, Refusal> {
     let node = |t: f64| {
         const H: f64 = 1e-5;
         let (m, p, q) = (at(t), at(t + H), at(t - H));

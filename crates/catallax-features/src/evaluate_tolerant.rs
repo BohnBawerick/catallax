@@ -476,13 +476,6 @@ impl numerical_fillet::Context {
                 direction,
                 faces,
             } => {
-                let soon =
-                    |what: &str| Refusal::new("imprint.tool", format!("Coming soon: {what}"));
-                if !faces.is_empty() {
-                    return Err(soon(
-                        "marking only chosen faces of a part that is not exact",
-                    ));
-                }
                 let target = self.solid_of(target, bodies, model, dec)?;
                 match (tool, path) {
                     (Some(tool), None) => {
@@ -491,37 +484,46 @@ impl numerical_fillet::Context {
                     }
                     (None, Some(path)) => {
                         let path = inputs.paths.get(path).ok_or_else(|| {
-                            soon("marking a part that is not exact by this kind of path")
+                            Refusal::new("imprint.tool", "the path is one only a sweep follows")
                         })?;
-                        let way = match direction {
-                            Some(direction) => step::vector(direction),
-                            None => opened_steps::face_under(&target, path, dec)?,
-                        };
-                        // The sheet is a tool and no part of the model.
-                        let mut own = Model::default();
-                        let sheet = crate::surface_tools::swept_sheet(
-                            &mut own,
-                            path,
-                            &way,
-                            &reach(&target, dec)?,
-                            &[],
-                            dec,
-                        )?
-                        .ok_or_else(|| {
-                            Refusal::new("imprint.no-contact", "an empty path marks nothing")
-                        })?;
-                        let sheet = EditSheet::of_model(&own, sheet, dec)?;
-                        // A cut that stops inside a face makes no faces, as on the exact side.
-                        target.imprint_sheet(&sheet, dec).map_err(|refusal| {
+                        // A cut that stops inside a face makes no faces, as on the exact
+                        // side.
+                        let stops = |refusal: Refusal| {
                             if refusal.code == "tolerant.section" {
                                 Refusal::new(
-                                    "imprint.path-end",
+                                    "boolean.imprint-open-end",
                                     "a path that marks a face has to cross it or close on itself",
                                 )
                             } else {
                                 refusal
                             }
-                        })?
+                        };
+                        // The path and its sheet are tools and no part of the model.
+                        let mut own = Model::default();
+                        match direction {
+                            None => {
+                                let wire = crate::surface_tools::path_wire(&mut own, path, dec)?;
+                                target.imprint_wire(&own, wire, dec).map_err(stops)?
+                            }
+                            Some(direction) => {
+                                let sheet = crate::surface_tools::swept_sheet(
+                                    &mut own,
+                                    path,
+                                    &step::vector(direction),
+                                    &reach(&target, dec)?,
+                                    &[],
+                                    dec,
+                                )?
+                                .ok_or_else(|| {
+                                    Refusal::new(
+                                        "imprint.no-contact",
+                                        "an empty path marks nothing",
+                                    )
+                                })?;
+                                let sheet = EditSheet::of_model(&own, sheet, dec)?;
+                                target.imprint_sheet(&sheet, faces, dec).map_err(stops)?
+                            }
+                        }
                     }
                     _ => {
                         return Err(Refusal::new(

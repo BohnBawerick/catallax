@@ -92,6 +92,26 @@ impl Part {
         self.face(|solid, name| solid.flat_face(name).unwrap().is_none())
     }
 
+    /// How many faces the part has after the steps.
+    fn faces(&self, steps: &[Value]) -> usize {
+        let import = json!({"id": "part", "op": "import_step",
+            "file": {"name": "part.step", "sha256": self.sha}, "pose": pose(["0", "0", "0"])});
+        let mut all = vec![import];
+        all.extend_from_slice(steps);
+        let files = ImportFiles::from([(self.sha.clone(), &self.file[..])]);
+        let parts = OpenedFiles::from([(self.sha.clone(), Arc::clone(&self.opened))]);
+        let (built, _) = with_operation_budget(100_000_000, || {
+            let dec = &mut Decider::default();
+            evaluate_outcome_with_opened(&recipe(&all), None, &files, &parts, dec)
+        });
+        let EvaluationOutcome::Model(made) = built.unwrap();
+        let dec = &mut Decider::default();
+        let step = StepId::new("part").unwrap();
+        let part = made.opened().expect("a body within a tolerance");
+        let solid = EditSolid::of_opened(part, &step, None, dec).unwrap();
+        solid.origins().count()
+    }
+
     /// The volume after the steps, which is saved and opened again to the same.
     fn volume(&self, steps: &[Value]) -> Result<f64, String> {
         let import = json!({"id": "part", "op": "import_step",
@@ -420,4 +440,41 @@ fn a_sketch_wraps_onto_a_tilted_tube_and_onto_a_cone() {
             );
         }
     }
+}
+
+/// A path marks the faces it lies on, curved or flat, and only the chosen ones where it
+/// is cast along a direction.
+#[test]
+fn a_curved_path_marks_the_faces_it_lies_on() {
+    let boss = json!({"id": "tool", "op": "cylinder", "radius": "8", "height": "12",
+        "pose": pose(["0", "0", "8"])});
+    let boss = Part::new(&body(boss, "union"));
+    // A circle of two halves about the axis, at a height.
+    let ring = |radius: i32, height: &str| {
+        let half = |id: &str, to: i32| {
+            json!({"kind": "arc", "id": id, "centre": ["0", "0", height],
+                "to": [to.to_string(), "0", height], "axis": ["0", "0", "1"]})
+        };
+        json!({"id": "line", "op": "path", "start": [radius.to_string(), "0", height],
+            "segments": [half("c", -radius), half("d", radius)]})
+    };
+    let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+    let before = boss.faces(&[]);
+    for (what, radius, height) in [("round the boss", 8, "14"), ("on its top", 3, "20")] {
+        let steps = [ring(radius, height), mark.clone()];
+        assert_eq!(boss.faces(&steps), before + 1, "{what}");
+        let gain = boss.volume(&steps).unwrap() - boss.volume(&[]).unwrap();
+        assert!(gain.abs() < 1e-3, "{what}: {gain}");
+    }
+    // A line over the plate, cast down: through both its faces and the sides it crosses,
+    // or on the chosen face alone.
+    let line = json!({"id": "line", "op": "path", "start": ["14", "-30", "30"],
+        "segments": [{"kind": "line", "id": "a", "to": ["14", "30", "30"]}]});
+    let cast = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line",
+        "direction": ["0", "0", "1"]});
+    let all = boss.faces(&[line.clone(), cast.clone()]);
+    let mut chosen = cast;
+    chosen["faces"] = json!([{"face": boss.top(10.0)}]);
+    assert_eq!(boss.faces(&[line, chosen]), before + 1);
+    assert!(all > before + 1, "{all}");
 }

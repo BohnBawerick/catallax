@@ -19,7 +19,7 @@
 //! edges lie on their faces within the stated tolerance; they do not prove
 //! that no two faces pass through each other away from their edges.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
@@ -44,6 +44,7 @@ pub(super) mod geom;
 mod halve;
 mod iges;
 mod level;
+mod mark;
 mod model;
 mod outline;
 mod parts;
@@ -515,7 +516,16 @@ impl EditSolid {
     /// The body with its faces cut where another's cross them: the material stays, and
     /// faces it marks can be chosen apart afterwards.
     pub fn imprint(&self, tool: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
-        let Some(mut solid) = boolean::imprinted(&self.solid, &tool.solid, dec)? else {
+        self.imprinted_by(tool, None, dec)
+    }
+
+    fn imprinted_by(
+        &self,
+        tool: &Self,
+        only: Option<&[boolean::Marked]>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let Some(mut solid) = boolean::imprinted(&self.solid, &tool.solid, only, dec)? else {
             return Err(refuse(
                 "imprint.no-contact",
                 "no face of the body is crossed, so there is nothing to imprint",
@@ -530,16 +540,41 @@ impl EditSolid {
         })
     }
 
-    /// The body with its faces cut where a sheet crosses them.
-    pub fn imprint_sheet(&self, sheet: &EditSheet, dec: &mut Decider) -> Result<Self, Refusal> {
-        self.imprint(
-            &Self {
-                solid: sheet.solid().clone(),
-                kept: None,
-                copies: None,
-            },
-            dec,
-        )
+    /// The body with its faces cut where a sheet crosses them: the faces that are
+    /// named, or all where none is.
+    pub fn imprint_sheet(
+        &self,
+        sheet: &EditSheet,
+        faces: &[FaceRef],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let tool = Self {
+            solid: sheet.solid().clone(),
+            kept: None,
+            copies: None,
+        };
+        if faces.is_empty() {
+            return self.imprint(&tool, dec);
+        }
+        let chosen = level::chosen(&solid::Read::new(&self.solid, dec)?, faces)?;
+        self.imprint_only(&tool, &chosen, dec)
+    }
+
+    /// [`Self::imprint`], cutting only some of the faces.
+    fn imprint_only(
+        &self,
+        tool: &Self,
+        faces: &BTreeSet<usize>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let only: Vec<_> = faces
+            .iter()
+            .map(|&f| {
+                let face = &self.solid.faces[f];
+                (std::sync::Arc::as_ptr(&face.surface), face.origins.clone())
+            })
+            .collect();
+        self.imprinted_by(tool, Some(&only), dec)
     }
 
     /// A point of each flat face, and the way out of the body there.

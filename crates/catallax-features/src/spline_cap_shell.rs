@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use catallax_import::tolerant::edit::too_thick;
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign, ZeroProof};
 use catallax_recipe::{FaceRef, Origin, Role, StepId};
 use catallax_shapes::{Curve, Plane, Point3, SplineSupport, Surface, Vector3};
@@ -238,6 +239,7 @@ pub(super) fn shell(
     };
     let opened = select(model, &faces, open)?;
     if opened.len() == faces.len() {
+        // Opening every face removes the body; callers rely on the empty result.
         return Ok(Some(catallax_topology::empty(model)));
     }
     let caps = caps(model, body, &axis, dec)?;
@@ -259,12 +261,10 @@ pub(super) fn shell(
         .minus(&caps[0].1.origin)
         .dot(&caps[1].1.normal)
         / caps[1].1.normal.norm_squared().sqrt();
-    if sign(
-        &(&width - &(thickness * &Real::from_i64(kept.len() as i64))),
-        dec,
-    )? != Sign::Positive
-    {
-        return Ok(Some(body));
+    let count = Real::from_i64(kept.len() as i64);
+    if sign(&(&width - &(thickness * &count)), dec)? != Sign::Positive {
+        let largest = &width / &count;
+        return Err(too_thick("nothing is left inside", Some(largest.to_f64())));
     }
     let mut hull: Vec<_> = model
         .vertices_of_body(body)

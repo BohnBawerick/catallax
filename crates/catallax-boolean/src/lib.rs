@@ -491,6 +491,8 @@ fn combine(
 fn apart(model: &mut Model, a: BodyId, b: BodyId, op: BoolOp) -> BooleanAnswer {
     let mut marks = model.body(a).marks.clone();
     marks.extend(&model.body(b).marks);
+    // An empty intersection, and a subtraction apart from its tool, are the
+    // regularised Boolean answers; callers rely on empty and unchanged bodies.
     let (kind, lumps) = match op {
         BoolOp::Subtract => (BodyKind::Solid, model.body(a).lumps.clone()),
         BoolOp::Unite => {
@@ -540,6 +542,8 @@ fn staged(
         BoolOp::Subtract => a_empty || a == b,
     };
     if empty {
+        // An empty operand or identical subtraction returns the empty body;
+        // callers rely on it as the Boolean identity.
         if [a, b]
             .iter()
             .any(|body| !matches!(model.body(*body).kind, BodyKind::Solid | BodyKind::Empty))

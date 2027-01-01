@@ -6130,13 +6130,13 @@
    "kernel": "catallax",
    "status": "answered",
    "pass": true,
-   "reason": "valid one or two solids, volume reduced, bounds kept",
+   "reason": "valid 2 solids, volume reduced, bounds kept",
    "detail": null,
    "measured": 7883357.609440088,
    "expected": 9828385.488785267,
    "check": {
     "pass": true,
-    "reason": "valid one or two solids, volume reduced, bounds kept",
+    "reason": "valid 2 solids, volume reduced, bounds kept",
     "measured_volume": 7883357.609440088,
     "base_volume": 9828385.488785267
    },
@@ -6199,16 +6199,12 @@
          "29"
         ]
        ],
-       "allowed_solids": [
-        1,
-        2
-       ]
+       "required_solids": 2
       }
      }
     ],
     "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
     "allow_solids": [
-     1,
      2
     ]
    },
@@ -13231,16 +13227,12 @@
          "29"
         ]
        ],
-       "allowed_solids": [
-        1,
-        2
-       ]
+       "required_solids": 2
       }
      }
     ],
     "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
     "allow_solids": [
-     1,
      2
     ]
    },
@@ -20264,16 +20256,12 @@
          "29"
         ]
        ],
-       "allowed_solids": [
-        1,
-        2
-       ]
+       "required_solids": 2
       }
      }
     ],
     "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
     "allow_solids": [
-     1,
      2
     ]
    },

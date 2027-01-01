@@ -106,6 +106,9 @@ def short_outcome(check, result):
         return "IGES volume differs"
     if reason in ("outside volume differs", "claimed volume differs", "mirrored volume differs"):
         return "volume differs"
+    if reason == "STEP invalid or wrong solid count":
+        solids = check.get("solids")
+        return f"{solids} solids" if isinstance(solids, int) else "wrong solid count"
     if reason in ("STEP invalid or not one solid", "STEP invalid or too many bodies", "STEP invalid"):
         solids = check.get("solids")
         if isinstance(solids, int) and solids != 1:
@@ -169,6 +172,11 @@ def plain_cause(check, result):
         return "the volume the program reports differs from the fixed reference"
     if reason in ("outside volume differs", "mirrored volume differs"):
         return "the exported shape's volume differs from the fixed formula"
+    if reason == "STEP invalid or wrong solid count":
+        solids = check.get("solids")
+        allowed = check.get("allowed") or []
+        return (f"the exported STEP contains {solids} solids where {allowed} are required"
+                if isinstance(solids, int) else "the exported STEP has the wrong number of solids")
     if reason in ("STEP invalid or not one solid", "STEP invalid or too many bodies", "STEP invalid"):
         solids = check.get("solids")
         if solids == 0:

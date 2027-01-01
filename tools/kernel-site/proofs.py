@@ -421,7 +421,7 @@ def hollow_two_skins_proof(step_path, pick):
         "only_planar_face": opened,
         "adjacency": {str(fid): sorted(neighbors) for fid, neighbors in adjacency.items()},
         "components_after_opening_planar_face": [[str(x) for x in comp] for comp in components],
-        "allowed_solids": list(range(1, len(components) + 1)),
+        "required_solids": len(components),
     }
     conclusion = (
         "The solid has three faces: two B-spline skins and one planar annular face. The planar "
@@ -430,7 +430,7 @@ def hollow_two_skins_proof(step_path, pick):
     )
     return {"readings": [{"reading": "pure-Python STEP face adjacency read; no CAD kernel",
                            "facts": facts}],
-            "conclusion": conclusion, "allow_solids": list(range(1, len(components) + 1))}
+            "conclusion": conclusion, "allow_solids": [len(components)]}
 
 
 # ----------------------------------------------------- independent NURBS volume
@@ -692,10 +692,12 @@ def apply_corrections(groups, open_dir):
                     applied[f"wall:{model_id}"] = wall
                 topology_proof = hollow_two_skins_proof(path, item)
                 if topology_proof is not None:
+                    required = topology_proof["allow_solids"][0]
                     item["allow_solids"] = topology_proof["allow_solids"]
                     item["proof"] = topology_proof
+                    word = "two" if required == 2 else str(required)
                     item["method"] = (
-                        "valid one or two solids (the opened planar face is the only join of the two "
+                        f"valid {word} solids (the opened planar face is the only join of the two "
                         "spline skins), volume reduced, outer bounds unchanged")
                     applied[f"hollow:{model_id}"] = topology_proof
             elif op == "round_edge":

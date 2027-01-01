@@ -7379,7 +7379,7 @@
      "kind": "public_op",
      "op": "hollow",
      "model_id": "00003888",
-     "method": "valid one or two solids (the opened planar face is the only join of the two spline skins), volume reduced, outer bounds unchanged",
+     "method": "valid two solids (the opened planar face is the only join of the two spline skins), volume reduced, outer bounds unchanged",
      "expected": 9828385.488785267,
      "tol_rel": 0.0,
      "tol_abs": 0.0,
@@ -7387,7 +7387,7 @@
       "catallax": {
        "pass": true,
        "outcome": "yes",
-       "reason": "valid one or two solids, volume reduced, bounds kept",
+       "reason": "valid 2 solids, volume reduced, bounds kept",
        "cause": "",
        "detail": ""
       },
@@ -7465,16 +7465,12 @@
            "29"
           ]
          ],
-         "allowed_solids": [
-          1,
-          2
-         ]
+         "required_solids": 2
         }
        }
       ],
       "conclusion": "The solid has three faces: two B-spline skins and one planar annular face. The planar face is the only face joining the two skins; the skins share no edge or vertex. Opening that face leaves two disconnected skins, so hollowing produces two separate valid bodies.",
       "allow_solids": [
-       1,
        2
       ]
      },
@@ -7494,7 +7490,6 @@
       "conclusion": "Independent integration of the two cubic B-spline skins gives a solid volume of 9828385.4888 mm3; doubling the quadrature order changes it by 0.000001 mm3. The OpenCASCADE reference 9,849,567.5376 mm3 is 21,182.0488 mm3 (0.2151 %) too high."
      },
      "allow_solids": [
-      1,
       2
      ]
     },

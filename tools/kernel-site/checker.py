@@ -486,8 +486,10 @@ def check_one(case, result, kernel=None):
             return {"pass": False, "reason": "STEP did not read", "detail": str(error)}
         allowed = params.get("allow_solids") or [1]
         if geo["solids"] not in allowed or not geo["valid"]:
-            return {"pass": False, "reason": "STEP invalid or not one solid",
-                    "valid": geo["valid"], "solids": geo["solids"]}
+            reason = ("STEP invalid or not one solid" if allowed == [1]
+                      else "STEP invalid or wrong solid count")
+            return {"pass": False, "reason": reason,
+                    "valid": geo["valid"], "solids": geo["solids"], "allowed": allowed}
         base = expected
         got = geo["volume"]
         if not (got < base * (1.0 - 1e-6) and got > 0.0):
@@ -504,8 +506,8 @@ def check_one(case, result, kernel=None):
             if dif > 1e-2 + 1e-3 * max(eb[3]-eb[0], eb[4]-eb[1], eb[5]-eb[2]):
                 return {"pass": False, "reason": "hollow outer bounds changed",
                         "bbox": geo["bbox"], "expected_bbox": eb, "max_diff": dif}
-        reason = ("valid one or two solids, volume reduced, bounds kept"
-                  if len(allowed) > 1 else "valid single solid, volume reduced, bounds kept")
+        reason = (f"valid {allowed[0]} solids, volume reduced, bounds kept"
+                  if allowed != [1] else "valid single solid, volume reduced, bounds kept")
         return {"pass": True, "reason": reason,
                 "measured_volume": got, "base_volume": base}
     if kind == "hard_spring_plate":

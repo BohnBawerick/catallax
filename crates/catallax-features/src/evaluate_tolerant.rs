@@ -296,6 +296,10 @@ impl numerical_fillet::Context {
             | Operation::Twist { .. }
             | Operation::Bend { .. }
             | Operation::Fill { .. }
+            | Operation::Wrap { .. }
+            | Operation::Imprint { .. }
+            | Operation::FilletVariable { .. }
+            | Operation::FilletG2 { .. }
                 if !self.opened.is_empty() => {}
             _ => return false,
         }
@@ -440,6 +444,69 @@ impl numerical_fillet::Context {
                 let solid = self.solid_of(body, bodies, model, dec)?;
                 let size = edit::Blend::Round(radius.value().to_f64_nearest());
                 solid.blend(edges, size, false, &step.id, dec)?
+            }
+            Operation::Wrap {
+                profile,
+                body,
+                face,
+                mode,
+                height,
+            } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                let height = height.as_ref().map(|h| h.value().clone());
+                opened_steps::wrap(
+                    &source,
+                    &inputs.profiles[profile],
+                    face,
+                    *mode,
+                    height.as_ref(),
+                    &step.id,
+                    dec,
+                )?
+            }
+            Operation::Imprint {
+                target,
+                tool,
+                faces,
+                ..
+            } => {
+                let Some(tool) = tool.as_ref().filter(|_| faces.is_empty()) else {
+                    return Err(Refusal::new(
+                        "imprint.tool",
+                        "Coming soon: a part that is not exact is marked by another body, not yet \
+                         by a path or on chosen faces only",
+                    ));
+                };
+                let target = self.solid_of(target, bodies, model, dec)?;
+                let tool = self.solid_of(tool, bodies, model, dec)?;
+                target.imprint(&tool, dec)?
+            }
+            Operation::FilletVariable { body, edges } => {
+                // A radius that is the same everywhere is an ordinary round.
+                let mut radii = Vec::new();
+                for law in edges {
+                    radii.extend(numerical_fillet::end_radii(&law.radius)?);
+                }
+                let one = radii.first().filter(|one| radii.iter().all(|r| r == *one));
+                let Some(radius) = one else {
+                    return Err(Refusal::new(
+                        "fillet.tolerant-variable",
+                        "Coming soon: a radius that changes along an edge, on a part that is not \
+                         exact",
+                    ));
+                };
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                let selection = catallax_recipe::EdgeSelection::Refs(
+                    edges.iter().map(|law| law.edge.clone()).collect(),
+                );
+                let size = edit::Blend::Round(radius.to_f64_nearest());
+                solid.blend(&selection, size, false, &step.id, dec)?
+            }
+            Operation::FilletG2 { .. } => {
+                return Err(Refusal::new(
+                    "fillet.tolerant-g2",
+                    "Coming soon: a round with continuous curvature, on a part that is not exact",
+                ));
             }
             Operation::Chamfer {
                 body,

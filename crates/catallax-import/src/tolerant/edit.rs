@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
-use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
+use catallax_recipe::{EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
 use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
@@ -481,6 +481,47 @@ impl EditSolid {
             dec,
         )?;
         Ok([judged.pairs, judged.spots, judged.lines])
+    }
+
+    /// The body with its faces cut where another's cross them: the material stays, and
+    /// faces it marks can be chosen apart afterwards.
+    pub fn imprint(&self, tool: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        let Some(mut solid) = boolean::imprinted(&self.solid, &tool.solid, dec)? else {
+            return Err(refuse(
+                "imprint.no-contact",
+                "no face of the body is crossed, so there is nothing to imprint",
+            ));
+        };
+        solid.name.clone_from(&self.solid.name);
+        let (_, kept) = gate::judge(&[self.input()], BooleanKind::Unite, Some(&solid), dec)?;
+        Ok(Self {
+            solid,
+            kept: kept.map(std::sync::Arc::new),
+            copies: None,
+        })
+    }
+
+    /// A point of the one flat face that a pattern names, and the way out of the body
+    /// there. `None` where that face is not flat.
+    pub fn flat_face(
+        &self,
+        pattern: &OriginPattern,
+    ) -> Result<Option<([f64; 3], [f64; 3])>, Refusal> {
+        let mut named = self.solid.faces.iter().filter(|face| {
+            let origins = face.origins.iter();
+            origins.into_iter().any(|origin| pattern.matches(origin))
+        });
+        let (Some(face), None) = (named.next(), named.next()) else {
+            return Err(refuse(
+                "wrap.face",
+                "the wrap's face pattern must match exactly one face of the body",
+            ));
+        };
+        let geom::Surface::Plane(f) = &*face.surface else {
+            return Ok(None);
+        };
+        let out = face.surface.foot(f.o, None).normal;
+        Ok(Some((f.o, if face.same { out } else { out.map(|x| -x) })))
     }
 
     /// Rounds or bevels the edges a selection names, and the edges that run on

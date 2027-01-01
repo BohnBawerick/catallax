@@ -1365,6 +1365,53 @@ pub(crate) fn boolean(
     Ok(all)
 }
 
+/// The first solid with its faces cut where the faces of the second cross them, and
+/// nothing added or taken away. Each lump is taken by itself. `None` where the second
+/// cuts no face of it.
+pub(crate) fn imprinted(
+    target: &Solid,
+    tool: &Solid,
+    dec: &mut Decider,
+) -> Result<Option<Solid>, Refusal> {
+    let mut all = Solid::default();
+    let mut near: Vec<Vec<V>> = target.touches.iter().map(|p| vec![*p]).collect();
+    let mut any = false;
+    for lump in super::write::parts(target, dec)? {
+        let made = as_loose(
+            [&lump, tool],
+            |_| true,
+            &mut near,
+            dec,
+            |loose, near, dec| {
+                let along = (&[][..], &[][..]);
+                let Some(cuts) = cuts(&lump, tool, None, along, loose, near, dec)? else {
+                    return Ok(None);
+                };
+                let mut regions = Vec::new();
+                for (face, across) in cuts.inner[0].iter().enumerate() {
+                    let across: Vec<usize> = across.iter().copied().collect();
+                    regions.extend(cuts.regions(0, face, &across, dec)?);
+                }
+                if regions.len() == lump.faces.len() {
+                    return Ok(None);
+                }
+                let mut out = cuts.edges();
+                out.faces
+                    .extend(regions.iter().map(|region| cuts.face(region)));
+                finish(&mut out, &[&lump, tool], dec)?;
+                Ok(Some(out))
+            },
+        )?;
+        any |= made.is_some();
+        all.append(made.as_ref().unwrap_or(&lump));
+    }
+    if !any {
+        return Ok(None);
+    }
+    touching(&mut all, near, dec)?;
+    Ok(Some(all))
+}
+
 /// Sets where a finished body touches itself: of the places where it may, a
 /// few points for each contact, and of those it had before, the ones at which
 /// separate sheets of its boundary still meet. A step may take a contact away

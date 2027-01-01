@@ -1,8 +1,13 @@
 //! Steps on a body with tolerances that the edit solid has no call of its own for.
 
+use crate::profile::Profile;
 use catallax_import::tolerant::edit::{BooleanKind, EditSolid};
+use catallax_numbers::Rational;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{Origin, Role, StepId};
+use catallax_recipe::{OriginPattern, WrapMode};
+use catallax_shapes::{RPoint3, RVector3};
+use catallax_topology::Model;
 
 /// The prisms of a sweep from its profile up to where it first goes into or comes out of
 /// the body. It is one of two: what the body leaves of the sweep where the profile is
@@ -70,4 +75,77 @@ pub(super) fn up_to_next(
         return Ok(first);
     }
     first.joined_all(&found, dec)
+}
+
+/// A sketch wrapped onto a flat face of a body with tolerances: the prism over the sketch
+/// standing on the face, joined to the body, cut out of it, or marking it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wrap(
+    target: &EditSolid,
+    profile: &Profile,
+    face: &OriginPattern,
+    mode: WrapMode,
+    height: Option<&Rational>,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<EditSolid, Refusal> {
+    let Some((point, out)) = target.flat_face(face)? else {
+        return Err(Refusal::new(
+            "wrap.face",
+            "Coming soon: wrapping onto a face that is not flat, on a part that is not exact",
+        ));
+    };
+    let whole = |x: f64| Rational::from_f64_exact(x);
+    let vector = |v: [f64; 3]| Some(RVector3::new(whole(v[0])?, whole(v[1])?, whole(v[2])?));
+    let unread = || Refusal::new("wrap.face", "the face has no finite place");
+    let (point, out) = (
+        vector(point).ok_or_else(unread)?,
+        vector(out).ok_or_else(unread)?,
+    );
+    let sketch = crate::profile::rational_vector(
+        &profile.pose,
+        &RVector3::new(Rational::zero(), Rational::zero(), Rational::one()),
+    );
+    let slant = sketch.cross(&out).norm_squared().to_f64_nearest();
+    if slant > 1e-18 * sketch.norm_squared().to_f64_nearest() {
+        return Err(Refusal::new(
+            "wrap.sketch-plane",
+            "a wrap onto a plane needs a sketch plane parallel to it",
+        ));
+    }
+    // The sketch is moved along the face's normal onto it.
+    let base = crate::profile::rational_point(&profile.pose, &RPoint3::origin());
+    let to = RVector3::new(&point.x - &base.x, &point.y - &base.y, &point.z - &base.z);
+    let offset = out.scaled(&(&to.dot(&out) / &out.norm_squared()));
+    let along = if sketch.dot(&out).sign() == catallax_numbers::Sign::Positive {
+        Rational::one()
+    } else {
+        -Rational::one()
+    };
+    let mut moved = profile.clone();
+    let place = moved.pose.translation.as_rational().ok_or_else(|| {
+        Refusal::new(
+            "wrap.sketch-plane",
+            "a wrap onto a plane needs a sketch with a rational position",
+        )
+    })?;
+    moved.pose.translation = catallax_shapes::Vector3::from(place.plus(&offset));
+    let (kind, distance) = match (mode, height) {
+        (WrapMode::Emboss, Some(h)) => (Some(BooleanKind::Unite), &along * h),
+        (WrapMode::Deboss, Some(h)) => (Some(BooleanKind::Subtract), -(&along * h)),
+        (WrapMode::Scribe, None) => (None, along.clone()),
+        _ => {
+            return Err(Refusal::new(
+                "wrap.height",
+                "an emboss or a deboss needs a positive height, and a scribe none",
+            ));
+        }
+    };
+    let mut own = Model::default();
+    let sweep = crate::extrude::extrude_with_decider(&mut own, &moved, step, &distance, None, dec)?;
+    let sweep = EditSolid::of_model(&own, sweep, dec)?;
+    match kind {
+        Some(kind) => target.boolean(&sweep, kind, dec),
+        None => target.imprint(&sweep, dec),
+    }
 }

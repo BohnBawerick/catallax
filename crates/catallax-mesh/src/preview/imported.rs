@@ -1200,7 +1200,11 @@ impl<C: SurfaceSamples> Judge<'_, C> {
 /// faces beside it, which go each their own way, would not meet. Each side of the
 /// boundary gets one triangle across to the other way. None where the face is wider
 /// than a drawing shows: each way is drawn within the chord target of its curve.
-fn zipped<F, E>(loops: &[Vec<Node>], mesh: &PreviewMesh<F, E>, chord: f64) -> Option<Vec<[usize; 3]>> {
+fn zipped<F, E>(
+    loops: &[Vec<Node>],
+    mesh: &PreviewMesh<F, E>,
+    chord: f64,
+) -> Option<Vec<[usize; 3]>> {
     let [ring] = loops else { return None };
     let mut points: Vec<usize> = ring.iter().map(|node| node.mesh).collect();
     points.dedup();
@@ -1209,9 +1213,8 @@ fn zipped<F, E>(loops: &[Vec<Node>], mesh: &PreviewMesh<F, E>, chord: f64) -> Op
     }
     let at = |i: usize| mesh.positions[points[i]];
     let far = |from: usize| {
-        (0..points.len()).max_by(|&a, &b| {
-            norm(sub(at(a), at(from))).total_cmp(&norm(sub(at(b), at(from))))
-        })
+        (0..points.len())
+            .max_by(|&a, &b| norm(sub(at(a), at(from))).total_cmp(&norm(sub(at(b), at(from)))))
     };
     let start = far(0)?;
     let end = far(start)?;
@@ -1225,7 +1228,9 @@ fn zipped<F, E>(loops: &[Vec<Node>], mesh: &PreviewMesh<F, E>, chord: f64) -> Op
     other.reverse();
     let keeps = |way: &[usize], beside: &[usize]| {
         way.iter().all(|&i| {
-            beside.windows(2).any(|pair| off_chord(at(i), [at(pair[0]), at(pair[1])]) <= 2.0 * chord)
+            beside
+                .windows(2)
+                .any(|pair| off_chord(at(i), [at(pair[0]), at(pair[1])]) <= 2.0 * chord)
         })
     };
     if one.len() < 2 || other.len() < 2 || !keeps(&one, &other) || !keeps(&other, &one) {
@@ -1238,7 +1243,9 @@ fn zipped<F, E>(loops: &[Vec<Node>], mesh: &PreviewMesh<F, E>, chord: f64) -> Op
             gone.push(gone[gone.len() - 1] + norm(sub(at(pair[1]), at(pair[0]))));
         }
         let whole = gone[gone.len() - 1].max(f64::MIN_POSITIVE);
-        gone.into_iter().map(|gone| gone / whole).collect::<Vec<_>>()
+        gone.into_iter()
+            .map(|gone| gone / whole)
+            .collect::<Vec<_>>()
     };
     let [first, second] = [shares(&one), shares(&other)];
     let (mut i, mut j) = (0, 0);
@@ -1356,10 +1363,11 @@ pub(super) fn finish_face<F: Clone, E>(
                 return Err(failure("source face has no previewable interior"));
             };
             output.shared.add(&zipped);
-            mesh.triangles.extend(zipped.into_iter().map(|vertices| Triangle {
-                vertices,
-                face: output.name.clone(),
-            }));
+            mesh.triangles
+                .extend(zipped.into_iter().map(|vertices| Triangle {
+                    vertices,
+                    face: output.name.clone(),
+                }));
             mesh.faces.push(PreviewFace {
                 face: output.name.clone(),
                 triangles: start..mesh.triangles.len(),

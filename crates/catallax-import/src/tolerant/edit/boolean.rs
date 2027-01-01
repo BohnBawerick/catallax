@@ -1492,17 +1492,10 @@ type OwnContact = (usize, [usize; 2], Section);
 
 impl Cuts<'_> {
     /// The parts that some pieces cut a face into.
-    fn regions(
-        &self,
-        side: usize,
-        face: usize,
-        across: &[usize],
-        dec: &mut Decider,
-    ) -> Result<Vec<Region>, Refusal> {
-        let work = &self.work;
-        let f = &work.reads[side].solid.faces[face];
-        let rows: Vec<Vec<Dart>> = f
-            .loops
+    /// The loops of a face by the pieces of its edges.
+    fn rows(&self, side: usize, face: usize) -> Vec<Vec<Dart>> {
+        let f = &self.work.reads[side].solid.faces[face];
+        f.loops
             .iter()
             .map(|row| {
                 row.iter()
@@ -1525,7 +1518,19 @@ impl Cuts<'_> {
                     .collect()
             })
             .filter(|row: &Vec<Dart>| !row.is_empty())
-            .collect();
+            .collect()
+    }
+
+    fn regions(
+        &self,
+        side: usize,
+        face: usize,
+        across: &[usize],
+        dec: &mut Decider,
+    ) -> Result<Vec<Region>, Refusal> {
+        let work = &self.work;
+        let f = &work.reads[side].solid.faces[face];
+        let rows = self.rows(side, face);
         dec.charge_work(1 + 4 * across.len() as u64)?;
         // Each face of the other body that goes through this one along a
         // piece has the other body's inside on one hand of the piece and its
@@ -1595,11 +1600,21 @@ impl Cuts<'_> {
 
     /// A part of a face as a face.
     fn face(&self, region: &Region) -> Face {
+        // A face that no curve crosses keeps its loops as they are. One may pass
+        // a corner twice, as one round a pole of its surface does, and parting
+        // it there would leave two rings that a reader takes for other faces.
+        let as_it_was = region.loops == self.rows(region.side, region.face);
         Face {
             loops: region
                 .loops
                 .iter()
-                .flat_map(|row| simple_loops(row, &self.work.pieces))
+                .flat_map(|row| {
+                    if as_it_was {
+                        vec![row.clone()]
+                    } else {
+                        simple_loops(row, &self.work.pieces)
+                    }
+                })
                 .map(|row| {
                     row.iter()
                         .map(|d| Use {

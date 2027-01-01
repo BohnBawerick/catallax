@@ -630,6 +630,59 @@ impl<'a> Region<'a> {
         Some((best, near))
     }
 
+    /// What keeps the loops from bounding one face: two that cross, or one that
+    /// crosses itself, one that runs the wrong way round, a hole that is not in the
+    /// face. `None` where they bound it. Loops may touch.
+    pub(crate) fn ill_bounded(&self) -> Option<&'static str> {
+        if self.crosses() {
+            return Some("its boundaries cross");
+        }
+        let Main::Around(main) = &self.main else {
+            return None;
+        };
+        let way = if self.along { 1.0 } else { -1.0 };
+        let holes = || (0..self.walks.len()).filter(|i| !main.contains(i));
+        let &[main] = &main[..] else {
+            return Some("no boundary has the face on its left");
+        };
+        if self.walks[main].round() * way <= 0.0
+            || holes().any(|i| self.walks[i].round() * way > 0.0)
+        {
+            return Some("a boundary runs the wrong way round");
+        }
+        // By most of its places, since it may touch the other.
+        let within = |i: usize, other: usize| {
+            let places = &self.walks[i].outline.places;
+            let held = places.iter();
+            let held = held.filter(|uv| self.encloses(&self.walks[other].outline, **uv));
+            2 * held.count() > places.len()
+        };
+        let lost = holes().any(|i| !within(i, main));
+        if lost || holes().any(|i| holes().any(|k| k != i && within(i, k))) {
+            return Some("a hole is not in the face");
+        }
+        None
+    }
+
+    /// Whether two loops cross, or one crosses itself. Straight sides can where what
+    /// they stand for does not, so those that do are drawn finer.
+    fn crosses(&self) -> bool {
+        let mut drawn = self.drawn();
+        for level in 0..=FINEST {
+            let sides = crossing(&drawn);
+            if sides.is_empty() || level == FINEST {
+                return !sides.is_empty();
+            }
+            for (index, sides) in sides {
+                let Some(closer) = self.closer(index, &drawn[index], &sides) else {
+                    return false;
+                };
+                drawn[index] = Cow::Owned(closer);
+            }
+        }
+        false
+    }
+
     /// Places inside the face, those farthest from the loops first.
     pub(crate) fn spots(&self) -> &[Uv] {
         self.spots.get_or_init(|| self.find_spots())
@@ -995,6 +1048,91 @@ impl<'a> Region<'a> {
         }
         Ok(true)
     }
+}
+
+/// A straight stretch of an outline and the sides it is made of.
+struct Stretch {
+    ends: [Uv; 2],
+    sides: std::ops::Range<usize>,
+}
+
+/// The sides of an outline, with those that go straight on after each other as one:
+/// two edges that cross halfway cross where each has a place of its outline.
+fn stretches(own: &Outline) -> Vec<Stretch> {
+    let mut out: Vec<Stretch> = Vec::new();
+    for (k, pair) in own.places.windows(2).enumerate() {
+        let way = |[a, b]: [Uv; 2]| [b[0] - a[0], b[1] - a[1]];
+        let to = way([pair[0], pair[1]]);
+        if let Some(last) = out.last_mut() {
+            let from = way(last.ends);
+            let size = from[0].hypot(from[1]) * to[0].hypot(to[1]);
+            let (turn, on) = (
+                from[0] * to[1] - from[1] * to[0],
+                from[0] * to[0] + from[1] * to[1],
+            );
+            if turn.abs() <= 1e-12 * size && on >= 0.0 {
+                last.ends[1] = pair[1];
+                last.sides.end = k + 1;
+                continue;
+            }
+        }
+        out.push(Stretch {
+            ends: [pair[0], pair[1]],
+            sides: k..k + 1,
+        });
+    }
+    out
+}
+
+/// The sides of outlines that cross another side, by outline.
+fn crossing(drawn: &Outlines<'_>) -> Sides {
+    let turn = |a: Uv, b: Uv, c: Uv| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let cross = |[a, b]: [Uv; 2], [c, d]: [Uv; 2]| {
+        turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0
+    };
+    let meet = |a: &[[f64; 2]; 2], b: &[[f64; 2]; 2]| {
+        (0..2).all(|i| a[i][0] <= b[i][1] && b[i][0] <= a[i][1])
+    };
+    let own: Vec<Vec<Stretch>> = drawn.iter().map(|own| stretches(own)).collect();
+    // The rectangles of so many stretches after each other.
+    let runs: Vec<Vec<[[f64; 2]; 2]>> = own
+        .iter()
+        .map(|own| {
+            let runs = own.chunks(RUN);
+            runs.map(|run| held(&run.iter().flat_map(|s| s.ends).collect::<Vec<_>>()))
+                .collect()
+        })
+        .collect();
+    let mut found = vec![Vec::new(); drawn.len()];
+    for i in 0..drawn.len() {
+        for k in i..drawn.len() {
+            for (m, a) in runs[i].iter().enumerate() {
+                let from = if i == k { m } else { 0 };
+                for (n, b) in runs[k].iter().enumerate().skip(from) {
+                    if !meet(a, b) {
+                        continue;
+                    }
+                    for (s, one) in own[i].iter().enumerate().skip(m * RUN).take(RUN) {
+                        for (t, two) in own[k].iter().enumerate().skip(n * RUN).take(RUN) {
+                            if (i != k || t > s) && cross(one.ends, two.ends) {
+                                found[i].extend(one.sides.clone());
+                                found[k].extend(two.sides.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let found = found.into_iter().enumerate();
+    found
+        .filter(|(_, sides)| !sides.is_empty())
+        .map(|(index, mut sides)| {
+            sides.sort_unstable();
+            sides.dedup();
+            (index, sides)
+        })
+        .collect()
 }
 
 /// How far a loop may leave the straight side between two places, by where it is half

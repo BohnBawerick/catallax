@@ -3,21 +3,21 @@
 #[path = "../../../catallax-topology/tests/common/tube.rs"]
 pub mod tube;
 
+use crate::parts::within;
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, Rational};
-use catallax_topology::numerical::{self as n, Admission, NumericalOptions};
+use catallax_topology::numerical::FittedBody;
 use tube::q;
 
-fn options() -> NumericalOptions {
-    NumericalOptions {
-        tolerance_mm: q("0.01"),
-        vertex_tolerance_mm: None,
-    }
-}
-
 /// The body's STEP file and the uncertainty it records.
-pub fn written(body: &Admission) -> (Vec<u8>, Rational) {
-    let file = write_fitted(body, None, &mut Decider::default()).unwrap();
+pub fn written(body: &FittedBody) -> (Vec<u8>, Rational) {
+    let file = write_fitted(
+        &body.model,
+        body.body,
+        &body.options.tolerance_mm,
+        &mut Decider::default(),
+    )
+    .unwrap();
     (file.bytes, file.tolerance_mm)
 }
 
@@ -38,9 +38,9 @@ pub fn unstamped(bytes: &[u8]) -> Vec<u8> {
 /// its edges. A spline face with a real gap is taken by neither the certified
 /// import nor the analytic one, so the file opens as a native tolerant body,
 /// the way the R2 rim does.
-pub fn spline_topped_tube() -> Admission {
+pub fn spline_topped_tube() -> FittedBody {
     use catallax_shapes::{BSplineSurface, Point3, RationalPatch, Surface};
-    let mut definition = tube::tube();
+    let mut parts = tube::tube();
     let mut dec = Decider::default();
     let lifted = catallax_numbers::Real::from(q("1.000001"));
     let controls = [(0, 0), (0, 4), (4, 0), (4, 4)]
@@ -56,14 +56,14 @@ pub fn spline_topped_tube() -> Admission {
         &mut dec,
     )
     .unwrap();
-    definition.faces[0].surface =
+    parts.faces[0].surface =
         Surface::BSpline(RationalPatch::new(surface, &mut dec).unwrap().into());
-    for trim in definition.faces[0].loops.iter_mut().flatten() {
+    for trim in parts.faces[0].loops.iter_mut().flatten() {
         for uv in trim.uv.iter_mut().flatten() {
             *uv = uv.clone() / q("4");
         }
     }
-    n::build(definition, options(), &mut dec).unwrap()
+    parts.solid(within("0.01"), &mut dec).unwrap()
 }
 
 /// The file with a curve that lies in the parameters of a face ending a tenth of its

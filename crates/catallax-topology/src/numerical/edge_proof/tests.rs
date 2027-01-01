@@ -1,8 +1,8 @@
 use super::*;
-use crate::Sense;
-use crate::numerical::{Admission, CopyTag, certified_edge_keys};
+use crate::numerical::test_fixture::{bowed_copy, quarter};
+use crate::parts::within;
 use catallax_numbers::Real;
-use catallax_shapes::{Plane, Point3, Vector3};
+use catallax_shapes::{Plane, Point3};
 
 fn q(value: i64) -> Rational {
     Rational::from(value)
@@ -32,43 +32,22 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
         &mut dec,
     )
     .unwrap();
-    let edge = NumericalEdge {
-        key: "bump".into(),
-        curve: Curve::BSpline(spline),
-        vertices: [0, 1],
-        parameters: [q(0), q(1)],
-    };
-    let face = NumericalFace {
-        key: "plane".into(),
-        surface: Surface::Plane(Plane {
-            origin: point(0, 0, 0),
-            normal: Vector3 {
-                x: Real::from(0),
-                y: Real::from(0),
-                z: Real::from(1),
-            },
-            ref_dir: Vector3 {
-                x: Real::from(1),
-                y: Real::from(0),
-                z: Real::from(0),
-            },
-        }),
-        sense: Sense::Same,
-        loops: Vec::new(),
-    };
-    let trim = NumericalTrim {
-        edge: 0,
-        sense: Sense::Reversed,
-        uv: [[q(3), q(0)], [q(0), q(0)]],
-        tag: CopyTag::Independent,
-    };
+    let curve = Curve::BSpline(spline);
+    let [x, zero, up] = [[1, 0, 0], [0, 0, 0], [0, 0, 1]].map(|[x, y, z]| point(x, y, z));
+    let surface = Surface::Plane(Plane {
+        normal: up.minus(&zero),
+        ref_dir: x.minus(&zero),
+        origin: zero,
+    });
     let cancel = AtomicBool::new(false);
     let mut prove = |limit: &Rational, left| {
-        prove_use(
-            &edge,
-            &face,
-            &trim,
-            None,
+        prove_use_on(
+            UseCopies {
+                curve: &curve,
+                surface: &surface,
+                ends: [&q(1), &q(0)],
+                copy: FaceCopyRef::Projected,
+            },
             &(limit * limit),
             &mut Work {
                 left,
@@ -138,8 +117,6 @@ fn the_second_order_bound_spans_only_knots_that_keep_the_slope() {
             curve,
             surface: &surface,
             map: ParameterMap::Native(&pcurve),
-            optimized: true,
-            monotone_uv: false,
         }
         .spline_residual_acceleration(t, dec)
     };
@@ -173,14 +150,9 @@ fn a_carrier_end_row_is_its_own_face_copy() {
         &mut dec,
     )
     .unwrap();
-    let face = NumericalFace {
-        key: "blend".into(),
-        surface: Surface::BSpline(SplineSupport::RationalPatch(
-            RationalPatch::new(carrier.clone(), &mut dec).unwrap(),
-        )),
-        sense: Sense::Same,
-        loops: Vec::new(),
-    };
+    let surface = Surface::BSpline(SplineSupport::RationalPatch(
+        RationalPatch::new(carrier.clone(), &mut dec).unwrap(),
+    ));
     let line = |controls: Vec<Point3>, dec: &mut Decider| {
         BSplineCurve::new(
             1,
@@ -192,12 +164,6 @@ fn a_carrier_end_row_is_its_own_face_copy() {
         .unwrap()
     };
     let pcurve = line(vec![point(0, 0, 0), point(1, 0, 0)], &mut dec);
-    let trim = NumericalTrim {
-        edge: 0,
-        sense: Sense::Same,
-        uv: [[q(0), q(0)], [q(1), q(0)]],
-        tag: CopyTag::Independent,
-    };
     let row = line(
         vec![carrier.controls()[0].clone(), carrier.controls()[2].clone()],
         &mut dec,
@@ -207,14 +173,13 @@ fn a_carrier_end_row_is_its_own_face_copy() {
     let off = line(vec![carrier.controls()[0].clone(), lifted], &mut dec);
     let cancel = AtomicBool::new(false);
     let mut prove = |curve: &BSplineCurve, left| {
-        let edge = NumericalEdge {
-            key: "rail".into(),
-            curve: Curve::BSpline(curve.clone()),
-            vertices: [0, 1],
-            parameters: [q(0), q(1)],
-        };
         prove_use_on(
-            UseCopies::of_trim(&edge, &face, &trim, Some(&pcurve)),
+            UseCopies {
+                curve: &Curve::BSpline(curve.clone()),
+                surface: &surface,
+                ends: [&q(0), &q(1)],
+                copy: FaceCopyRef::Native(&pcurve),
+            },
             &Rational::from_ratio(1, 100).unwrap(),
             &mut Work {
                 left,
@@ -222,7 +187,6 @@ fn a_carrier_end_row_is_its_own_face_copy() {
                 charged: false,
             },
             &mut dec,
-            ProofMode::Boolean,
         )
     };
     assert_eq!(prove(&row, 0), Ok(Rational::zero()));
@@ -230,447 +194,68 @@ fn a_carrier_end_row_is_its_own_face_copy() {
     assert!(prove(&off, 256).unwrap() > Rational::zero());
 }
 
-/// A gap of steady size proved cell by cell from a predicted depth: every
-/// leaf passes as in the plain halving, with fewer cells that only split.
+/// The gap along the cylinder is 3 * 0.006 * t^2 * (1 - t), largest at t = 2/3, between
+/// the places that a check at eighths looks at.
 #[test]
-fn a_sectioned_proof_starts_each_cell_near_its_neighbours_depth() {
-    use catallax_shapes::{BSplineSurface, RationalPatch, SplineSupport};
-    let mut dec = Decider::default();
-    let carrier = BSplineSurface::new(
-        [1, 1],
-        [[0, 0, 1, 1].map(q).to_vec(), [0, 0, 1, 1].map(q).to_vec()],
-        [2, 2],
-        vec![
-            point(0, 0, 0),
-            point(0, 1, 1),
-            point(2, 0, 1),
-            point(2, 1, 0),
-        ],
-        vec![Real::from(1); 4],
-        &mut dec,
-    )
-    .unwrap();
-    let face = NumericalFace {
-        key: "blend".into(),
-        surface: Surface::BSpline(SplineSupport::RationalPatch(
-            RationalPatch::new(carrier, &mut dec).unwrap(),
-        )),
-        sense: Sense::Same,
-        loops: Vec::new(),
-    };
-    let pcurve = BSplineCurve::new(
-        1,
-        [0, 0, 1, 1].map(q).to_vec(),
-        vec![point(0, 0, 0), point(1, 0, 0)],
-        vec![Real::from(1); 2],
-        &mut dec,
-    )
-    .unwrap();
-    // The row (2t, 0, t) with a sine-like wave of 1/1000 in z: a cubic
-    // through the row's ends whose gap changes sign once.
-    let wave = Rational::from_ratio(1, 1000).unwrap();
-    let lifted = |x: i64, z: Rational| {
-        Point3::new(
-            Real::from_rational(Rational::from_ratio(x, 3).unwrap()),
-            Real::from(0),
-            Real::from_rational(z),
-        )
-    };
-    let curve = BSplineCurve::new(
-        3,
-        [0, 0, 0, 0, 1, 1, 1, 1].map(q).to_vec(),
-        vec![
-            point(0, 0, 0),
-            lifted(2, &Rational::from_ratio(1, 3).unwrap() + &wave),
-            lifted(4, &Rational::from_ratio(2, 3).unwrap() - &wave),
-            point(2, 0, 1),
-        ],
-        vec![Real::from(1); 4],
-        &mut dec,
-    )
-    .unwrap();
-    let edge = NumericalEdge {
-        key: "section".into(),
-        curve: Curve::BSpline(curve),
-        vertices: [0, 1],
-        parameters: [q(0), q(1)],
-    };
-    let trim = NumericalTrim {
-        edge: 0,
-        sense: Sense::Same,
-        uv: [[q(0), q(0)], [q(1), q(0)]],
-        tag: CopyTag::Independent,
-    };
-    // Tight enough for several levels of halving.
-    let limit_sq = Rational::from_ratio(86, 1_000_000_000).unwrap();
-    let cancel = AtomicBool::new(false);
-    let mut prove = |mode| {
-        let mut work = Work {
-            left: 1_000_000,
-            cancel: &cancel,
-            charged: false,
-        };
-        let bound = prove_use_on(
-            UseCopies::of_trim(&edge, &face, &trim, Some(&pcurve)),
-            &limit_sq,
-            &mut work,
-            &mut dec,
-            mode,
-        )
-        .unwrap();
-        (bound, 1_000_000 - work.left)
-    };
-    let (plain, plain_cells) = prove(ProofMode::Boolean);
-    let (sectioned, sectioned_cells) = prove(ProofMode::Sectioned);
-    // The largest gap, about 2.9e-4 mm, squared.
-    let gap_sq = Rational::from_ratio(8, 100_000_000).unwrap();
-    for bound in [&plain, &sectioned] {
-        assert!(&gap_sq < bound && bound <= &limit_sq, "{bound}");
-    }
-    assert!(
-        sectioned_cells < plain_cells,
-        "{sectioned_cells} cells against {plain_cells}"
-    );
-}
-
-#[test]
-fn boolean_reads_the_bow_on_an_exact_carrier_edge() {
-    use super::super::{
-        NumericalOptions, build_with_native_trims,
-        test_fixture::{bowed_copy, quarter},
-        tolerance::EntityKind,
-    };
-    let definition = quarter();
-    let (copy, key) = bowed_copy(&definition, "0.006");
-    let mut dec = Decider::default();
-    let body = build_with_native_trims(
-        definition,
-        vec![copy],
-        NumericalOptions::default(),
-        &mut dec,
-    )
-    .unwrap();
-    assert!(body.stored_tolerance(EntityKind::Edge, &key).is_none());
-    let bounds = body.boolean_edge_bounds(&mut dec).unwrap();
-    assert!(bounds.as_map()[key.as_str()] >= Rational::from_ratio(45, 10_000).unwrap());
-}
-
-/// An edge that ordinary admission stored as exact from its samples, left
-/// as it is by a certified rebuild. It is published with the gap proved for
-/// it, and the edges with no gap stay as they were.
-#[test]
-fn an_unchanged_edge_carries_its_proved_bow() {
-    use super::super::{
-        NumericalOptions, build_with_native_trims,
-        test_fixture::{bowed_copy, quarter},
-        tolerance::EntityKind,
-    };
-    let definition = quarter();
-    let (copy, key) = bowed_copy(&definition, "0.006");
-    let mut dec = Decider::default();
-    let body = build_with_native_trims(
-        definition.clone(),
-        vec![copy.clone()],
-        NumericalOptions::default(),
-        &mut dec,
-    )
-    .unwrap();
-    assert!(body.stored_tolerance(EntityKind::Edge, &key).is_none());
-    let bow = Rational::from_ratio(45, 10_000).unwrap();
-    let (smaller, _) = bowed_copy(&definition, "0.001");
-    let other = build_with_native_trims(
-        definition.clone(),
-        vec![smaller],
-        NumericalOptions::default(),
-        &mut dec,
-    )
-    .unwrap();
-    let wrong = other.boolean_edge_bounds(&mut dec).unwrap();
-    let refusal = body
-        .rebuild_with_certified_edges(definition.clone(), vec![copy.clone()], &wrong, &mut dec)
-        .expect_err("a different body's proof must be refused");
-    assert_eq!(refusal.code, "numerical.edge-proof");
-
-    let proved = body.boolean_edge_bounds(&mut dec).unwrap();
-    let next = body
-        .rebuild_with_certified_edges(definition.clone(), vec![copy], &proved, &mut dec)
-        .unwrap();
-    let stored = next
-        .stored_tolerance(EntityKind::Edge, &key)
-        .expect("the bowed rim is not exact");
-    assert!(stored.mm() >= &bow);
-    assert!(certified_edge_keys(next.evidence()).any(|scope| scope == key));
-    for edge in definition.edges.iter().filter(|edge| edge.key != key) {
-        assert_eq!(
-            next.stored_tolerance(EntityKind::Edge, &edge.key),
-            body.stored_tolerance(EntityKind::Edge, &edge.key),
-            "{}",
-            edge.key
-        );
-    }
-}
-
-#[test]
-fn an_edited_body_is_saved_with_its_history() {
-    use super::super::{
-        NumericalOptions, build_with_native_trims,
-        test_fixture::{bowed_copy, quarter},
-    };
-    use catallax_numbers::transfer::{decode, encode};
-
-    let mut dec = Decider::default();
-    let mut definition = quarter();
-    definition.name = "original quarter".into();
-    let (original, _) = bowed_copy(&definition, "0.001");
-    let options = NumericalOptions::default();
-    let source = build_with_native_trims(
-        definition.clone(),
-        vec![original.clone()],
-        options.clone(),
-        &mut dec,
-    )
-    .unwrap();
-    definition.name = "edited quarter".into();
-    let (edited, _) = bowed_copy(&definition, "0.002");
-    let next = source
-        .rebuild_with_native_trims(definition, vec![edited.clone()], options, &mut dec)
-        .unwrap();
-
-    let bytes = encode(&next, &mut dec).unwrap();
-    let decoded: Admission = decode(&bytes, &mut dec).unwrap();
-    assert_eq!(decoded.definition().name, "edited quarter");
-    let [trim] = decoded.native_trims() else {
-        panic!("one native trim must be retained");
-    };
-    assert_eq!(trim.face, edited.face);
-    assert_eq!(trim.edge, edited.edge);
-    assert_eq!(trim.boundary, edited.boundary);
-    assert_eq!(trim.use_index, edited.use_index);
-    assert!(trim.curve.same_definition(&edited.curve));
-    assert_eq!(decoded.counts(), next.counts());
-    assert_eq!(decoded.tolerances().entities, next.tolerances().entities);
-}
-
-#[test]
-fn certified_boolean_admits_a_gap_just_under_the_cap() {
-    use super::super::{
-        NumericalOptions, build, build_with_native_trims,
-        test_fixture::{bowed_copy, quarter},
-        tolerance::EntityKind,
-    };
-
-    let definition = quarter();
-    let (copy, key) = bowed_copy(&definition, "0.0076");
-    let options = NumericalOptions {
-        tolerance_mm: Rational::parse("0.006").unwrap(),
-        vertex_tolerance_mm: Some(Rational::parse("0.01").unwrap()),
-    };
-    let mut dec = Decider::default();
-    let source = build(definition.clone(), options.clone(), &mut dec).unwrap();
-    let ordinary = build_with_native_trims(
-        definition.clone(),
-        vec![copy.clone()],
-        options.clone(),
-        &mut dec,
-    )
-    .expect_err("ordinary admission pads the midpoint gap past the cap");
-    assert_eq!(ordinary.code, "numbers.numerical-tolerance-exceeded");
-
-    let proved = source.boolean_edge_bounds(&mut dec).unwrap();
-    let next = source
-        .rebuild_with_certified_edges(definition, vec![copy], &proved, &mut dec)
-        .unwrap();
-    let certified_bytes = catallax_numbers::transfer::encode(&next, &mut dec).unwrap();
-    let next: Admission = catallax_numbers::transfer::decode(&certified_bytes, &mut dec).unwrap();
-    let stored = next.stored_tolerance(EntityKind::Edge, &key).unwrap().mm();
-    let midpoint_gap = Rational::parse("0.0057").unwrap();
-    assert!(stored >= &midpoint_gap && stored <= &options.tolerance_mm);
-
-    let edge = next
-        .definition()
-        .edges
-        .iter()
-        .find(|edge| edge.key == key)
-        .unwrap();
-    let (index, vertex) = next
-        .definition()
-        .vertices
-        .iter()
-        .enumerate()
-        .find(|(index, _)| !edge.vertices.contains(index))
-        .unwrap();
-    let mut moved = next.definition().vertices[index].position.clone();
-    moved[0] = &moved[0] + &Rational::from_ratio(1, 100_000_000).unwrap();
-    let repaired = next.repair_vertex(&vertex.key, moved, &mut dec).unwrap();
-    assert_eq!(
-        repaired
-            .stored_tolerance(EntityKind::Edge, &key)
-            .unwrap()
-            .mm(),
-        stored
-    );
-}
-
-#[test]
-fn published_bound_covers_the_bow_on_the_second_face() {
-    use super::super::tolerance::EntityKind;
-    use super::super::{
-        NumericalOptions, build,
-        test_fixture::{bowed_copy, quarter},
-    };
-    use catallax_numbers::with_operation_budget;
-
-    let definition = quarter();
-    let (mut copy, key) = bowed_copy(&definition, "0.006");
+fn a_proved_bound_holds_between_places_and_stops_at_the_cap() {
+    let parts = quarter();
+    let (mut copy, key) = bowed_copy(&parts, "0.006");
     let mut controls: Vec<_> = copy.curve.controls().cloned().collect();
     controls[1].y = controls[0].y.clone();
-    copy.curve = BSplineCurve::new(
-        3,
-        copy.curve.knots().to_vec(),
-        controls,
-        copy.curve.weights().cloned().collect(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let index = definition
-        .edges
-        .iter()
-        .position(|edge| edge.key == key)
-        .unwrap();
+    let weights = copy.curve.weights().cloned().collect();
     let mut dec = Decider::default();
-    let body = build(definition.clone(), NumericalOptions::default(), &mut dec).unwrap();
-    let selected = BTreeSet::from([index]);
-    let checked = body
-        .rebuild_with_certified_edges(
-            definition.clone(),
-            vec![copy.clone()],
-            &body.boolean_edge_bounds(&mut dec).unwrap(),
-            &mut dec,
-        )
-        .unwrap();
-    // The axial gap is 3 * 0.006 * t² * (1-t), maximized at t=2/3.
-    let interior_gap = Rational::from_ratio(1, 375).unwrap();
-    let stored = checked.stored_tolerance(EntityKind::Edge, &key).unwrap();
-    let bound = checked.boolean_edge_bounds(&mut dec).unwrap();
-    assert!(bound.as_map()[key.as_str()] >= interior_gap);
-    assert!(stored.mm() >= &interior_gap);
-    let use_bounds = super::super::tolerance::proved_uses(checked.definition(), checked.evidence());
-    for (&(face, _, _), upper) in &use_bounds[&index] {
-        if face == 4 {
-            assert!(upper >= &interior_gap);
-        } else {
-            assert!(upper < &Rational::from_ratio(1, 1_000).unwrap());
-        }
-    }
-    assert_eq!(use_bounds[&index].len(), 2);
-    assert!(certified_edge_keys(checked.evidence()).any(|scope| scope == key));
-
-    let vertex = (0..definition.vertices.len())
-        .find(|i| !definition.edges[index].vertices.contains(i))
-        .unwrap();
-    let vertex = &definition.vertices[vertex];
-    let mut moved = vertex.position.clone();
-    moved[0] = &moved[0] + &Rational::from_ratio(1, 100_000_000).unwrap();
-    let repaired = checked.repair_vertex(&vertex.key, moved, &mut dec).unwrap();
-    assert!(certified_edge_keys(repaired.evidence()).any(|scope| scope == key));
-    assert_eq!(
-        repaired.stored_tolerance(EntityKind::Edge, &key),
-        Some(stored)
-    );
-
-    let (refitted, rows) = checked
-        .refit_face_copies(&Rational::from_ratio(1, 1000).unwrap(), &mut dec)
-        .unwrap();
-    assert!(rows.iter().any(|row| row.edge == key));
-    assert!(certified_edge_keys(refitted.evidence()).any(|scope| scope == key));
-    assert!(refitted.stored_tolerance(EntityKind::Edge, &key).unwrap() < stored);
-
-    let sample_cap = Rational::from_ratio(265, 100_000).unwrap();
-    let grid_max = (0..=8)
-        .map(|i| {
-            let t = Rational::from_ratio(i, 8).unwrap();
-            &Rational::from_ratio(18, 1000).unwrap() * &(&(&t * &t) * &(Rational::one() - t))
-        })
-        .max()
-        .unwrap();
-    assert!(grid_max < sample_cap && sample_cap < interior_gap);
-    let refusal = certified_bounds(
-        &definition,
-        std::slice::from_ref(&copy),
-        &selected,
-        &sample_cap,
-        ProofMode::Boolean,
-        &mut dec,
-    )
-    .unwrap_err();
+    copy.curve =
+        BSplineCurve::new(3, copy.curve.knots().to_vec(), controls, weights, &mut dec).unwrap();
+    let edge = parts.edges.iter().find(|edge| edge.key == key).unwrap();
+    let mut range = edge.parameters.each_ref();
+    range.sort();
+    let asked = [AskedEdge {
+        name: key,
+        curve: &edge.curve,
+        range,
+        copies: vec![(&parts.faces[4].surface, &copy.curve)],
+    }];
+    let share = |n, d| Rational::from_ratio(n, d).unwrap();
+    let largest = share(1, 375);
+    let refusal = proved_gaps(&asked, &share(265, 100_000), &mut dec).unwrap_err();
     assert_eq!(refusal.code, "numerical.edge-proof");
-
-    let before = dec.stats().work;
-    let tight_cap = Rational::from_ratio(268, 100_000).unwrap();
-    let proof = certified_bounds(
-        &definition,
-        std::slice::from_ref(&copy),
-        &selected,
-        &tight_cap,
-        ProofMode::Boolean,
-        &mut dec,
-    )
-    .unwrap();
-    let upper = proof[&index].values().max().unwrap();
-    assert!(upper >= &interior_gap && upper <= &tight_cap);
-    assert!(dec.stats().work > before);
-
-    let (limited, work) = with_operation_budget(1, || {
-        certified_bounds(
-            &definition,
-            &[copy],
-            &selected,
-            &body.options().tolerance_mm,
-            ProofMode::Boolean,
-            &mut dec,
-        )
-    });
+    let cap = share(268, 100_000);
+    let bounds = proved_gaps(&asked, &cap, &mut dec).unwrap();
+    assert!(bounds[0] >= largest && bounds[0] <= cap);
+    let (limited, work) =
+        catallax_numbers::with_operation_budget(1, || proved_gaps(&asked, &cap, &mut dec));
     assert_eq!(limited.unwrap_err().code, "numbers.operation-budget");
     assert!(work.exhausted);
 }
 
 #[test]
-fn public_circle_proof_keeps_its_interval_work_limit() {
-    let definition = super::super::test_fixture::quarter();
-    let (copy, key) = super::super::test_fixture::bowed_copy(&definition, "0.006");
-    let mut dec = Decider::default();
-    let body =
-        super::super::build_with_native_trims(definition, vec![copy], Default::default(), &mut dec)
-            .unwrap();
-    let limit = Tolerance::new(Rational::from_ratio(1, 100).unwrap()).unwrap();
-    let index = body
-        .definition()
-        .edges
-        .iter()
-        .position(|edge| edge.key == key);
-    let (model, solid) = body.solid();
-    let handle = model.edge_handles()[index.unwrap()];
-    let public = prove_edges(model, solid, &limit, 1_000, &AtomicBool::new(false));
-    let edge = public
-        .edges
-        .iter()
-        .find(|edge| edge.edge == EdgeProofKey::Model(handle))
+fn a_copy_off_an_exact_edge_is_proved_or_runs_out_of_work() {
+    let parts = quarter();
+    let (copy, key) = bowed_copy(&parts, "0.006");
+    let body = parts
+        .with(vec![copy])
+        .solid(within("0.01"), &mut Decider::default())
         .unwrap();
-    // Its curve lies on both its faces, so admission left it exact. The copy that
-    // the wall has of it is still off, and that is what is asked.
-    assert!(model.edge(handle).tolerance.is_none());
-    // The edges between flat faces have no gap, whatever this one costs.
-    let none = EdgeProofOutcome::Proved {
-        upper_mm: Rational::zero(),
+    let (model, solid) = (&body.model, body.body);
+    let limit = Tolerance::new(Rational::from_ratio(1, 100).unwrap()).unwrap();
+    let mut edges = model.edges_of_body(solid).into_iter();
+    let edge = edges.find(|e| model.edge_key(*e) == Some(&key)).unwrap();
+    let outcome = |cap| {
+        let report = prove_edges(model, solid, &limit, cap, &AtomicBool::new(false));
+        // The edges between flat faces have no gap, whatever this one costs.
+        let none = EdgeProofOutcome::Proved {
+            upper_mm: Rational::zero(),
+        };
+        assert!(report.edges.iter().any(|edge| edge.outcome == none));
+        let mut edges = report.edges.into_iter();
+        let found = edges.find(|found| found.edge == EdgeProofKey::Model(edge));
+        found.unwrap().outcome
     };
-    assert!(public.edges.iter().any(|edge| edge.outcome == none));
-    assert_eq!(
-        edge.outcome,
-        EdgeProofOutcome::CouldNotProve(EdgeProofFailure::WorkCap)
-    );
-    assert!(body.boolean_edge_bounds(&mut dec).unwrap().as_map()[key.as_str()] <= *limit.mm());
-    let bounds = body.edge_edit_bounds(&mut dec).unwrap();
-    let bound = &bounds.as_map()[key.as_str()];
-    assert!(*bound >= Rational::from_ratio(45, 10_000).unwrap());
-    assert!(bound <= limit.mm());
+    let out = EdgeProofOutcome::CouldNotProve(EdgeProofFailure::WorkCap);
+    assert_eq!(outcome(20), out);
+    let EdgeProofOutcome::Proved { upper_mm } = outcome(100_000) else {
+        panic!("the bow is within the limit");
+    };
+    let bow = Rational::from_ratio(45, 10_000).unwrap();
+    assert!(upper_mm >= bow && upper_mm <= *limit.mm(), "{upper_mm}");
 }

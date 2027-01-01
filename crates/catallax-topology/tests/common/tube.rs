@@ -1,13 +1,11 @@
 //! A square tube: flat walls and a square hole through them.
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::{Curve, Line, Plane, Point3, Surface, Vector3};
-use catallax_topology::{
-    Sense,
-    numerical::{
-        NumericalDefinition, NumericalEdge, NumericalFace, NumericalTrim, NumericalVertex,
-    },
-};
+use catallax_topology::Sense;
 use std::collections::BTreeMap;
+
+use crate::parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
+
 pub fn q(s: &str) -> Rational {
     Rational::parse(s).unwrap()
 }
@@ -34,32 +32,33 @@ fn dot(a: [i64; 3], b: [i64; 3]) -> i64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
 
-pub fn tube() -> NumericalDefinition {
-    let outer = [[0, 0], [4, 0], [4, 4], [0, 4]];
-    let hole = [[1, 1], [1, 3], [3, 3], [3, 1]];
+/// A square block with a square hole through it.
+pub fn tube() -> Parts {
+    perforated(
+        [[0, 0], [4, 0], [4, 4], [0, 4]],
+        &[[[1, 1], [1, 3], [3, 3], [3, 1]]],
+    )
+}
+
+/// A plate one millimetre thick with holes through it.
+pub fn perforated(outer: [[i64; 2]; 4], holes: &[[[i64; 2]; 4]]) -> Parts {
     let at = |p: [i64; 2], z| [p[0], p[1], z];
+    let rings = || std::iter::once(&outer).chain(holes);
     let mut polygons = vec![
-        vec![
-            outer.map(|p| at(p, 1)).to_vec(),
-            hole.map(|p| at(p, 1)).to_vec(),
-        ],
-        vec![
-            outer.into_iter().rev().map(|p| at(p, 0)).collect(),
-            hole.into_iter().rev().map(|p| at(p, 0)).collect(),
-        ],
+        rings()
+            .map(|ring| ring.map(|p| at(p, 1)).to_vec())
+            .collect(),
+        rings()
+            .map(|ring| ring.iter().rev().map(|p| at(*p, 0)).collect())
+            .collect(),
     ];
-    for ring in [outer, hole] {
+    for ring in rings() {
         for i in 0..4 {
             let (a, b) = (ring[i], ring[(i + 1) % 4]);
             polygons.push(vec![vec![at(a, 0), at(b, 0), at(b, 1), at(a, 1)]]);
         }
     }
-    let mut result = NumericalDefinition {
-        name: "square-through-hole".into(),
-        vertices: vec![],
-        edges: vec![],
-        faces: vec![],
-    };
+    let mut result = Parts::default();
     let mut vertices = BTreeMap::new();
     let mut edges = BTreeMap::new();
     let mut dec = Decider::default();
@@ -79,7 +78,7 @@ pub fn tube() -> NumericalDefinition {
                 let ids = ends.map(|p| {
                     *vertices.entry(p).or_insert_with(|| {
                         let index = result.vertices.len();
-                        result.vertices.push(NumericalVertex {
+                        result.vertices.push(PartVertex {
                             key: format!("v{index}"),
                             position: p.map(Rational::from),
                         });
@@ -90,7 +89,7 @@ pub fn tube() -> NumericalDefinition {
                 key.sort();
                 let edge = *edges.entry(key).or_insert_with(|| {
                     let index = result.edges.len();
-                    result.edges.push(NumericalEdge {
+                    result.edges.push(PartEdge {
                         key: format!("e{index}"),
                         curve: Curve::Line(
                             Line::new(point(ends[0]), vector(sub(ends[1], ends[0])), &mut dec)
@@ -101,25 +100,22 @@ pub fn tube() -> NumericalDefinition {
                     });
                     index
                 });
-                boundary.push(NumericalTrim {
-                    tag: catallax_topology::numerical::CopyTag::Independent,
-                    edge,
-                    sense: if result.edges[edge].vertices == ids {
-                        Sense::Same
-                    } else {
-                        Sense::Reversed
-                    },
-                    uv: ends.map(|p| {
-                        [
-                            Rational::from(dot(sub(p, origin), x)),
-                            Rational::from(dot(sub(p, origin), y)),
-                        ]
-                    }),
+                let sense = if result.edges[edge].vertices == ids {
+                    Sense::Same
+                } else {
+                    Sense::Reversed
+                };
+                let uv = ends.map(|p| {
+                    [
+                        Rational::from(dot(sub(p, origin), x)),
+                        Rational::from(dot(sub(p, origin), y)),
+                    ]
                 });
+                boundary.push(PartUse::new(edge, sense, uv));
             }
             trims.push(boundary);
         }
-        result.faces.push(NumericalFace {
+        result.faces.push(PartFace {
             key: format!("f{f}"),
             surface,
             sense: Sense::Same,

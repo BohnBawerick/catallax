@@ -2,6 +2,8 @@
 mod common;
 #[path = "common/elliptic_body.rs"]
 mod elliptic_body;
+#[path = "../../catallax-topology/tests/common/parts.rs"]
+mod parts;
 #[path = "common/selected_ellipse.rs"]
 mod selected_ellipse;
 #[path = "common/shared_curve.rs"]
@@ -19,10 +21,6 @@ use catallax_import::{
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
 use common::{BoxFixture, box_step, r};
-
-fn checks() -> catallax_topology::numerical::NumericalOptions {
-    Default::default()
-}
 
 fn open(source: &str) -> OpenedStep {
     open_within(source, 20_000_000)
@@ -239,14 +237,14 @@ fn selected_elliptical_extrusion_export() {
 
 #[test]
 fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
-    use catallax_import::tolerant::edit::EditSolid;
+    use catallax_import::tolerant::edit::{EditSolid, write_fitted};
     use catallax_shapes::Surface;
 
     let mut dec = Decider::default();
     let period = catallax_numbers::Ball::pi(128).mid() * r("2");
     for shift in [r("0"), r("0.002"), period.clone()] {
-        let mut definition = elliptic_body::definition();
-        let wall = definition
+        let mut parts = elliptic_body::parts();
+        let wall = parts
             .faces
             .iter_mut()
             .find(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
@@ -254,13 +252,8 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
         for point in wall.loops[0].iter_mut().flat_map(|trim| &mut trim.uv) {
             point[0] = &point[0] + &shift;
         }
-        let mut options = checks();
-        options.tolerance_mm = r("0.01");
-        let body = catallax_topology::numerical::build(definition, options, &mut dec).unwrap();
-        let written = EditSolid::of_numerical(&body, &|_| Vec::new(), &mut dec)
-            .unwrap()
-            .publish(&mut dec)
-            .unwrap();
+        let body = parts.solid(parts::within("0.01"), &mut dec).unwrap();
+        let written = write_fitted(&body.model, body.body, &r("0.01"), &mut dec).unwrap();
         // The raw reader test inspects the two curves in the wall that go with the
         // two uses of its seam.
         if let Some(folder) = std::env::var_os("CATALLAX_REPAIR_EVIDENCE")

@@ -345,16 +345,15 @@ fn sub_ulp_guide_turn_moves_the_retained_section_at_large_coordinates() {
     let mut dec = Decider::default();
     let swept = build(&recipe, &mut dec).unwrap();
     assert!(swept.checks().max_motion_endpoint_error_mm.unwrap() < 0.01 / 4.0);
-    let (generated, _, _) = guarded(|| definition(&recipe, &mut dec)).unwrap();
-    let corner = generated
-        .vertices
-        .iter()
-        .filter(|vertex| vertex.position[2] == q(4))
-        .max_by(|a, b| a.position[0].cmp(&b.position[0]))
+    let (generated, _, _) = guarded(|| laid_out(&recipe, &mut dec)).unwrap();
+    let corner = (0..generated.vertices().len())
+        .map(|vertex| generated.position(vertex).unwrap())
+        .filter(|at| at[2] == q(4))
+        .max_by(|a, b| a[0].cmp(&b[0]))
         .unwrap();
-    let x = Real::from(&corner.position[0] - &base);
-    let y = Real::from(&corner.position[1] - &base);
-    assert!(&corner.position[1] - &base > Rational::from_ratio(45, 100).unwrap());
+    let x = Real::from(&corner[0] - &base);
+    let y = Real::from(&corner[1] - &base);
+    assert!(&corner[1] - &base > Rational::from_ratio(45, 100).unwrap());
     let length = Real::from(162_401).sqrt();
     let dx = &x - &(&Real::from(1600) / &length);
     let dy = &y - &(&Real::from(196) / &length);

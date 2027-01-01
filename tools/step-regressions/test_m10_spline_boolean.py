@@ -115,12 +115,6 @@ def cases():
     return rows
 
 
-def largest_record(checks):
-    """The largest sampled distance or stored tolerance among the checks."""
-    return max((Fraction(check['sampled_max_mm']) for check in checks
-                if check['kind'] == 'samples'), default=Fraction(0))
-
-
 def write_questions(path, rows=None, application=False):
     rows = cases() if rows is None else rows
     path.write_text(''.join(json.dumps({
@@ -208,28 +202,24 @@ class M10Outcomes:
         self.assertEqual(step['tolerance_mm'], T2_CAP)
         evidence = step['numerical']['source']
         self.assertEqual(evidence['tolerance_mm'], T2_CAP)
-        checks = evidence['checks']
-        self.assertLessEqual(largest_record(checks), Fraction(T2_CAP), f'{number} source')
-        # Require actual A+ edge-gap records of the body. Each record stores
-        # the measured gap plus error with T4's margin.
-        gaps = [check for check in checks if check['name'].endswith('edge-surface-distance')]
-        self.assertTrue(gaps, f'{number} source has no A+ edge-gap checks')
-        for gap in gaps:
-            self.assertEqual(gap['kind'], 'samples')
-            self.assertTrue(gap['samples'], f'{number} source {gap["scope"]}')
-            self.assertLessEqual(Fraction(gap['sampled_max_mm']), T4_MARGIN * Fraction(T2_TARGET),
-                                 f'{number} source {gap["scope"]}')
+        # The largest tolerance of any edge or corner: its measured gap with
+        # T4's margin. The fits met their target, so it is above nothing else.
+        [measured] = evidence['checks']
+        self.assertEqual(measured['kind'], 'measured')
+        largest = Fraction(measured['largest_mm'])
+        self.assertGreater(largest, 0, f'{number} source')
+        self.assertLessEqual(largest, T4_MARGIN * Fraction(T2_TARGET), f'{number} source')
         # Check once (roadmap 3.0A step 5): the export writes the numbers and
         # records the body's largest entity tolerance plus their rounding
         # error. It does not measure the written values, so there is no
-        # second set of samples. Seventeen digits round far under the fit
+        # second measurement. Seventeen digits round far under the fit
         # target, and the record stays within the class cap plus that.
         self.assertNotIn('emitted', step['numerical'])
         written = step['numerical']['written']
         rounding = Fraction(written['rounding_error_mm'])
         recorded = Fraction(written['recorded_tolerance_mm'])
         self.assertLess(rounding, Fraction(T2_TARGET) / 1000, f'{number} rounding error')
-        self.assertGreaterEqual(recorded, largest_record(gaps) + rounding, f'{number} record')
+        self.assertGreaterEqual(recorded, largest + rounding, f'{number} record')
         self.assertLessEqual(recorded, (Fraction(T2_CAP) + rounding) * (1 + Fraction(1, 10**15)),
                              f'{number} record')
         data = (Path(case['path']) / 'answer.step').read_bytes()

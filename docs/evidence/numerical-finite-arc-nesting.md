@@ -1,10 +1,12 @@
 # Nesting between boundaries of lines and finite arcs
 
+Since 2 January 2027 the one check of bodies with tolerances decides this, on every surface and with no case of its own for arcs ([topology](../pieces/03-topology.md#when-a-solid-with-tolerances-is-valid)). The code described here is gone.
+
 A planar face whose boundaries are lines and finite circular arcs gets a proof that each boundary is simple, that each hole lies inside the outer boundary and that the holes keep apart. The proof refines its arithmetic until every sign it needs is certain, or until the caller's precision cap. Main decided these faces with one 128-bit clearance filter and kept the sampled polygon's admission whenever the filter tied, so below the filter's resolution it admitted an overlapping hole as readily as a disjoint one.
 
 ## What decides nesting
 
-The [polygon tests](../../crates/catallax-topology/src/numerical.rs) still run first and keep their refusals. The [nesting proof](../../crates/catallax-topology/src/numerical/analytic/nesting.rs) then takes every boundary of a planar face made of lines and circular arcs, excluding complete rims. Pairs with a complete rim keep [their own clearance and winding check](numerical-circular-hole-nesting.md).
+The [polygon tests](../../crates/catallax-topology/src/numerical.rs) still run first and keep their refusals. The nesting proof then takes every boundary of a planar face made of lines and circular arcs, excluding complete rims. Pairs with a complete rim keep [their own clearance and winding check](numerical-circular-hole-nesting.md).
 
 The proof reads each boundary as a closed curve. A trim contributes its edge between the edge's own ends, evaluated from the edge. A straight bridge joins each piece's own end to the next piece's own start. Declared UV ends are not points of this curve. The polygon tests use them and the proof does not, so no join needs an identity proof and a displaced declared end cannot move the curve.
 

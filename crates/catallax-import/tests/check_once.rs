@@ -8,6 +8,8 @@
 //! gives each its own.
 #[path = "../../catallax-topology/tests/common/analytic.rs"]
 mod fixture;
+#[path = "../../catallax-topology/tests/common/parts.rs"]
+mod parts;
 #[path = "common/topped_tube.rs"]
 mod topped_tube;
 use catallax_import::{
@@ -17,16 +19,10 @@ use catallax_import::{
 };
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
-use catallax_topology::numerical::{self as n, Admission, NumericalOptions};
+use catallax_topology::numerical::FittedBody;
 use fixture::{q, quarter};
+use parts::within;
 use topped_tube::{spline_topped_tube, unstamped, with_a_short_uv_curve, written};
-
-fn options() -> NumericalOptions {
-    NumericalOptions {
-        tolerance_mm: q("0.01"),
-        vertex_tolerance_mm: None,
-    }
-}
 
 /// Opens under an allowance large enough to count all the work.
 fn open(bytes: &[u8]) -> (OpenedStep, OperationWork) {
@@ -45,9 +41,9 @@ fn open(bytes: &[u8]) -> (OpenedStep, OperationWork) {
 /// The quarter cylinder with one of its side planes ten nanometres off the
 /// edges that bound it. With every face on its edges the written file is
 /// exact; this one has a real gap, so it opens with its tolerance.
-fn gapped_quarter() -> Admission {
-    let mut definition = quarter();
-    let side = definition
+fn gapped_quarter() -> FittedBody {
+    let mut parts = quarter();
+    let side = parts
         .faces
         .iter_mut()
         .find(|face| face.key == "f2")
@@ -56,7 +52,8 @@ fn gapped_quarter() -> Admission {
         panic!("face f2 of the quarter is a plane");
     };
     plane.origin.y = &plane.origin.y + &catallax_numbers::Real::from(q("0.00001"));
-    n::build(definition, options(), &mut Decider::default()).unwrap()
+    let dec = &mut Decider::default();
+    parts.solid(within("0.01"), dec).unwrap()
 }
 
 /// The tolerances of the edges and corners of an opened file's one body.
@@ -121,7 +118,9 @@ fn a_file_with_a_short_curve_on_a_face_is_reopened_with_the_tolerance_it_records
 /// the gap they have, and the others the tolerance the file records.
 #[test]
 fn nothing_binds_the_record_to_the_geometry_under_it() {
-    let body = n::build(quarter(), options(), &mut Decider::default()).unwrap();
+    let body = quarter()
+        .solid(within("0.01"), &mut Decider::default())
+        .unwrap();
     let (bytes, recorded) = written(&body);
     let text = std::str::from_utf8(&bytes).unwrap();
     let entity = |id: &str| -> &str {

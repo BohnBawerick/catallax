@@ -74,17 +74,11 @@ The same placing serves edges and corners that the [fit](#how-a-solid-becomes-ex
 
 ### Multiple numerical face bounds
 
-The retained analytic admission path accepts multiple interior face boundaries
-through the shared numerical builder. Holes must be disjoint, strictly interior
-and not nested. Complete planar circular outer rims and holes receive continuous
-projected-disk clearance checks under the stated tolerance. For a cleared
-complete circular hole next to a boundary with circular arcs, see the
-[arc nesting check and refusal limits](../evidence/numerical-circular-hole-nesting.md#the-decision).
-See the [finite-arc nesting check](../evidence/numerical-finite-arc-nesting.md#what-decides-nesting)
-for planar bounds without a complete circle.
-General curved parameter walks retain their sampled checks.
-The [N02 interface note](../archive/interface-changes/2026-11-14-numerical-trim-sewing.md)
-records the original clearance rules and evidence names.
+A face may have any number of holes. They must lie in the face, apart from each
+other and not one in another. The one check of bodies with tolerances reads the
+face as a region of its surface's parameters and decides that on every surface,
+with lines, arcs and splines alike. See
+[when a solid with tolerances is valid](03-topology.md#when-a-solid-with-tolerances-is-valid).
 
 ### Surface bodies
 

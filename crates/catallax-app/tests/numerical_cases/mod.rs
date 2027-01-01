@@ -1,12 +1,13 @@
 //! Shared real B-rep fixtures for numerical admission and delivery tests.
 #![allow(dead_code)]
 
-use catallax_app::{
-    NumericalDefinition, NumericalEdge, NumericalFace, NumericalTrim, NumericalVertex,
-};
+#[path = "../../../catallax-topology/tests/common/parts.rs"]
+pub mod parts;
+
 use catallax_numbers::{Decider, Rational, Real};
 use catallax_shapes::{BSplineSurface, Curve, Point3, Pose, RationalPatch, Surface, Vector3};
 use catallax_topology::{Loop, Model, Sense};
+use parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
 use std::collections::BTreeMap;
 
 pub fn q(s: &str) -> Rational {
@@ -47,18 +48,14 @@ pub fn roof(delta: &str) -> Surface {
     )
 }
 
-pub fn fixture(delta: &str) -> NumericalDefinition {
+pub fn fixture(delta: &str) -> Parts {
     let mut model = Model::new();
     let body =
         catallax_topology::block(&mut model, [q("1"), q("1"), q("1")], &Pose::identity()).unwrap();
     from_model(&model, body, delta)
 }
 
-pub fn from_model(
-    model: &Model,
-    body: catallax_topology::BodyId,
-    delta: &str,
-) -> NumericalDefinition {
+pub fn from_model(model: &Model, body: catallax_topology::BodyId, delta: &str) -> Parts {
     let vertex_ids = model.vertices_of_body(body);
     let vertex_map: BTreeMap<_, _> = vertex_ids
         .iter()
@@ -70,7 +67,7 @@ pub fn from_model(
         .enumerate()
         .map(|(i, id)| {
             let point = model.geom().position(model.vertex(*id).point);
-            NumericalVertex {
+            PartVertex {
                 key: format!("v{i}"),
                 position: [&point.x, &point.y, &point.z].map(|v| v.as_rational().unwrap()),
             }
@@ -102,7 +99,7 @@ pub fn from_model(
                     .unwrap()
                     / line.dir.norm_squared().as_rational().unwrap()
             });
-            NumericalEdge {
+            PartEdge {
                 key: format!("e{i}"),
                 curve,
                 vertices: ends.map(|v| vertex_map[&v]),
@@ -153,15 +150,10 @@ pub fn from_model(
                             ]
                         }
                     });
-                    NumericalTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        edge: edge_map[&c.edge],
-                        sense: c.sense,
-                        uv,
-                    }
+                    PartUse::new(edge_map[&c.edge], c.sense, uv)
                 })
                 .collect();
-            NumericalFace {
+            PartFace {
                 key: if top {
                     "roof".into()
                 } else {
@@ -177,8 +169,7 @@ pub fn from_model(
             }
         })
         .collect();
-    NumericalDefinition {
-        name: "general-trim-roof".into(),
+    Parts {
         vertices,
         edges,
         faces,

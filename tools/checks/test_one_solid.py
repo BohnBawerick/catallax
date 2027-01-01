@@ -1,12 +1,7 @@
 """One type holds a solid: the Model of catallax-topology.
 
-This check fails when a type that the Model replaces is named in one more file,
-or comes back to a file that no longer names it, and when a type outside
-catallax-topology begins to hold a solid of its own.
-
-one_solid_left.txt lists each file that still names a replaced type. The list
-only gets shorter: `python3 tools/checks/test_one_solid.py --trim` takes out what
-is gone. A name with no line left may not come back anywhere.
+This check fails when a type that the Model replaced is named anywhere, and when a
+type outside catallax-topology begins to hold a solid of its own.
 
 Nor may the calls that drew such a type or read its boundary: any body of the Model
 is drawn by crates/catallax-mesh/src/preview/body.rs and read by
@@ -15,18 +10,21 @@ crates/catallax-mesh/src/skin.rs.
 
 import pathlib
 import re
-import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
 HOME = "catallax-topology/"
-LEFT = pathlib.Path(__file__).with_name("one_solid_left.txt")
 
-# The types that the Model replaces.
+# The types that the Model replaced.
 REPLACED = (
     "NumericalBody",
     "NumericalDefinition",
+    "NumericalEdge",
+    "NumericalFace",
+    "NumericalNativeTrim",
+    "NumericalTrim",
+    "NumericalVertex",
     "SplineSurfaceBody",
     "TolerantBody",
     "TolerantFile",
@@ -133,24 +131,10 @@ def sources():
             yield place, path.read_text()
 
 
-def named():
-    """The replaced types that each file names, as lines of the list."""
-    return {f"{name} {place}" for place, text in sources() for name in NAMED.findall(text)}
-
-
-def left():
-    """The lines of the list, without its comments."""
-    return [line for line in LEFT.read_text().splitlines() if not line.startswith("#")]
-
-
 class OneSolid(unittest.TestCase):
-    def test_a_replaced_type_is_named_in_no_other_file(self):
-        self.assertEqual(sorted(named() - set(left())), [], "use catallax_topology::Model")
-
-    def test_the_list_of_what_is_left_is_no_longer_than_it_has_to_be(self):
-        lines = left()
-        self.assertEqual(lines, sorted(set(lines)))
-        self.assertEqual(sorted(set(lines) - named()), [], "run this file with --trim")
+    def test_a_replaced_type_is_named_nowhere(self):
+        found = [f"{place}: {name}" for place, text in sources() for name in NAMED.findall(text)]
+        self.assertEqual(found, [], "use catallax_topology::Model")
 
     def test_no_other_type_holds_a_solid(self):
         found, known = set(), set()
@@ -197,9 +181,4 @@ enum BodyKind {
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--trim"]:
-        still = named()
-        lines = LEFT.read_text().splitlines()
-        LEFT.write_text("".join(f"{line}\n" for line in lines if line.startswith("#") or line in still))
-    else:
-        unittest.main()
+    unittest.main()

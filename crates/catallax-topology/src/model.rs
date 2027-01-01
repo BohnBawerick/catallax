@@ -75,6 +75,10 @@ pub struct Model {
     pub(crate) face_moves: OrdMap<FaceId, std::sync::Arc<catallax_numbers::Rational>>,
     pub(crate) face_parts: OrdMap<FaceId, u32>,
     pub(crate) traces: OrdMap<CoedgeId, std::sync::Arc<crate::Trace>>,
+    // What a maker says of its entities: see `edit.rs`.
+    pub(crate) vertex_keys: OrdMap<VertexId, std::sync::Arc<String>>,
+    pub(crate) edge_keys: OrdMap<EdgeId, std::sync::Arc<String>>,
+    pub(crate) face_keys: OrdMap<FaceId, std::sync::Arc<String>>,
     pub(crate) body_checks: OrdMap<BodyId, Vec<crate::BodyCheck>>,
     // Where a turned copy came from. It only makes later questions cheaper, so
     // a model read back goes without it.
@@ -122,6 +126,9 @@ impl Default for Model {
             face_moves: OrdMap::new(),
             face_parts: OrdMap::new(),
             traces: OrdMap::new(),
+            vertex_keys: OrdMap::new(),
+            edge_keys: OrdMap::new(),
+            face_keys: OrdMap::new(),
             body_checks: OrdMap::new(),
             placements: OrdMap::new(),
             chart_expansions: OrdMap::new(),
@@ -536,26 +543,6 @@ impl Model {
     /// The body behind a handle.
     pub fn body(&self, id: BodyId) -> &Body {
         self.bodies.get(id)
-    }
-
-    /// Every vertex of the model, in creation order.
-    pub(crate) fn vertex_handles(&self) -> Vec<VertexId> {
-        self.vertices.handles()
-    }
-
-    /// Every face of the model, in creation order.
-    pub(crate) fn face_handles(&self) -> Vec<FaceId> {
-        self.faces.handles()
-    }
-
-    /// Every edge of the model, in creation order.
-    pub(crate) fn edge_handles(&self) -> Vec<EdgeId> {
-        self.edges.handles()
-    }
-
-    /// Every coedge of the model, in creation order.
-    pub(crate) fn coedge_handles(&self) -> Vec<CoedgeId> {
-        self.coedges.handles()
     }
 
     /// Every coedge that uses `e`, in creation order.

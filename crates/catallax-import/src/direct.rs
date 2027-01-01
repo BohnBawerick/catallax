@@ -428,13 +428,18 @@ impl DirectSolid {
         };
         let solid = match &self.material {
             Some(Material::Sewn(sewn)) => {
-                let origins = |key: &str| {
-                    vec![catallax_recipe::Origin {
+                let body = sewn.body();
+                let mut model = body.model.clone();
+                for face in model.faces_of_body(body.body) {
+                    let key = model.face_key(face).unwrap_or_default().into();
+                    let origin = catallax_recipe::Origin {
                         step: step.clone(),
-                        role: catallax_recipe::Role::Imported { key: key.into() },
-                    }]
-                };
-                EditSolid::of_numerical(sewn.body(), &origins, dec)?
+                        role: catallax_recipe::Role::Imported { key },
+                    };
+                    model.set_face_origins(face, vec![origin]);
+                }
+                let within = &body.options.tolerance_mm;
+                EditSolid::of_model_within(&model, body.body, within, dec)?.named(sewn.name())
             }
             _ => {
                 let name = opened.source().bodies()[body].name().to_owned();

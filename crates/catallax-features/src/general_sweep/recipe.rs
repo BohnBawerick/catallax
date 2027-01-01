@@ -1,7 +1,7 @@
 //! Fitted recipe construction. Only admission publishes a body.
 
 use super::*;
-use crate::model_body::{self, ModelBody};
+use crate::model_body::{self, Apart, ModelBody};
 use catallax_recipe::{ElementId, Operation, Origin, PathSegment, Recipe, Role, Step, StepId};
 use catallax_shapes::PointDef;
 use catallax_topology::{Body, BodyId, BodyKind, Edge, Lump, Model, Shell, Vertex};
@@ -47,33 +47,17 @@ impl RecipeCandidate {
     /// `prepare_recipe` and this call; neither stage resets it.
     pub fn admit(self, dec: &mut Decider) -> Result<(RecipeSwept, (Model, BodyId)), Refusal> {
         require_budget()?;
-        let face_origins: BTreeMap<String, Vec<Origin>> = self
-            .model
-            .faces_of_body(self.body)
-            .into_iter()
-            .map(|id| (format!("{id:?}"), self.model.face_origins(id).to_vec()))
-            .collect();
-        let (definition, trims) = crate::numerical_embedding::definition_from_exact_model(
-            &self.model,
-            self.body,
-            self.recipe.name.clone(),
-            &self.options.tolerance_mm,
-            dec,
-        )?;
-        let held = model_body::hold(
-            &self.model,
-            self.body,
-            &definition,
-            &trims,
-            &face_origins,
-            self.options,
-            dec,
-        )?;
+        let within = &self.options.tolerance_mm;
+        let (edit, shells) =
+            crate::numerical_embedding::embedded(&self.model, self.body, within, dec)?;
+        let floor = model_body::floor_mm(&edit)?;
+        let held = model_body::admit(edit, &shells, floor, self.options, Apart::Carried, dec)?;
+        let body = ModelBody::new(Arc::new(self.recipe), held);
         Ok((
             RecipeSwept {
-                body: ModelBody::new(Arc::new(self.recipe), held),
+                face_origins: body.face_origins(),
+                body,
                 checks: self.checks,
-                face_origins,
             },
             (self.model, self.body),
         ))
@@ -237,8 +221,8 @@ impl Context {
             return Ok((body, radius));
         }
         let (id, definition) = authored_definition(recipe, step, &self.tolerance)?;
-        let (definition, checks, roles) = super::definition(&definition, dec)?;
-        let (body, radius) = insert(model, definition, roles, &step.id, Some(&id), dec)?;
+        let (walls, checks, roles) = super::laid_out(&definition, dec)?;
+        let (body, radius) = insert(model, &walls, roles, &step.id, Some(&id), dec)?;
         self.checks.insert(step.id.clone(), checks);
         Ok((body, radius))
     }
@@ -305,9 +289,9 @@ impl Context {
         profiles: &im::OrdMap<StepId, crate::Profile>,
         dec: &mut Decider,
     ) -> Result<(BodyId, Rational), Refusal> {
-        let (definition, checks, roles) =
-            super::guided_loft::definition(recipe, step, profiles, &self.tolerance, dec)?;
-        let (body, radius) = insert(model, definition, roles, &step.id, None, dec)?;
+        let (walls, checks, roles) =
+            super::guided_loft::laid_out(recipe, step, profiles, &self.tolerance, dec)?;
+        let (body, radius) = insert(model, &walls, roles, &step.id, None, dec)?;
         self.checks.insert(step.id.clone(), checks);
         Ok((body, radius))
     }
@@ -361,15 +345,15 @@ pub fn authored_definition(
 
 fn insert(
     model: &mut Model,
-    definition: NumericalDefinition,
+    walls: &BodyEdit,
     roles: Vec<Role>,
     step: &StepId,
     path: Option<&ElementId>,
     dec: &mut Decider,
 ) -> Result<(BodyId, Rational), Refusal> {
     let mut radius = q(0);
-    for face in &definition.faces {
-        if let Surface::BSpline(support) = &face.surface {
+    for face in 0..walls.faces().len() {
+        if let Surface::BSpline(support) = walls.surface(face) {
             for point in support.carrier().controls() {
                 let mut bound = q(0);
                 for value in [&point.x, &point.y, &point.z] {
@@ -380,52 +364,44 @@ fn insert(
             }
         }
     }
-    let vertices: Vec<_> = definition
-        .vertices
-        .iter()
-        .map(|v| {
-            let [x, y, z] = v.position.clone();
-            let point = model.geom_mut().add_point(PointDef::Explicit(Point3::new(
-                x.into(),
-                y.into(),
-                z.into(),
-            )));
-            model.add_vertex(Vertex {
-                point,
-                tolerance: None,
-            })
-        })
-        .collect();
-    let edges: Vec<_> = definition
-        .edges
-        .iter()
-        .map(|e| {
-            let curve = model.geom_mut().add_curve(e.curve.clone());
+    let mut vertices = Vec::with_capacity(walls.vertices().len());
+    for vertex in 0..walls.vertices().len() {
+        let [x, y, z] = walls.position(vertex)?.map(Into::into);
+        let point = PointDef::Explicit(Point3::new(x, y, z));
+        let point = model.geom_mut().add_point(point);
+        vertices.push(model.add_vertex(Vertex {
+            point,
+            tolerance: None,
+        }));
+    }
+    let edges: Vec<_> = (0..walls.edges().len())
+        .map(|edge| {
+            let curve = model.geom_mut().add_curve(walls.curve(edge).clone());
+            let [start, end] = walls.edge_ends(edge).map(|end| Some(vertices[end]));
             model.add_edge(Edge {
                 curve,
                 sense: Sense::Same,
-                start: Some(vertices[e.vertices[0]]),
-                end: Some(vertices[e.vertices[1]]),
+                start,
+                end,
                 tolerance: None,
             })
         })
         .collect();
     let mut faces = Vec::new();
-    for (face, mut role) in definition.faces.into_iter().zip(roles) {
+    for (face, mut role) in roles.into_iter().enumerate() {
         if let Role::Side { path: along, .. } = &mut role {
             *along = path.cloned();
         }
-        let paths = face
-            .loops
-            .into_iter()
+        let paths = walls.uses(face)?.into_iter();
+        let paths = paths
             .map(|lp| lp.into_iter().map(|t| (edges[t.edge], t.sense)).collect())
             .collect();
         // These incidences describe only the fitted rational definition: sides
         // share native rows and cap rows use one exact rational affine plane.
         faces.push(crate::extrude::face(
             model,
-            face.surface,
-            face.sense,
+            walls.surface(face).clone(),
+            walls.sense(face),
             paths,
             None,
             vec![Origin {

@@ -1,24 +1,23 @@
 //! Authored conical bores with positive and signed negative axial charts.
 #[allow(dead_code)]
 #[path = "periodic.rs"]
-pub(super) mod periodic;
+pub mod periodic;
+use crate::parts::Parts;
 use catallax_numbers::{Ball, Decider, Real};
 use catallax_shapes::{Cone, Curve, Point3, Surface, Vector3};
-use catallax_topology::numerical as n;
 use periodic::q;
 
-pub fn positive_bore() -> n::NumericalDefinition {
+pub fn positive_bore() -> Parts {
     tapered_bore(false)
 }
-pub fn negative_height_bore() -> n::NumericalDefinition {
+pub fn negative_height_bore() -> Parts {
     tapered_bore(true)
 }
 
-fn tapered_bore(negative: bool) -> n::NumericalDefinition {
+fn tapered_bore(negative: bool) -> Parts {
     let top = q(if negative { "0.5" } else { "1.5" });
     let apex = q(if negative { "2" } else { "-2" });
     let mut d = periodic::bore();
-    d.name = "authored-conical-bore".into();
     d.vertices[9].position = [top.clone(), q("0"), q("1")];
     for edge in &mut d.edges {
         if edge.key == "rim-1" {

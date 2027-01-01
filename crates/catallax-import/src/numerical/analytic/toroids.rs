@@ -17,25 +17,23 @@ pub(super) fn parameters(
 }
 
 pub(super) fn unwrap_end(
-    curve: &n::NumericalEdge,
+    edit: &BodyEdit,
+    edge: usize,
     face: &crate::Face,
     forward: bool,
     start: &[Rational; 2],
     mut end: [Rational; 2],
     dec: &mut Decider,
 ) -> Result<[Rational; 2], ImportError> {
-    let [a, b] = if forward {
-        curve.parameters.each_ref()
-    } else {
-        [&curve.parameters[1], &curve.parameters[0]]
-    };
+    let [from, to] = edit.parameters(edge);
+    let [a, b] = if forward { [from, to] } else { [to, from] };
     let mut previous = start.clone();
     for i in 1..4 {
         dec.charge_work(1)?;
         let fraction = Rational::from_ratio(i, 4).expect("nonzero denominator");
         let t = a + &(&fraction * &(b - a));
-        let p = curve
-            .curve
+        let p = edit
+            .curve(edge)
             .evaluate(&Ball::from_rational(&t, BITS), dec)?
             .ok_or_else(|| unsupported("torus boundary has no parameter evaluator"))?
             .each_ref()
@@ -86,8 +84,8 @@ fn seams(face: &crate::Face) -> impl Iterator<Item = &crate::OrientedEdge> {
 }
 
 pub(super) fn join_rims(
-    definition: &mut n::NumericalDefinition,
-    loops: &mut Vec<Vec<n::NumericalTrim>>,
+    edit: &mut BodyEdit,
+    loops: &mut Vec<Vec<Placed>>,
     solid: &Solid,
     face: &crate::Face,
     repairs: &mut Vec<NumericalTopologyRepair>,
@@ -102,14 +100,11 @@ pub(super) fn join_rims(
     }
     let first = loops[0][0].clone();
     let mut second = loops[1][0].clone();
-    let rims = [
-        &definition.edges[first.edge],
-        &definition.edges[second.edge],
-    ];
-    if rims
-        .iter()
-        .any(|edge| edge.vertices[0] != edge.vertices[1] || !matches!(edge.curve, Curve::Circle(_)))
-    {
+    let rims = [first.edge, second.edge];
+    if rims.into_iter().any(|edge| {
+        let [start, end] = edit.edge_ends(edge);
+        start != end || !matches!(edit.curve(edge), Curve::Circle(_))
+    }) {
         return Ok(());
     }
     let winding = (0..2)
@@ -136,9 +131,7 @@ pub(super) fn join_rims(
         .into());
     }
     let shift = &first.uv[1][winding] - &second.uv[0][winding];
-    for uv in &mut second.uv {
-        uv[winding] = &uv[winding] + &shift;
-    }
+    second.shift(winding, &shift, dec)?;
     let delta = &second.uv[0][other] - &first.uv[0][other];
     if delta.is_zero() {
         return Err(Refusal::new(
@@ -156,9 +149,7 @@ pub(super) fn join_rims(
     if !positive && delta.sign() != Sign::Negative {
         other_shift = -turn();
     }
-    for uv in &mut second.uv {
-        uv[other] = &uv[other] + &other_shift;
-    }
+    second.shift(other, &other_shift, dec)?;
     // The rims part the ring in two, and the flags of the bounds say which part is the
     // face. An edge that they travel both ways lies in it, and says so too.
     let strip = [&first.uv[0][other], &second.uv[0][other]];
@@ -179,8 +170,8 @@ pub(super) fn join_rims(
             .into());
         }
     }
-    let vertices = [rims[0].vertices[0], rims[1].vertices[0]];
-    let start = &definition.vertices[vertices[0]].position;
+    let vertices = rims.map(|edge| edit.edge_ends(edge)[0]);
+    let start = &edit.position(vertices[0])?;
     let circle = if winding == 0 {
         let offset = a::sub(start, &frame.origin, dec)?;
         let height = a::arithmetic(
@@ -220,37 +211,24 @@ pub(super) fn join_rims(
             ref_dir: vector(&frame.ref_dir),
         }
     };
-    let seam = definition.edges.len();
     let key = format!("derived:{}:torus-iso-seam", face.name);
     repairs.push(NumericalTopologyRepair {
         solid: solid.name.clone(),
         face: face.name.clone(),
-        source_rim_edges: rims.map(|edge| edge.key.clone()),
-        source_vertices: vertices.map(|vertex| definition.vertices[vertex].key.clone()),
+        source_rim_edges: rims.map(|edge| edit.edge_key(edge).to_owned()),
+        source_vertices: vertices.map(|vertex| edit.vertex_key(vertex).to_owned()),
         derived_seam_edge: key.clone(),
         method: "paired_torus_iso_circle/1".into(),
     });
-    definition.edges.push(n::NumericalEdge {
-        key,
-        curve: Curve::Circle(circle),
-        vertices,
-        parameters: [first.uv[1][other].clone(), second.uv[0][other].clone()],
-    });
+    let range = [first.uv[1][other].clone(), second.uv[0][other].clone()];
+    let seam = edit.add_edge(&key, Curve::Circle(circle), vertices, range)?;
+    let up = [first.uv[1].clone(), second.uv[0].clone()];
+    let down = [second.uv[1].clone(), first.uv[0].clone()];
     *loops = vec![vec![
-        first.clone(),
-        n::NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            edge: seam,
-            sense: Sense::Same,
-            uv: [first.uv[1].clone(), second.uv[0].clone()],
-        },
-        second.clone(),
-        n::NumericalTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            edge: seam,
-            sense: Sense::Reversed,
-            uv: [second.uv[1].clone(), first.uv[0].clone()],
-        },
+        first,
+        Placed::straight(seam, Sense::Same, up),
+        second,
+        Placed::straight(seam, Sense::Reversed, down),
     ]];
     Ok(())
 }

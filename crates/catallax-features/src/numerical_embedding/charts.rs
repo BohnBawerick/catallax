@@ -8,18 +8,13 @@ pub(super) fn lift(
     body: BodyId,
     carriers: &[Carrier<'_>],
     edge_ends: &BTreeMap<EdgeId, [usize; 2]>,
-    vertices: &[NumericalVertex],
+    vertices: &[[Rational; 3]],
     uvs: &mut BTreeMap<(usize, usize), Uv>,
     endpoints: &mut BTreeMap<(usize, EdgeId, usize), Uv>,
     tolerances: &Tolerances,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    let point = |vertex: usize| {
-        vertices[vertex]
-            .position
-            .each_ref()
-            .map(Rational::to_f64_nearest)
-    };
+    let point = |vertex: usize| vertices[vertex].each_ref().map(Rational::to_f64_nearest);
     for (index, id) in model.faces_of_body(body).iter().enumerate() {
         let Carrier::Native(surface) = &carriers[index] else {
             continue;

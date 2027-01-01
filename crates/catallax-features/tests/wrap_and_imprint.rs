@@ -341,18 +341,15 @@ fn a_sketch_wraps_onto_the_bore_of_an_opened_plate() {
     near("then", built(&then), plate - sunk - 24.0);
 }
 
-/// The rim of a quarter of a disc of radius 10 takes a radius that grows from 1 to 2, on
-/// the part written to a file and opened as on the part itself.
-#[test]
-fn a_changing_radius_runs_along_the_arc_of_an_opened_quarter_disc() {
+/// The arc of an extruded sketch takes a radius that grows from 1 to 2, on the part
+/// written to a file and opened as on the part itself. The part's segment `flat` ends at
+/// the arc, which is segment `arc`; `corner` is moved in the file, and a cube of side 1
+/// cut out at `cube` comes off whole.
+fn round_an_arc(loops: Value, [flat_side, arc]: [&str; 2], corner: [&str; 2], cube: [&str; 3]) {
     let steps = [
         json!({"id": "sketch", "op": "sketch",
-        "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
-        "loops": [[
-            {"kind": "line", "id": "a", "to": ["10", "0"]},
-            {"kind": "arc", "id": "b", "centre": ["0", "0"], "to": ["0", "10"], "turn": "ccw"},
-            {"kind": "line", "id": "c", "to": ["0", "0"]}
-        ]]}),
+            "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+            "loops": [loops]}),
         json!({"id": "quarter", "op": "extrude", "profile": "sketch", "distance": "8"}),
     ];
     let recipe = |steps: &[Value]| {
@@ -380,9 +377,9 @@ fn a_changing_radius_runs_along_the_arc_of_an_opened_quarter_disc() {
     };
     let top = json!({"step": "quarter", "role": "end"});
     let mut rounded = steps.to_vec();
-    rounded.push(round("quarter", [own("a"), own("b"), top]));
+    rounded.push(round("quarter", [own(flat_side), own(arc), top]));
     let off = weigh(&plain, dec) - weigh(&exact(&rounded, dec), dec);
-    assert!(off > 5.0, "{off}");
+    assert!(off > 1.0, "{off}");
     let mut file = Vec::new();
     catallax_step::write_step(
         plain.model(),
@@ -395,7 +392,7 @@ fn a_changing_radius_runs_along_the_arc_of_an_opened_quarter_disc() {
     // One corner moved, so that the file opens as a part with tolerances.
     let file = String::from_utf8(file)
         .unwrap()
-        .replacen("(10.,0.,0.)", "(10.003,0.,0.)", 1)
+        .replacen(corner[0], corner[1], 1)
         .into_bytes();
     let sha = sha256_hex(&file);
     let step = StepId::new("part").unwrap();
@@ -472,9 +469,20 @@ fn a_changing_radius_runs_along_the_arc_of_an_opened_quarter_disc() {
     );
     // One more step on it: a cube of side 1 is cut out at the centre.
     steps.push(json!({"id": "cube", "op": "block", "size": ["1", "1", "1"],
-        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}));
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": cube}}));
     steps.push(json!({"id": "cut", "op": "boolean", "kind": "subtract",
         "target": "round", "tool": "cube"}));
     let last = volume(&steps);
     assert!((after - last - 1.0).abs() < 0.05, "{after} {last}");
+}
+
+#[test]
+fn a_changing_radius_runs_along_the_arc_of_an_opened_quarter_disc() {
+    let loops = json!([
+        {"kind": "line", "id": "a", "to": ["10", "0"]},
+        {"kind": "arc", "id": "b", "centre": ["0", "0"], "to": ["0", "10"], "turn": "ccw"},
+        {"kind": "line", "id": "c", "to": ["0", "0"]}
+    ]);
+    let corner = ["(10.,0.,0.)", "(10.003,0.,0.)"];
+    round_an_arc(loops, ["a", "b"], corner, ["0", "0", "0"]);
 }

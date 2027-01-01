@@ -492,8 +492,8 @@ fn cut_sliver(
     target.boolean(&sliver, kind, dec)
 }
 
-/// [`round_edge`] for an arc between a flat face and a cylinder: the corner is a slice of
-/// a cylinder, or of a ring round a bore.
+/// [`round_edge`] for an arc between a flat face and a cylinder round a boss: the corner is
+/// a slice of the cylinder.
 fn round_arc(
     target: &EditSolid,
     arc: &RimArc,
@@ -553,9 +553,16 @@ fn round_arc(
     } else {
         -(a0 - a1).rem_euclid(full)
     };
+    // Round a bore, and past a quarter turn, the sliver is one the cut cannot take.
+    if !arc.boss || sweep.abs() > std::f64::consts::FRAC_PI_2 * (1.0 + 1e-9) {
+        return Err(soon(
+            "this round on a part that is not exact is for arcs of a quarter turn or less round a \
+             boss",
+        ));
+    }
     let most = start.max(end);
     let size = 3.0 * most;
-    if !(most < arc.deep * (1.0 - 1e-9) && (!arc.boss || most < 0.5 * arc.radius)) {
+    if !(most < arc.deep * (1.0 - 1e-9) && most < 0.5 * arc.radius) {
         return Err(Refusal::new(
             "fillet.radius-too-large",
             "the round reaches past a face beside the edge",
@@ -582,26 +589,13 @@ fn round_arc(
         [u.to_string(), v.to_string()]
     };
     let (low, high) = (a0, a0 + sweep);
-    let (way, back) = if ccw { ("ccw", "cw") } else { ("cw", "ccw") };
-    let zero = ["0".to_string(), "0".to_string()];
-    let line = |id: &str, to: [String; 2]| json!({"kind": "line", "id": id, "to": to});
-    let bend = |id: &str, to: [String; 2], turn: &str| json!({"kind": "arc", "id": id, "centre": ["0", "0"], "to": to, "turn": turn});
+    let way = if ccw { "ccw" } else { "cw" };
     let r = arc.radius;
-    let loops = if arc.boss {
-        vec![
-            line("a", on(low, r)),
-            bend("b", on(high, r), way),
-            line("c", zero),
-        ]
-    } else {
-        // Round a bore: the ring outside it.
-        vec![
-            line("a", on(low, r)),
-            bend("b", on(high, r), way),
-            line("c", on(high, r + size)),
-            bend("d", on(low, r + size), back),
-        ]
-    };
+    let loops = vec![
+        json!({"kind": "line", "id": "a", "to": on(low, r)}),
+        json!({"kind": "arc", "id": "b", "centre": ["0", "0"], "to": on(high, r), "turn": way}),
+        json!({"kind": "line", "id": "c", "to": ["0", "0"]}),
+    ];
     let number = |x: f64| format!("{:.9}", x);
     let face = |segment: &str| json!({"step": "prism", "role": {"side": {"segment": segment}}});
     let cap = json!({"step": "prism", "role": "start"});

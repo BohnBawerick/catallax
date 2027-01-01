@@ -62,6 +62,9 @@ struct Exporter<'a> {
     seams: usize,
     faces: usize,
     styles: &'a BTreeMap<FaceId, FaceStyle>,
+    /// Edges with a tolerance whose bodies carry no paths on their faces. They
+    /// are written as exact edges are, with their curves alone.
+    pathless: BTreeSet<EdgeId>,
 }
 
 pub(crate) fn prepare(
@@ -72,6 +75,7 @@ pub(crate) fn prepare(
     dec: &mut Decider,
 ) -> Result<(String, IgesReport), IgesError> {
     let mut seen = BTreeSet::new();
+    let mut pathless = BTreeSet::new();
     for body in bodies {
         if !seen.insert(*body) {
             return Err(IgesError::InvalidTopology("duplicate body".into()));
@@ -79,9 +83,15 @@ pub(crate) fn prepare(
         if !model.body(*body).marks.is_empty() {
             return Err(IgesError::UncertifiedModel);
         }
+        // A body opened from a file within tolerances carries no paths until
+        // one is asked of it. It is written as STEP writes it, without them,
+        // and the file states its widest tolerance.
         let faults = model.check(*body);
-        if !faults.is_empty() {
+        if faults.iter().any(|f| f.code != "topology.missing-trace") {
             return Err(IgesError::InvalidTopology(format!("{faults:?}")));
+        }
+        if !faults.is_empty() {
+            pathless.extend(model.edges_of_body(*body));
         }
         // Validate kinds before attempting numeric conversion.
         for f in model.faces_of_body(*body) {
@@ -166,6 +176,7 @@ pub(crate) fn prepare(
         seams: 0,
         faces: 0,
         styles: &appearance.faces,
+        pathless,
     };
     let mut solids = 0;
     let mut surface_shells = 0;
@@ -770,7 +781,7 @@ impl Exporter<'_> {
         }
         let edge = self.model.edge(id).clone();
         let curve = self.model.geom().curve(edge.curve).clone();
-        let measured = edge.tolerance.is_some();
+        let measured = edge.tolerance.is_some() && !self.pathless.contains(&id);
         let fitted = if matches!(curve, Curve::Ellipse(_) | Curve::Intersection(_)) && !measured {
             let (from, to) = if edge.sense == Sense::Same {
                 (edge.start, edge.end)

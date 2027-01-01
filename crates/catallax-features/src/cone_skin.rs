@@ -586,7 +586,7 @@ impl ConeSkin {
         };
         let length = cone.axis.norm_squared().sqrt();
         let axis = cone.axis.scaled(&(&Real::one() / &length));
-        let sine = &cone.slope / &(Real::one() + &cone.slope.square()).sqrt();
+        let sine = &cone.slope / &(&Real::one() + &cone.slope.square()).sqrt();
         let mut limits: Vec<(Real, Real)> = Vec::new();
         let mut lower: Option<Real> = None;
         let mut upper: Option<Real> = None;
@@ -654,7 +654,7 @@ impl ConeSkin {
         for height in candidates {
             let mut value: Option<Real> = None;
             for (slope, intercept) in &limits {
-                let room = &(&(slope * &height)) + intercept;
+                let room = &(slope * &height) + intercept;
                 let replace = match &value {
                     None => true,
                     Some(old) => sign(&(&room - old), dec)? == Sign::Negative,

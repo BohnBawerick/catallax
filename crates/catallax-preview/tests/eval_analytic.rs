@@ -274,8 +274,8 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
         }
         Ok(EvaluationOutcome::Model(result)) => {
             eprintln!("Corpus {id}: model");
-            let model = result.model();
-            for face in model.faces_of_body(result.body()) {
+            let model = result.model().unwrap();
+            for face in model.faces_of_body(result.body().unwrap()) {
                 visit(
                     model.geom().surface(model.face(face).surface),
                     &format!("{face:?}"),

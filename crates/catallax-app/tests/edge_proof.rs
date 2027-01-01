@@ -61,7 +61,8 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
             }
             EvaluatedApplicationOutcome::Model(body) => body
                 .model()
-                .edges_of_body(body.body())
+                .unwrap()
+                .edges_of_body(body.body().unwrap())
                 .into_iter()
                 .map(EdgeProofKey::Model)
                 .collect(),

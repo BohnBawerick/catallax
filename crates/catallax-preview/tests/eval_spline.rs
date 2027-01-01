@@ -451,8 +451,12 @@ fn add_corpus(batch: &mut Batch) {
             }
             EvaluationOutcome::Model(built) => {
                 fitted += 1;
-                let model = built.model();
-                for (index, face) in model.faces_of_body(built.body()).into_iter().enumerate() {
+                let model = built.model().unwrap();
+                for (index, face) in model
+                    .faces_of_body(built.body().unwrap())
+                    .into_iter()
+                    .enumerate()
+                {
                     add_face(
                         batch,
                         id,

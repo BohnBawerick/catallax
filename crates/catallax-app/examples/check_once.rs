@@ -167,7 +167,7 @@ fn main() {
         "{}",
         json!({"measure":"build","part":"owner pocket rim R2","work":build.used,
             "exhausted":build.exhausted,"wall_ms":start.elapsed().as_secs_f64() * 1e3,
-            "faces":result.counts().faces})
+            "faces":result.counts().unwrap().faces})
     );
     let mut written = Vec::new();
     for run in 0..runs {

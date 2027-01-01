@@ -517,8 +517,8 @@ struct Writable<'a> {
 impl<'a> Writable<'a> {
     fn of(built: &'a ModelBody) -> Self {
         Self {
-            model: built.model(),
-            body: built.body(),
+            model: built.model().unwrap(),
+            body: built.body().unwrap(),
             tolerance_mm: built.tolerance_mm(),
             offset: built.offset_bounds(),
             deformation: built.deform_bounds(),

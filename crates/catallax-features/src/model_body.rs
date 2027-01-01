@@ -6,7 +6,7 @@ use crate::{EvaluationCheckpoint, OffsetBounds};
 use catallax_import::tolerant::edit::{EditSolid, Published};
 use catallax_import::tolerant::opened::OpenedStep;
 use catallax_numbers::{Decider, MarkLog, NumericalEvidence, Rational, Real, Refusal};
-use catallax_recipe::{Origin, Recipe};
+use catallax_recipe::{Origin, Recipe, StepId};
 use catallax_shapes::{Point3, PointDef};
 use catallax_topology::numerical::tolerance::BodyFrame;
 use catallax_topology::numerical::{
@@ -25,8 +25,9 @@ use std::sync::Arc;
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct ModelBody {
     recipe: Arc<Recipe>,
-    model: Model,
-    body: BodyId,
+    /// The body as one of a model, where no file holds it.
+    model: Option<Model>,
+    body: Option<BodyId>,
     tolerance_mm: Rational,
     deformation: Option<Arc<DeformBounds>>,
     offset: Option<Arc<OffsetBounds>>,
@@ -41,28 +42,26 @@ pub struct ModelBody {
     /// The exact evaluation, where the body is exact. It is not handed between threads.
     #[transfer(skip)]
     checkpoint: Option<EvaluationCheckpoint>,
-    /// The file the body was written to, or opened from unchanged, where it was.
+    /// The file the body was written to, or opened from unchanged, where one holds it.
+    /// Its models are read from there, and none of its own is kept beside it.
     #[transfer(skip)]
-    file: Option<Arc<FileBody>>,
-}
-
-/// A body as a STEP file holds it.
-#[derive(Debug)]
-pub(crate) struct FileBody {
-    pub(crate) opened: Arc<OpenedStep>,
-    /// The origins of each face, by its name in the opened body.
-    pub(crate) origins: BTreeMap<String, Vec<Origin>>,
-    pub(crate) touches: Vec<[f64; 3]>,
+    opened: Option<Arc<OpenedStep>>,
     /// The written file, where a step changed the body.
-    pub(crate) step: Option<Arc<Vec<u8>>>,
+    #[transfer(skip)]
+    step_file: Option<Arc<Vec<u8>>>,
+    /// The origins of each face, by its name in the opened file.
+    #[transfer(skip)]
+    named: BTreeMap<String, Vec<Origin>>,
+    #[transfer(skip)]
+    touches: Vec<[f64; 3]>,
 }
 
 impl ModelBody {
     pub(crate) fn new(recipe: Arc<Recipe>, held: HeldModel) -> Self {
         Self {
             recipe,
-            model: held.model,
-            body: held.body,
+            model: Some(held.model),
+            body: Some(held.body),
             tolerance_mm: held.options.tolerance_mm,
             deformation: held.deformation,
             offset: held.offset,
@@ -71,7 +70,10 @@ impl ModelBody {
             evidence: None,
             admission: None,
             checkpoint: None,
-            file: None,
+            opened: None,
+            step_file: None,
+            named: BTreeMap::new(),
+            touches: Vec::new(),
         }
     }
 
@@ -80,8 +82,8 @@ impl ModelBody {
         let built = checkpoint.built();
         Self {
             recipe,
-            model: built.model.clone(),
-            body: built.result,
+            model: Some(built.model.clone()),
+            body: Some(built.result),
             tolerance_mm: Rational::zero(),
             deformation: None,
             offset: None,
@@ -90,22 +92,27 @@ impl ModelBody {
             evidence: None,
             admission: None,
             checkpoint: Some(checkpoint),
-            file: None,
+            opened: None,
+            step_file: None,
+            named: BTreeMap::new(),
+            touches: Vec::new(),
         }
     }
 
-    /// A body with stored tolerances, which is held as `body` of `model` and as a file.
+    /// A body with stored tolerances, as a file holds it: `named` are the origins of its
+    /// faces by their names there, and `step_file` is what a step wrote.
     pub(crate) fn filed(
         recipe: Arc<Recipe>,
-        model: Model,
-        body: BodyId,
         tolerance_mm: Rational,
-        file: FileBody,
+        opened: Arc<OpenedStep>,
+        named: BTreeMap<String, Vec<Origin>>,
+        touches: Vec<[f64; 3]>,
+        step_file: Option<Arc<Vec<u8>>>,
     ) -> Self {
         Self {
             recipe,
-            model,
-            body,
+            model: None,
+            body: None,
             tolerance_mm,
             deformation: None,
             offset: None,
@@ -114,8 +121,31 @@ impl ModelBody {
             evidence: None,
             admission: None,
             checkpoint: None,
-            file: Some(Arc::new(file)),
+            opened: Some(opened),
+            step_file,
+            named,
+            touches,
         }
+    }
+
+    /// The models of the body, whatever made it: its own, or one for each lump of the file
+    /// that holds it, read from there the first time it is asked for.
+    pub fn solids(&self, dec: &mut Decider) -> Result<Vec<(&Model, BodyId)>, Refusal> {
+        if let (Some(model), Some(body)) = (&self.model, self.body) {
+            return Ok(vec![(model, body)]);
+        }
+        let Some(opened) = &self.opened else {
+            return Err(Refusal::new(
+                "features.filed-body",
+                "the body's file was not handed over with it",
+            ));
+        };
+        (0..opened.bodies().len())
+            .map(|index| {
+                let solid = opened.solid(index, dec)?;
+                Ok((&solid.model, solid.body))
+            })
+            .collect()
     }
 
     /// The exact evaluation, where the body is exact: later steps go on from it.
@@ -126,20 +156,19 @@ impl ModelBody {
     /// The opened file that holds the body, one entry for each lump, where a file does.
     /// Display, measuring and export can read it as they read any import.
     pub fn opened(&self) -> Option<&Arc<OpenedStep>> {
-        self.file.as_deref().map(|file| &file.opened)
+        self.opened.as_ref()
     }
 
     /// The STEP file the body was written to. `None` where no step wrote one.
     pub fn step_bytes(&self) -> Option<&[u8]> {
-        let file = self.file.as_deref()?;
-        file.step.as_deref().map(Vec::as_slice)
+        self.step_file.as_deref().map(Vec::as_slice)
     }
 
     /// Where the body touches itself, or two of its lumps touch, without a shared edge,
     /// such as two bores that meet along a line: one point for each contact of two faces.
     /// The wall or the gap has no thickness there, so a maker should be told.
     pub fn touches(&self) -> &[[f64; 3]] {
-        self.file.as_deref().map_or(&[], |file| &file.touches)
+        &self.touches
     }
 
     /// The same body with the admission that proved it edge by edge.
@@ -171,12 +200,12 @@ impl ModelBody {
     /// The origins of every face: by its name in [`Self::opened`] where a file holds the
     /// body, and by the key its maker gave it otherwise.
     pub fn face_origins(&self) -> BTreeMap<String, Vec<Origin>> {
-        if let Some(file) = &self.file {
-            return file.origins.clone();
-        }
+        let Some(model) = &self.model else {
+            return self.named.clone();
+        };
         self.face_keys
             .iter()
-            .map(|(face, key)| (key.clone(), self.model.face_origins(*face).to_vec()))
+            .map(|(face, key)| (key.clone(), model.face_origins(*face).to_vec()))
             .collect()
     }
 
@@ -186,13 +215,14 @@ impl ModelBody {
     }
 
     /// The model that holds the body. It may also hold the body as it was
-    /// before a tolerance was stored.
-    pub fn model(&self) -> &Model {
-        &self.model
+    /// before a tolerance was stored. `None` where a file holds the body: ask
+    /// [`Self::solids`].
+    pub fn model(&self) -> Option<&Model> {
+        self.model.as_ref()
     }
 
-    /// The body.
-    pub fn body(&self) -> BodyId {
+    /// The body in [`Self::model`].
+    pub fn body(&self) -> Option<BodyId> {
         self.body
     }
 
@@ -231,15 +261,31 @@ impl ModelBody {
         self.deform_bounds()?.edges.get(self.edge_keys.get(&edge)?)
     }
 
-    /// How many lumps, shells, faces, edges and vertices the body has.
-    pub fn counts(&self) -> EntityCounts {
-        self.model.counts(self.body)
+    /// How many lumps, shells, faces, edges and vertices the body has in its model.
+    /// `None` where a file holds it.
+    pub fn counts(&self) -> Option<EntityCounts> {
+        Some(self.model.as_ref()?.counts(self.body?))
     }
 
     /// The STEP file of the body, written as every solid within a tolerance is,
     /// and opened from the written bytes.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
-        EditSolid::of_model_within(&self.model, self.body, &self.tolerance_mm, dec)?.publish(dec)
+        let solid = match (&self.model, self.body, &self.opened) {
+            (Some(model), Some(body), _) => {
+                EditSolid::of_model_within(model, body, &self.tolerance_mm, dec)?
+            }
+            (_, _, Some(opened)) => {
+                let step = StepId::new("part").expect("a step name");
+                EditSolid::of_opened(opened, &step, None, dec)?
+            }
+            _ => {
+                return Err(Refusal::new(
+                    "features.filed-body",
+                    "the body's file was not handed over with it",
+                ));
+            }
+        };
+        solid.publish(dec)
     }
 }
 

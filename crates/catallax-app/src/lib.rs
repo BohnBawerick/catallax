@@ -225,7 +225,7 @@ impl EvaluatedApplicationBody {
     #[must_use]
     pub fn of(body: &catallax_features::model_body::ModelBody) -> Option<Self> {
         let checkpoint = body.checkpoint()?.clone();
-        let names = body_names(body);
+        let names = body_names(body)?;
         Some(Self { checkpoint, names })
     }
 
@@ -606,10 +606,10 @@ pub fn build_with_opened_without_display(
 }
 
 /// The picking names of a body: the origins of its faces, and the names of its edges and
-/// vertices.
+/// vertices. `None` where a file holds the body, which names its own.
 #[must_use]
-pub fn body_names(body: &catallax_features::model_body::ModelBody) -> Names {
-    result_names(body.model(), body.body())
+pub fn body_names(body: &catallax_features::model_body::ModelBody) -> Option<Names> {
+    Some(result_names(body.model()?, body.body()?))
 }
 
 /// The STEP file of a body, by one call whatever made it: the file a step wrote, the exact
@@ -622,16 +622,17 @@ pub fn body_step(
         return Ok(bytes.to_vec());
     }
     bounded_build(|| {
-        if body.checkpoint().is_none() {
+        let exact = body.checkpoint().map(EvaluationCheckpoint::built);
+        let Some(built) = exact else {
             return body
                 .publish(dec)
                 .map(|file| file.bytes)
                 .map_err(Error::Export);
-        }
+        };
         let mut out = Vec::new();
         catallax_step::write_step(
-            body.model(),
-            &[body.body()],
+            &built.model,
+            &[built.result],
             &Default::default(),
             dec,
             &mut out,

@@ -318,12 +318,12 @@ fn approximate_loft_fillet_reaches_the_ordinary_application_result() {
         result.checkpoint().is_none() && result.opened().is_none(),
         "a fitted body"
     );
-    let model = result.model();
+    let model = result.model().unwrap();
     assert_eq!(
-        model.body(result.body()).kind,
+        model.body(result.body().unwrap()).kind,
         catallax_topology::BodyKind::Solid
     );
-    let faces = model.faces_of_body(result.body());
+    let faces = model.faces_of_body(result.body().unwrap());
     let band = faces
         .iter()
         .find(|face| {

@@ -61,11 +61,11 @@ fn fitted_walls(recipe: &Recipe) -> Arc<ModelBody> {
 }
 
 fn faces(body: &ModelBody) -> Vec<FaceId> {
-    body.model().faces_of_body(body.body())
+    body.model().unwrap().faces_of_body(body.body().unwrap())
 }
 
 fn inner(body: &ModelBody, face: FaceId) -> bool {
-    let origins = body.model().face_origins(face);
+    let origins = body.model().unwrap().face_origins(face);
     origins.iter().any(|o| matches!(o.role, Role::Inner { .. }))
 }
 
@@ -117,7 +117,7 @@ fn ball(value: f64) -> Ball {
 /// thickness within that bound.
 fn check(name: &str, body: &ModelBody, count: usize, fitted: usize, thickness: f64) {
     assert_eq!(faces(body).len(), count, "{name}");
-    let model = body.model();
+    let model = body.model().unwrap();
     let bounds = body
         .offset_bounds()
         .expect("a fitted shell states its bounds");

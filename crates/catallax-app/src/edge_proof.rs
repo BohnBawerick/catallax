@@ -23,9 +23,9 @@ pub fn prove_edge_gaps(
     cancel: &AtomicBool,
 ) -> EdgeProofReport {
     let EvaluatedApplicationOutcome::Model(body) = part;
-    let Some(opened) = body.opened() else {
-        return prove_edges(body.model(), body.body(), limit, work_cap, cancel);
-    };
+    if let (Some(model), Some(body)) = (body.model(), body.body()) {
+        return prove_edges(model, body, limit, work_cap, cancel);
+    }
     // Each body as the file holds it. A body with stored tolerances has its edges
     // measured at samples, so none of them has a whole-edge bound. An import that no
     // step changed may hold bodies that opened exact, and those are proved as they are
@@ -34,6 +34,9 @@ pub fn prove_edge_gaps(
     let mut report = EdgeProofReport {
         edges: Vec::new(),
         work: 0,
+    };
+    let Some(opened) = body.opened() else {
+        return report;
     };
     for index in 0..opened.bodies().len() {
         let left = work_cap.saturating_sub(report.work);

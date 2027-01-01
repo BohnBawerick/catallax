@@ -753,7 +753,7 @@ impl<'a> Region<'a> {
                     // Between two loops with different rooms the place farthest from
                     // what either takes is not in the middle.
                     let free = wide - before - after;
-                    if free > 0.0 && before != after {
+                    if free > 0.0 && (before - after).abs() > 0.0 {
                         uv[along] = from + (before + 0.48 * free) / slope;
                     }
                     if half > 0.0 {

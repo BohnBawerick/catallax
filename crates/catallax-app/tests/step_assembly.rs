@@ -46,6 +46,7 @@ fn parts() -> [Vec<u8>; 2] {
 
 fn part(name: &str, number: &str, step: &[u8], colour: Option<[f64; 3]>) -> StepDefinition {
     StepDefinition {
+        product: None,
         name: name.into(),
         part_number: number.into(),
         content: StepContent::Part {
@@ -57,6 +58,7 @@ fn part(name: &str, number: &str, step: &[u8], colour: Option<[f64; 3]>) -> Step
 
 fn group(name: &str, number: &str, components: Vec<StepComponent>) -> StepDefinition {
     StepDefinition {
+        product: None,
         name: name.into(),
         part_number: number.into(),
         content: StepContent::Assembly(components),

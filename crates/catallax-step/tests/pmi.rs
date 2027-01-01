@@ -2699,6 +2699,47 @@ fn mutate(file: &str, from: &str, to: &str) -> String {
     file.replacen(from, to, 1)
 }
 
+/// NIST's D2MI files list a symmetric tolerance's bounds upper first and give the degree to
+/// thirteen digits.
+#[test]
+fn the_bounds_and_the_degree_other_writers_state_are_read() {
+    let (part, roles) = planar_fixture("10", "2", "2");
+    let mut pmi = planar_pmi(&roles);
+    if let ItemKind::Width { limits, .. } = &mut pmi.items[0].kind {
+        *limits = Some(Limits::Deviations {
+            lower: q("-0.1"),
+            upper: q("0.1"),
+        });
+    }
+    let (file, report) = write(&part, &pmi);
+    let bounds = line_with(&file, &["=TOLERANCE_VALUE("]);
+    let record = file
+        .lines()
+        .find(|line| line.starts_with(&format!("{bounds}=")))
+        .unwrap();
+    let (lower, upper) = record
+        .split_once("TOLERANCE_VALUE(")
+        .and_then(|(_, rest)| rest.strip_suffix(");"))
+        .and_then(|fields| fields.split_once(','))
+        .unwrap();
+    let swapped = format!("{bounds}=TOLERANCE_VALUE({upper},{lower});");
+    let factor = line_with(&file, &["=PLANE_ANGLE_MEASURE_WITH_UNIT("]);
+    let degree = file
+        .lines()
+        .find(|line| line.starts_with(&format!("{factor}=")))
+        .unwrap();
+    let (before, after) = degree.split_once("PLANE_ANGLE_MEASURE(").unwrap();
+    let after = after.split_once(')').unwrap().1;
+    let shorter = format!("{before}PLANE_ANGLE_MEASURE(1.745329251994E-02){after}");
+
+    let other = mutate(&mutate(&file, record, &swapped), degree, &shorter);
+
+    assert_eq!(
+        sorted(read_planar(&other, &report)),
+        sorted(read_planar(&file, &report))
+    );
+}
+
 /// The entity number of the one line holding all of `parts`.
 fn line_with(file: &str, parts: &[&str]) -> String {
     let lines: Vec<&str> = file

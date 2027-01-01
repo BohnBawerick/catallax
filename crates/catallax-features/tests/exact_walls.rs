@@ -52,14 +52,11 @@ fn outcome_volume(recipe: &Recipe) -> (f64, bool) {
         &OpenedFiles::new(),
         &mut Decider::default(),
     ) {
-        Ok(EvaluationOutcome::Model(body)) => {
-            if let Some(opened) = body.opened() {
-                let (weighed, _) = weigh_opened(opened, 0, 1e-9, &mut Decider::default()).unwrap();
-                return (weighed.volume.value, true);
-            }
+        Ok(EvaluationOutcome::Model(done)) if done.checkpoint().is_some() => {
+            let built = done.checkpoint().expect("matched as exact").built();
             let mass = catallax_measure::mass_properties(
-                body.model().unwrap(),
-                body.body().unwrap(),
+                &built.model,
+                built.result,
                 &Default::default(),
                 &mut Decider::default(),
             )
@@ -68,7 +65,35 @@ fn outcome_volume(recipe: &Recipe) -> (f64, bool) {
             .volume;
             (
                 0.5 * (mass.lo.to_f64_nearest() + mass.hi.to_f64_nearest()),
-                !body.tolerance_mm().is_zero(),
+                false,
+            )
+        }
+        Ok(EvaluationOutcome::Model(done)) if done.opened().is_some() => (
+            weigh_opened(
+                done.opened().expect("matched as filed"),
+                0,
+                1e-9,
+                &mut Decider::default(),
+            )
+            .unwrap()
+            .0
+            .volume
+            .value,
+            true,
+        ),
+        Ok(EvaluationOutcome::Model(model)) => {
+            let mass = catallax_measure::mass_properties(
+                model.model().expect("no file holds it"),
+                model.body().expect("no file holds it"),
+                &Default::default(),
+                &mut Decider::default(),
+            )
+            .unwrap()
+            .value
+            .volume;
+            (
+                0.5 * (mass.lo.to_f64_nearest() + mass.hi.to_f64_nearest()),
+                true,
             )
         }
         Err(error) => panic!("expected a built body, got {error:?}"),

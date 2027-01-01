@@ -853,6 +853,8 @@ struct Even<'a, C> {
     lengths: Uv,
     /// Where it turns sharply along each axis, in order and on the grid.
     creases: [Vec<f64>; 2],
+    /// The ends of each axis at which the surface can turn sharply and go on, on the grid.
+    sharp: [Vec<f64>; 2],
 }
 
 impl<C: SurfaceSamples> Even<'_, C> {
@@ -870,6 +872,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
             grid: [0.0; 2],
             lengths: [0.0; 2],
             creases: [Vec::new(), Vec::new()],
+            sharp: [Vec::new(), Vec::new()],
         };
         let mut chords = [0.0; 2];
         for axis in 0..2 {
@@ -915,7 +918,9 @@ impl<C: SurfaceSamples> Even<'_, C> {
             // The two ends of a turn are one place.
             lines.dedup();
             lines.retain(|line| ends[0] < *line && *line < ends[1]);
+            let sharp: Vec<f64> = carrier.turning_ends(axis).map(line).collect();
             even.creases[axis] = lines;
+            even.sharp[axis] = sharp;
         }
         Ok(even)
     }
@@ -1064,6 +1069,18 @@ impl<C: SurfaceSamples> SurfaceSamples for Even<'_, C> {
             let on = (uv[axis] / self.grid[axis]).round() * self.grid[axis];
             if on.is_finite() { on } else { uv[axis] }
         })
+    }
+    fn sharp(&self, uv: Uv) -> u8 {
+        let near = self.near();
+        let mut on = 0;
+        for axis in 0..2 {
+            for (end, at) in self.sharp[axis].iter().enumerate() {
+                if (at - uv[axis]).abs() <= near[axis] {
+                    on |= 1 << (2 * axis + end);
+                }
+            }
+        }
+        on
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         self.carrier.position(self.source(uv), dec)

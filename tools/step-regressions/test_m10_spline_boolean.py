@@ -228,19 +228,6 @@ class M10Outcomes:
         data = (Path(case['path']) / 'answer.step').read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), step['sha256'])
         self.assertIn(b'complete_body_bound=unestablished', data)
-        if number in TOP_CASES:
-            self.assertEqual(manifest['proof'], 'numerical')
-            self.assertEqual(manifest['category'], 'approximate')
-            selected = manifest['numerical']['work_stages']
-            boolean = [op for op in operations if op['operation'] == 'numerical-boolean']
-            self.assertEqual([op['status'] for op in boolean], ['answered'])
-            self.assertEqual(sum(selected.values()), boolean[0]['work']['used'])
-            for stage in ['numerical-step-definition', 'numerical-step-feature-search', 'numerical-native-admission',
-                          'numerical-step-payload']:
-                self.assertEqual([op['status'] for op in operations if op['operation'] == stage],
-                                 ['answered'])
-            self.assertFalse(any(op['operation'] == 'step' for op in operations))
-            return
         construction = [op for op in operations if op['id'] == 'cut'
                         and op['operation'] in ('boolean', 'extrude_through')]
         self.assertEqual([op['status'] for op in construction], ['answered'])

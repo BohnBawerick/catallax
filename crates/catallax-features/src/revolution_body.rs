@@ -505,7 +505,7 @@ mod tests {
         println!("{:?}", body.model.counts(body.body));
         let mut dec = Decider::default();
         let (written, work) = with_operation_budget(200_000_000, || {
-            write_fitted(&body.model, body.body, &q("1/100000"), &mut dec)
+            write_fitted(&body.model, body.body, "", &q("1/100000"), &mut dec)
         });
         println!("step work {}", work.used);
         let written = written.unwrap_or_else(|refusal| panic!("{refusal:?}"));

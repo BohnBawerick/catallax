@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use catallax_features::{Built, evaluate};
+use catallax_features::{BuildError, Built, evaluate};
 use catallax_numbers::{Decider, Outcome, Rational, with_operation_budget};
 use catallax_recipe::{Origin, Recipe, Role, StepId};
 use catallax_shapes::RPoint3;
@@ -105,8 +105,16 @@ fn both_caps_produce_two_slabs_and_coincident_cavity_limits_keep_the_source() {
     assert_eq!(built.model.body(built.result).lumps.len(), 2);
     for thickness in ["2", "3", "4", "5"] {
         source["steps"][2]["thickness"] = json!(thickness);
-        let built = build(&source);
-        volume(&built, "192/5");
+        let recipe = Recipe::parse(&source.to_string()).unwrap();
+        let Err(BuildError::Geometry { refusal, .. }) = evaluate(&recipe, &mut Decider::default())
+        else {
+            panic!("a wall that leaves no cavity must refuse");
+        };
+        assert_eq!(refusal.code, "tolerant.too-thick");
+        assert!(
+            refusal.detail.contains("the largest that works is 2 mm"),
+            "{refusal:?}"
+        );
     }
 }
 

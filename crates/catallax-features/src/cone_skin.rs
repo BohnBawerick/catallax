@@ -568,6 +568,110 @@ impl ConeSkin {
         surfaces
     }
 
+    /// The largest inward distance that still leaves material, when every
+    /// face is kept and the caps are square to the axis.
+    pub fn largest_wall(&self, open: &[bool], dec: &mut Decider) -> Result<Option<Real>, Refusal> {
+        if open.len() != self.faces.len() || open.iter().any(|opened| *opened) {
+            return Ok(None);
+        }
+        let Some(cone) = self.faces.iter().find_map(|face| match &face.surface {
+            Surface::Cone(cone) => Some(cone),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let length = cone.axis.norm_squared().sqrt();
+        let axis = cone.axis.scaled(&(&Real::one() / &length));
+        let sine = &cone.slope / &(&Real::one() + &cone.slope.square()).sqrt();
+        let mut limits: Vec<(Real, Real)> = Vec::new();
+        let mut lower: Option<Real> = None;
+        let mut upper: Option<Real> = None;
+        for face in &self.faces {
+            match &face.surface {
+                Surface::Cone(_) => limits.push((sine.clone(), Real::zero())),
+                Surface::Cylinder(cylinder) => {
+                    limits.push((Real::zero(), cylinder.radius()));
+                }
+                Surface::Plane(plane) => {
+                    if sign(&plane.normal.cross(&axis).norm_squared(), dec)? != Sign::Zero {
+                        return Ok(None);
+                    }
+                    let side = sign(&plane.normal.dot(&axis), dec)?;
+                    let height = plane.origin.minus(&cone.apex).dot(&axis);
+                    if side == Sign::Positive {
+                        limits.push((Real::from_i64(-1), height.clone()));
+                        let replace = match &upper {
+                            None => true,
+                            Some(old) => sign(&(&height - old), dec)? == Sign::Negative,
+                        };
+                        if replace {
+                            upper = Some(height);
+                        }
+                    } else if side == Sign::Negative {
+                        limits.push((Real::one(), -&height));
+                        let replace = match &lower {
+                            None => true,
+                            Some(old) => sign(&(&height - old), dec)? == Sign::Positive,
+                        };
+                        if replace {
+                            lower = Some(height);
+                        }
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        let low = lower.unwrap_or_else(Real::zero);
+        let Some(high) = upper else {
+            return Ok(None);
+        };
+        if sign(&(&high - &low), dec)? != Sign::Positive {
+            return Ok(None);
+        }
+        let mut candidates = vec![low.clone(), high.clone()];
+        for i in 0..limits.len() {
+            for j in i + 1..limits.len() {
+                let difference = &limits[i].0 - &limits[j].0;
+                if sign(&difference, dec)? == Sign::Zero {
+                    continue;
+                }
+                let height = &(&limits[j].1 - &limits[i].1) / &difference;
+                if sign(&(&height - &low), dec)? == Sign::Negative
+                    || sign(&(&high - &height), dec)? == Sign::Negative
+                {
+                    continue;
+                }
+                candidates.push(height);
+            }
+        }
+        let mut best: Option<Real> = None;
+        for height in candidates {
+            let mut value: Option<Real> = None;
+            for (slope, intercept) in &limits {
+                let room = &(slope * &height) + intercept;
+                let replace = match &value {
+                    None => true,
+                    Some(old) => sign(&(&room - old), dec)? == Sign::Negative,
+                };
+                if replace {
+                    value = Some(room);
+                }
+            }
+            if let Some(room) = value {
+                let replace = match &best {
+                    None => true,
+                    Some(old) => sign(&(&room - old), dec)? == Sign::Positive,
+                };
+                if replace {
+                    best = Some(room);
+                }
+            }
+        }
+        Ok(best)
+    }
+
     /// Exact coordinate extrema of the finite sections and retained apex.
     /// This is a query, not work performed while constructing a part.
     pub fn bounds(&self, dec: &mut Decider) -> Result<[[Real; 2]; 3], Refusal> {

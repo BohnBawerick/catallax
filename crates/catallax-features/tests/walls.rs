@@ -329,7 +329,8 @@ fn a_wall_too_thick_names_the_place_and_the_largest() {
     let (code, detail) = built(&[cage("grip"), shell("form", "2", &[])]).unwrap_err();
     assert_eq!(code, "tolerant.too-thick");
     assert!(
-        detail.contains("curved too tightly at (-12.2") && detail.contains("works is 1.7"),
+        detail.contains("curved too tightly at (-12.2")
+            && detail.contains("no wall thicker than 1.83 mm is proved to work"),
         "{detail}"
     );
     let part = solid(&[block("part", [[0.0; 3], [30.0, 20.0, 6.0]])]);

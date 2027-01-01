@@ -308,6 +308,9 @@ fn examples() -> Vec<(&'static str, Way, Example)> {
         ),
         ("boolean", Exact, own(vec![cube(), peg("t"), cut()])),
         ("boolean", Within, own(vec![cone(), ball(), cut()])),
+        // A flat takes a side off a ring: one closed cut, or two round the tube.
+        ("boolean", Exact, own(vec![ring(), flat("9/2"), cut()])),
+        ("boolean", Within, own(vec![ring(), flat("3"), cut()])),
         ("imprint", Exact, own(vec![cube(), peg("t"), mark()])),
         ("imprint", Within, part(vec![peg("t"), mark()])),
         ("split", Exact, own(vec![cube(), half()])),

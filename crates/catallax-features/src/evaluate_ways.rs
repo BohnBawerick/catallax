@@ -8,7 +8,9 @@
 //! 2. with the faces that no exact surface gives fitted: a round, a shell or an
 //!    inward offset ([`Way::Fitted`]);
 //! 3. within a stated tolerance, as on a part of a file
-//!    ([`numerical_fillet::Context::edited_step`]).
+//!    ([`numerical_fillet::Context::edited_step`]), where
+//!    [`numerical_fillet::Context::goes_on`] says so: every step that edits a
+//!    body.
 //!
 //! A way says no before it builds: at the selection, the kinds of the faces or
 //! the meeting of two surfaces. So a no costs next to nothing. What each
@@ -236,6 +238,9 @@ pub(super) fn own_fault(refusal: &Refusal) -> bool {
             | "chamfer.ambiguous-order"
             | "chamfer.conflicting-distances"
             | "fillet.non-positive-radius"
+            // The exact side proves the edge shorter than the setback, by what
+            // no construction in floating point can see.
+            | "fillet.setback-too-long"
             | "chamfer.non-positive-distance"
             | "distance.non-positive-thickness"
             | "import.invalid-decision"
@@ -263,6 +268,15 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
     // What a step asks that contradicts itself is so whoever finds it.
     if within.undecided().is_some() || own_fault(&within) {
         return within;
+    }
+    // Where the exact builders know what the round runs into or how large it
+    // may be, that is what the caller can act on: their refusal stands as it
+    // is, and what the other construction found is kept as its cause.
+    if ["; reaches face ", "; radius limit "]
+        .iter()
+        .any(|known| exact.detail.contains(known))
+    {
+        return exact.with_cause(within);
     }
     if within.code == catallax_import::tolerant::edit::TOO_THICK {
         if exact.code == within.code {

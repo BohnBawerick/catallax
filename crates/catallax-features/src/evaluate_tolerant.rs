@@ -243,35 +243,22 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    /// Whether a step on exact bodies that has no exact construction goes on
-    /// within a stated tolerance. A cut and a hole do on any body; the other steps do on
-    /// one that came from a file the caller has opened, by way of any steps.
+    /// Whether a step that the exact construction refuses goes on within a
+    /// stated tolerance. Every step that edits a body does, on any body.
     pub(super) fn goes_on(&self, step: &Step, recipe: &Recipe) -> bool {
         if let Operation::ImportStep { file, .. } = &step.op {
             return self.opened.contains_key(&file.sha256);
         }
-        let inputs = step.op.inputs();
         match step.op {
             // The exact side wraps onto planes and whole bands of cylinders. What
             // it refuses, such as a cone, unrolls on the solid.
-            Operation::Wrap { .. } => return true,
-            // A body that is fitted and not exact takes these on its solid, opened
-            // from a file or not.
-            Operation::Imprint { .. }
-            | Operation::FilletVariable { .. }
-            | Operation::FilletG2 { .. }
-                if inputs.iter().any(|(id, _)| self.has(id)) =>
-            {
-                return true;
-            }
+            Operation::Wrap { .. } => true,
             // The envelope of a field is not the body it stands for.
             Operation::Boolean { .. }
             | Operation::Hole { .. }
             | Operation::Shell { .. }
-            | Operation::Offset { .. } => {
-                return !StandIn::read_by_result(recipe);
-            }
-            Operation::Fillet { .. }
+            | Operation::Offset { .. }
+            | Operation::Fillet { .. }
             | Operation::Chamfer { .. }
             | Operation::Pattern { .. }
             | Operation::Mirror { .. }
@@ -286,23 +273,9 @@ impl numerical_fillet::Context {
             | Operation::Fill { .. }
             | Operation::Imprint { .. }
             | Operation::FilletVariable { .. }
-            | Operation::FilletG2 { .. }
-                if !self.opened.is_empty() => {}
-            _ => return false,
+            | Operation::FilletG2 { .. } => !StandIn::read_by_result(recipe),
+            _ => false,
         }
-        let mut wanted: Vec<&StepId> = inputs.iter().map(|(id, _)| *id).collect();
-        for earlier in recipe.steps.iter().rev() {
-            if !wanted.contains(&&earlier.id) {
-                continue;
-            }
-            if let Operation::ImportStep { file, .. } = &earlier.op
-                && self.opened.contains_key(&file.sha256)
-            {
-                return true;
-            }
-            wanted.extend(earlier.op.inputs().iter().map(|(id, _)| *id));
-        }
-        false
     }
 
     pub(super) fn edited_step(

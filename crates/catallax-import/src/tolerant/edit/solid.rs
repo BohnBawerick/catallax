@@ -272,8 +272,8 @@ impl<'a> Read<'a> {
             .iter()
             .map(|face| face_box(solid, &chords, face))
             .collect();
-        for b in &boxes {
-            bounds.join(b);
+        for (b, face) in boxes.iter().zip(&solid.faces) {
+            bounds.join(&b.grown(loose(solid, face)));
         }
         Ok(Self {
             solid,
@@ -649,7 +649,11 @@ impl<'a> Read<'a> {
         self.charge(dec)?;
         for face in faces {
             let f = &self.solid.faces[face];
-            let Some([low, high]) = self.boxes[face].grown(1e-6).clip(o, dir) else {
+            // A block whose top was healed 0.02 mm over its walls read every
+            // point in it as outside: a line up never met the top, which lies
+            // that far off the box of its boundary.
+            let reach = self.boxes[face].grown(1e-6 + loose(self.solid, f));
+            let Some([low, high]) = reach.clip(o, dir) else {
                 continue;
             };
             if high < after {
@@ -799,18 +803,16 @@ pub(super) fn patch_range(
     range
 }
 
-/// A box round a face. The surface may lie as far from the face's boundary as
-/// its edges are loose: a block whose top was healed 0.02 mm over its walls
-/// read every point in it as outside, as no line up met the top.
-fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
-    let loose = face.loops.iter().flatten();
-    let loose = loose.map(|u| solid.edges[u.edge].tol).fold(0.0, f64::max);
-    shape_box(solid, chords, face).grown(loose)
+/// How far a face's surface may lie from its boundary: as far as its edges are
+/// loose.
+fn loose(solid: &Solid, face: &Face) -> f64 {
+    let uses = face.loops.iter().flatten();
+    uses.map(|u| solid.edges[u.edge].tol).fold(0.0, f64::max)
 }
 
-/// A box round a face's boundary, and for a curved surface the parts that
+/// A box round a face: its boundary, and for a curved surface the parts that
 /// bulge past the boundary.
-fn shape_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
+fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
     let mut bounds = Bounds::EMPTY;
     for u in face.loops.iter().flatten() {
         bounds.join(&chords[u.edge].bounds);

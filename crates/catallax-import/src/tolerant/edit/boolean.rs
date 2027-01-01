@@ -702,10 +702,10 @@ impl<'a> Work<'a> {
 /// goes through the third there, and that is the corner and no second one.
 ///
 /// Surfaces that touch come together anywhere along their contact, so a point far
-/// along it says nothing of the corner. Held corners do not go there. Surfaces
-/// that cross at a shallow angle meet as far off, and their corner does. Which of
-/// the two it is shows in what can be built: a Boolean takes the meeting point
-/// first, and holds its corners back where that is refused.
+/// along it says nothing of the corner, and held corners do not go there. Surfaces
+/// that cross at a shallow angle meet as far off, and that is their corner. Which
+/// of the two it is shows in what can be built: a judged Boolean holds its corners
+/// back first, and takes the meeting point where that is refused.
 fn zones(solid: &Solid, corners: Corners) -> Vec<Vertex> {
     let mut out = solid.vertices.clone();
     if out.iter().all(|v| v.tol <= JOIN) {

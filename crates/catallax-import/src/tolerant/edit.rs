@@ -446,17 +446,17 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let first = self.boolean_judged(tool, kind, boolean::Corners::Met, dec);
-        match first {
-            // Loose corners were taken where their faces meet. On faces that touch
-            // that point says little, so where it changes anything the Boolean is
-            // done once more with those corners held back.
+        match self.boolean_judged(tool, kind, boolean::Corners::Held, dec) {
+            // Loose corners were held back from where their faces meet, which may be
+            // far along a contact. Faces that cross at a shallow angle meet as far
+            // off and have their corner there, so where it changes anything the
+            // Boolean is done once more with each corner at its meeting point.
             Err(refusal)
                 if refusal.undecided().is_none()
                     && refusal.code != "tolerant.empty"
                     && boolean::corners_differ([&self.solid, &tool.solid]) =>
             {
-                self.boolean_judged(tool, kind, boolean::Corners::Held, dec)
+                self.boolean_judged(tool, kind, boolean::Corners::Met, dec)
                     .map_err(|_| refusal)
             }
             answer => answer,
@@ -495,7 +495,7 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.boolean_by(tool, kind, boolean::Corners::Met, dec)
+        self.boolean_by(tool, kind, boolean::Corners::Held, dec)
     }
 
     fn boolean_by(

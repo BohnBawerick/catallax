@@ -489,26 +489,18 @@ fn read_for_build(solid: &Solid) -> Option<Solid> {
     changed.then_some(read)
 }
 
-/// Whether a closed spline edge lies between two faces that are not splines, as
+/// Whether a closed spline edge lies between faces of which none is a spline, as
 /// where a drill cuts a ring or a ball: the exact build derives such an edge from
 /// its two faces.
 fn has_cut_rings(faces: &[StepFace]) -> bool {
-    let on_spline: std::collections::BTreeSet<&str> = faces
+    !faces
         .iter()
-        .filter(|face| matches!(face.surface, Surface::BSpline(_)))
-        .flat_map(|face| &face.loops)
-        .flat_map(|bound| &bound.edges)
-        .map(|edge| edge.edge.as_str())
-        .collect();
-    let mut edges = faces
-        .iter()
-        .flat_map(|face| &face.loops)
-        .flat_map(|bound| &bound.edges);
-    edges.any(|edge| {
-        matches!(edge.curve, Curve::BSpline(_))
-            && edge.start.point == edge.end.point
-            && !on_spline.contains(edge.edge.as_str())
-    })
+        .any(|face| matches!(face.surface, Surface::BSpline(_)))
+        && faces
+            .iter()
+            .flat_map(|face| &face.loops)
+            .flat_map(|bound| &bound.edges)
+            .any(crate::spline_build::closed_ring)
 }
 
 fn has_spline_faces(faces: &[StepFace]) -> bool {
@@ -816,7 +808,8 @@ impl Builder<'_> {
                 e.edge
             )));
         }
-        let closed_form = matches!(e.curve, Curve::Circle(..) | Curve::BSpline(..))
+        let closed_form = matches!(e.curve, Curve::Circle(..))
+            || crate::spline_build::closed_ring(e)
             || (self.scratch && matches!(e.curve, Curve::Ellipse(..)))
             || (matches!(e.curve, Curve::Ellipse(..))
                 && self

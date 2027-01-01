@@ -78,7 +78,11 @@ fn joints(faces: &[StepFace]) -> Option<BTreeMap<&str, (&OrientedEdge, Vec<usize
                 .into_iter()
                 .flatten()
             {
-                if matches!(edge.curve, Curve::Retained(_)) {
+                // Of the splines, only a closed ring is placed where its faces meet.
+                if matches!(edge.curve, Curve::Retained(_))
+                    || (matches!(edge.curve, Curve::BSpline(_))
+                        && !crate::spline_build::closed_ring(edge))
+                {
                     return None;
                 }
                 joints

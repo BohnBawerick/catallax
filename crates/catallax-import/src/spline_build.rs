@@ -217,6 +217,20 @@ fn point(p: &[Rational; 3]) -> catallax_shapes::Point3 {
     RPoint3::new(p[0].clone(), p[1].clone(), p[2].clone()).to_real()
 }
 
+/// Whether an edge is a spline written closed on itself: flagged closed, with
+/// both end controls at its one vertex and another control away from it.
+pub(crate) fn closed_ring(edge: &OrientedEdge) -> bool {
+    let crate::Curve::BSpline(source) = &edge.curve else {
+        return false;
+    };
+    let controls = source.geometry.controls();
+    edge.start.point == edge.end.point
+        && source.closed == Some(true)
+        && controls.first() == Some(&edge.start.point)
+        && controls.last() == Some(&edge.start.point)
+        && controls.iter().any(|control| *control != edge.start.point)
+}
+
 pub(crate) fn curve(edge: &OrientedEdge, dec: &mut Decider) -> Result<Curve, ImportRefusal> {
     let crate::Curve::BSpline(source) = &edge.curve else {
         unreachable!()
@@ -225,17 +239,8 @@ pub(crate) fn curve(edge: &OrientedEdge, dec: &mut Decider) -> Result<Curve, Imp
         .geometry
         .to_curve(dec)
         .map_err(|error| refused(&edge.edge, "EDGE_CURVE", "curve admission", error))?;
-    let ring = edge.start.point == edge.end.point;
-    if ring {
-        if source.closed != Some(true)
-            || source.geometry.controls().first() != Some(&edge.start.point)
-            || source.geometry.controls().last() != Some(&edge.start.point)
-            || !source
-                .geometry
-                .controls()
-                .iter()
-                .any(|control| *control != edge.start.point)
-        {
+    if edge.start.point == edge.end.point {
+        if !closed_ring(edge) {
             return Err(ImportRefusal::NotSolid {
                 detail: format!(
                     "spline closed edge: edge {} is not a closed curve at its vertex",

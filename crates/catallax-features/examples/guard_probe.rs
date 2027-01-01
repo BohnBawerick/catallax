@@ -287,7 +287,7 @@ fn saved(bodies: &[Body<'_>]) -> Result<Vec<Vec<u8>>, String> {
                         .map(|_| out)
                         .map_err(|e| e.code.to_owned())
                 }
-                Form::Fitted(model, body, within) => write_fitted(model, *body, within, dec)
+                Form::Fitted(model, body, within) => write_fitted(model, *body, "", within, dec)
                     .map(|f| f.bytes)
                     .map_err(|e| e.code.to_owned()),
                 Form::Opened(opened, index) => write_opened(opened, *index, dec)

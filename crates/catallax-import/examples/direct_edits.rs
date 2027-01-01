@@ -163,7 +163,14 @@ fn main() {
         for (name, solid) in [("before.step", &before), ("after.step", &after)] {
             let bytes = if let Some(fitted) = solid.admission() {
                 let body = fitted.body();
-                write_fitted(&body.model, body.body, &body.options.tolerance_mm, &mut dec)?.bytes
+                write_fitted(
+                    &body.model,
+                    body.body,
+                    fitted.name(),
+                    &body.options.tolerance_mm,
+                    &mut dec,
+                )?
+                .bytes
             } else if let Some(stated) = solid.stated() {
                 stated.bytes.clone()
             } else if let Some((model, body)) = opened.exact(0) {

@@ -508,7 +508,14 @@ fn skin(model: &Model, body: BodyId, d: V, dec: &mut Decider) -> Result<Skin, Re
     let mut k = 0;
     runs.retain(|run| {
         k += 1;
-        k > lines || !run.points.iter().all(|(p, _)| drawn.holds(*p))
+        // Asked all along: a straight contour has points only at its ends, which may
+        // both lie on edges.
+        k > lines
+            || !run.points.windows(2).all(|pair| {
+                let [a, b] = [pair[0].0, pair[1].0];
+                let count = (far(a, b) / drawn.near).ceil().clamp(1.0, 64.0) as usize;
+                (0..=count).all(|i| drawn.holds(add(a, times(sub(b, a), i as f64 / count as f64))))
+            })
     });
 
     let widest = model

@@ -2206,6 +2206,18 @@ pub fn hidden_line_view(
             .iter()
             .filter(|r| r.visibility == Visibility::Uncertain)
             .count();
+        // No drawing of an ordinary part shows lines that nobody could decide: such a
+        // part is drawn from its mesh, and stays as it is where the mesh misses a face.
+        if (uncertain > 0 || !part.unsupported.is_empty())
+            && model.body(body).kind == BodyKind::Solid
+        {
+            // Also after a ray spent the allowance: that ray's work was given back, and
+            // the mesh costs little beside it.
+            match crate::queries::unless_spent(|| sampled::view(model, body, direction, dec)) {
+                Ok(Ok(answer)) if answer.value.unsupported.is_empty() => return Ok(answer),
+                _ => dec.check_deadline()?,
+            }
+        }
         let mut marks = std::mem::take(&mut part.marks);
         notes.mark(
             &mut marks,

@@ -7,8 +7,8 @@ use std::num::NonZeroUsize;
 use catallax_app::DEFAULT_BUILD_WORK;
 use catallax_app::views::{
     CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, HiddenLineView, StrokeSource, VIEW_RAY_MARK,
-    VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, ViewStroke, Visibility,
-    contour_generators, hidden_line_view, stroke_drawing,
+    VIEW_SAMPLED_MARK, VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, ViewStroke,
+    Visibility, contour_generators, hidden_line_view, stroke_drawing,
 };
 use catallax_boolean::{BoolOp, boolean};
 use catallax_features::evaluate;
@@ -858,11 +858,10 @@ fn a_piece_too_short_for_the_fit_takes_its_neighbours_visibility() {
 
 /// The P5 housing's fitted rolling-envelope fillet bands have no contour
 /// generators yet, and from three sides neither has the junction torus they
-/// trim. Each view still comes out, the same at 1 and 4 threads: those faces
-/// are listed, the stretches they may cover are uncertain and marked, and
-/// the rest is decided.
+/// trim. So it is drawn from its mesh, the same at 1 and 4 threads, and
+/// nothing is left undecided.
 #[test]
-fn p5_housing_views_come_out_with_undecided_pieces_marked() {
+fn p5_housing_views_are_drawn_from_its_mesh() {
     let (model, body) = part(include_str!("../../../parts/P5-flanged-housing.json"));
     let mut iso = None;
     for (name, d) in [
@@ -894,9 +893,10 @@ fn p5_housing_views_come_out_with_undecided_pieces_marked() {
                     .collect::<Vec<_>>(),
                 work.used
             );
-            assert!(!view.unsupported.is_empty(), "{name}");
-            assert!(has(&answer, VIEW_UNCERTAIN_MARK), "{name}");
-            assert!(uncertain > 0 && uncertain < view.strokes.len(), "{name}");
+            assert!(view.unsupported.is_empty(), "{name}");
+            assert!(has(&answer, VIEW_SAMPLED_MARK), "{name}");
+            assert!(!has(&answer, VIEW_UNCERTAIN_MARK), "{name}");
+            assert_eq!(uncertain, 0, "{name}");
             let r = record(view);
             if name == "iso" {
                 iso = Some(answer.value.clone());

@@ -31,5 +31,10 @@ fn a_surface_body_opens_without_its_broken_faces() {
     )
     .unwrap();
     assert!(preview.omitted.is_empty(), "{:?}", preview.omitted);
-    assert!(preview.triangles.iter().all(|triangle| triangle.face == "#30"));
+    assert!(
+        preview
+            .triangles
+            .iter()
+            .all(|triangle| triangle.face == "#30")
+    );
 }

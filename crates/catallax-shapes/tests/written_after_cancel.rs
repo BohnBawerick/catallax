@@ -2,7 +2,7 @@
 //! reads it has been cancelled: the request refuses at its next charge, and does not
 //! crash on the way.
 use catallax_numbers::{
-    Decider, OperationTask, Rational, RecordedWork, Real, current_operation_work,
+    Decider, OperationTask, Rational, Real, RecordedWork, current_operation_work,
     with_operation_budget,
 };
 use catallax_shapes::{BSplineSurface, Point3, RationalAtlas};

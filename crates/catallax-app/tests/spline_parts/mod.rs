@@ -101,7 +101,7 @@ fn export_fitted(name: &str, body: &ApplicationBody) {
             edit, solid, &shells, options, &mut dec,
         )?;
         // Building checks the written file by itself.
-        let step = write_fitted(&embedded.model, embedded.body, &tolerance, &mut dec)?;
+        let step = write_fitted(&embedded.model, embedded.body, "", &tolerance, &mut dec)?;
         Ok::<_, catallax_numbers::Refusal>(step.bytes.len())
     });
     eprintln!("{name}: exported in {:?}, {work:?}", start.elapsed());

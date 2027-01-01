@@ -32,6 +32,7 @@ use super::{
 use crate::document::PartReferences;
 use crate::graph::{Field, Graph, Id, boolean, refs, string, text};
 use crate::number::{self, decimal};
+use measure::Measured;
 
 /// The attribute of a hole feature that says how deep it goes.
 pub const HOLE_DEPTH: &str = "hole depth";
@@ -185,6 +186,74 @@ fn stops(refusal: &Refusal) -> bool {
 
 /// The global draughting model of the part's callouts, its annotation plane
 /// and the curve style they share.
+/// What names a face to be written on: a face of the part being written, or the number of
+/// a face another file gave it.
+pub(crate) trait FaceKey: Clone + Ord {
+    /// The part's face, when the key is one.
+    fn in_model(&self) -> Option<FaceId>;
+}
+
+impl FaceKey for FaceId {
+    fn in_model(&self) -> Option<FaceId> {
+        Some(*self)
+    }
+}
+
+impl FaceKey for u64 {
+    fn in_model(&self) -> Option<FaceId> {
+        None
+    }
+}
+
+/// What gives each dimension its nominal.
+type Measure<'a, K> =
+    dyn Fn(&super::Item<K>, &mut Decider) -> Result<Option<Measured>, Refusal> + 'a;
+
+/// The faces a file already holds, each named by its entity number there.
+#[derive(Default)]
+pub(crate) struct HeldFaces {
+    /// Each face as the graph stands for it.
+    pub(crate) written: BTreeMap<u64, Vec<Id>>,
+    /// The representation that holds each face.
+    pub(crate) holders: BTreeMap<u64, Id>,
+    /// The outward normal of each flat face.
+    pub(crate) normals: BTreeMap<u64, [Rational; 3]>,
+}
+
+/// The value a dimension states, for a product whose faces are not measured.
+fn stated<K>(item: &super::Item<K>) -> Result<Option<Measured>, Refusal> {
+    let measured = |value: Option<&Rational>, bevel_angle: Option<&Rational>| {
+        let value = value.ok_or_else(|| {
+            Refusal::new(
+                "step.pmi-invalid",
+                format!("{}: it states no nominal value to write", item.id),
+            )
+        })?;
+        Ok(Some(Measured {
+            value: Real::from(value.clone()),
+            bevel_angle: bevel_angle.cloned(),
+        }))
+    };
+    match &item.kind {
+        ItemKind::Size(size) => measured(size.nominal.as_ref(), None),
+        ItemKind::Location(location) => measured(location.nominal.as_ref(), None),
+        ItemKind::Width { nominal, .. }
+        | ItemKind::EdgeBreak { nominal, .. }
+        | ItemKind::BasicAngle { nominal, .. } => measured(nominal.as_ref(), None),
+        ItemKind::Chamfer { nominal, .. } => measured(
+            nominal.as_ref().map(|nominal| &nominal.setback_mm),
+            nominal.as_ref().map(|nominal| &nominal.angle_deg),
+        ),
+        ItemKind::Datum(_)
+        | ItemKind::Tolerance(_)
+        | ItemKind::Texture(_)
+        | ItemKind::DatumTarget(_)
+        | ItemKind::Position(_)
+        | ItemKind::FaceNote { .. }
+        | ItemKind::Knurl { .. } => Ok(None),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Presentation {
     model: Id,
@@ -198,15 +267,21 @@ struct CalloutLinks {
     semantic_on_occurrence: bool,
 }
 
-struct Emitter<'a> {
+struct Emitter<'a, K> {
     graph: &'a mut Graph,
-    model: &'a Model,
-    faces: &'a BTreeMap<FaceId, Vec<Id>>,
+    /// The part, for what only its geometry says. None for a product whose faces are
+    /// other products': its dimensions are written as it states them.
+    model: Option<&'a Model>,
+    faces: &'a BTreeMap<K, Vec<Id>>,
+    /// The representation that holds each face, when that is not the product's own.
+    holders: Option<&'a BTreeMap<K, Id>>,
+    /// The outward normal of each flat face, when there is no part to ask.
+    normals: Option<&'a BTreeMap<K, [Rational; 3]>>,
     references: PartReferences,
     roots: Vec<Id>,
-    aspects: BTreeMap<Vec<FaceId>, Id>,
-    groups: BTreeMap<Vec<Vec<FaceId>>, Id>,
-    centres: BTreeMap<Vec<FaceId>, Id>,
+    aspects: BTreeMap<Vec<K>, Id>,
+    groups: BTreeMap<Vec<Vec<K>>, Id>,
+    centres: BTreeMap<Vec<K>, Id>,
     datums: BTreeMap<String, Id>,
     systems: BTreeMap<Vec<(String, u8)>, Id>,
     micrometre: Option<Id>,
@@ -221,22 +296,259 @@ struct Emitter<'a> {
     dec: &'a mut Decider,
 }
 
-fn key(feature: &[FaceId]) -> Vec<FaceId> {
+fn key<K: FaceKey>(feature: &[K]) -> Vec<K> {
     let mut key = feature.to_vec();
     key.sort();
     key
 }
 
-impl Emitter<'_> {
+impl<K: FaceKey> Emitter<'_, K> {
+    /// Writes every item and note of `pmi`, and returns the entities nothing else refers
+    /// to. `measure` gives each dimension's nominal.
+    fn items(
+        mut self,
+        pmi: &Pmi<K>,
+        digits: u32,
+        measure: &Measure<'_, K>,
+    ) -> Result<Vec<Id>, Refusal> {
+        if !pmi.items.is_empty() || pmi.part.standard.is_some() {
+            let composite = pmi.items.iter().any(|item| {
+                matches!(
+                    &item.kind,
+                    ItemKind::Position(PositionControl {
+                        frame: PositionFrame::Composite { .. },
+                        ..
+                    })
+                )
+            });
+            let asme = pmi.part.standard == Some(super::DimensioningStandard::AsmeY14_5_2018);
+            if composite && !asme {
+                return Err(Refusal::new(
+                    "step.pmi-invalid",
+                    format!(
+                        "composite position requires explicit selection of {COMPOSITE_STANDARD}"
+                    ),
+                ));
+            }
+            if asme
+                && let Some(item) = pmi.items.iter().find(|item| {
+                    matches!(&item.kind, ItemKind::Tolerance(tolerance)
+                        if !tolerance.characteristic.supports_asme_2018())
+                })
+            {
+                return Err(Refusal::new(
+                    "step.pmi-invalid",
+                    format!(
+                        "{}: this tolerance is not supported under {COMPOSITE_STANDARD}",
+                        item.id
+                    ),
+                ));
+            }
+            self.standard(if asme {
+                COMPOSITE_STANDARD
+            } else {
+                "ISO 1101:2017"
+            });
+        }
+        // A datum's feature is a DATUM_FEATURE whatever else is attached to it,
+        // so datums come first.
+        let mut datum_features = BTreeMap::new();
+        for item in &pmi.items {
+            if let ItemKind::Datum(datum) = &item.kind {
+                self.datum(&datum.letter, &datum.feature, &item.id)?;
+                datum_features.insert(datum.letter.as_str(), &datum.feature);
+            }
+        }
+        let shown: BTreeSet<_> = pmi.views.iter().flat_map(|view| &view.items).collect();
+        let mut texture_slot = 0;
+        let mut sizes = BTreeMap::new();
+        for item in &pmi.items {
+            let id = item.id.as_str();
+            let measured = measure(item, self.dec)?;
+            let nominal = measured
+                .as_ref()
+                .map(|value| {
+                    if matches!(&item.kind, ItemKind::BasicAngle { .. }) {
+                        real(
+                            value
+                                .value
+                                .rational_ref()
+                                .expect("measured angle is decimal"),
+                            id,
+                        )
+                    } else {
+                        Ok(decimal(&number::real(&value.value, digits, self.dec)?.text))
+                    }
+                })
+                .transpose()?;
+            let nominal = || nominal.as_deref().expect("dimension has a measured value");
+            match &item.kind {
+                ItemKind::Datum(_) => {}
+                ItemKind::Size(size) => {
+                    let (target, name) = match &size.kind {
+                        SizeKind::Diameter => (self.target(&size.features, id)?, "'diameter'"),
+                        SizeKind::Radius => (self.target(&size.features, id)?, "'radius'"),
+                        SizeKind::Hole(hole) => (self.hole(size, hole, id)?, "'diameter'"),
+                    };
+                    let dimension = self
+                        .graph
+                        .add("DIMENSIONAL_SIZE", vec![target.into(), text(name)]);
+                    self.semantic.insert(id.to_owned(), dimension);
+                    sizes.insert(id, nominal().to_owned());
+                    self.dimension(
+                        dimension,
+                        Nominal::Length(nominal()),
+                        size.limits.as_ref(),
+                        id,
+                    )?;
+                    if size.through {
+                        // AP242 edition 1 has no hole entity, so the hole's depth is an
+                        // attribute of the feature the diameter is on.
+                        self.attribute(HOLE_DEPTH, THROUGH, target.into());
+                    }
+                    if let Some(thread) = &size.thread {
+                        // Nor has it a thread entity: the designation is an attribute too.
+                        self.attribute(THREAD, thread, target.into());
+                    }
+                }
+                ItemKind::Location(location) => {
+                    let from = self.anchor(&location.from, id)?;
+                    let to = self.anchor(&location.to, id)?;
+                    let name = self.location_name(&location.from, &location.to);
+                    let dimension = self.graph.add(
+                        "DIMENSIONAL_LOCATION",
+                        vec![quoted(&name), text("''"), from.into(), to.into()],
+                    );
+                    self.dimension(
+                        dimension,
+                        Nominal::Length(nominal()),
+                        location.limits.as_ref(),
+                        id,
+                    )?;
+                    let string = distance_string(nominal(), location.limits.as_ref(), id)?;
+                    self.equivalent(dimension, &string);
+                }
+                ItemKind::Width { flats, limits, .. } => {
+                    let (_, dimension) = self.planar_size(WIDTH, None, flats, id)?;
+                    self.dimension(dimension, Nominal::Length(nominal()), limits.as_ref(), id)?;
+                }
+                ItemKind::Chamfer { bevel, sides, .. } => {
+                    let (aspect, dimension) = self.planar_size(CHAMFER, Some(bevel), sides, id)?;
+                    self.dimension(dimension, Nominal::Length(nominal()), None, id)?;
+                    let angle = measured
+                        .as_ref()
+                        .and_then(|m| m.bevel_angle.as_ref())
+                        .expect("chamfer has a measured decimal angle");
+                    let angle = self.angle_measure(BEVEL_ANGLE, &real(angle, id)?);
+                    self.attribute_item(BEVEL_ANGLE, angle, aspect.into());
+                }
+                ItemKind::EdgeBreak {
+                    bevel,
+                    sides,
+                    min_mm,
+                    max_mm,
+                    ..
+                } => {
+                    let (aspect, dimension) =
+                        self.planar_size(EDGE_BREAK, Some(bevel), sides, id)?;
+                    self.dimension(dimension, Nominal::Length(nominal()), None, id)?;
+                    self.attribute_length(MIN_SETBACK, min_mm, aspect, id)?;
+                    self.attribute_length(MAX_SETBACK, max_mm, aspect, id)?;
+                }
+                ItemKind::BasicAngle { planes: [a, b], .. } => {
+                    let a = self.aspect(a, id)?;
+                    let b = self.aspect(b, id)?;
+                    let angle = measured
+                        .as_ref()
+                        .and_then(|m| m.value.rational_ref())
+                        .expect("basic angle is measured in decimal degrees");
+                    let relator = match angle.cmp(&Rational::from_i64(90)) {
+                        std::cmp::Ordering::Less => ".SMALL.",
+                        std::cmp::Ordering::Equal => ".EQUAL.",
+                        std::cmp::Ordering::Greater => ".LARGE.",
+                    };
+                    let dimension = self.graph.add(
+                        "ANGULAR_LOCATION",
+                        vec![
+                            text("'angular distance'"),
+                            text("''"),
+                            a.into(),
+                            b.into(),
+                            text(relator),
+                        ],
+                    );
+                    self.dimension(
+                        dimension,
+                        Nominal::Angle(nominal()),
+                        Some(&Limits::Basic),
+                        id,
+                    )?;
+                    let value = nominal().strip_suffix('.').unwrap_or_else(nominal);
+                    self.equivalent(dimension, &format!("DIM\\w[{value}°]"));
+                }
+                ItemKind::Tolerance(tolerance) => self.tolerance(tolerance, id)?,
+                ItemKind::DatumTarget(target) => self.datum_target(target, id)?,
+                ItemKind::FaceNote { text, feature } => self.face_text("", text, feature, id)?,
+                ItemKind::Knurl {
+                    designation,
+                    feature,
+                } => self.face_text(KNURL, designation, feature, id)?,
+                ItemKind::Position(control) => self.position(control, &datum_features, id)?,
+                ItemKind::Texture(texture) => {
+                    self.texture(texture, id)?;
+                    if self.model.is_some() && !shown.contains(&item.id) {
+                        self.texture_callout(texture, id, texture_slot, None)?;
+                        texture_slot += 1;
+                    }
+                }
+            }
+        }
+        let by_name: BTreeMap<_, _> = pmi.items.iter().map(|item| (&item.id, item)).collect();
+        let mut shown_labels = BTreeSet::new();
+        for view in &pmi.views {
+            let mut callouts = Vec::with_capacity(view.items.len());
+            for (slot, id) in view.items.iter().enumerate() {
+                let item = by_name[id];
+                let callout = if let ItemKind::Texture(texture) = &item.kind {
+                    self.texture_callout(texture, id, slot, Some((&view.camera, view.items.len())))?
+                } else {
+                    let label = label(item, sizes.get(id.as_str()).map(String::as_str))?;
+                    self.label_callout(
+                        item,
+                        label,
+                        (&view.camera, slot, view.items.len()),
+                        !shown_labels.insert(id),
+                    )?
+                };
+                callouts.push(callout);
+            }
+            self.view(view, callouts)?;
+        }
+        if let Some(value) = &pmi.part.general_tolerance {
+            self.note(GENERAL_TOLERANCE, value);
+        }
+        if let Some(value) = &pmi.part.material {
+            self.note(MATERIAL, value);
+        }
+        for (index, value) in pmi.part.notes.iter().enumerate() {
+            self.note(&format!("{NOTE} {}", index + 1), value);
+        }
+        if !pmi.items.is_empty() {
+            self.counts(pmi);
+        }
+        Ok(self.roots)
+    }
+
     fn root(&mut self, name: &'static str, fields: Vec<Field>) -> Id {
         let id = self.graph.add(name, fields);
         self.roots.push(id);
         id
     }
 
-    /// Ties a shape aspect to the written faces of a feature.
-    fn usage(&mut self, aspect: Id, feature: &[FaceId], item: &str) -> Result<(), Refusal> {
-        let mut written = Vec::new();
+    /// Ties a shape aspect to the written faces of a feature, with one usage for each
+    /// representation that holds some of them.
+    fn usage(&mut self, aspect: Id, feature: &[K], item: &str) -> Result<(), Refusal> {
+        let mut written: Vec<(Id, Vec<Id>)> = Vec::new();
         for face in key(feature) {
             let ids = self.faces.get(&face).ok_or_else(|| {
                 Refusal::new(
@@ -244,19 +556,23 @@ impl Emitter<'_> {
                     format!("{item}: a face it is attached to is not in the file"),
                 )
             })?;
-            written.extend(ids.iter().copied());
+            let holder = self
+                .holders
+                .and_then(|holders| holders.get(&face).copied())
+                .unwrap_or(self.references.product.representation);
+            match written.iter_mut().find(|(known, _)| *known == holder) {
+                Some((_, faces)) => faces.extend(ids.iter().copied()),
+                None => written.push((holder, ids.clone())),
+            }
         }
-        self.written_usage(aspect, &written);
+        for (holder, faces) in written {
+            self.written_usage(aspect, holder, &faces);
+        }
         Ok(())
     }
 
-    fn written_usage(&mut self, aspect: Id, written: &[Id]) {
-        let common = vec![
-            text("''"),
-            text("''"),
-            aspect.into(),
-            self.references.product.representation.into(),
-        ];
+    fn written_usage(&mut self, aspect: Id, holder: Id, written: &[Id]) {
+        let common = vec![text("''"), text("''"), aspect.into(), holder.into()];
         if let [face] = written {
             let mut fields = common;
             fields.push((*face).into());
@@ -272,7 +588,7 @@ impl Emitter<'_> {
     }
 
     /// The one shape aspect of a feature.
-    fn aspect(&mut self, feature: &[FaceId], item: &str) -> Result<Id, Refusal> {
+    fn aspect(&mut self, feature: &[K], item: &str) -> Result<Id, Refusal> {
         let key = key(feature);
         if let Some(id) = self.aspects.get(&key) {
             return Ok(*id);
@@ -291,7 +607,7 @@ impl Emitter<'_> {
         Ok(id)
     }
 
-    fn hole(&mut self, size: &Size<FaceId>, hole: &HoleSize, item: &str) -> Result<Id, Refusal> {
+    fn hole(&mut self, size: &Size<K>, hole: &HoleSize, item: &str) -> Result<Id, Refusal> {
         // A private aspect keeps per-item intent off any datum or independent
         // size dimension that happens to name the same face.
         let pilot = self.graph.add(
@@ -363,8 +679,8 @@ impl Emitter<'_> {
     fn planar_size(
         &mut self,
         name: &str,
-        bevel: Option<&Feature<FaceId>>,
-        sides: &[Feature<FaceId>; 2],
+        bevel: Option<&Feature<K>>,
+        sides: &[Feature<K>; 2],
         item: &str,
     ) -> Result<(Id, Id), Refusal> {
         // The side roles and properties belong to this dimension, not to
@@ -424,7 +740,7 @@ impl Emitter<'_> {
         })
     }
 
-    fn datum(&mut self, letter: &str, feature: &[FaceId], item: &str) -> Result<(), Refusal> {
+    fn datum(&mut self, letter: &str, feature: &[K], item: &str) -> Result<(), Refusal> {
         let aspect = self.graph.add(
             "DATUM_FEATURE",
             vec![
@@ -459,11 +775,11 @@ impl Emitter<'_> {
 
     /// The aspect a size or tolerance applies to: the feature's own, or the
     /// group of a pattern's features.
-    fn target(&mut self, features: &[Feature<FaceId>], item: &str) -> Result<Id, Refusal> {
+    fn target(&mut self, features: &[Feature<K>], item: &str) -> Result<Id, Refusal> {
         if let [feature] = features {
             return self.aspect(feature, item);
         }
-        let mut members: Vec<Vec<FaceId>> = features.iter().map(|feature| key(feature)).collect();
+        let mut members: Vec<Vec<K>> = features.iter().map(|feature| key(feature)).collect();
         members.sort();
         if let Some(id) = self.groups.get(&members) {
             return Ok(*id);
@@ -489,7 +805,7 @@ impl Emitter<'_> {
     }
 
     /// The aspect a distance ends on.
-    fn anchor(&mut self, anchor: &Anchor<FaceId>, item: &str) -> Result<Id, Refusal> {
+    fn anchor(&mut self, anchor: &Anchor<K>, item: &str) -> Result<Id, Refusal> {
         if anchor.at != At::Middle {
             return self.aspect(&anchor.feature, item);
         }
@@ -507,7 +823,7 @@ impl Emitter<'_> {
             ],
         );
         for face in &key {
-            let side = self.aspect(&[*face], item)?;
+            let side = self.aspect(std::slice::from_ref(face), item)?;
             self.root(
                 "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
                 vec![text("''"), text("''"), centre.into(), side.into()],
@@ -517,19 +833,29 @@ impl Emitter<'_> {
         Ok(centre)
     }
 
-    fn round(&self, feature: &[FaceId]) -> bool {
-        feature.first().is_some_and(|face| {
+    fn round(&self, feature: &[K]) -> bool {
+        let face = feature.first().and_then(FaceKey::in_model);
+        self.model.zip(face).is_some_and(|(model, face)| {
             matches!(
-                self.model.geom().surface(self.model.face(*face).surface),
+                model.geom().surface(model.face(face).surface),
                 Surface::Cylinder(_)
             )
         })
     }
 
     /// The name AP242 gives a distance by where it ends on round features.
-    fn location_name(&self, from: &Anchor<FaceId>, to: &Anchor<FaceId>) -> String {
-        let side = |anchor: &Anchor<FaceId>| {
-            self.round(&anchor.feature).then_some(match anchor.at {
+    fn location_name(&self, from: &Anchor<K>, to: &Anchor<K>) -> String {
+        // Without the part, round faces are not known: both ends are then said
+        // as soon as one of them is not at a centre.
+        let off = [from, to]
+            .iter()
+            .any(|anchor| matches!(anchor.at, At::Inner | At::Outer));
+        let side = |anchor: &Anchor<K>| {
+            let said = match self.model {
+                Some(_) => self.round(&anchor.feature),
+                None => off,
+            };
+            said.then_some(match anchor.at {
                 At::Feature | At::Middle => "centre",
                 At::Inner => "inner",
                 At::Outer => "outer",
@@ -685,11 +1011,7 @@ impl Emitter<'_> {
         Ok(id)
     }
 
-    fn tolerance(
-        &mut self,
-        tolerance: &GeometricTolerance<FaceId>,
-        item: &str,
-    ) -> Result<(), Refusal> {
+    fn tolerance(&mut self, tolerance: &GeometricTolerance<K>, item: &str) -> Result<(), Refusal> {
         let target = self.target(&tolerance.features, item)?;
         let datums: Vec<DatumRef> = tolerance
             .datums
@@ -802,8 +1124,8 @@ impl Emitter<'_> {
     /// projected zone starts on an aspect of the entry faces.
     fn position(
         &mut self,
-        control: &PositionControl<FaceId>,
-        datum_features: &BTreeMap<&str, &Vec<FaceId>>,
+        control: &PositionControl<K>,
+        datum_features: &BTreeMap<&str, &Vec<K>>,
         item: &str,
     ) -> Result<(), Refusal> {
         let segments: &[_] = match &control.frame {
@@ -814,7 +1136,7 @@ impl Emitter<'_> {
             .iter()
             .any(|segment| segment.material.is_some())
             .then_some(&self.reversed);
-        let mut axis = |feature: &[FaceId]| {
+        let mut axis = |feature: &[K]| {
             check::written_axis(
                 self.graph,
                 feature
@@ -825,13 +1147,17 @@ impl Emitter<'_> {
                 self.dec,
             )
         };
+        // The written faces are looked at only where their geometry is written here.
+        let here = self.model.is_some();
         let axes = control
             .features
             .iter()
+            .filter(|_| here)
             .map(|feature| axis(feature))
             .collect::<Result<Vec<_>, _>>()?;
         for feature in segments
             .iter()
+            .filter(|_| here)
             .flat_map(|segment| &segment.datums)
             .filter(|datum| datum.material.is_some())
             .filter_map(|datum| datum_features.get(datum.letter.as_str()))
@@ -855,15 +1181,17 @@ impl Emitter<'_> {
             } => {
                 let (_, zone) = self.segment(segment, target, item)?;
                 if let Some(projection) = projected_zone {
-                    check::check_written_projection(
-                        self.graph,
-                        self.faces,
-                        &self.reversed,
-                        control.features.iter().zip(&axes),
-                        projection,
-                        item,
-                        self.dec,
-                    )?;
+                    if here {
+                        check::check_written_projection(
+                            self.graph,
+                            self.faces,
+                            &self.reversed,
+                            control.features.iter().zip(&axes),
+                            projection,
+                            item,
+                            self.dec,
+                        )?;
+                    }
                     let zone = zone.ok_or_else(|| {
                         Refusal::new(
                             "step.pmi-invalid",
@@ -938,7 +1266,7 @@ impl Emitter<'_> {
         &mut self,
         variable: &str,
         value: &str,
-        feature: &[FaceId],
+        feature: &[K],
         item: &str,
     ) -> Result<(), Refusal> {
         let aspect = self.graph.add(
@@ -974,7 +1302,7 @@ impl Emitter<'_> {
     /// A placed datum target (recommended practices, section 6.6): its
     /// `orientation` placement and sizes as parameters, its relationship to
     /// its datum, and its relationship to an aspect of its face (6.6.3).
-    fn datum_target(&mut self, target: &DatumTarget<FaceId>, item: &str) -> Result<(), Refusal> {
+    fn datum_target(&mut self, target: &DatumTarget<K>, item: &str) -> Result<(), Refusal> {
         let datum = *self.datums.get(&target.datum).ok_or_else(|| {
             Refusal::new(
                 "step.pmi-invalid",
@@ -987,20 +1315,28 @@ impl Emitter<'_> {
                 format!("{item}: the target face's normal is not an exact vector"),
             )
         };
-        let (_, normal) = check::outward_plane(self.model, target.face).ok_or_else(not_exact)?;
-        check::check_written_target(
-            self.graph,
-            &self.faces[&target.face],
-            &self.reversed,
-            target,
-            &normal,
-            item,
-            self.dec,
-        )?;
-        let normal = [&normal.x, &normal.y, &normal.z]
-            .map(|value| value.as_rational().ok_or_else(not_exact));
-        let [x, y, z] = normal;
-        let normal = [x?, y?, z?];
+        let normal = match self.model.zip(target.face.in_model()) {
+            Some((model, face)) => {
+                let (_, normal) = check::outward_plane(model, face).ok_or_else(not_exact)?;
+                check::check_written_target(
+                    self.graph,
+                    &self.faces[&target.face],
+                    &self.reversed,
+                    target,
+                    &normal,
+                    item,
+                    self.dec,
+                )?;
+                let [x, y, z] = [&normal.x, &normal.y, &normal.z]
+                    .map(|value| value.as_rational().ok_or_else(not_exact));
+                [x?, y?, z?]
+            }
+            None => self
+                .normals
+                .and_then(|normals| normals.get(&target.face))
+                .cloned()
+                .ok_or_else(not_exact)?,
+        };
         let reference = match target.kind.direction() {
             Some(direction) => direction.clone(),
             None => perpendicular(&normal),
@@ -1033,7 +1369,7 @@ impl Emitter<'_> {
                 boolean(true),
             ],
         );
-        self.usage(face, &[target.face], item)?;
+        self.usage(face, std::slice::from_ref(&target.face), item)?;
         self.root(
             "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP",
             vec![text("''"), text("$"), face.into(), placed.into()],
@@ -1084,7 +1420,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn texture(&mut self, texture: &SurfaceTexture<FaceId>, item: &str) -> Result<(), Refusal> {
+    fn texture(&mut self, texture: &SurfaceTexture<K>, item: &str) -> Result<(), Refusal> {
         let aspect = self.aspect(&texture.feature, item)?;
         let micrometre = match self.micrometre {
             Some(unit) => unit,
@@ -1204,19 +1540,22 @@ impl Emitter<'_> {
     /// A point on one of the feature's faces for a callout's leader to end
     /// on: a vertex of the faces, else a point of an edge's curve, else of a
     /// face's surface. `None` when none of them can be evaluated.
-    fn anchor_point(&self, feature: &[FaceId]) -> Result<Option<callout::Point>, Refusal> {
-        let faces = key(feature);
+    fn anchor_point(&self, feature: &[K]) -> Result<Option<callout::Point>, Refusal> {
+        let Some(model) = self.model else {
+            return Ok(None);
+        };
+        let faces: Vec<FaceId> = key(feature).iter().filter_map(FaceKey::in_model).collect();
         for face in &faces {
-            for boundary in &self.model.face(*face).loops {
-                let vertex = match self.model.loop_(*boundary) {
+            for boundary in &model.face(*face).loops {
+                let vertex = match model.loop_(*boundary) {
                     Loop::Vertex(vertex) => Some(*vertex),
                     Loop::Coedges(coedges) => coedges.iter().find_map(|coedge| {
-                        let edge = self.model.edge(self.model.coedge(*coedge).edge);
+                        let edge = model.edge(model.coedge(*coedge).edge);
                         edge.start.or(edge.end)
                     }),
                 };
                 if let Some(vertex) = vertex {
-                    let at = self.model.geom().position(self.model.vertex(vertex).point);
+                    let at = model.geom().position(model.vertex(vertex).point);
                     return Ok(Some([
                         self.place(&at.x)?,
                         self.place(&at.y)?,
@@ -1229,11 +1568,11 @@ impl Emitter<'_> {
         let start = Ball::from_rational(&Rational::zero(), 64);
         let mid = |point: [Ball; 3]| point.map(|ball| presented(&ball.mid()));
         for face in &faces {
-            for boundary in &self.model.face(*face).loops {
-                if let Loop::Coedges(coedges) = self.model.loop_(*boundary) {
+            for boundary in &model.face(*face).loops {
+                if let Loop::Coedges(coedges) = model.loop_(*boundary) {
                     for coedge in coedges {
-                        let edge = self.model.edge(self.model.coedge(*coedge).edge);
-                        let curve = self.model.geom().curve(edge.curve);
+                        let edge = model.edge(model.coedge(*coedge).edge);
+                        let curve = model.geom().curve(edge.curve);
                         match curve.evaluate(&start, self.dec) {
                             Ok(Some(point)) => return Ok(Some(mid(point))),
                             Err(refusal) if stops(&refusal) => return Err(refusal),
@@ -1242,7 +1581,7 @@ impl Emitter<'_> {
                     }
                 }
             }
-            let surface = self.model.geom().surface(self.model.face(*face).surface);
+            let surface = model.geom().surface(model.face(*face).surface);
             match surface.evaluate(&start, &start, self.dec) {
                 Ok(point) => return Ok(Some(mid(point))),
                 Err(refusal) if stops(&refusal) => return Err(refusal),
@@ -1268,7 +1607,7 @@ impl Emitter<'_> {
 
     fn texture_callout(
         &mut self,
-        texture: &SurfaceTexture<FaceId>,
+        texture: &SurfaceTexture<K>,
         item: &str,
         slot: usize,
         view: Option<(&Camera, usize)>,
@@ -1312,7 +1651,7 @@ impl Emitter<'_> {
         )
     }
 
-    fn graphic_attachment(&mut self, item: &super::Item<FaceId>) -> Id {
+    fn graphic_attachment(&mut self, item: &super::Item<K>) -> Id {
         let written: BTreeSet<_> = item
             .kind
             .faces()
@@ -1326,7 +1665,7 @@ impl Emitter<'_> {
             .into_iter()
             .map(|face| {
                 let aspect = self.graph.add("SHAPE_ASPECT", aspect_fields());
-                self.written_usage(aspect, &[face]);
+                self.written_usage(aspect, self.references.product.representation, &[face]);
                 aspect
             })
             .collect();
@@ -1347,8 +1686,8 @@ impl Emitter<'_> {
 
     fn label_callout(
         &mut self,
-        item: &super::Item<FaceId>,
-        label: Label<'_>,
+        item: &super::Item<K>,
+        label: Label<'_, K>,
         view: (&Camera, usize, usize),
         repeated: bool,
     ) -> Result<Id, Refusal> {
@@ -1670,8 +2009,8 @@ impl Emitter<'_> {
     /// The counts of the part's semantic items by type and of its
     /// annotations (sections 10.1.1 and 10.2.1). Every type of table 22 is
     /// given, so a zero says the part has none.
-    fn counts(&mut self, pmi: &Pmi<FaceId>) {
-        let of = |kind: fn(&ItemKind<FaceId>) -> bool| {
+    fn counts(&mut self, pmi: &Pmi<K>) {
+        let of = |kind: fn(&ItemKind<K>) -> bool| {
             pmi.items.iter().filter(|item| kind(&item.kind)).count()
         };
         let counts = [
@@ -1838,7 +2177,7 @@ fn circled(material: Option<MaterialCondition>) -> String {
     material.map_or_else(String::new, |material| format!("({})", letter(material)))
 }
 
-fn frame(tolerance: &GeometricTolerance<FaceId>, item: &str) -> Result<(String, String), Refusal> {
+fn frame<K>(tolerance: &GeometricTolerance<K>, item: &str) -> Result<(String, String), Refusal> {
     let value = plain(&tolerance.value, item)?;
     let diameter = if tolerance.diameter_zone { "⌀" } else { "" };
     let visible_modifier = circled(tolerance.material);
@@ -1861,14 +2200,14 @@ fn frame(tolerance: &GeometricTolerance<FaceId>, item: &str) -> Result<(String, 
     Ok((visible.join("|"), equivalent.join(r"\w")))
 }
 
-struct Label<'a> {
+struct Label<'a, K> {
     kind: &'static str,
     line: String,
     equivalent: String,
-    feature: &'a [FaceId],
+    feature: &'a [K],
 }
 
-fn label<'a>(item: &'a super::Item<FaceId>, nominal: Option<&str>) -> Result<Label<'a>, Refusal> {
+fn label<'a, K>(item: &'a super::Item<K>, nominal: Option<&str>) -> Result<Label<'a, K>, Refusal> {
     let id = item.id.as_str();
     let (kind, line, equivalent, feature) = match &item.kind {
         ItemKind::Datum(datum) => (
@@ -1944,6 +2283,33 @@ pub(crate) fn emit(
     digits: u32,
     dec: &mut Decider,
 ) -> Result<Vec<Id>, Refusal> {
+    all_written(pmi, faces)?;
+    let (model, body) = part;
+    check::check_on_model(model, body, pmi, dec)?;
+    let emitter = emitter(graph, Some(model), faces, references, dec);
+    emitter.items(pmi, digits, &|item, dec| {
+        measure::dimension(model, item, dec)
+    })
+}
+
+/// [`emit`] for a product whose faces are other products': each dimension is written with
+/// the nominal it states, and nothing is asked of any geometry.
+pub(crate) fn emit_stated(
+    graph: &mut Graph,
+    faces: &HeldFaces,
+    references: PartReferences,
+    pmi: &Pmi<u64>,
+    digits: u32,
+    dec: &mut Decider,
+) -> Result<Vec<Id>, Refusal> {
+    all_written(pmi, &faces.written)?;
+    let mut emitter = emitter(graph, None, &faces.written, references, dec);
+    emitter.holders = Some(&faces.holders);
+    emitter.normals = Some(&faces.normals);
+    emitter.items(pmi, digits, &|item, _| stated(item))
+}
+
+fn all_written<K: FaceKey>(pmi: &Pmi<K>, faces: &BTreeMap<K, Vec<Id>>) -> Result<(), Refusal> {
     for item in &pmi.items {
         if item
             .kind
@@ -1957,12 +2323,23 @@ pub(crate) fn emit(
             ));
         }
     }
-    let (model, body) = part;
+    Ok(())
+}
+
+fn emitter<'a, K>(
+    graph: &'a mut Graph,
+    model: Option<&'a Model>,
+    faces: &'a BTreeMap<K, Vec<Id>>,
+    references: PartReferences,
+    dec: &'a mut Decider,
+) -> Emitter<'a, K> {
     let reversed = check::reversed_faces(graph);
-    let mut emitter = Emitter {
+    Emitter {
         graph,
         model,
         faces,
+        holders: None,
+        normals: None,
         references,
         roots: Vec::new(),
         aspects: BTreeMap::new(),
@@ -1978,237 +2355,5 @@ pub(crate) fn emit(
         semantic: BTreeMap::new(),
         reversed,
         dec,
-    };
-    check::check_on_model(model, body, pmi, emitter.dec)?;
-    if !pmi.items.is_empty() || pmi.part.standard.is_some() {
-        let composite = pmi.items.iter().any(|item| {
-            matches!(
-                &item.kind,
-                ItemKind::Position(PositionControl {
-                    frame: PositionFrame::Composite { .. },
-                    ..
-                })
-            )
-        });
-        let asme = pmi.part.standard == Some(super::DimensioningStandard::AsmeY14_5_2018);
-        if composite && !asme {
-            return Err(Refusal::new(
-                "step.pmi-invalid",
-                format!("composite position requires explicit selection of {COMPOSITE_STANDARD}"),
-            ));
-        }
-        if asme
-            && let Some(item) = pmi.items.iter().find(|item| {
-                matches!(&item.kind, ItemKind::Tolerance(tolerance)
-                    if !tolerance.characteristic.supports_asme_2018())
-            })
-        {
-            return Err(Refusal::new(
-                "step.pmi-invalid",
-                format!(
-                    "{}: this tolerance is not supported under {COMPOSITE_STANDARD}",
-                    item.id
-                ),
-            ));
-        }
-        emitter.standard(if asme {
-            COMPOSITE_STANDARD
-        } else {
-            "ISO 1101:2017"
-        });
     }
-    // A datum's feature is a DATUM_FEATURE whatever else is attached to it,
-    // so datums come first.
-    let mut datum_features = BTreeMap::new();
-    for item in &pmi.items {
-        if let ItemKind::Datum(datum) = &item.kind {
-            emitter.datum(&datum.letter, &datum.feature, &item.id)?;
-            datum_features.insert(datum.letter.as_str(), &datum.feature);
-        }
-    }
-    let shown: BTreeSet<_> = pmi.views.iter().flat_map(|view| &view.items).collect();
-    let mut texture_slot = 0;
-    let mut sizes = BTreeMap::new();
-    for item in &pmi.items {
-        let id = item.id.as_str();
-        let measured = measure::dimension(model, item, emitter.dec)?;
-        let nominal = measured
-            .as_ref()
-            .map(|value| {
-                if matches!(&item.kind, ItemKind::BasicAngle { .. }) {
-                    real(
-                        value
-                            .value
-                            .rational_ref()
-                            .expect("measured angle is decimal"),
-                        id,
-                    )
-                } else {
-                    Ok(decimal(
-                        &number::real(&value.value, digits, emitter.dec)?.text,
-                    ))
-                }
-            })
-            .transpose()?;
-        let nominal = || nominal.as_deref().expect("dimension has a measured value");
-        match &item.kind {
-            ItemKind::Datum(_) => {}
-            ItemKind::Size(size) => {
-                let (target, name) = match &size.kind {
-                    SizeKind::Diameter => (emitter.target(&size.features, id)?, "'diameter'"),
-                    SizeKind::Radius => (emitter.target(&size.features, id)?, "'radius'"),
-                    SizeKind::Hole(hole) => (emitter.hole(size, hole, id)?, "'diameter'"),
-                };
-                let dimension = emitter
-                    .graph
-                    .add("DIMENSIONAL_SIZE", vec![target.into(), text(name)]);
-                emitter.semantic.insert(id.to_owned(), dimension);
-                sizes.insert(id, nominal().to_owned());
-                emitter.dimension(
-                    dimension,
-                    Nominal::Length(nominal()),
-                    size.limits.as_ref(),
-                    id,
-                )?;
-                if size.through {
-                    // AP242 edition 1 has no hole entity, so the hole's depth is an
-                    // attribute of the feature the diameter is on.
-                    emitter.attribute(HOLE_DEPTH, THROUGH, target.into());
-                }
-                if let Some(thread) = &size.thread {
-                    // Nor has it a thread entity: the designation is an attribute too.
-                    emitter.attribute(THREAD, thread, target.into());
-                }
-            }
-            ItemKind::Location(location) => {
-                let from = emitter.anchor(&location.from, id)?;
-                let to = emitter.anchor(&location.to, id)?;
-                let name = emitter.location_name(&location.from, &location.to);
-                let dimension = emitter.graph.add(
-                    "DIMENSIONAL_LOCATION",
-                    vec![quoted(&name), text("''"), from.into(), to.into()],
-                );
-                emitter.dimension(
-                    dimension,
-                    Nominal::Length(nominal()),
-                    location.limits.as_ref(),
-                    id,
-                )?;
-                let string = distance_string(nominal(), location.limits.as_ref(), id)?;
-                emitter.equivalent(dimension, &string);
-            }
-            ItemKind::Width { flats, limits, .. } => {
-                let (_, dimension) = emitter.planar_size(WIDTH, None, flats, id)?;
-                emitter.dimension(dimension, Nominal::Length(nominal()), limits.as_ref(), id)?;
-            }
-            ItemKind::Chamfer { bevel, sides, .. } => {
-                let (aspect, dimension) = emitter.planar_size(CHAMFER, Some(bevel), sides, id)?;
-                emitter.dimension(dimension, Nominal::Length(nominal()), None, id)?;
-                let angle = measured
-                    .as_ref()
-                    .and_then(|m| m.bevel_angle.as_ref())
-                    .expect("chamfer has a measured decimal angle");
-                let angle = emitter.angle_measure(BEVEL_ANGLE, &real(angle, id)?);
-                emitter.attribute_item(BEVEL_ANGLE, angle, aspect.into());
-            }
-            ItemKind::EdgeBreak {
-                bevel,
-                sides,
-                min_mm,
-                max_mm,
-                ..
-            } => {
-                let (aspect, dimension) =
-                    emitter.planar_size(EDGE_BREAK, Some(bevel), sides, id)?;
-                emitter.dimension(dimension, Nominal::Length(nominal()), None, id)?;
-                emitter.attribute_length(MIN_SETBACK, min_mm, aspect, id)?;
-                emitter.attribute_length(MAX_SETBACK, max_mm, aspect, id)?;
-            }
-            ItemKind::BasicAngle { planes: [a, b], .. } => {
-                let a = emitter.aspect(a, id)?;
-                let b = emitter.aspect(b, id)?;
-                let angle = measured
-                    .as_ref()
-                    .and_then(|m| m.value.rational_ref())
-                    .expect("basic angle is measured in decimal degrees");
-                let relator = match angle.cmp(&Rational::from_i64(90)) {
-                    std::cmp::Ordering::Less => ".SMALL.",
-                    std::cmp::Ordering::Equal => ".EQUAL.",
-                    std::cmp::Ordering::Greater => ".LARGE.",
-                };
-                let dimension = emitter.graph.add(
-                    "ANGULAR_LOCATION",
-                    vec![
-                        text("'angular distance'"),
-                        text("''"),
-                        a.into(),
-                        b.into(),
-                        text(relator),
-                    ],
-                );
-                emitter.dimension(
-                    dimension,
-                    Nominal::Angle(nominal()),
-                    Some(&Limits::Basic),
-                    id,
-                )?;
-                let value = nominal().strip_suffix('.').unwrap_or_else(nominal);
-                emitter.equivalent(dimension, &format!("DIM\\w[{value}°]"));
-            }
-            ItemKind::Tolerance(tolerance) => emitter.tolerance(tolerance, id)?,
-            ItemKind::DatumTarget(target) => emitter.datum_target(target, id)?,
-            ItemKind::FaceNote { text, feature } => emitter.face_text("", text, feature, id)?,
-            ItemKind::Knurl {
-                designation,
-                feature,
-            } => emitter.face_text(KNURL, designation, feature, id)?,
-            ItemKind::Position(control) => emitter.position(control, &datum_features, id)?,
-            ItemKind::Texture(texture) => {
-                emitter.texture(texture, id)?;
-                if !shown.contains(&item.id) {
-                    emitter.texture_callout(texture, id, texture_slot, None)?;
-                    texture_slot += 1;
-                }
-            }
-        }
-    }
-    let by_name: BTreeMap<_, _> = pmi.items.iter().map(|item| (&item.id, item)).collect();
-    let mut shown_labels = BTreeSet::new();
-    for view in &pmi.views {
-        let mut callouts = Vec::with_capacity(view.items.len());
-        for (slot, id) in view.items.iter().enumerate() {
-            let item = by_name[id];
-            let callout = if let ItemKind::Texture(texture) = &item.kind {
-                emitter.texture_callout(
-                    texture,
-                    id,
-                    slot,
-                    Some((&view.camera, view.items.len())),
-                )?
-            } else {
-                let label = label(item, sizes.get(id.as_str()).map(String::as_str))?;
-                emitter.label_callout(
-                    item,
-                    label,
-                    (&view.camera, slot, view.items.len()),
-                    !shown_labels.insert(id),
-                )?
-            };
-            callouts.push(callout);
-        }
-        emitter.view(view, callouts)?;
-    }
-    if let Some(value) = &pmi.part.general_tolerance {
-        emitter.note(GENERAL_TOLERANCE, value);
-    }
-    if let Some(value) = &pmi.part.material {
-        emitter.note(MATERIAL, value);
-    }
-    for (index, value) in pmi.part.notes.iter().enumerate() {
-        emitter.note(&format!("{NOTE} {}", index + 1), value);
-    }
-    if !pmi.items.is_empty() {
-        emitter.counts(pmi);
-    }
-    Ok(emitter.roots)
 }

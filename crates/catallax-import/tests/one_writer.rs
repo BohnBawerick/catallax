@@ -409,7 +409,7 @@ fn writing_stops_at_the_work_limit() {
     let body = admitted(tube::tube());
     let (result, work) = with_operation_budget(1, || {
         let mut dec = Decider::default();
-        write_fitted(&body.model, body.body, &q("0.01"), &mut dec)
+        write_fitted(&body.model, body.body, "", &q("0.01"), &mut dec)
     });
     assert!(work.exhausted);
     assert_eq!(result.unwrap_err().code, "numbers.operation-budget");

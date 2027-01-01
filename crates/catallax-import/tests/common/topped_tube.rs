@@ -14,6 +14,7 @@ pub fn written(body: &FittedBody) -> (Vec<u8>, Rational) {
     let file = write_fitted(
         &body.model,
         body.body,
+        "",
         &body.options.tolerance_mm,
         &mut Decider::default(),
     )

@@ -34,6 +34,9 @@ pub(super) struct Corner {
     pub beside: Uv,
     /// Whether the surface has one normal there, whichever side it is come to from.
     pub smooth: bool,
+    /// Which ends of the face it is on where the surface can turn sharply and go on
+    /// ([`SurfaceSamples::sharp`]). The face has one normal there for each.
+    pub hand: u8,
 }
 
 /// A drawn triangle.
@@ -143,13 +146,14 @@ pub(super) fn swap_sides(
         for (ends, way) in [[a, b], [c, d]].into_iter().zip(&mut ways) {
             let mut turned = [[0.0; 3]; 2];
             for (turned, end) in turned.iter_mut().zip(ends) {
-                let known = normals.get(&end.mesh).filter(|_| end.smooth);
+                let at = (end.mesh, end.hand);
+                let known = normals.get(&at).filter(|_| end.smooth);
                 let normal = match known {
                     Some(normal) => *normal,
                     None => {
                         dec.charge_traversal(1)?;
                         let normal = optional(chart.normal(end.beside, dec))?;
-                        *normals.entry(end.mesh).insert_entry(normal).get()
+                        *normals.entry(at).insert_entry(normal).get()
                     }
                 };
                 // The triangles go round to the left in the chart, so the way that the

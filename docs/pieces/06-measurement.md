@@ -41,7 +41,7 @@ width it did not achieve.
 ## What this piece is for
 
 Piece 6 computes body mass properties, face areas and centroids, edge lengths and half-arc-length points, and body and face axis-aligned bounds. Results are proven enclosures with exact rational ends for the geometry as built.
-[The weight of any closed solid](#the-weight-of-any-closed-solid) is the exception: it takes solids that are not exact too, and states an error without a proof.
+[The weight of any closed solid](#the-weight-of-any-closed-solid) is the exception: it takes solids that are not exact too, and states an error without a proof. `mass_properties`, `volume_area_centroid`, `volume`, `area`, `centroid` and `inertia` of a solid that stores a tolerance come from there. The proof would take its edges to lie on its faces, which they need not. Each such number is marked `measure.within-a-tolerance`, with its width as the bound.
 Everything else works from exact definitions only: the surfaces' parametrisations and their derivatives (piece 2), the certified traces of edge arcs (piece 4), and `Ball` enclosures of `pi` and elementary functions (piece 1). It never measures a mesh or a sample.
 
 ## Number types
@@ -144,7 +144,7 @@ separation and inertia parallel-axis rules above are unchanged.
 - **Outcomes.** Every function returns `Answered`. Refusals from geometry, tracing and exact trim membership pass through unchanged.
 - **Budgets.** As stated above. This piece never creates a `Decider` or a policy.
 - **Facts.** Integral measurements read no facts and record none. Bounds delegate exact trim predicates to piece 5 on a private model copy; the caller's facts remain unchanged.
-- **Marks.** Only `measure.accuracy-not-reached`, built with `Mark::new`. A `trace` from piece 4 never carries marks.
+- **Marks.** `measure.accuracy-not-reached`, and `measure.within-a-tolerance` for a solid that stores a tolerance, built with `Mark::new`. A `trace` from piece 4 never carries marks.
 - **Geometry.** Surface points and derivatives from piece 2's `Surface::evaluate` and `derivatives`; parameters of edge points from `parameters_of` when a method needs them; arcs from piece 4's `trace` with the coedge's edge and its `start` and `end` vertices' points (a ring edge is traced with `None, None`); vertex-loop points from `GeomStore::enclose_point`.
 
 ## Refusal codes

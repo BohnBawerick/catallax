@@ -46,7 +46,7 @@ pub(super) fn validate(
             if !crate::supports(geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1])) {
                 return Err(refused_curve());
             }
-            let p = match pair::plan(geom, i.surfaces, false, dec) {
+            let p = match pair::plan(geom, i.surfaces, pair::Reach::Plain, dec) {
                 Ok(plan) => plan,
                 // A branch only the traced path builds keeps its plan there.
                 Err(refusal) if refusal.code == "intersect.traced-pair-required" => {

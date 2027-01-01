@@ -20,10 +20,13 @@ mod numerical_fillet;
 mod step;
 #[path = "evaluate_tolerant.rs"]
 mod tolerant;
+#[path = "evaluate_ways.rs"]
+mod ways;
 pub use numerical_fillet::{
-    EvaluationOutcome, evaluate_incremental_outcome, evaluate_outcome_with_opened, fitted_verdict,
+    EvaluationOutcome, evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
 pub use tolerant::OpenedFiles;
+pub use ways::fitted_verdict;
 
 /// Immutable STEP, IGES and mesh source bytes, keyed by the SHA-256 saved in the recipe.
 /// File names are labels, not paths the evaluator opens.
@@ -642,7 +645,7 @@ fn evaluate_impl(
             changes,
             effects,
         } = catallax_numbers::guard(|| {
-            step::run(
+            ways::run(
                 recipe,
                 files,
                 &mut modes,

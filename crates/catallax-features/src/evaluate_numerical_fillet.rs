@@ -90,8 +90,6 @@ pub(super) struct Context {
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
     /// Files the caller has already opened.
     pub(super) opened: tolerant::OpenedFiles,
-    /// The step that `edited_step` took up last, so that none is tried twice.
-    pub(super) tried: Option<StepId>,
     /// The last step and its recipe, where that step's body is the recipe's answer. No
     /// step reads it, so it is written there and then.
     pub(super) answer: Option<(StepId, Arc<Recipe>)>,
@@ -103,7 +101,7 @@ impl Context {
     /// Such a body never reaches the exact intersector (Checkpoint 2
     /// decisions, section 4.5). An operation goes on from one only through a
     /// construction of its own that decides against the tolerances. The
-    /// step dispatcher handles those constructions before this guard.
+    /// choice of ways handles those constructions before this guard.
     pub(super) fn exact_inputs(&self, step: &Step) -> Result<(), Refusal> {
         if self.edits.is_empty() && self.held.is_empty() {
             return Ok(());
@@ -1182,104 +1180,6 @@ pub(super) fn closure_refusal() -> Refusal {
     )
 }
 
-/// Whether the exact builders refused where the fitted construction must
-/// refuse too.
-///
-/// Both resolve the selection and its radius laws alike. So both refuse a
-/// reference that names no edge or no single nearest one, a law that names
-/// several edges or neither end of its edge, and laws that share an edge
-/// or disagree at a shared end.
-/// The fitted strip also cannot replace a failed rolling envelope at a
-/// countersink mouth or land a proved off-face cylinder rail. No construction
-/// makes good a step that is at fault itself ([`step::own_fault`]).
-fn shared_refusal(refusal: &Refusal) -> bool {
-    refusal.blocks_fitted_continuation()
-        || step::own_fault(refusal)
-        || matches!(
-            refusal.code,
-            "fillet.lost-edge"
-                | "recipe.ambiguous-reference"
-                | "fillet.invalid-law-endpoint"
-                | "fillet.conflicting-radius-laws"
-                | "fillet.incompatible-radius-laws"
-                | "shapes.rolling-envelope"
-        )
-}
-
-/// What the fitted construction says of a fillet by its controls alone,
-/// before it reads any geometry. `Ok` means it may build the fillet. An
-/// error holds the refusal it names, or nothing where the exact refusal
-/// stands as it is.
-fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
-    match op {
-        Operation::Fillet {
-            radius,
-            overflow,
-            corner,
-            ..
-        } => {
-            if radius.value().sign() != catallax_numbers::Sign::Positive {
-                return Err(None);
-            }
-            if !rolls(overflow.as_ref(), *corner) {
-                return Err(Some(closure_refusal()));
-            }
-            Ok(())
-        }
-        Operation::FilletVariable { edges, .. } => {
-            let positive = |radius: &Rational| radius.sign() == catallax_numbers::Sign::Positive;
-            edges.iter().try_for_each(|edge| {
-                let radii = end_radii(&edge.radius).map_err(Some)?;
-                if radii.into_iter().all(positive) {
-                    return Ok(());
-                }
-                Err(Some(Refusal::new(
-                    "fillet.unsupported-variable-contact",
-                    "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
-                )))
-            })
-        }
-        Operation::FilletG2 { .. } => Ok(()),
-        // A shell, and an inward offset, of a convex spline prism has fitted
-        // walls (`distance_build::spline_prism`).
-        Operation::Shell { thickness, .. }
-            if thickness.value().sign() == catallax_numbers::Sign::Positive =>
-        {
-            Ok(())
-        }
-        Operation::Offset { distance, .. }
-            if distance.value().sign() == catallax_numbers::Sign::Negative =>
-        {
-            Ok(())
-        }
-        // Either is cut within a tolerance where the exact cut refuses.
-        Operation::Boolean { .. } | Operation::Hole { .. } => Ok(()),
-        _ => Err(None),
-    }
-}
-
-/// The verdict on a fillet the exact builders refused with `exact`, where
-/// the fitted construction cannot build it either. `None` means the fitted
-/// construction may still build it.
-///
-/// It cannot where it refuses the operation by its controls before it
-/// builds anything: a radius that is not positive, station limits on the
-/// neighbours, a smooth corner, and a radius law without two positive ends.
-/// The verdict is then the exact refusal, with the refusal the fitted
-/// construction names for the controls after it. It also cannot after a
-/// refusal both constructions share, and the verdict is that refusal.
-///
-/// This is the one eligibility decision. The evaluator asks it before it
-/// hands a refused fillet to the fitted construction, and a caller that
-/// would replay a recipe for that construction asks it first.
-pub fn fitted_verdict(op: &Operation, exact: &Refusal) -> Option<Refusal> {
-    match by_controls(op) {
-        Ok(()) => shared_refusal(exact).then(|| exact.clone()),
-        Err(None) => Some(exact.clone()),
-        Err(Some(numerical)) => Some(both_refusals(exact.clone(), numerical)),
-    }
-}
-
 /// The radii a law gives the two ends of its edge. This is the one reading
 /// of a law for sizing, eligibility and construction.
 pub(super) fn end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 2], Refusal> {
@@ -1296,7 +1196,7 @@ pub(super) fn end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 
 #[derive(Clone, Copy)]
 pub(super) enum Rounding<'a> {
     /// The scalar fillet: one radius. Its overflow and corner options are
-    /// settled before the construction starts ([`fitted_verdict`]).
+    /// settled before the construction starts (`evaluate_ways.rs`).
     Ball {
         radius: &'a Rational,
         corner: Option<FilletCorner>,
@@ -1413,7 +1313,7 @@ fn fitted_refusal(exact: Refusal, mut numerical: Refusal) -> Refusal {
 /// Keep the exact refusal code unless the fitted path proves a radius limit
 /// or rejects the corner setback. Put a reported radius limit last so callers
 /// can still parse it.
-fn both_refusals(mut exact: Refusal, numerical: Refusal) -> Refusal {
+pub(super) fn both_refusals(mut exact: Refusal, numerical: Refusal) -> Refusal {
     const TOO_LARGE: &str = "fillet.radius-too-large";
     // A setback the corner cannot take is the request's own fault, and the
     // exact builders have no say on a curvature corner.

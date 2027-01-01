@@ -182,6 +182,8 @@ fn examples() -> Vec<(&'static str, Way, Example)> {
     let mark = || json!({"id": "x", "op": "imprint", "target": "b", "tool": "t"});
     let cut =
         || json!({"id": "x", "op": "boolean", "kind": "subtract", "target": "b", "tool": "t"});
+    let ring = || json!({"id": "b", "op": "torus", "major": "5", "minor": "1", "pose": pose(["0", "0", "0"])});
+    let flat = |x: &str| block("t", ["20", "20", "20"], [x, "-10", "-10"]);
     let ball = || json!({"id": "t", "op": "sphere", "radius": "3", "pose": pose(["7", "0", "8"])});
     let sections = || {
         vec![

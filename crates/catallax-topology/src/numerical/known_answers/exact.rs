@@ -416,7 +416,7 @@ pub(super) fn gap_enclosure(
     let p = curve_at(&case.curve, t, dec)?.expect("fixture curves have evaluators");
     let uv = face_parameters(case, t, dec)?;
     let q = match &case.surface {
-        CaseSurface::Kernel(surface) => native::point(surface, &uv, dec)?,
+        CaseSurface::Kernel(surface) => edge_gap::point(surface, &uv, dec)?,
         CaseSurface::Carrier(carrier) => {
             let u = dec.enclose_budgeted_at(&uv[0], BITS)?;
             let v = dec.enclose_budgeted_at(&uv[1], BITS)?;

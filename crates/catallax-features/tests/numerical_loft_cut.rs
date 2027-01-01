@@ -1,11 +1,9 @@
 //! Numerical continuation of the actual ruled-loft crossing and its physical hole.
 
-use catallax_numbers::{Decider, NumericalCheck, Rational, with_operation_budget};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
-use catallax_topology::{
-    Sense,
-    numerical::{self, NumericalOptions},
-};
+use catallax_topology::numerical::{FittedBody, NumericalOptions};
+use catallax_topology::{BodyKind, Sense, UseCopy};
 use serde_json::{Value, json};
 
 #[test]
@@ -23,56 +21,49 @@ fn the_loft_crossing_keeps_its_curved_edges_and_two_loop_face_numerically() {
         let recipe = Recipe::parse(&input.to_string()).unwrap();
         let mut dec = Decider::default();
         let built = catallax_features::evaluate(&recipe, &mut dec).unwrap();
-        let definition = numerical::definition_from_model(
+        let tolerance = Rational::parse("1/10000000").unwrap();
+        let (edit, shells) = catallax_features::numerical_embedding::embedded(
             &built.model,
             built.result,
-            "loft crossing".into(),
+            &tolerance,
             &mut dec,
         )
         .unwrap();
-        assert!(definition.faces.iter().any(|face| face.loops.len() == 2));
+        let holed = (0..edit.faces().len())
+            .find(|face| edit.uses(*face).unwrap().len() == 2)
+            .expect("a face with a hole");
         assert!(
-            definition
-                .edges
-                .iter()
-                .any(|edge| matches!(edge.curve, catallax_shapes::Curve::BSpline(_)))
+            (0..edit.edges().len())
+                .any(|edge| matches!(edit.curve(edge), catallax_shapes::Curve::BSpline(_)))
         );
         let count = built.model.counts(built.result);
-        let result = numerical::build(
-            definition,
-            NumericalOptions {
-                tolerance_mm: Rational::parse("1/10000000").unwrap(),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap();
-        assert_eq!(result.counts(), count);
-        assert!(result.evidence().checks().iter().any(|check| matches!(check, NumericalCheck::Passed {name,..} if name=="trim.sampled-simple-oriented-parameter-loop")));
+        let options = NumericalOptions {
+            tolerance_mm: tolerance,
+            vertex_tolerance_mm: None,
+        };
+        let mut measured =
+            |edit| FittedBody::measured(edit, BodyKind::Solid, &shells, options.clone(), &mut dec);
+        let result = measured(edit.clone()).unwrap();
+        assert_eq!(result.model.counts(result.body), count);
 
         // The same face with its hole walked the wrong way, and without its hole.
-        let holed = |definition: &numerical::NumericalDefinition| {
-            definition
-                .faces
-                .iter()
-                .position(|f| f.loops.len() == 2)
-                .unwrap()
-        };
-        let mut reversed = result.definition().clone();
-        let face = holed(&reversed);
-        let inner = &mut reversed.faces[face].loops[1];
-        inner.reverse();
-        for trim in inner {
-            trim.uv.reverse();
-            trim.sense = match trim.sense {
+        let mut reversed = edit.uses(holed).unwrap();
+        reversed[1].reverse();
+        for own in &mut reversed[1] {
+            if let UseCopy::Straight(ends) = &mut own.copy {
+                ends.reverse();
+            }
+            own.sense = match own.sense {
                 Sense::Same => Sense::Reversed,
                 Sense::Reversed => Sense::Same,
             };
         }
-        let mut missing = result.definition().clone();
-        missing.faces[face].loops.pop();
-        for broken in [reversed, missing] {
-            assert!(numerical::build(broken, result.options().clone(), &mut dec).is_err());
+        let mut missing = edit.uses(holed).unwrap();
+        missing.pop();
+        for loops in [reversed, missing] {
+            let mut broken = edit.clone();
+            broken.set_uses(holed, &loops).unwrap();
+            assert!(measured(broken).is_err());
         }
     });
     assert!(!work.exhausted, "{} work units", work.used);

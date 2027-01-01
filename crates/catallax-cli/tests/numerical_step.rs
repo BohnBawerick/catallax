@@ -2,11 +2,13 @@
 
 mod support;
 
+#[path = "../../catallax-topology/tests/common/parts.rs"]
+mod parts;
 #[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube_fixture;
 
 use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
-use catallax_import::tolerant::edit::write_fitted;
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_numbers::{Decider, with_operation_budget};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -452,7 +454,8 @@ fn saved_numerical_recipe_replays_in_all_request_forms() {
 
     let dir = std::env::temp_dir().join(format!("catallax-verify-saved-{}", std::process::id()));
     let recipe = NumericalRecipe {
-        source: tube(),
+        name: "square-through-hole".into(),
+        source: tube().laid(true).unwrap(),
         sew: vec![],
         options: NumericalOptions::default(),
         edits: vec![NumericalEdit {
@@ -468,7 +471,12 @@ fn saved_numerical_recipe_replays_in_all_request_forms() {
         }],
     };
     let expected = catallax_features::evaluate_numerical(&recipe, &mut Decider::default()).unwrap();
-    let expected = write_fitted(expected.body(), None, &mut Decider::default()).unwrap();
+    let expected = {
+        let body = expected.body();
+        let (within, dec) = (&body.options.tolerance_mm, &mut Decider::default());
+        let solid = EditSolid::of_model_within(&body.model, body.body, within, dec).unwrap();
+        solid.named(&recipe.name).publish(dec).unwrap()
+    };
     let saved: Value = serde_json::from_str(&recipe.to_json().unwrap()).unwrap();
     for (name, problem) in [
         ("plain", saved.clone()),

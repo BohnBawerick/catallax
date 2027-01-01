@@ -41,7 +41,10 @@ fn positive_x(solid: &DirectSolid) -> String {
 fn max_x(solid: &DirectSolid) -> String {
     let mut dec = Decider::default();
     let bytes = if let Some(fitted) = solid.admission() {
-        write_fitted(fitted.body(), None, &mut dec).unwrap().bytes
+        let body = fitted.body();
+        write_fitted(&body.model, body.body, &body.options.tolerance_mm, &mut dec)
+            .unwrap()
+            .bytes
     } else if let Some(stated) = solid.stated() {
         stated.bytes.clone()
     } else {
@@ -242,7 +245,13 @@ fn inherited_line_gap_is_bounded_and_reconstructed_before_step_export() {
         );
         assert!(after.history()[0].vertex_repairs.is_empty());
         let body = after.admission().expect("an edited solid is fitted").body();
-        let file = write_fitted(body, None, &mut Decider::default()).unwrap();
+        let file = write_fitted(
+            &body.model,
+            body.body,
+            &body.options.tolerance_mm,
+            &mut Decider::default(),
+        )
+        .unwrap();
         let emitted =
             catallax_import::read_step_with_decider(&file.bytes, &Decider::default()).unwrap();
         let highest = emitted.solids[0]
@@ -378,7 +387,13 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
                         && intersection_error_upper_mm<=&r("0.000000001")));
             }
             let body = after.admission().expect("an edited solid is fitted").body();
-            write_fitted(body, None, &mut Decider::default()).unwrap();
+            write_fitted(
+                &body.model,
+                body.body,
+                &body.options.tolerance_mm,
+                &mut Decider::default(),
+            )
+            .unwrap();
             assert_eq!(before.source_faces(), after.source_faces());
         }
     });
@@ -588,7 +603,13 @@ fn edited(solid: &DirectSolid, edit: Edit) -> DirectSolid {
         )
         .unwrap();
     let body = after.admission().expect("an edited solid is fitted").body();
-    write_fitted(body, None, &mut Decider::default()).unwrap();
+    write_fitted(
+        &body.model,
+        body.body,
+        &body.options.tolerance_mm,
+        &mut Decider::default(),
+    )
+    .unwrap();
     after
 }
 

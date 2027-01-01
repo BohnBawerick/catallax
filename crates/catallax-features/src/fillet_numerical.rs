@@ -5,20 +5,13 @@
 //! incidence or a whole-body approximation bound.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{
     BSplineCurve, Curve, NumericalFilletSpine, NumericalSplineFillet, Point3, RationalAtlas,
     SplineSupport, Surface,
 };
-use catallax_topology::{
-    Sense,
-    numerical::{
-        Admission, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
-        NumericalTrim, NumericalVertex,
-    },
-};
+use catallax_topology::{BodyEdit, EdgeUse, Sense, UseCopy, UseEnds, numerical::CopyTag};
 
 #[path = "fillet_rolling_body.rs"]
 pub(crate) mod body;
@@ -76,6 +69,10 @@ fn uv_at(curve: &BSplineCurve, t: &Rational, dec: &Decider) -> Result<[Rational;
     let p = curve.evaluate_box([t, t], 128, dec)?;
     Ok([p[0].mid(), p[1].mid()])
 }
+fn point3([x, y, z]: [Rational; 3]) -> Point3 {
+    Point3::new(x.into(), y.into(), z.into())
+}
+
 fn nearest_turn(angle: &Rational, near: &Rational) -> Rational {
     let turns = ((near - angle).to_f64_nearest() / std::f64::consts::TAU).round() as i64;
     Ball::pi(128).mid().mul_pow2(1) * Rational::from_i64(turns)
@@ -88,8 +85,8 @@ fn plane_uv(surface: &Surface, p: &[Rational; 3], dec: &Decider) -> Result<[Rati
         .ok_or_else(|| bad("end-plane parameters are unresolved"))?
         .map(|v| v.mid()))
 }
-fn atlas(face: &NumericalFace, dec: &mut Decider) -> Result<RationalAtlas, Refusal> {
-    match &face.surface {
+fn atlas(surface: &Surface, dec: &mut Decider) -> Result<RationalAtlas, Refusal> {
+    match surface {
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => Ok(atlas.clone()),
         Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
             let patch = patch.extended(patch.domain().clone(), dec)?;
@@ -106,8 +103,8 @@ fn atlas(face: &NumericalFace, dec: &mut Decider) -> Result<RationalAtlas, Refus
         )),
     }
 }
-fn plane(face: &NumericalFace, dec: &Decider) -> Result<([Rational; 3], Rational), Refusal> {
-    let Surface::Plane(plane) = &face.surface else {
+fn plane(surface: &Surface, dec: &Decider) -> Result<([Rational; 3], Rational), Refusal> {
+    let Surface::Plane(plane) = surface else {
         return Err(bad("this spline fillet requires planar end faces"));
     };
     let normal = [
@@ -123,18 +120,269 @@ fn plane(face: &NumericalFace, dec: &Decider) -> Result<([Rational; 3], Rational
     let offset = (0..3).fold(q(0), |sum, i| sum + &normal[i] * &origin[i]);
     Ok((normal, offset))
 }
-fn walked(edge: &NumericalEdge, sense: Sense) -> [usize; 2] {
+/// The vertices of an edge, the way a use of it runs.
+fn walked(edit: &BodyEdit, edge: usize, sense: Sense) -> [usize; 2] {
+    let [start, end] = edit.edge_ends(edge);
     if sense == Sense::Same {
-        edge.vertices
+        [start, end]
     } else {
-        [edge.vertices[1], edge.vertices[0]]
+        [end, start]
     }
 }
-fn coedge_uv(trim: &NumericalTrim) -> [[Rational; 2]; 2] {
-    if trim.sense == Sense::Same {
-        trim.uv.clone()
+/// The ends of a use, the way its edge runs.
+fn coedge_uv(own: &Placed) -> UseEnds {
+    let [start, end] = own.ends.clone();
+    if own.used.sense == Sense::Same {
+        [start, end]
     } else {
-        [trim.uv[1].clone(), trim.uv[0].clone()]
+        [end, start]
+    }
+}
+
+/// A use of an edge with the places where it starts and ends on its face.
+#[derive(Clone, Debug)]
+struct Placed {
+    used: EdgeUse,
+    ends: UseEnds,
+}
+
+impl Placed {
+    /// A use with a copy of its own, or on a plane with its edge's foot.
+    fn new(edge: usize, sense: Sense, ends: UseEnds, copy: Option<BSplineCurve>) -> Self {
+        let copy = copy.map_or(UseCopy::Foot, UseCopy::Curve);
+        Self {
+            used: EdgeUse::new(edge, sense, copy),
+            ends,
+        }
+    }
+
+    fn curve(&self) -> Option<&BSplineCurve> {
+        match &self.used.copy {
+            UseCopy::Curve(curve) => Some(curve),
+            _ => None,
+        }
+    }
+
+    /// Moves one end. A straight copy goes along.
+    fn set_end(&mut self, end: usize, uv: [Rational; 2]) {
+        self.ends[end] = uv;
+        if let UseCopy::Straight(ends) = &mut self.used.copy {
+            ends.clone_from(&self.ends);
+        }
+    }
+}
+
+/// An edge that goes into a gap in the boundaries of a face, and its copy there where the
+/// face is not flat.
+struct Closing {
+    face: usize,
+    edge: usize,
+    copy: Option<BSplineCurve>,
+}
+
+/// A body while a round is cut into it: the edit, and the uses of each of its faces with
+/// their ends. The uses are given to the edit at the end.
+#[derive(Clone, Debug)]
+struct Cut {
+    edit: BodyEdit,
+    uses: Vec<Vec<Vec<Placed>>>,
+}
+
+impl Cut {
+    /// A round moves ends and replaces uses on the faces it touches, and it
+    /// does not show for each earlier derived copy that its rule still holds.
+    /// So none is said to be derived, and all are measured.
+    fn of(edit: &BodyEdit, dec: &Decider) -> Result<Self, Refusal> {
+        let mut uses = Vec::with_capacity(edit.faces().len());
+        for face in 0..edit.faces().len() {
+            let rows = edit.uses(face)?.into_iter().map(|row| {
+                row.into_iter()
+                    .map(|mut used| {
+                        used.tag = CopyTag::Independent;
+                        let ends = edit.use_ends(edit.surface(face), &used, dec)?;
+                        Ok(Placed { used, ends })
+                    })
+                    .collect()
+            });
+            uses.push(rows.collect::<Result<Vec<Vec<_>>, Refusal>>()?);
+        }
+        Ok(Self {
+            edit: edit.clone(),
+            uses,
+        })
+    }
+
+    /// The face with this name.
+    fn face(&self, key: &str) -> Option<usize> {
+        (0..self.edit.faces().len()).find(|face| self.edit.face_key(*face) == key)
+    }
+
+    /// The edge with this name.
+    fn edge(&self, key: &str) -> Option<usize> {
+        (0..self.edit.edges().len()).find(|edge| self.edit.edge_key(*edge) == key)
+    }
+
+    /// The one place where a face uses an edge, by boundary and use.
+    fn occurrence(&self, face: usize, edge: usize) -> Result<[usize; 2], Refusal> {
+        let rows = self.uses[face].iter().enumerate();
+        let found: Vec<_> = rows
+            .flat_map(|(row, uses)| uses.iter().enumerate().map(move |(at, own)| (row, at, own)))
+            .filter(|(.., own)| own.used.edge == edge)
+            .map(|(row, at, _)| [row, at])
+            .collect();
+        let [found] = <[_; 1]>::try_from(found)
+            .map_err(|_| bad("a support does not use the selected edge exactly once"))?;
+        Ok(found)
+    }
+
+    /// Ends an edge at another vertex, `parameter` along its curve, and every use of it
+    /// there. Each use is told to `moved` with the place it ends at now.
+    fn end_at(
+        &mut self,
+        [edge, slot]: [usize; 2],
+        vertex: usize,
+        parameter: &Rational,
+        mut moved: impl FnMut(usize, &[Rational; 2]),
+        dec: &Decider,
+    ) -> Result<(), Refusal> {
+        let [start, end] = self.edit.parameters(edge);
+        let share = (parameter - start) / (end - start);
+        self.edit.move_end(edge, slot, vertex, parameter.clone())?;
+        let at = self.edit.position(vertex)?;
+        for (face, rows) in self.uses.iter_mut().enumerate() {
+            for own in rows
+                .iter_mut()
+                .flatten()
+                .filter(|own| own.used.edge == edge)
+            {
+                let uv = match &own.used.copy {
+                    UseCopy::Curve(curve) => uv_at(curve, parameter, dec)?,
+                    UseCopy::Straight(_) => {
+                        let [start, end] = coedge_uv(own);
+                        std::array::from_fn(|i| &start[i] + &(&share * &(&end[i] - &start[i])))
+                    }
+                    UseCopy::Foot => plane_uv(self.edit.surface(face), &at, dec)?,
+                };
+                moved(face, &uv);
+                let end = if own.used.sense == Sense::Same {
+                    slot
+                } else {
+                    1 - slot
+                };
+                own.set_end(end, uv);
+            }
+        }
+        Ok(())
+    }
+
+    fn flat(&self, face: usize) -> bool {
+        matches!(self.edit.surface(face), Surface::Plane(_))
+    }
+
+    /// Puts edges into the gaps that the boundaries of faces have where two edges were
+    /// cut back. `places` says where the ends of an edge are on a face that is not flat.
+    fn close(
+        &mut self,
+        closings: Vec<Closing>,
+        places: &Parameters,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let faces: BTreeSet<usize> = closings.iter().map(|closing| closing.face).collect();
+        for face in faces {
+            let mut open = Vec::new();
+            for closing in closings.iter().filter(|closing| closing.face == face) {
+                let ends = self.edit.edge_ends(closing.edge);
+                let copy = match &closing.copy {
+                    Some(copy) => {
+                        let places = ends.map(|vertex| places[&(face, vertex)].clone());
+                        Some(constrained_rail(copy, &[q(0), q(1)], &places, None, dec)?.0)
+                    }
+                    None => None,
+                };
+                open.push((closing.edge, ends, copy));
+            }
+            self.close_face(face, open)?;
+        }
+        Ok(())
+    }
+
+    fn close_face(
+        &mut self,
+        face: usize,
+        mut open: Vec<(usize, [usize; 2], Option<BSplineCurve>)>,
+    ) -> Result<(), Refusal> {
+        for row in &mut self.uses[face] {
+            let first = row
+                .first()
+                .ok_or_else(|| bad("a neighbour boundary is empty"))?;
+            let first_uv = first.ends[0].clone();
+            let first_vertex = walked(&self.edit, first.used.edge, first.used.sense)[0];
+            let mut closed = Vec::with_capacity(row.len() + 1);
+            let mut uses = std::mem::take(row).into_iter().peekable();
+            while let Some(own) = uses.next() {
+                let from = walked(&self.edit, own.used.edge, own.used.sense)[1];
+                let (to, next_uv) = match uses.peek() {
+                    Some(next) => (
+                        walked(&self.edit, next.used.edge, next.used.sense)[0],
+                        next.ends[0].clone(),
+                    ),
+                    None => (first_vertex, first_uv.clone()),
+                };
+                let from_uv = own.ends[1].clone();
+                closed.push(own);
+                if from == to {
+                    continue;
+                }
+                let found = open
+                    .iter()
+                    .position(|(_, ends, _)| *ends == [from, to] || *ends == [to, from])
+                    .ok_or_else(|| {
+                        bad("a neighbour's boundary has a gap unrelated to the round")
+                    })?;
+                let (edge, ends, copy) = open.swap_remove(found);
+                let sense = if ends == [from, to] {
+                    Sense::Same
+                } else {
+                    Sense::Reversed
+                };
+                closed.push(Placed::new(edge, sense, [from_uv, next_uv], copy));
+            }
+            *row = closed;
+        }
+        if open.is_empty() {
+            Ok(())
+        } else {
+            Err(bad(
+                "the end of a round found no gap in its neighbouring face",
+            ))
+        }
+    }
+
+    /// Adds a face of the round. The caller says which step it comes from.
+    fn add_face(
+        &mut self,
+        key: &str,
+        surface: Surface,
+        sense: Sense,
+        boundary: Vec<Placed>,
+    ) -> Result<(), Refusal> {
+        let row: Vec<_> = boundary.iter().map(|own| own.used.clone()).collect();
+        self.edit
+            .add_face(key, surface, sense, &[row], Vec::new())?;
+        self.uses.push(vec![boundary]);
+        Ok(())
+    }
+
+    /// The body with the uses as they are now.
+    fn finish(mut self) -> Result<BodyEdit, Refusal> {
+        for (face, rows) in self.uses.into_iter().enumerate() {
+            let rows: Vec<Vec<_>> = rows
+                .into_iter()
+                .map(|row| row.into_iter().map(|own| own.used).collect())
+                .collect();
+            self.edit.set_uses(face, &rows)?;
+        }
+        Ok(self.edit)
     }
 }
 fn along(uv: &[[Rational; 2]; 2]) -> Result<usize, Refusal> {
@@ -146,14 +394,14 @@ fn along(uv: &[[Rational; 2]; 2]) -> Result<usize, Refusal> {
 }
 fn directions(
     atlas: &RationalAtlas,
-    trim: &NumericalTrim,
+    own: &Placed,
     sense: Sense,
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<[[f64; 3]; 2], Refusal> {
     let at = [
-        (&trim.uv[0][0] + &trim.uv[1][0]).mul_pow2(-1),
-        (&trim.uv[0][1] + &trim.uv[1][1]).mul_pow2(-1),
+        (&own.ends[0][0] + &own.ends[1][0]).mul_pow2(-1),
+        (&own.ends[0][1] + &own.ends[1][1]).mul_pow2(-1),
     ];
     // The full tensor source can include a sharp neighboring logical face.
     // Its derivative hull is not either face's one-sided normal.
@@ -176,7 +424,7 @@ fn directions(
         .map(|value| [value.x.to_f64(), value.y.to_f64(), value.z.to_f64()]);
     let [du, dv] = partials;
     let point = chart.patch().point_at(&at_real, dec)?;
-    let free = 1 - along(&coedge_uv(trim))?;
+    let free = 1 - along(&coedge_uv(own))?;
     let bounds = domain(atlas);
     let low = (&at[free] - &bounds[free][0]).abs() <= (&at[free] - &bounds[free][1]).abs();
     let mut border = at.clone();
@@ -212,53 +460,42 @@ fn directions(
     Ok([into, outward])
 }
 
-fn end_face(d: &NumericalDefinition, vertex: usize, sides: [usize; 2]) -> Result<usize, Refusal> {
-    let others: Vec<_> = d
-        .faces
-        .iter()
-        .enumerate()
-        .filter(|(i, face)| {
-            !sides.contains(i)
-                && face
-                    .loops
-                    .iter()
-                    .flatten()
-                    .any(|trim| d.edges[trim.edge].vertices.contains(&vertex))
+/// The one other face at a vertex where two faces meet.
+fn end_face(cut: &Cut, vertex: usize, sides: [usize; 2]) -> Result<usize, Refusal> {
+    let others: Vec<_> = (0..cut.uses.len())
+        .filter(|face| {
+            let mut uses = cut.uses[*face].iter().flatten();
+            !sides.contains(face)
+                && uses.any(|own| cut.edit.edge_ends(own.used.edge).contains(&vertex))
         })
-        .map(|(i, _)| i)
         .collect();
     let [face] = <[_; 1]>::try_from(others)
         .map_err(|_| bad("a spline fillet end must meet exactly one other face"))?;
     Ok(face)
 }
-fn neighbour(
-    d: &NumericalDefinition,
-    face: usize,
-    edge: usize,
-    vertex: usize,
-) -> Result<usize, Refusal> {
-    let found: Vec<_> = d.faces[face]
-        .loops
-        .iter()
-        .flatten()
-        .filter(|trim| trim.edge != edge && d.edges[trim.edge].vertices.contains(&vertex))
-        .map(|trim| trim.edge)
+/// The other edge of a face at a vertex of one of its edges.
+fn neighbour(cut: &Cut, face: usize, edge: usize, vertex: usize) -> Result<usize, Refusal> {
+    let uses = cut.uses[face].iter().flatten().map(|own| own.used.edge);
+    let found: Vec<_> = uses
+        .filter(|own| *own != edge && cut.edit.edge_ends(*own).contains(&vertex))
         .collect();
     let [edge] = <[_; 1]>::try_from(found)
         .map_err(|_| bad("a spline fillet end needs one adjacent border edge per side"))?;
     Ok(edge)
 }
 fn project(
-    edge: &NumericalEdge,
+    edit: &BodyEdit,
+    edge: usize,
     point: &[Rational; 3],
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
-    project_with_bounds(edge, point, edge.parameters.clone(), tolerance, dec)
+    let bounds = edit.parameters(edge).map(Clone::clone);
+    project_with_bounds(edit.curve(edge), point, bounds, tolerance, dec)
 }
 
 fn project_with_bounds(
-    edge: &NumericalEdge,
+    curve: &Curve,
     point: &[Rational; 3],
     mut bounds: [Rational; 2],
     tolerance: &Rational,
@@ -271,16 +508,16 @@ fn project_with_bounds(
     for _ in 0..48 {
         dec.check_deadline()?;
         let at = rational(t)?;
-        let (value, tangent) = match &edge.curve {
-            Curve::BSpline(curve) => {
-                let jet = curve.jet_box([&at, &at], 64, dec)?;
+        let (value, tangent) = match curve {
+            Curve::BSpline(spline) => {
+                let jet = spline.jet_box([&at, &at], 64, dec)?;
                 (
                     jet.value.map(|v| v.mid().to_f64_nearest()),
                     jet.first.map(|v| v.mid().to_f64_nearest()),
                 )
             }
             Curve::Line(line) => (
-                point_at(&edge.curve, &at, dec)?.map(|v| v.to_f64_nearest()),
+                point_at(curve, &at, dec)?.map(|v| v.to_f64_nearest()),
                 [
                     line.dir.x.to_f64(),
                     line.dir.y.to_f64(),
@@ -290,8 +527,7 @@ fn project_with_bounds(
             Curve::Circle(_) | Curve::Ellipse(_) => {
                 let step = 1e-7 * t.abs().max(1.0);
                 let near = |offset: f64| -> Result<[f64; 3], Refusal> {
-                    Ok(point_at(&edge.curve, &rational(t + offset)?, dec)?
-                        .map(|v| v.to_f64_nearest()))
+                    Ok(point_at(curve, &rational(t + offset)?, dec)?.map(|v| v.to_f64_nearest()))
                 };
                 let (ahead, behind) = (near(step)?, near(-step)?);
                 (
@@ -324,7 +560,7 @@ fn project_with_bounds(
         t = next;
     }
     let parameter = rational(t)?;
-    let actual = point_at(&edge.curve, &parameter, dec)?;
+    let actual = point_at(curve, &parameter, dec)?;
     let error = (0..3).fold(q(0), |sum, i| sum + (&actual[i] - &point[i]).abs());
     if error > *tolerance {
         return Err(bad(format!(
@@ -349,72 +585,33 @@ fn domain(atlas: &RationalAtlas) -> [[Rational; 2]; 2] {
     result
 }
 
-/// Numerical fillet result, retaining the original source for radius edits.
+/// A spline edge rounded on a laid-out body, before anything is measured.
 #[derive(Clone, Debug)]
 pub struct NumericalFilletBuilt {
-    source: Arc<Admission>,
-    body: Admission,
-    edge: String,
-    key: String,
-    radius: Rational,
-    tolerance_mm: Rational,
-    fillet: NumericalSplineFillet,
-    constrained_parameter_controls: usize,
-}
-impl NumericalFilletBuilt {
-    pub(crate) fn into_body(self) -> Admission {
-        self.body
-    }
-
-    /// Complete admitted numerical body, suitable for the numerical STEP writer.
-    pub fn body(&self) -> &Admission {
-        &self.body
-    }
-    /// Numerical carrier and its separate sampled rolling-ball checks.
-    pub fn fillet(&self) -> &NumericalSplineFillet {
-        &self.fillet
-    }
-    /// Radius used for this build, in millimetres.
-    pub fn radius(&self) -> &Rational {
-        &self.radius
-    }
-    /// Pcurve controls constrained to the physical support box or end borders.
-    /// These constraints do not move the three-dimensional rail curves.
-    pub fn constrained_parameter_controls(&self) -> usize {
-        self.constrained_parameter_controls
-    }
-    /// Rebuilds from the same original source and preserves operation-derived keys.
-    pub fn edit_radius(&self, radius: Rational, dec: &mut Decider) -> Result<Self, Refusal> {
-        guarded(|| {
-            build_impl(
-                self.source.clone(),
-                &self.edge,
-                &self.key,
-                radius,
-                self.tolerance_mm.clone(),
-                Some(&self.body),
-                dec,
-            )
-        })
-    }
+    /// The body with the round cut into it.
+    pub edit: BodyEdit,
+    /// The fitted carrier of the round, with its sampled rolling-ball checks.
+    pub fillet: NumericalSplineFillet,
+    /// How many controls of the supports' copies were held to the physical support box
+    /// or to the end borders. This does not move the rails in space.
+    pub constrained_parameter_controls: usize,
 }
 
-/// Rounds a selected native edge of a numerical body. Source conversion and
-/// approximate STEP remain explicit caller operations. No exact model is returned.
+/// Rounds the edge named `edge` of a laid-out body, which joins two retained spline faces.
 ///
-/// `tolerance_mm`, at most 1 micrometre, is the fit target and also the
-/// result's limit where it is under the source's. The recipe evaluation
-/// states rule T2's target here, so its spline fillets are held to the
-/// target, inside rule T2's cap.
+/// `tolerance_mm`, at most 1 micrometre, is the fit target; the edge has to lie on a
+/// border of its supports within `within_mm`. The face of the round is named after the
+/// edge and `key`. The caller says which step it comes from and measures the body.
 pub fn build(
-    source: Admission,
+    source: &BodyEdit,
     edge: &str,
     key: &str,
-    radius: Rational,
-    tolerance_mm: Rational,
+    radius: &Rational,
+    tolerance_mm: &Rational,
+    within_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<NumericalFilletBuilt, Refusal> {
-    guarded(|| build_impl(Arc::new(source), edge, key, radius, tolerance_mm, None, dec))
+    guarded(|| build_impl(source, edge, key, radius, tolerance_mm, within_mm, dec))
 }
 
 fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
@@ -433,8 +630,7 @@ fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
     }
 }
 
-// Kept parallel to definition faces, boundaries and individual trim uses.
-type NativeRows = Vec<Vec<Vec<Option<BSplineCurve>>>>;
+/// Where a vertex is on a face, by face and vertex.
 type Parameters = BTreeMap<(usize, usize), [Rational; 2]>;
 
 /// The tag of a rail's use on its own blend face (decision Q8, section 4.4).
@@ -451,34 +647,6 @@ pub(super) fn blend_row() -> catallax_topology::numerical::CopyTag {
         rule: catallax_topology::numerical::CopyRule::BlendRow,
         bound: Rational::zero(),
     }
-}
-
-fn native_rows(source: &Admission) -> Result<NativeRows, Refusal> {
-    let definition = source.definition();
-    let faces: BTreeMap<_, _> = definition
-        .faces
-        .iter()
-        .enumerate()
-        .map(|(i, face)| (face.key.as_str(), i))
-        .collect();
-    let mut rows: NativeRows = definition
-        .faces
-        .iter()
-        .map(|face| face.loops.iter().map(|row| vec![None; row.len()]).collect())
-        .collect();
-    for binding in source.native_trims() {
-        let face = *faces
-            .get(binding.face.as_str())
-            .ok_or_else(|| bad("source native trim names an unknown face"))?;
-        let slot = rows[face]
-            .get_mut(binding.boundary)
-            .and_then(|row| row.get_mut(binding.use_index))
-            .ok_or_else(|| bad("source native trim has a stale occurrence"))?;
-        if slot.replace(binding.curve.clone()).is_some() {
-            return Err(bad("source native trim duplicates an occurrence"));
-        }
-    }
-    Ok(rows)
 }
 
 fn constrained_rail(
@@ -621,95 +789,48 @@ fn parameter_line(
         dec,
     )
 }
-fn new_trim(edge: usize, sense: Sense, uv: [[Rational; 2]; 2]) -> NumericalTrim {
-    NumericalTrim {
-        tag: catallax_topology::numerical::CopyTag::Independent,
-        edge,
-        sense,
-        uv,
-    }
-}
-fn compact(d: &mut NumericalDefinition) {
-    let used: BTreeSet<_> = d
-        .faces
-        .iter()
-        .flat_map(|face| face.loops.iter().flatten().map(|trim| trim.edge))
-        .collect();
-    let mut edge_map = vec![usize::MAX; d.edges.len()];
-    let old = std::mem::take(&mut d.edges);
-    for (index, edge) in old.into_iter().enumerate() {
-        if used.contains(&index) {
-            edge_map[index] = d.edges.len();
-            d.edges.push(edge);
-        }
-    }
-    for trim in d
-        .faces
-        .iter_mut()
-        .flat_map(|face| face.loops.iter_mut().flatten())
-    {
-        trim.edge = edge_map[trim.edge];
-    }
-    let used: BTreeSet<_> = d.edges.iter().flat_map(|edge| edge.vertices).collect();
-    let mut vertex_map = vec![usize::MAX; d.vertices.len()];
-    let old = std::mem::take(&mut d.vertices);
-    for (index, vertex) in old.into_iter().enumerate() {
-        if used.contains(&index) {
-            vertex_map[index] = d.vertices.len();
-            d.vertices.push(vertex);
-        }
-    }
-    for edge in &mut d.edges {
-        edge.vertices = edge.vertices.map(|v| vertex_map[v]);
-    }
-}
-
 fn at_stage(stage: &str, mut refusal: Refusal) -> Refusal {
     refusal.detail = format!("numerical spline fillet {stage}: {}", refusal.detail);
     refusal
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_impl(
-    source: Arc<Admission>,
+    source: &BodyEdit,
     edge_key: &str,
     key: &str,
-    radius: Rational,
-    tolerance_mm: Rational,
-    previous: Option<&Admission>,
+    radius: &Rational,
+    tolerance_mm: &Rational,
+    within_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<NumericalFilletBuilt, Refusal> {
     if key.is_empty()
         || radius.sign() != Sign::Positive
         || tolerance_mm.sign() != Sign::Positive
-        || tolerance_mm > Rational::parse("0.001").unwrap()
+        || *tolerance_mm > Rational::parse("0.001").unwrap()
     {
         return Err(bad(
             "a numerical fillet needs an operation key, positive radius and stated tolerance at most 1 micrometre",
         ));
     }
-    let mut options = source.options().clone();
-    options.tolerance_mm = options.tolerance_mm.min(tolerance_mm.clone());
-    let original = source.definition();
+    let mut cut = Cut::of(source, dec)?;
+    let original = cut.clone();
     let selected = original
-        .edges
-        .iter()
-        .position(|edge| edge.key == edge_key)
+        .edge(edge_key)
         .ok_or_else(|| bad("selected numerical edge does not exist"))?;
-    let input = &original.edges[selected];
-    let uses: Vec<_> = original
-        .faces
+    let input = original.edit.edge_ends(selected);
+    let uses: Vec<[usize; 3]> = original
+        .uses
         .iter()
         .enumerate()
-        .flat_map(|(face, f)| {
-            f.loops.iter().enumerate().flat_map(move |(boundary, row)| {
-                row.iter().enumerate().filter_map(move |(index, trim)| {
-                    (trim.edge == selected).then_some((face, boundary, index))
-                })
+        .flat_map(|(face, rows)| {
+            rows.iter().enumerate().flat_map(move |(row, uses)| {
+                let uses = uses.iter().enumerate();
+                let own = uses.filter(move |(_, own)| own.used.edge == selected);
+                own.map(move |(at, _)| [face, row, at])
             })
         })
         .collect();
-    let [(first, row_a, at_a), (second, row_b, at_b)] = <[_; 2]>::try_from(uses)
+    let [[first, row_a, at_a], [second, row_b, at_b]] = <[_; 2]>::try_from(uses)
         .map_err(|_| bad("selected numerical edge does not have exactly two uses"))?;
     if row_a != 0 || row_b != 0 {
         return Err(bad(
@@ -718,34 +839,24 @@ fn build_impl(
     }
     let sides = [first, second];
     let trims = [
-        original.faces[first].loops[0][at_a].clone(),
-        original.faces[second].loops[0][at_b].clone(),
+        original.uses[first][0][at_a].clone(),
+        original.uses[second][0][at_b].clone(),
     ];
-    if trims[0].sense == trims[1].sense {
+    if trims[0].used.sense == trims[1].used.sense {
         return Err(bad("selected edge uses do not oppose each other"));
     }
     let uv = trims.each_ref().map(coedge_uv);
     let axes = [along(&uv[0])?, along(&uv[1])?];
     let physical = [
-        atlas(&original.faces[first], dec)?,
-        atlas(&original.faces[second], dec)?,
+        atlas(source.surface(first), dec)?,
+        atlas(source.surface(second), dec)?,
     ];
-    let turns = [
-        directions(
-            &physical[0],
-            &trims[0],
-            original.faces[first].sense,
-            &source.options().tolerance_mm,
-            dec,
-        )?,
-        directions(
-            &physical[1],
-            &trims[1],
-            original.faces[second].sense,
-            &source.options().tolerance_mm,
-            dec,
-        )?,
-    ];
+    let turns = [0, 1].map(|i| {
+        let sense = source.sense(sides[i]);
+        directions(&physical[i], &trims[i], sense, within_mm, dec)
+    });
+    let [turn_a, turn_b] = turns;
+    let turns = [turn_a?, turn_b?];
     let convex =
         |a: usize, b: usize| (0..3).map(|i| turns[a][0][i] * turns[b][1][i]).sum::<f64>() < 0.0;
     if !convex(0, 1) || !convex(1, 0) {
@@ -779,7 +890,7 @@ fn build_impl(
     let first_seed =
         &uv[0][0][1 - axes[0]] + &(&(&uv[0][1][1 - axes[0]] - &uv[0][0][1 - axes[0]]) * &share);
     let seed = [first_seed, second_seed[0].clone(), second_seed[1].clone()];
-    let distances = signed_offsets(sides.map(|face| &original.faces[face]), &radius);
+    let distances = signed_offsets(sides.map(|face| source.sense(face)), radius);
     let [first, second] = extended;
     let [first_distance, second_distance] = distances;
     let supports = [
@@ -800,8 +911,8 @@ fn build_impl(
     let fillet = NumericalSplineFillet::fit(spine, dec)
         .map_err(|error| at_stage("carrier reconstruction", error))?;
     let caps = [
-        end_face(original, input.vertices[0], sides)?,
-        end_face(original, input.vertices[1], sides)?,
+        end_face(&original, input[0], sides)?,
+        end_face(&original, input[1], sides)?,
     ];
     if caps[0] == caps[1] {
         return Err(bad(
@@ -809,8 +920,8 @@ fn build_impl(
         ));
     }
     let planes = [
-        plane(&original.faces[caps[0]], dec)?,
-        plane(&original.faces[caps[1]], dec)?,
+        plane(source.surface(caps[0]), dec)?,
+        plane(source.surface(caps[1]), dec)?,
     ];
     let cuts = [
         fillet
@@ -820,13 +931,6 @@ fn build_impl(
             .plane_cut(planes[1].0.clone(), planes[1].1.clone(), dec)
             .map_err(|error| at_stage("second end-plane cut", error))?,
     ];
-    let mut d = original.clone();
-    // A fillet moves ends and replaces uses on the faces it touches, and it
-    // does not show for each earlier derived copy that its rule still holds.
-    // So admission measures them all again.
-    d.reset_copy_tags();
-    d.name = format!("{} / {key}", original.name);
-    let mut native_uses = native_rows(&source)?;
     let mut parameters: Parameters = BTreeMap::new();
     let mut rail_vertices = [[0usize; 2]; 2];
     for side in 0..2 {
@@ -836,54 +940,27 @@ fn build_impl(
                 .rail(side)
                 .ok_or_else(|| bad("fitted numerical rail is missing"))?;
             let point = curve.evaluate_box([tau, tau], 128, dec)?.map(|v| v.mid());
-            rail_vertices[side][end] = d.vertices.len();
-            d.vertices.push(NumericalVertex {
-                key: format!(
-                    "{key}/rail/{}/end/{}",
-                    original.faces[sides[side]].key, original.faces[caps[end]].key
-                ),
-                position: point,
-            });
+            let [support, cap] = [sides[side], caps[end]].map(|face| source.face_key(face));
+            let name = format!("{key}/rail/{support}/end/{cap}");
+            rail_vertices[side][end] = cut.edit.add_vertex(&name, point);
         }
     }
     let mut rail_uv: [[[Rational; 2]; 2]; 2] =
         std::array::from_fn(|_| std::array::from_fn(|_| std::array::from_fn(|_| q(0))));
     for side in 0..2 {
         for end in 0..2 {
-            let border = neighbour(original, sides[side], selected, input.vertices[end])?;
+            let border = neighbour(&original, sides[side], selected, input[end])?;
             let vertex = rail_vertices[side][end];
-            let t = project(
-                &original.edges[border],
-                &d.vertices[vertex].position,
-                &options.tolerance_mm,
-                dec,
-            )?;
-            let slot = usize::from(original.edges[border].vertices[1] == input.vertices[end]);
-            d.edges[border].vertices[slot] = vertex;
-            d.edges[border].parameters[slot] = t.clone();
+            let at = cut.edit.position(vertex)?;
+            let t = project(source, border, &at, within_mm.min(tolerance_mm), dec)?;
+            let slot = usize::from(source.edge_ends(border)[1] == input[end]);
             let mut side_uv = None;
-            for (face_index, face) in d.faces.iter_mut().enumerate() {
-                for (boundary, row) in face.loops.iter_mut().enumerate() {
-                    for (use_index, trim) in row.iter_mut().enumerate() {
-                        if trim.edge != border {
-                            continue;
-                        }
-                        let uv = match &native_uses[face_index][boundary][use_index] {
-                            Some(curve) => uv_at(curve, &t, dec)?,
-                            None => plane_uv(&face.surface, &d.vertices[vertex].position, dec)?,
-                        };
-                        let endpoint = if trim.sense == Sense::Same {
-                            slot
-                        } else {
-                            1 - slot
-                        };
-                        trim.uv[endpoint] = uv.clone();
-                        if face_index == sides[side] {
-                            side_uv = Some(uv);
-                        }
-                    }
+            let moved = |face: usize, uv: &[Rational; 2]| {
+                if face == sides[side] {
+                    side_uv = Some(uv.clone());
                 }
-            }
+            };
+            cut.end_at([border, slot], vertex, &t, moved, dec)?;
             let uv = side_uv.ok_or_else(|| bad("edited border has no support occurrence"))?;
             rail_uv[side][end] = uv.clone();
             parameters.insert((sides[side], vertex), uv);
@@ -891,8 +968,7 @@ fn build_impl(
     }
     let mut rails = [0; 2];
     let mut constrained_parameter_controls = 0;
-    for side in 0..2 {
-        let edge_key = format!("{key}/rail/{}", original.faces[sides[side]].key);
+    for (side, use_index) in [at_a, at_b].into_iter().enumerate() {
         let interval = [
             cuts[0].tau_ends()[side].clone(),
             cuts[1].tau_ends()[side].clone(),
@@ -907,124 +983,40 @@ fn build_impl(
             dec,
         )?;
         constrained_parameter_controls += changed;
-        native_uses[sides[side]][0][[at_a, at_b][side]] = Some(curve);
-        rails[side] = d.edges.len();
-        d.edges.push(NumericalEdge {
-            key: edge_key,
-            curve: Curve::BSpline(fillet.rail(side).unwrap().clone()),
-            vertices: rail_vertices[side],
-            parameters: interval,
-        });
-    }
-    for (side, use_index) in [at_a, at_b].into_iter().enumerate() {
-        let sense = trims[side].sense;
-        let uv = walked(&d.edges[rails[side]], sense)
+        rails[side] = cut.edit.add_edge(
+            &format!("{key}/rail/{}", source.face_key(sides[side])),
+            Curve::BSpline(fillet.rail(side).unwrap().clone()),
+            rail_vertices[side],
+            interval,
+        )?;
+        let sense = trims[side].used.sense;
+        let ends = walked(&cut.edit, rails[side], sense)
             .map(|vertex| parameters[&(sides[side], vertex)].clone());
-        d.faces[sides[side]].loops[0][use_index] = new_trim(rails[side], sense, uv);
+        cut.uses[sides[side]][0][use_index] = Placed::new(rails[side], sense, ends, Some(curve));
     }
     let mut cut_edges = [0; 2];
     for end in 0..2 {
-        cut_edges[end] = d.edges.len();
-        d.edges.push(NumericalEdge {
-            key: format!("{key}/cap/{}", original.faces[caps[end]].key),
-            curve: Curve::BSpline(cuts[end].curve().clone()),
-            vertices: [rail_vertices[0][end], rail_vertices[1][end]],
-            parameters: [q(0), q(1)],
-        });
-        let face = caps[end];
-        let loops = std::mem::take(&mut d.faces[face].loops);
-        let old_native = std::mem::take(&mut native_uses[face]);
-        for (boundary, bindings) in loops.into_iter().zip(old_native) {
-            let first = boundary
-                .first()
-                .ok_or_else(|| bad("end-plane boundary is empty"))?;
-            let first_uv = first.uv[0].clone();
-            let first = walked(&d.edges[first.edge], first.sense)[0];
-            let mut replacement = Vec::with_capacity(boundary.len() + 1);
-            let mut replacement_native = Vec::with_capacity(boundary.len() + 1);
-            let mut uses = boundary.into_iter().zip(bindings).peekable();
-            while let Some((trim, curve)) = uses.next() {
-                let a = walked(&d.edges[trim.edge], trim.sense)[1];
-                let b = uses.peek().map_or(first, |(next, _)| {
-                    walked(&d.edges[next.edge], next.sense)[0]
-                });
-                replacement.push(trim);
-                replacement_native.push(curve);
-                if a != b {
-                    let endpoints = d.edges[cut_edges[end]].vertices;
-                    let sense = if [a, b] == endpoints {
-                        Sense::Same
-                    } else if [b, a] == endpoints {
-                        Sense::Reversed
-                    } else {
-                        return Err(bad(
-                            "end-plane loop has a gap unrelated to the selected fillet",
-                        ));
-                    };
-                    replacement.push(new_trim(
-                        cut_edges[end],
-                        sense,
-                        [
-                            replacement.last().unwrap().uv[1].clone(),
-                            uses.peek()
-                                .map_or_else(|| first_uv.clone(), |(next, _)| next.uv[0].clone()),
-                        ],
-                    ));
-                    replacement_native.push(None);
-                }
-            }
-            d.faces[face].loops.push(replacement);
-            native_uses[face].push(replacement_native);
-        }
+        cut_edges[end] = cut.edit.add_edge(
+            &format!("{key}/cap/{}", source.face_key(caps[end])),
+            Curve::BSpline(cuts[end].curve().clone()),
+            [rail_vertices[0][end], rail_vertices[1][end]],
+            [q(0), q(1)],
+        )?;
     }
-    let face_index = d.faces.len();
-    let face_key = format!("{key}/blend/{edge_key}");
-    let mut sampled_carriers = source.sampled_carriers().clone();
-    sampled_carriers.insert(face_key.clone());
-    for side in 0..2 {
-        for end in 0..2 {
-            parameters.insert(
-                (face_index, rail_vertices[side][end]),
-                [cuts[end].tau_ends()[side].clone(), q(side as i64)],
-            );
-        }
-    }
-    let first_use = (rails[0], flip(trims[0].sense));
-    let reaches = usize::from(first_use.1 == Sense::Same);
-    let path = [
-        first_use,
-        (cut_edges[reaches], Sense::Same),
-        (rails[1], flip(trims[1].sense)),
-        (cut_edges[1 - reaches], Sense::Reversed),
-    ];
-    let mut blend_native = Vec::with_capacity(path.len());
-    for (edge, _) in &path {
-        let curve = if *edge == rails[0] {
-            parameter_line(fillet.rail(0).unwrap().domain(), 0, dec)?
-        } else if *edge == rails[1] {
-            parameter_line(fillet.rail(1).unwrap().domain(), 1, dec)?
-        } else {
-            cuts[usize::from(*edge == cut_edges[1])]
-                .parameters()
-                .clone()
-        };
-        blend_native.push(Some(curve));
-    }
-    let boundary = path
-        .into_iter()
-        .map(|(edge, sense)| {
-            let ends = walked(&d.edges[edge], sense);
-            let mut trim = new_trim(
-                edge,
-                sense,
-                ends.map(|vertex| parameters[&(face_index, vertex)].clone()),
-            );
-            if rails.contains(&edge) {
-                trim.tag = blend_row();
-            }
-            trim
-        })
-        .collect();
+    let closings = [0, 1].map(|end| Closing {
+        face: caps[end],
+        edge: cut_edges[end],
+        copy: None,
+    });
+    cut.close(closings.into(), &parameters, dec)?;
+    let boundary = blend_boundary(
+        &fillet,
+        rails,
+        trims.each_ref().map(|own| own.used.sense),
+        &[0, 1].map(|side| [0, 1].map(|end| cuts[end].tau_ends()[side].clone())),
+        [0, 1].map(|end| (cut_edges[end], cuts[end].parameters().clone())),
+        dec,
+    )?;
     let carrier = fillet.surface().source();
     let native = carrier.domain();
     let tau = (native[0][0] + native[0][1]).mul_pow2(-1);
@@ -1049,56 +1041,72 @@ fn build_impl(
     if !direction.is_finite() || direction == 0.0 {
         return Err(bad("numerical fillet material orientation is unresolved"));
     }
-    d.faces.push(NumericalFace {
-        key: face_key,
-        surface: Surface::BSpline(SplineSupport::RationalAtlas(fillet.surface().clone())),
-        sense: if direction > 0.0 {
+    cut.add_face(
+        &format!("{key}/blend/{edge_key}"),
+        Surface::BSpline(SplineSupport::RationalAtlas(fillet.surface().clone())),
+        if direction > 0.0 {
             Sense::Same
         } else {
             Sense::Reversed
         },
-        loops: vec![boundary],
-    });
-    native_uses.push(vec![blend_native]);
-    let mut native_trims = Vec::new();
-    for (f, native_face) in d.faces.iter().zip(native_uses) {
-        for (boundary, (row, native_row)) in f.loops.iter().zip(native_face).enumerate() {
-            for (use_index, (trim, curve)) in row.iter().zip(native_row).enumerate() {
-                if let Some(curve) = curve {
-                    native_trims.push(NumericalNativeTrim {
-                        // The u/v curve of a use is made by the same rule
-                        // as its endpoints.
-                        tag: trim.tag.clone(),
-                        face: f.key.clone(),
-                        boundary,
-                        use_index,
-                        edge: d.edges[trim.edge].key.clone(),
-                        curve,
-                    });
-                }
-            }
-        }
-    }
-    compact(&mut d);
-    let body = previous
-        .unwrap_or(&source)
-        .rebuild_with_sampled_carriers(d, native_trims, sampled_carriers, options, dec)
-        .map_err(|error| at_stage("body native admission", error))?;
+        boundary,
+    )?;
     Ok(NumericalFilletBuilt {
-        source,
-        body,
-        edge: edge_key.into(),
-        key: key.into(),
-        radius,
-        tolerance_mm,
+        edit: cut.finish()?,
         fillet,
         constrained_parameter_controls,
     })
 }
 
-fn signed_offsets(sides: [&NumericalFace; 2], radius: &Rational) -> [Rational; 2] {
-    sides.map(|face| {
-        if face.sense == Sense::Same {
+/// The boundary of a round between two rails: along the first against the support's use
+/// of it, across one end, back along the second and across the other end. `taus` are the
+/// round's parameters at the ends of each rail, and `ends` the edge at each end with its
+/// copy on the round. The rails are rows of its surface.
+fn blend_boundary(
+    fillet: &NumericalSplineFillet,
+    rails: [usize; 2],
+    senses: [Sense; 2],
+    taus: &[[Rational; 2]; 2],
+    ends: [(usize, BSplineCurve); 2],
+    dec: &mut Decider,
+) -> Result<Vec<Placed>, Refusal> {
+    let placed = |edge, sense, [from, to]: UseEnds, copy| {
+        let ends = if sense == Sense::Same {
+            [from, to]
+        } else {
+            [to, from]
+        };
+        Placed::new(edge, sense, ends, Some(copy))
+    };
+    let mut rows = Vec::with_capacity(2);
+    for side in 0..2 {
+        let rail = fillet
+            .rail(side)
+            .ok_or_else(|| bad("a rolling rail is missing"))?;
+        let places = taus[side].clone().map(|tau| [tau, q(side as i64)]);
+        let copy = parameter_line(rail.domain(), side, dec)?;
+        let mut row = placed(rails[side], flip(senses[side]), places, copy);
+        row.used.tag = blend_row();
+        rows.push(row);
+    }
+    let forward = rows[0].used.sense == Sense::Same;
+    let across = |end: usize| [0, 1].map(|side| [taus[side][end].clone(), q(side as i64)]);
+    let [low, high] = ends;
+    let (reached, left) = if forward {
+        ((high, across(1)), (low, across(0)))
+    } else {
+        ((low, across(0)), (high, across(1)))
+    };
+    let ((edge, copy), places) = reached;
+    rows.insert(1, placed(edge, Sense::Same, places, copy));
+    let ((edge, copy), places) = left;
+    rows.push(placed(edge, Sense::Reversed, places, copy));
+    Ok(rows)
+}
+
+fn signed_offsets(senses: [Sense; 2], radius: &Rational) -> [Rational; 2] {
+    senses.map(|sense| {
+        if sense == Sense::Same {
             -radius
         } else {
             radius.clone()
@@ -1110,8 +1118,8 @@ fn signed_offsets(sides: [&NumericalFace; 2], radius: &Rational) -> [Rational; 2
 #[cfg(test)]
 pub(super) mod tag_audit {
     use super::*;
-    use catallax_numbers::NumericalCheck;
-    use catallax_topology::numerical::{CopyRule, CopyTag, audit_derived_copies};
+    use catallax_topology::numerical::{CopyRule, FittedBody, NumericalOptions, audit_traces};
+    use catallax_topology::{BodyKind, Shells};
 
     /// SplitMix64 (Steele, Lea and Flood, OOPSLA 2014).
     pub struct Stream(u64);
@@ -1144,55 +1152,92 @@ pub(super) mod tag_audit {
         }
     }
 
+    /// A rounded body measured within `tolerance`. `shells` are those of the body before.
+    pub fn measured(
+        edit: BodyEdit,
+        shells: Shells,
+        tolerance: &Rational,
+        dec: &mut Decider,
+    ) -> FittedBody {
+        let shells = edit.shells_with_new(shells).unwrap();
+        let options = NumericalOptions {
+            tolerance_mm: tolerance.clone(),
+            vertex_tolerance_mm: None,
+        };
+        FittedBody::measured(edit, BodyKind::Solid, &shells, options, dec).unwrap()
+    }
+
+    /// The area inside the boundaries of the flat face whose plane is at `coordinate` along
+    /// an axis, from the edges' own curves.
+    pub fn flat_area(body: &FittedBody, axis: usize, coordinate: f64) -> f64 {
+        let (edit, dec) = (body.edit().unwrap(), Decider::default());
+        let number = |x: &Real| x.as_rational().unwrap_or_else(|| q(0)).to_f64_nearest();
+        let face = (0..edit.faces().len())
+            .find(|face| {
+                let Surface::Plane(plane) = edit.surface(*face) else {
+                    return false;
+                };
+                let origin = [&plane.origin.x, &plane.origin.y, &plane.origin.z].map(number);
+                let normal = [&plane.normal.x, &plane.normal.y, &plane.normal.z].map(number);
+                normal[axis] != 0.0 && (origin[axis] - coordinate).abs() < 1e-12
+            })
+            .unwrap();
+        let [x, y] = [(axis + 1) % 3, (axis + 2) % 3];
+        let mut twice = 0.0;
+        for own in edit.uses(face).unwrap().iter().flatten() {
+            let way = if own.sense == Sense::Same { 1.0 } else { -1.0 };
+            let [from, to] = edit
+                .edge_ends(own.edge)
+                .map(|end| edit.position(end).unwrap());
+            let Curve::BSpline(curve) = edit.curve(own.edge) else {
+                let [a, b] = [from, to].map(|p| p.map(|x| x.to_f64_nearest()));
+                twice += way * (a[x] * b[y] - a[y] * b[x]);
+                continue;
+            };
+            let [start, end] = edit.parameters(own.edge).map(Rational::to_f64_nearest);
+            let way = if start < end { way } else { -way };
+            let (low, high) = (start.min(end), start.max(end));
+            for (_, span) in curve.spans() {
+                let lo = span[0].to_f64_nearest().max(low);
+                let hi = span[1].to_f64_nearest().min(high);
+                if lo >= hi {
+                    continue;
+                }
+                let (middle, half) = (0.5 * (lo + hi), 0.5 * (hi - lo));
+                // Gauss's rule at five places.
+                for (node, weight) in [
+                    (0.0, 0.568_888_888_888_888_9),
+                    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+                    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+                    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+                    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+                ] {
+                    let t = Rational::from_f64_exact(middle + half * node).unwrap();
+                    let jet = curve.jet_box([&t, &t], 64, &dec).unwrap();
+                    let p = jet.value.map(|v| v.mid().to_f64_nearest());
+                    let d = jet.first.map(|v| v.mid().to_f64_nearest());
+                    twice += way * half * weight * (p[x] * d[y] - p[y] * d[x]);
+                }
+            }
+        }
+        0.5 * twice.abs()
+    }
+
     /// The audit of decision Q8 on one fillet body. Every blend face has two
-    /// rail uses tagged as rows of its surface with a zero bound. Admission
-    /// recorded the bound for each without measuring. The full check on each
+    /// rail uses tagged as rows of its surface with a zero bound, which
+    /// are not measured. The full check on each
     /// must find the gap inside the bound plus its measurement error.
-    pub fn assert_blend_rows(body: &Admission, blend_faces: usize) {
-        let definition = body.definition();
-        let tagged: Vec<&str> = definition
-            .faces
-            .iter()
-            .filter(|face| {
-                face.loops
-                    .iter()
-                    .flatten()
-                    .any(|trim| trim.tag != CopyTag::Independent)
-            })
-            .map(|face| face.key.as_str())
-            .collect();
-        assert_eq!(tagged.len(), blend_faces, "{tagged:?}");
-        let recorded = body
-            .evidence()
-            .checks()
-            .iter()
-            .filter(|check| {
-                matches!(check, NumericalCheck::Samples { name, samples, .. }
-                    if name.ends_with("edge-surface-derived-bound")
-                        && samples.iter().all(|sample| sample.distance_upper_mm.is_zero()))
-            })
-            .count();
-        assert_eq!(recorded, 2 * blend_faces);
-        let rows = audit_derived_copies(body, &mut Decider::default()).unwrap();
+    pub fn assert_blend_rows(body: &FittedBody, blend_faces: usize) {
+        let rows = audit_traces(&body.model, body.body, &mut Decider::default()).unwrap();
         assert_eq!(rows.len(), 2 * blend_faces);
+        let tagged: BTreeSet<_> = rows.iter().map(|row| row.face).collect();
+        assert_eq!(tagged.len(), blend_faces, "{tagged:?}");
         for row in &rows {
-            assert!(tagged.contains(&row.face.as_str()), "{row:?}");
+            let key = body.model.face_key(row.face).unwrap();
+            assert!(key.contains("/blend/"), "{row:?}");
             assert_eq!(row.rule, CopyRule::BlendRow, "{row:?}");
             assert!(row.bound_mm.is_zero(), "{row:?}");
             assert!(row.holds(), "a blend rail is off its row: {row:?}");
-        }
-        // Every native curve of a tagged use carries the tag of its use.
-        for binding in body.native_trims() {
-            let face = definition
-                .faces
-                .iter()
-                .find(|face| face.key == binding.face)
-                .unwrap();
-            assert_eq!(
-                binding.tag, face.loops[binding.boundary][binding.use_index].tag,
-                "{} on {}",
-                binding.edge, binding.face
-            );
         }
     }
 }

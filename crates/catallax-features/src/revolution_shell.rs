@@ -16,7 +16,7 @@
 //! one level. Each fitted span lies within the net's bound, plus the move
 //! that puts its ends on the corners, of the exact offset of its source at
 //! the same parameters. The finished meridian chain is proved simple when
-//! the body is assembled ([`crate::revolution_body::definition`]).
+//! the body is assembled ([`crate::revolution_body::laid_out`]).
 
 use std::collections::BTreeMap;
 

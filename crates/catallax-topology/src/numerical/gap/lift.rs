@@ -7,15 +7,10 @@
 //! anything is rounded to binary64. A gap of 1e-5 mm at 1e12 mm from the
 //! world origin is then measured at the scale of the edge.
 
-use super::numeric::sin_cos;
-use super::{
-    EdgeCopies, FaceCopyRef, GapCurve, GapSurface, SampledCurve, SampledSurface, unsupported,
-};
+use super::{EdgeCopies, FaceCopyRef, GapSurface, unsupported};
 use crate::numerical::BITS;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
-use catallax_shapes::binary64::{
-    Axis, Conic, Frame, Knot, Round, Tube, UNIT_ROUNDOFF, climb, differenced, quotients, roundings,
-};
+use catallax_shapes::binary64::{Axis, Conic, Frame, Knot, Round, Tube, UNIT_ROUNDOFF, roundings};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Point3, Surface, Vector3};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,9 +61,6 @@ pub(super) enum Curve64 {
         minor: [f64; 3],
     },
     Spline(Spline<4>),
-    /// A curve with no kernel form, read through its own evaluator in the
-    /// frame that evaluator works in.
-    Sampled(SampledCurve),
 }
 
 /// The kinds of surface of revolution and their two radii.
@@ -113,9 +105,6 @@ pub(super) enum Surface64 {
         sizes: [f64; 2],
     },
     Spline(Box<Net>),
-    /// A surface with no kernel form, read through its own evaluator in the
-    /// frame that evaluator works in.
-    Sampled(SampledSurface),
 }
 
 pub(super) enum Face64 {
@@ -141,8 +130,6 @@ pub(super) struct Lifted {
     pub parameters: [f64; 2],
     /// Each exact edge parameter minus its binary64 value.
     low: [f64; 2],
-    /// The exact u/v shift subtracted from the face's parameters.
-    pub shift: [Rational; 2],
 }
 
 /// A value with the size of its binary64 rounding error.
@@ -385,31 +372,12 @@ pub(super) fn lift(copies: &EdgeCopies<'_>, dec: &mut Decider) -> Result<Lifted,
     lift_with(copies, net_as_read, dec)
 }
 
-/// [`lift`] with every control rounded and charged at once, for a reader that
-/// goes anywhere on the surface.
-pub(super) fn lift_whole(copies: &EdgeCopies<'_>, dec: &mut Decider) -> Result<Lifted, Refusal> {
-    lift_with(copies, net, dec)
-}
-
 fn lift_with(
     copies: &EdgeCopies<'_>,
     net: impl Fn(&BSplineSurface, &[Rational; 3], &mut Decider) -> Result<Net, Refusal>,
     dec: &mut Decider,
 ) -> Result<Lifted, Refusal> {
-    let source = match (copies.curve, copies.surface) {
-        (GapCurve::Sampled(curve), GapSurface::Sampled(surface)) => {
-            return lift_sampled(copies, curve, surface, dec);
-        }
-        // An evaluator works in its owner's frame, and a kernel carrier is
-        // shifted here to a frame of its own: the two cannot be read
-        // against each other.
-        (GapCurve::Sampled(_), _) | (_, GapSurface::Sampled(_)) => {
-            return Err(unsupported(
-                "a sampled carrier is read against a sampled carrier in the same frame",
-            ));
-        }
-        (GapCurve::Kernel(source), _) => source,
-    };
+    let source = copies.curve;
     let origin = match source {
         Curve::Line(line) => rational_point(&line.origin, dec)?,
         Curve::Circle(circle) => rational_point(&circle.center, dec)?,
@@ -570,7 +538,6 @@ fn lift_with(
             )?
         }
         GapSurface::Kernel(_) => return Err(unsupported("the surface has no chart evaluator")),
-        GapSurface::Sampled(_) => unreachable!("refused above"),
     };
     lifted(copies, curve, surface, shift, dec)
 }
@@ -611,26 +578,7 @@ fn lifted(
         surface,
         parameters: [parameters[0], parameters[1]],
         low: [low[0], low[1]],
-        shift,
     })
-}
-
-/// Both copies of an edge use whose 3D curve and surface are read through
-/// their own evaluators. Nothing is shifted: the evaluators share a frame of
-/// their owner's choice, and the face copy keeps the surface's own u/v.
-fn lift_sampled(
-    copies: &EdgeCopies<'_>,
-    curve: &SampledCurve,
-    surface: &SampledSurface,
-    dec: &mut Decider,
-) -> Result<Lifted, Refusal> {
-    lifted(
-        copies,
-        Curve64::Sampled(curve.clone()),
-        Surface64::Sampled(surface.clone()),
-        [Rational::zero(), Rational::zero()],
-        dec,
-    )
 }
 
 pub(super) fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
@@ -747,24 +695,6 @@ impl Net {
         }
     }
 
-    /// Whether `(u, v)` lies outside the knot rectangle by more than rounding.
-    /// The homogeneous controls whose basis functions are nonzero somewhere
-    /// on the u/v rectangle `rect`: the local support of a B-spline (Piegl
-    /// and Tiller, "The NURBS Book", section 2.2: local support), so their hull holds the surface there.
-    pub(super) fn controls_over(&self, rect: [[f64; 2]; 2]) -> Vec<[f64; 4]> {
-        let spans: [[usize; 2]; 2] = std::array::from_fn(|axis| {
-            let ends = rect[axis].map(|t| self.axis(axis).span(t, Knot::Starts));
-            [ends[0] - self.degrees[axis], ends[1]]
-        });
-        let mut out = Vec::new();
-        for i in spans[0][0]..=spans[0][1] {
-            for j in spans[1][0]..=spans[1][1] {
-                out.push(self.control(i * self.count[1] + j).0);
-            }
-        }
-        out
-    }
-
     pub(super) fn outside(&self, uv: [f64; 2]) -> bool {
         (0..2).any(|axis| {
             let [lo, hi] = self.domain(axis);
@@ -800,10 +730,6 @@ impl Surface64 {
     pub(super) fn point(&self, uv: [f64; 2]) -> Bounded<[f64; 3]> {
         match self {
             Self::Spline(net) => net.point(uv[0], uv[1]),
-            Self::Sampled(sampled) => {
-                let (value, error) = (sampled.point)(uv);
-                Bounded { value, error }
-            }
             Self::Plane { origin, frame } => {
                 let value = std::array::from_fn(|axis| {
                     origin[axis] + uv[0] * frame[0][axis] + uv[1] * frame[1][axis]
@@ -834,286 +760,9 @@ impl Surface64 {
             }
         }
     }
-
-    /// The foot on the surface of `target`, from a seed: Gauss-Newton on the
-    /// squared distance with forward-difference partials, as
-    /// [`Lifted::allowance`] takes them (Dennis and Schnabel 1983, sections
-    /// 5.4 and 10.1). `spend` is asked before each evaluation of the surface.
-    /// Where it gives `None` that evaluation is not made, nor any after it,
-    /// and the search gives `None`.
-    pub(super) fn foot_spending(
-        &self,
-        target: &[f64; 3],
-        seed: [f64; 2],
-        spend: impl FnMut() -> Option<()>,
-    ) -> Option<[f64; 2]> {
-        nearest_within(|uv| self.point(uv).value, target, seed, spend)
-    }
-
-    /// [`Self::foot_spending`] under an allowance: each evaluation of the
-    /// surface, with its stated work, is taken from `left` before it is
-    /// made. `None` when `left` runs out.
-    pub(super) fn foot_within(
-        &self,
-        target: &[f64; 3],
-        seed: [f64; 2],
-        left: &mut u64,
-    ) -> Option<[f64; 2]> {
-        self.foot_spending(target, seed, || self.spend(left))
-    }
-}
-
-/// Source: judgement. A move of the foot under four units in the last place of
-/// the coordinates, which cannot tell it.
-pub(super) const MOVE_ROUNDINGS: f64 = 8.0;
-
-/// The two parameters that steps from a seed lead to toward the point of `map`
-/// nearest `target`. `map` has no ends. `spend` is asked before each
-/// evaluation of it. Where it gives `None` that evaluation is not made, nor
-/// any after it, and the search gives `None`.
-pub(in crate::numerical) fn nearest_within(
-    mut map: impl FnMut([f64; 2]) -> [f64; 3],
-    target: &[f64; 3],
-    seed: [f64; 2],
-    mut spend: impl FnMut() -> Option<()>,
-) -> Option<[f64; 2]> {
-    let size = target.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
-    let found = climb(
-        |uv| differenced(|uv| spend().map(|()| map(uv)), uv),
-        *target,
-        seed,
-        [None; 2],
-        [false; 2],
-        MOVE_ROUNDINGS * UNIT_ROUNDOFF * size,
-    )?;
-    Some(found.uv)
-}
-
-/// Takes one evaluation from what is left of an allowance.
-pub(super) fn spend(left: &mut u64) -> Option<()> {
-    spend_units(left, 1)
-}
-
-/// Takes `units` from what is left of an allowance, before they are spent.
-fn spend_units(left: &mut u64, units: u64) -> Option<()> {
-    *left = left.checked_sub(units)?;
-    Some(())
-}
-
-/// The three points whose hull holds the unit arc between two angles less than
-/// half a turn apart: its ends and where the tangents there meet. They are the
-/// controls of the arc as a rational quadratic (Piegl and Tiller, "The NURBS
-/// Book", section 7.3).
-fn arc_controls([from, to]: [f64; 2]) -> [[f64; 2]; 3] {
-    let at = |angle: f64, reach: f64| {
-        let (sine, cosine) = sin_cos(angle);
-        [cosine * reach, sine * reach]
-    };
-    let (_, half) = sin_cos((to - from) / 2.0);
-    [
-        at(from, 1.0),
-        at(from + (to - from) / 2.0, 1.0 / half),
-        at(to, 1.0),
-    ]
-}
-
-impl Net {
-    /// The controls of the surface over a rectangle inside one knot span each
-    /// way, as a patch of its own. Each is the blossom at the rectangle's ends
-    /// (Ramshaw, "Blossoms are polar forms", 1989).
-    fn patch(&self, rect: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
-        let spans: [usize; 2] = std::array::from_fn(|axis| {
-            let [lo, hi] = rect[axis];
-            self.axis(axis).span(lo + (hi - lo) / 2.0, Knot::Starts)
-        });
-        let [first_u, first_v] = [spans[0] - self.degrees[0], spans[1] - self.degrees[1]];
-        let columns: Vec<Vec<[f64; 4]>> = (0..=self.degrees[0])
-            .map(|i| {
-                let row = (first_u + i) * self.count[1] + first_v;
-                let controls: Vec<[f64; 4]> = (row..=row + self.degrees[1])
-                    .map(|index| self.control(index).0)
-                    .collect();
-                self.axis(1).restricted(spans[1], &controls, rect[1])
-            })
-            .collect();
-        (0..=self.degrees[1])
-            .map(|j| {
-                let across: Vec<[f64; 4]> = columns.iter().map(|column| column[j]).collect();
-                self.axis(0).restricted(spans[0], &across, rect[0])
-            })
-            .collect()
-    }
-}
-
-impl Surface64 {
-    /// Parameter rectangles that cover `rect`, each one `hull` can take: at
-    /// most a quarter turn wide on a round, and inside one knot span on a
-    /// spline.
-    pub(super) fn cells(&self, rect: [[f64; 2]; 2]) -> Vec<[[f64; 2]; 2]> {
-        let quarters = |[lo, hi]: [f64; 2]| -> Vec<f64> {
-            let count = ((hi - lo) / std::f64::consts::FRAC_PI_2).ceil().max(1.0);
-            (0..=count as usize)
-                .map(|k| lo + (hi - lo) * k as f64 / count)
-                .collect()
-        };
-        let breaks: [Vec<f64>; 2] = match self {
-            Self::Spline(net) => std::array::from_fn(|axis| {
-                let domain = net.domain(axis);
-                let [lo, hi] = rect[axis].map(|t| super::super::shells::held(t, domain));
-                let mut breaks = vec![lo];
-                for knot in &net.knots[axis] {
-                    if *knot > lo && *knot < hi && breaks.last() != Some(knot) {
-                        breaks.push(*knot);
-                    }
-                }
-                breaks.push(hi);
-                breaks
-            }),
-            Self::Revolved { kind, .. } => [
-                quarters(rect[0]),
-                match kind {
-                    Revolved::Sphere | Revolved::Torus => quarters(rect[1]),
-                    _ => rect[1].to_vec(),
-                },
-            ],
-            Self::Plane { .. } | Self::Sampled(_) => rect.map(|range| range.to_vec()),
-        };
-        breaks[0]
-            .windows(2)
-            .flat_map(|u| breaks[1].windows(2).map(|v| [[u[0], u[1]], [v[0], v[1]]]))
-            .collect()
-    }
-
-    /// Points whose convex hull holds the surface over `rect`, a part of one
-    /// of its `cells`, row by row of v. They close on the surface as the
-    /// rectangle shrinks.
-    pub(super) fn hull(&self, rect: [[f64; 2]; 2]) -> Vec<Vec<[f64; 3]>> {
-        let [us, vs] = rect;
-        match self {
-            Self::Sampled(_) => unreachable!("a framed surface is rounded from a kernel surface"),
-            Self::Plane { origin, frame } => vs
-                .iter()
-                .map(|v| {
-                    us.iter()
-                        .map(|u| {
-                            std::array::from_fn(|k| origin[k] + u * frame[0][k] + v * frame[1][k])
-                        })
-                        .collect()
-                })
-                .collect(),
-            Self::Spline(net) => net
-                .patch(rect)
-                .into_iter()
-                .map(|row| {
-                    row.into_iter()
-                        .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]])
-                        .collect()
-                })
-                .collect(),
-            Self::Revolved {
-                kind,
-                origin,
-                frame,
-                sizes,
-            } => {
-                // The profile, as the two radii across the axis and the height.
-                let profile: Vec<[f64; 3]> = match kind {
-                    Revolved::Cylinder => vs.map(|v| [sizes[0], sizes[0], v]).to_vec(),
-                    Revolved::EllipticCylinder => vs.map(|v| [sizes[0], sizes[1], v]).to_vec(),
-                    Revolved::Cone => vs.map(|v| [v * sizes[0], v * sizes[0], v]).to_vec(),
-                    Revolved::Sphere => arc_controls(vs)
-                        .map(|[c, s]| [sizes[0] * c, sizes[0] * c, sizes[0] * s])
-                        .to_vec(),
-                    Revolved::Torus => arc_controls(vs)
-                        .map(|[c, s]| {
-                            let radius = sizes[0] + sizes[1] * c;
-                            [radius, radius, sizes[1] * s]
-                        })
-                        .to_vec(),
-                };
-                let around = arc_controls(us);
-                profile
-                    .iter()
-                    .map(|[a, b, height]| {
-                        around
-                            .iter()
-                            .map(|[c, s]| {
-                                std::array::from_fn(|k| {
-                                    origin[k]
-                                        + a * c * frame[0][k]
-                                        + b * s * frame[1][k]
-                                        + height * frame[2][k]
-                                })
-                            })
-                            .collect()
-                    })
-                    .collect()
-            }
-        }
-    }
-}
-
-impl Surface64 {
-    /// The work a sampled surface states for one evaluation, on top of the
-    /// checker's own unit. A kernel surface has none.
-    pub(super) fn work(&self) -> u64 {
-        match self {
-            Self::Sampled(sampled) => sampled.work,
-            Self::Plane { .. } | Self::Revolved { .. } | Self::Spline(_) => 0,
-        }
-    }
-
-    /// Takes one evaluation of this surface, with its stated work, from what
-    /// is left of an allowance, before the evaluation is made.
-    pub(super) fn spend(&self, left: &mut u64) -> Option<()> {
-        spend_units(left, self.work().checked_add(1)?)
-    }
 }
 
 impl Curve64 {
-    /// The point of a kernel curve at `t` with its first two derivatives.
-    pub(super) fn jet(&self, t: f64) -> [[f64; 3]; 3] {
-        match self {
-            Self::Line { dir, .. } => [self.point(t).value, *dir, [0.0; 3]],
-            Self::Conic { major, minor, .. } => {
-                let [_, d, dd] = Conic::Ellipse([1.0; 2])
-                    .jet(t)
-                    .map(|[x, y]| std::array::from_fn(|axis| x * major[axis] + y * minor[axis]));
-                [self.point(t).value, d, dd]
-            }
-            Self::Spline(spline) => {
-                let axis = spline.axis();
-                let span = axis.span(t, Knot::Starts);
-                let own = &spline.controls[span - spline.degree..=span];
-                let mut sums = [[0.0; 4]; 3];
-                for (sum, row) in sums.iter_mut().zip(axis.rows::<3>(span, t)) {
-                    for (control, share) in own.iter().zip(row.iter()) {
-                        for x in 0..4 {
-                            sum[x] += share * control[x];
-                        }
-                    }
-                }
-                quotients(sums.map(|[x, y, z, _]| [x, y, z]), sums.map(|sum| sum[3]))
-            }
-            Self::Sampled(_) => unreachable!("a sampled curve has no derivatives"),
-        }
-    }
-
-    /// The work a sampled curve states for one evaluation, on top of the
-    /// checker's own unit. A kernel curve has none.
-    pub(super) fn work(&self) -> u64 {
-        match self {
-            Self::Sampled(sampled) => sampled.work,
-            Self::Line { .. } | Self::Conic { .. } | Self::Spline(_) => 0,
-        }
-    }
-
-    /// Takes one evaluation of this curve, with its stated work, from what
-    /// is left of an allowance, before the evaluation is made.
-    pub(super) fn spend(&self, left: &mut u64) -> Option<()> {
-        spend_units(left, self.work().checked_add(1)?)
-    }
-
     pub(super) fn point(&self, t: f64) -> Bounded<[f64; 3]> {
         match self {
             Self::Line { origin, dir } => {
@@ -1147,10 +796,6 @@ impl Curve64 {
                     error,
                 }
             }
-            Self::Sampled(sampled) => {
-                let (value, error) = (sampled.point)(t);
-                Bounded { value, error }
-            }
         }
     }
 }
@@ -1168,25 +813,6 @@ impl Lifted {
     pub(super) fn range(&self) -> [f64; 2] {
         let [a, b] = self.parameters;
         [a.min(b), a.max(b)]
-    }
-
-    /// The work of one residual evaluation: the checker's unit, and what the
-    /// two carriers state for one evaluation each. It is one unit for kernel
-    /// carriers.
-    pub(super) fn sample_work(&self) -> u64 {
-        self.curve
-            .work()
-            .saturating_add(self.surface.work())
-            .saturating_add(1)
-    }
-
-    /// The work of [`Lifted::allowance`], the closing probes of a search:
-    /// its evaluations, and what the two carriers state for the points it
-    /// reads of each.
-    pub(super) fn closing_work(&self) -> u64 {
-        ALLOWANCE_EVALUATIONS
-            .saturating_add(ALLOWANCE_CURVE_POINTS.saturating_mul(self.curve.work()))
-            .saturating_add(ALLOWANCE_SURFACE_POINTS.saturating_mul(self.surface.work()))
     }
 
     /// The face copy's u/v at `t`, in the shifted parameters. `None` for a
@@ -1291,18 +917,6 @@ impl Lifted {
         )
     }
 
-    /// The foot on the surface of the 3D point at `t`, in the shifted
-    /// parameters, from a seed: Gauss-Newton on the squared distance with
-    /// forward-difference partials, as [`Lifted::allowance`] takes them
-    /// (Dennis and Schnabel 1983, sections 5.4 and 10.1). The evaluation of
-    /// the 3D curve and each evaluation of the surface is taken from `left`
-    /// before it is made. `None` when `left` runs out.
-    pub(super) fn foot_within(&self, t: f64, seed: [f64; 2], left: &mut u64) -> Option<[f64; 2]> {
-        self.curve.spend(left)?;
-        let target = self.curve.point(t).value;
-        self.surface.foot_within(&target, seed, left)
-    }
-
     /// Whether the face copy is outside a spline surface's domain at `t`.
     pub(super) fn outside(&self, t: f64) -> bool {
         match (&self.surface, self.face_at(t)) {
@@ -1316,65 +930,9 @@ impl Lifted {
 /// on either side of it, and the surface at two shifted parameters.
 pub(super) const ALLOWANCE_EVALUATIONS: u64 = 5;
 
-/// Source: a count of [`Lifted::allowance`]: the 3D curve is read at the
-/// point and on either side of it.
-const ALLOWANCE_CURVE_POINTS: u64 = 3;
-
-/// Source: a count of [`Lifted::allowance`]: the surface is read under each
-/// of those three curve points, at the point again, and at its two shifted
-/// parameters.
-const ALLOWANCE_SURFACE_POINTS: u64 = 6;
-
 /// Source: an operation count of the straight face copy: a difference and a
 /// quotient for the share, then a difference, a product and a sum.
 const LINEAR_ROUNDINGS: f64 = 5.0;
-
-/// An edge's 3D curve rounded to binary64 in a frame that a whole body
-/// shares, reached by the exact shift `origin` (rule T1: operations run in
-/// local frames reached by exact rational transforms). The tolerance rules
-/// read distances between entities in this frame.
-pub(super) fn framed_curve(
-    curve: &Curve,
-    origin: &[Rational; 3],
-    dec: &mut Decider,
-) -> Result<Curve64, Refusal> {
-    let zero = Ball::from_rational(&Rational::zero(), BITS);
-    Ok(match curve {
-        Curve::Line(line) => {
-            let start = rational_point(&line.origin, dec)?;
-            Curve64::Line {
-                origin: std::array::from_fn(|axis| (&start[axis] - &origin[axis]).to_f64_nearest()),
-                dir: [
-                    rational(&line.dir.x, dec)?.to_f64_nearest(),
-                    rational(&line.dir.y, dec)?.to_f64_nearest(),
-                    rational(&line.dir.z, dec)?.to_f64_nearest(),
-                ],
-            }
-        }
-        Curve::Circle(circle) => {
-            let frame = frame(&circle.normal, &circle.ref_dir, dec)?;
-            let radius = root(&circle.radius_sq, dec)?;
-            let center = rational_point(&circle.center, dec)?;
-            Curve64::Conic {
-                center: placed(&center, origin, &frame, [&zero, &zero, &zero]),
-                major: placed(&center, &center, &frame, [&radius, &zero, &zero]),
-                minor: placed(&center, &center, &frame, [&zero, &radius, &zero]),
-            }
-        }
-        Curve::Ellipse(ellipse) => {
-            let frame = frame(&ellipse.normal, &ellipse.major_dir, dec)?;
-            let (major, minor) = (root(&ellipse.major_sq, dec)?, root(&ellipse.minor_sq, dec)?);
-            let center = rational_point(&ellipse.center, dec)?;
-            Curve64::Conic {
-                center: placed(&center, origin, &frame, [&zero, &zero, &zero]),
-                major: placed(&center, &center, &frame, [&major, &zero, &zero]),
-                minor: placed(&center, &center, &frame, [&zero, &minor, &zero]),
-            }
-        }
-        Curve::BSpline(source) => Curve64::Spline(spline_curve(source, origin, dec)?),
-        _ => return Err(unsupported("the 3D copy has no parameter evaluator")),
-    })
-}
 
 /// Exact points that hold an edge's curve between two parameters, each with
 /// a reach: every point of the curve there is within the reach of one of
@@ -1420,106 +978,6 @@ pub(in crate::numerical) fn defining_points(
             .collect::<Result<_, Refusal>>()?,
         _ => return Err(unsupported("the 3D copy has no parameter evaluator")),
     })
-}
-
-/// A face's surface rounded to binary64 in a frame that a whole body shares,
-/// with its parameters unshifted, for the distance readings of the tolerance
-/// rules. A torus sheet is a torus here.
-pub(super) fn framed_surface(
-    surface: &Surface,
-    origin: &[Rational; 3],
-    dec: &mut Decider,
-) -> Result<Surface64, Refusal> {
-    let zero = Ball::from_rational(&Rational::zero(), BITS);
-    let analytic = |kind: Revolved,
-                    point: &Point3,
-                    axis: &Vector3,
-                    reference: &Vector3,
-                    sizes: [Ball; 2],
-                    dec: &mut Decider|
-     -> Result<Surface64, Refusal> {
-        let frame = frame(axis, reference, dec)?;
-        let point = rational_point(point, dec)?;
-        Ok(Surface64::Revolved {
-            kind,
-            origin: placed(&point, origin, &frame, [&zero, &zero, &zero]),
-            frame: rounded_frame(&frame),
-            sizes: sizes.each_ref().map(rounded),
-        })
-    };
-    Ok(match surface {
-        Surface::BSpline(support) => {
-            Surface64::Spline(Box::new(net(support.carrier(), origin, dec)?))
-        }
-        Surface::Plane(plane) => {
-            let frame = frame(&plane.normal, &plane.ref_dir, dec)?;
-            let point = rational_point(&plane.origin, dec)?;
-            Surface64::Plane {
-                origin: placed(&point, origin, &frame, [&zero, &zero, &zero]),
-                frame: rounded_frame(&frame),
-            }
-        }
-        Surface::Cylinder(s) => analytic(
-            Revolved::Cylinder,
-            &s.origin,
-            &s.axis,
-            &s.ref_dir,
-            [root(&s.radius_sq, dec)?, zero.clone()],
-            dec,
-        )?,
-        Surface::EllipticCylinder(s) => analytic(
-            Revolved::EllipticCylinder,
-            &s.origin,
-            &s.axis,
-            &s.major_dir,
-            [root(&s.major_sq, dec)?, root(&s.minor_sq, dec)?],
-            dec,
-        )?,
-        Surface::Cone(s) => analytic(
-            Revolved::Cone,
-            &s.apex,
-            &s.axis,
-            &s.ref_dir,
-            [ball(&rational(&s.slope, dec)?), zero.clone()],
-            dec,
-        )?,
-        Surface::Sphere(s) => analytic(
-            Revolved::Sphere,
-            &s.center,
-            &s.axis,
-            &s.ref_dir,
-            [ball(&rational(&s.radius, dec)?), zero.clone()],
-            dec,
-        )?,
-        Surface::Torus(s) => analytic(
-            Revolved::Torus,
-            &s.center,
-            &s.axis,
-            &s.ref_dir,
-            [
-                ball(&rational(&s.major, dec)?),
-                ball(&rational(&s.minor, dec)?),
-            ],
-            dec,
-        )?,
-        Surface::TorusSheet(s) => analytic(
-            Revolved::Torus,
-            &s.center,
-            &s.axis,
-            &s.ref_dir,
-            [
-                ball(&rational(&s.major, dec)?),
-                ball(&rational(&s.minor, dec)?),
-            ],
-            dec,
-        )?,
-        _ => return Err(unsupported("the surface has no chart evaluator")),
-    })
-}
-
-/// A retained u/v curve in binary64, unshifted.
-pub(super) fn uv_curve(source: &BSplineCurve, dec: &mut Decider) -> Result<Spline<3>, Refusal> {
-    spline_curve(source, &[Rational::zero(), Rational::zero()], dec)
 }
 
 #[cfg(test)]
@@ -1572,13 +1030,13 @@ mod tests {
             let (zero, one) = (Rational::zero(), Rational::one());
             let ends = [[zero.clone(), one.clone()], [one.clone(), one.clone()]];
             let copies = EdgeCopies {
-                curve: GapCurve::Kernel(&curve),
+                curve: &curve,
                 parameters: [&zero, &one],
                 surface: GapSurface::Carrier(&source),
                 face_copy: FaceCopyRef::Linear(&ends),
             };
             let read = lift(&copies, &mut dec).unwrap();
-            let whole = lift_whole(&copies, &mut dec).unwrap();
+            let whole = lift_with(&copies, net, &mut dec).unwrap();
             for step in 0..=40 {
                 let t = f64::from(step) / 40.0;
                 let [a, b] = [&read, &whole].map(|lifted| lifted.residual(t));

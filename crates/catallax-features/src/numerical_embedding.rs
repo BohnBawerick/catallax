@@ -22,11 +22,10 @@
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_shapes::{BSplineCurve, Curve, Plane, Point3, SplineSupport, Surface};
-use catallax_topology::numerical::{
-    NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
-    NumericalVertex,
+use catallax_topology::{
+    BodyEdit, BodyId, EdgeId, EdgeUse, FaceId, Loop, Model, Sense, Shells, UseCopy, UseEnds,
+    VertexId,
 };
-use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod bands;
@@ -959,36 +958,51 @@ fn coordinate_samples(
     Ok(Some((parameters, points, breaks)))
 }
 
-/// Generates numerical input and native UV trims from a retained exact body.
-/// Vertices are 128-bit midpoints. Native carriers and curves are retained;
+/// The place where a use starts and the one where it ends, while every use is laid out
+/// straight.
+fn ends(own: &EdgeUse) -> &UseEnds {
+    match &own.copy {
+        UseCopy::Straight(ends) => ends,
+        _ => unreachable!("the uses of an embedding get their curves last"),
+    }
+}
+
+fn ends_mut(own: &mut EdgeUse) -> &mut UseEnds {
+    match &mut own.copy {
+        UseCopy::Straight(ends) => ends,
+        _ => unreachable!("the uses of an embedding get their curves last"),
+    }
+}
+
+/// An exact body again, with a range on each edge and a copy of it on each face that is
+/// not flat. Vertices are 128-bit midpoints. Native carriers and curves are retained;
 /// angular ranges and fitted UV curves are numerical proposals, and other
 /// traced intersection edges become fitted cubics. Fits aim at a quarter of
-/// `tolerance_mm`; [`catallax_topology::numerical::build_with_native_trims`]
-/// must still admit the resulting body.
-pub fn definition_from_exact_model(
+/// `tolerance_mm`, and the body is still to be measured. Its faces have the origins
+/// they had, and its faces, edges and vertices are named by their ids. Also gives its
+/// shells.
+pub fn embedded(
     model: &Model,
     body: BodyId,
-    name: String,
     tolerance_mm: &Rational,
     dec: &mut Decider,
-) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
-    let result = definition_keeping_edges(model, body, name, tolerance_mm, &BTreeSet::new(), dec)?;
-    Ok((result.definition, result.trims))
+) -> Result<(BodyEdit, Shells), Refusal> {
+    let made = embedded_keeping(model, body, tolerance_mm, &BTreeSet::new(), dec)?;
+    Ok((made.edit, made.shells))
 }
 
 pub(crate) struct KeptEmbedding {
-    pub definition: NumericalDefinition,
-    pub trims: Vec<NumericalNativeTrim>,
+    pub edit: BodyEdit,
+    pub shells: Shells,
     pub moved_seam: bool,
 }
 
-/// [`definition_from_exact_model`] for an operation that builds on the edges
+/// [`embedded`] for an operation that builds on the edges
 /// `keep` of the body: where a band's seam needs a rim arc cut, none of
 /// those edges is the one cut.
-pub(crate) fn definition_keeping_edges(
+pub(crate) fn embedded_keeping(
     model: &Model,
     body: BodyId,
-    name: String,
     tolerance_mm: &Rational,
     keep: &BTreeSet<EdgeId>,
     dec: &mut Decider,
@@ -1002,12 +1016,11 @@ pub(crate) fn definition_keeping_edges(
         let (model, body) = scratch
             .as_ref()
             .map_or((model, body), |(model, body)| (model, *body));
-        match embed(model, body, name.clone(), tolerance_mm, keep, dec)? {
-            Embedded::Whole(mut definition, mut trims) => {
-                names.restore(model, body, &mut definition, &mut trims);
+        match embed(model, body, &names, tolerance_mm, keep, dec)? {
+            Embedded::Whole(edit, shells) => {
                 return Ok(KeptEmbedding {
-                    definition,
-                    trims,
+                    edit: *edit,
+                    shells,
                     moved_seam: scratch.is_some(),
                 });
             }
@@ -1019,17 +1032,17 @@ pub(crate) fn definition_keeping_edges(
     ))
 }
 
-/// What [`embed`] made: the body's definition, or the cut one of its bands
+/// What [`embed`] made: the body, or the cut one of its bands
 /// needs before its seam has a vertex of its own.
 enum Embedded {
-    Whole(NumericalDefinition, Vec<NumericalNativeTrim>),
+    Whole(Box<BodyEdit>, Shells),
     Blocked(seams::Cut),
 }
 
 fn embed(
     model: &Model,
     body: BodyId,
-    name: String,
+    names: &seams::Names,
     tolerance_mm: &Rational,
     // The edges that stay whole where a band's seam needs a rim arc cut.
     keep: &BTreeSet<EdgeId>,
@@ -1052,17 +1065,22 @@ fn embed(
         .enumerate()
         .map(|(i, id)| (*id, i))
         .collect();
+    let mut edit = BodyEdit::new();
     let mut vertices = Vec::with_capacity(vertex_ids.len());
     for id in &vertex_ids {
         dec.charge_work(1)?;
         let p = model.geom().position(model.vertex(*id).point);
         let position = [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?];
-        vertices.push(NumericalVertex {
-            key: format!("{id:?}"),
-            position,
-        });
+        edit.add_vertex(&names.vertex(*id), position.clone());
+        vertices.push(position);
     }
-    let (ring_vertices, _) = rings::vertices(model, body, &BTreeSet::new(), &mut vertices, dec)?;
+    let (starts, _) = rings::vertices(model, body, &BTreeSet::new(), dec)?;
+    let mut ring_vertices = BTreeMap::new();
+    for (id, position) in starts {
+        let vertex = edit.add_vertex(&ring_vertex_key(id), position.clone());
+        ring_vertices.insert(id, vertex);
+        vertices.push(position);
+    }
     let edge_ends: BTreeMap<EdgeId, [usize; 2]> = model
         .edges_of_body(body)
         .into_iter()
@@ -1103,7 +1121,6 @@ fn embed(
                     let uv = match &carrier {
                         Carrier::Plane(_) => {
                             let p = vertices[vertex]
-                                .position
                                 .each_ref()
                                 .map(|q| Ball::from_rational(q, BITS));
                             let at = surface.parameters_of(&p, dec)?.ok_or_else(|| {
@@ -1119,10 +1136,7 @@ fn embed(
                             }
                         }
                         Carrier::Spline(spline) => {
-                            let target = vertices[vertex]
-                                .position
-                                .each_ref()
-                                .map(Rational::to_f64_nearest);
+                            let target = vertices[vertex].each_ref().map(Rational::to_f64_nearest);
                             let seed = nurbs::corner_at(
                                 &spline.surface,
                                 target,
@@ -1142,16 +1156,14 @@ fn embed(
                         }
                         Carrier::Native(surface) => {
                             let face = ParametricFace::Native(surface);
-                            let target = vertices[vertex]
-                                .position
-                                .each_ref()
-                                .map(Rational::to_f64_nearest);
+                            let target = vertices[vertex].each_ref().map(Rational::to_f64_nearest);
                             let at = face.invert(target, previous_native_uv, &tolerances, dec)?;
                             let error = distance(face.point(at, dec)?, target);
                             if error > tolerances.sample {
                                 return Err(fit_failure(format!(
                                     "vertex {} on {id:?} has native UV {at:?} with residual {error:e} mm above {:e} mm",
-                                    vertices[vertex].key, tolerances.sample
+                                    edit.vertex_key(vertex),
+                                    tolerances.sample
                                 )));
                             }
                             previous_native_uv = Some(at);
@@ -1185,7 +1197,6 @@ fn embed(
         .enumerate()
         .map(|(i, id)| (*id, i))
         .collect();
-    let mut edges = Vec::with_capacity(edge_ids.len());
     let mut uv_curves: BTreeMap<(usize, usize, Sense), BSplineCurve> = BTreeMap::new();
     for (index, id) in edge_ids.iter().enumerate() {
         dec.charge_work(1)?;
@@ -1216,10 +1227,7 @@ fn embed(
                             let Some(Native::Circle(circle)) = &native else {
                                 unreachable!("retained circle proposal")
                             };
-                            let point = vertices[vertex]
-                                .position
-                                .each_ref()
-                                .map(Rational::to_f64_nearest);
+                            let point = vertices[vertex].each_ref().map(Rational::to_f64_nearest);
                             exact(circle.phase(point))?
                         }
                         Curve::BSpline(spline) => {
@@ -1323,12 +1331,7 @@ fn embed(
                         )?,
                     );
                 }
-                edges.push(NumericalEdge {
-                    key: format!("{id:?}"),
-                    curve: curve.clone(),
-                    vertices: ends,
-                    parameters,
-                });
+                edit.add_edge(&names.edge(*id), curve.clone(), ends, parameters)?;
             }
             _ => {
                 let mut uses = Vec::new();
@@ -1369,7 +1372,7 @@ fn embed(
                         *id,
                         &uses,
                         &planes,
-                        &vertices[ends[0]].position,
+                        &vertices[ends[0]],
                         &tolerances,
                         dec,
                     )?
@@ -1380,7 +1383,7 @@ fn embed(
                         &uses,
                         &planes,
                         ends.map(|vertex| {
-                            let p = &vertices[vertex].position;
+                            let p = &vertices[vertex];
                             (p, p.each_ref().map(Rational::to_f64_nearest))
                         }),
                         &tolerances,
@@ -1390,21 +1393,20 @@ fn embed(
                 for ((face, sense), uv) in parametric_faces.into_iter().zip(fitted_uvs) {
                     uv_curves.insert((face, index, sense), uv);
                 }
-                edges.push(NumericalEdge {
-                    key: format!("{id:?}"),
-                    curve: Curve::BSpline(fit),
-                    vertices: ends,
-                    parameters: [Rational::zero(), Rational::one()],
-                });
+                edit.add_edge(
+                    &names.edge(*id),
+                    Curve::BSpline(fit),
+                    ends,
+                    [Rational::zero(), Rational::one()],
+                )?;
             }
         }
     }
-    let mut faces = Vec::with_capacity(face_ids.len());
-    let mut native_trims = Vec::new();
     for (index, id) in face_ids.iter().enumerate() {
         dec.charge_work(1)?;
         let face = model.face(*id);
-        let key = format!("{id:?}");
+        let key = names.face(*id);
+        let surface = model.geom().surface(face.surface);
         let mut loops = Vec::with_capacity(face.loops.len());
         for lp in &face.loops {
             let Loop::Coedges(coedges) = model.loop_(*lp) else {
@@ -1414,8 +1416,9 @@ fn embed(
             for coedge in coedges {
                 let coedge = model.coedge(*coedge);
                 let edge = edge_index[&coedge.edge];
+                let whole = edit.edge_ends(edge);
                 let mut uv = [0, 1].map(|end| {
-                    let vertex = edges[edge].vertices[end];
+                    let vertex = whole[end];
                     endpoint_uvs
                         .get(&(index, coedge.edge, vertex))
                         .unwrap_or(&uvs[&(index, vertex)])
@@ -1427,72 +1430,45 @@ fn embed(
                 }
                 // A closed edge on a closed band leaves one side of the
                 // band's seam and ends on the other, as its u/v curve does.
-                if edges[edge].vertices[0] == edges[edge].vertices[1]
+                let [from, to] = edit.parameters(edge);
+                if whole[0] == whole[1]
                     && matches!(
                         &carriers[index],
                         Carrier::Spline(spline) if spline.periodic.is_some()
                     )
                     && let Some(curve) = uv_curves.get(&(index, edge, coedge.sense))
-                    && let Some(ends) = bands::ring_trim_ends(
-                        curve,
-                        edges[edge].parameters[0] < edges[edge].parameters[1],
-                        coedge.sense,
-                    )
+                    && let Some(ends) = bands::ring_trim_ends(curve, from < to, coedge.sense)
                 {
                     uv = ends;
                 }
-                trims.push(NumericalTrim {
-                    tag: catallax_topology::numerical::CopyTag::Independent,
-                    edge,
-                    sense: coedge.sense,
-                    uv,
-                });
+                trims.push(EdgeUse::new(edge, coedge.sense, UseCopy::Straight(uv)));
             }
             loops.push(trims);
         }
-        let mut numerical_face = NumericalFace {
-            key,
-            surface: model.geom().surface(face.surface).clone(),
-            sense: face.sense,
-            loops,
-        };
-        planar::outer_first(&mut numerical_face, &edges, dec)?;
-        if let Some(rim) = rings::seam_meets_rim(&numerical_face, &edges)
-            && let Some(cut) = seams::plan(*id, &numerical_face, rim, &edges, &edge_ids, keep, dec)?
+        planar::outer_first(surface, &mut loops, &edit, dec)?;
+        if let Some(rim) = rings::seam_meets_rim(surface, &loops, &edit)
+            && let Some(cut) = seams::plan(*id, &loops, rim, &edit, &edge_ids, keep, dec)?
         {
             return Ok(Embedded::Blocked(cut));
         }
-        rings::close_band(&mut numerical_face, &vertices, &mut edges, dec)?;
-        if let Some(lines) = bands::close_spline_band(&mut numerical_face, &mut edges, dec)? {
+        rings::close_band(&key, surface, &mut loops, &mut edit, dec)?;
+        if let Some(lines) = bands::close_spline_band(&key, surface, &mut loops, &mut edit, dec)? {
             for (seam, sense, line) in lines {
                 uv_curves.insert((index, seam, sense), line);
             }
         }
-        for (boundary, uses) in numerical_face.loops.iter().enumerate() {
-            for (use_index, trim) in uses.iter().enumerate() {
-                if let Some(curve) = uv_curves.get(&(index, trim.edge, trim.sense)) {
-                    native_trims.push(NumericalNativeTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        face: numerical_face.key.clone(),
-                        boundary,
-                        use_index,
-                        edge: edges[trim.edge].key.clone(),
-                        curve: curve.clone(),
-                    });
-                }
+        for own in loops.iter_mut().flatten() {
+            if matches!(surface, Surface::Plane(_)) {
+                own.copy = UseCopy::Foot;
+            } else if let Some(curve) = uv_curves.get(&(index, own.edge, own.sense)) {
+                own.copy = UseCopy::Curve(curve.clone());
             }
         }
-        faces.push(numerical_face);
+        let origins = model.face_origins(*id).to_vec();
+        edit.add_face(&key, surface.clone(), face.sense, &loops, origins)?;
     }
-    Ok(Embedded::Whole(
-        NumericalDefinition {
-            name,
-            vertices,
-            edges,
-            faces,
-        },
-        native_trims,
-    ))
+    let shells = model.shells_by_place(body, &face_ids)?;
+    Ok(Embedded::Whole(Box::new(edit), shells))
 }
 
 pub(crate) struct FilletGuide {
@@ -1883,12 +1859,8 @@ pub(crate) fn ring_vertex_positions(
     selected: &BTreeSet<EdgeId>,
     dec: &mut Decider,
 ) -> Result<RingStarts, Refusal> {
-    let mut vertices = Vec::new();
-    let (rings, inside_quadrant) = rings::vertices(model, body, selected, &mut vertices, dec)?;
-    let positions = rings
-        .into_iter()
-        .map(|(edge, index)| (edge, vertices[index].position.clone()))
-        .collect();
+    let (rings, inside_quadrant) = rings::vertices(model, body, selected, dec)?;
+    let positions = rings.into_iter().collect();
     Ok(RingStarts {
         positions,
         inside_quadrant,
@@ -1899,20 +1871,23 @@ pub(crate) fn ring_vertex_positions(
 /// `edges`: where the periodic faces beside the ring have their seams, a seam
 /// that was moved to a vertex of its own included ([`seams`]).
 pub(crate) fn ring_vertices_in(
-    definition: &NumericalDefinition,
+    edit: &BodyEdit,
     edges: &[EdgeId],
-) -> BTreeMap<EdgeId, [Rational; 3]> {
-    edges
-        .iter()
-        .filter_map(|edge| {
-            let key = format!("{edge:?}:ring-vertex");
-            definition
-                .vertices
-                .iter()
-                .find(|vertex| vertex.key == key)
-                .map(|vertex| (*edge, vertex.position.clone()))
-        })
-        .collect()
+) -> Result<BTreeMap<EdgeId, [Rational; 3]>, Refusal> {
+    let mut found = BTreeMap::new();
+    for edge in edges {
+        let key = ring_vertex_key(*edge);
+        let vertex = (0..edit.vertices().len()).find(|vertex| edit.vertex_key(*vertex) == key);
+        if let Some(vertex) = vertex {
+            found.insert(*edge, edit.position(vertex)?);
+        }
+    }
+    Ok(found)
+}
+
+/// The name of the one vertex that an embedding puts on a ring.
+fn ring_vertex_key(edge: EdgeId) -> String {
+    format!("{edge:?}:ring-vertex")
 }
 
 /// The guide of a closed edge, started at `start`, the edge's vertex in the

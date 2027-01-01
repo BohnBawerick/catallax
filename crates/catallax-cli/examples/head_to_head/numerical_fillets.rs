@@ -40,13 +40,18 @@ pub(super) fn build(
         )
     });
     let evaluation = match outcome {
-        Some(EvaluationOutcome::Model(evaluation)) if evaluation.admission().is_some() => {
-            Some(Fitted::Numerical(evaluation))
-        }
         Some(EvaluationOutcome::Model(evaluation)) if evaluation.opened().is_some() => {
             Some(Fitted::Tolerant(evaluation))
         }
-        Some(EvaluationOutcome::Model(_)) => return None,
+        // An exact body, or one that an exact construction put within a bound.
+        Some(EvaluationOutcome::Model(evaluation))
+            if evaluation.checkpoint().is_some()
+                || evaluation.deform_bounds().is_some()
+                || evaluation.offset_bounds().is_some() =>
+        {
+            return None;
+        }
+        Some(EvaluationOutcome::Model(evaluation)) => Some(Fitted::Numerical(evaluation)),
         None => None,
     };
     if evaluation.is_none()
@@ -96,9 +101,9 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
         Fitted::Numerical(evaluation) => evaluation,
         Fitted::Tolerant(evaluation) => return stated(evaluation, out, limit),
     };
-    let body = evaluation.admission().unwrap();
+    let model = evaluation.model().expect("the model holds it");
+    let body = evaluation.body().expect("the model holds it");
     let (preview, mut preview_report) = observe(limit, || {
-        let (model, body) = body.solid();
         catallax_mesh::preview_body(model, body, &Default::default(), &mut Decider::default())
     });
     preview_report["proof_state"] = json!("unproved");
@@ -110,12 +115,18 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
         "reason":"no certified display of a numerical fillet body"});
     let measurement = json!({"status":"not-run","proof":"numerical",
         "reason":"no certified measurement of a numerical fillet body"});
-    let (artifact, mut export) =
-        observe(limit, || write_fitted(body, None, &mut Decider::default()));
+    let (artifact, mut export) = observe(limit, || {
+        write_fitted(
+            model,
+            body,
+            evaluation.tolerance_mm(),
+            &mut Decider::default(),
+        )
+    });
     export["proof"] = json!("numerical");
     export["exact"] = json!(false);
-    export["expected_faces"] = json!(body.counts().faces);
-    export["tolerance_mm"] = json!(body.options().tolerance_mm.to_string());
+    export["expected_faces"] = json!(model.counts(body).faces);
+    export["tolerance_mm"] = json!(evaluation.tolerance_mm().to_string());
     if let Some(artifact) = artifact {
         let path = out.join("answer.step");
         fs::write(&path, &artifact.bytes)?;

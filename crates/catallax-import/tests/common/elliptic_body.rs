@@ -1,15 +1,16 @@
-//! A solid of elliptic cross-section, semi-axes 1 and 1/2 mm and 3 mm high, as a
-//! definition for the numerical checks.
+//! A solid of elliptic cross-section, semi-axes 1 and 1/2 mm and 3 mm high, as
+//! plain tables.
+use crate::parts::{PartEdge, PartFace, PartUse, PartVertex, Parts};
 use catallax_numbers::{Ball, Rational};
 use catallax_shapes::{Curve, Ellipse, EllipticCylinder, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{Sense, numerical as n};
+use catallax_topology::Sense;
 
-pub fn definition() -> n::NumericalDefinition {
+pub fn parts() -> Parts {
     let q = |text: &str| Rational::parse(text).unwrap();
     let point = |z: i64| RPoint3::new(0.into(), 0.into(), z.into()).to_real();
     let vector = |[x, y, z]: [i64; 3]| RVector3::new(x.into(), y.into(), z.into()).to_real();
     let period = Ball::pi(128).mid() * q("2");
-    let rim = |key: &str, z: i64, vertex: usize| n::NumericalEdge {
+    let rim = |key: &str, z: i64, vertex: usize| PartEdge {
         key: key.into(),
         curve: Curve::Ellipse(Ellipse {
             center: point(z),
@@ -21,13 +22,8 @@ pub fn definition() -> n::NumericalDefinition {
         vertices: [vertex, vertex],
         parameters: [q("0"), period.clone()],
     };
-    let trim = |edge, sense, uv| n::NumericalTrim {
-        tag: n::CopyTag::Independent,
-        edge,
-        sense,
-        uv,
-    };
-    let cap = |key: &str, z: i64, rim: usize, sense| n::NumericalFace {
+    let trim = |edge, sense, uv| PartUse::new(edge, sense, uv);
+    let cap = |key: &str, z: i64, rim: usize, sense| PartFace {
         key: key.into(),
         surface: Surface::Plane(Plane {
             origin: point(z),
@@ -39,12 +35,11 @@ pub fn definition() -> n::NumericalDefinition {
     };
     let at = |u: &Rational, v: &str| [u.clone(), q(v)];
     let zero = q("0");
-    n::NumericalDefinition {
-        name: "elliptic".into(),
+    Parts {
         vertices: ["0", "3"]
             .iter()
             .enumerate()
-            .map(|(index, z)| n::NumericalVertex {
+            .map(|(index, z)| PartVertex {
                 key: format!("v{index}"),
                 position: [q("1"), q("0"), q(z)],
             })
@@ -52,7 +47,7 @@ pub fn definition() -> n::NumericalDefinition {
         edges: vec![
             rim("lower", 0, 0),
             rim("upper", 3, 1),
-            n::NumericalEdge {
+            PartEdge {
                 key: "seam".into(),
                 curve: Curve::Line(Line {
                     origin: RPoint3::new(1.into(), 0.into(), 0.into()).to_real(),
@@ -65,7 +60,7 @@ pub fn definition() -> n::NumericalDefinition {
         faces: vec![
             cap("bottom", 0, 0, Sense::Reversed),
             cap("top", 3, 1, Sense::Same),
-            n::NumericalFace {
+            PartFace {
                 key: "side".into(),
                 surface: Surface::EllipticCylinder(EllipticCylinder {
                     origin: point(0),

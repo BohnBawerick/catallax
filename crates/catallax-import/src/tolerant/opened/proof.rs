@@ -7,6 +7,9 @@
 //! The first one proves all bodies of the file, in the order and within the work that
 //! belong to the file alone: nothing of what the caller has left, or has asked before,
 //! comes into it. So the answers are the same whatever is asked first.
+//!
+//! Of a body that the reader could make nothing of, a proof tells whether there is a solid at
+//! all. That cannot wait, so those bodies are proved apart from the others.
 
 use catallax_numbers::{
     Decider, OperationAllowance, Rational, Refusal, cap_attempt, capped_attempt,
@@ -97,7 +100,8 @@ pub(super) struct Proofs {
     file: FileSource,
     step: StepId,
     read: Vec<Arc<AsRead>>,
-    made: OnceLock<All>,
+    /// Those of the bodies that the reader has, and those of the others.
+    made: [OnceLock<All>; 2],
 }
 
 impl Proofs {
@@ -107,18 +111,20 @@ impl Proofs {
             file,
             step,
             read,
-            made: OnceLock::new(),
+            made: [OnceLock::new(), OnceLock::new()],
         }
     }
 
     /// The same with nothing to be proved until somebody asks for one body
     /// ([`super::OpenedStep::prove`]).
     pub fn none(file: FileSource, step: StepId, read: Vec<Arc<AsRead>>) -> Self {
-        let bodies = vec![UNTRIED; read.len()];
-        let made = OnceLock::from(All {
-            bodies,
-            passed: Vec::new(),
-        });
+        let none = || {
+            OnceLock::from(All {
+                bodies: vec![UNTRIED; read.len()],
+                passed: Vec::new(),
+            })
+        };
+        let made = [none(), none()];
         Self {
             file,
             step,
@@ -129,24 +135,26 @@ impl Proofs {
 
     #[cfg(test)]
     pub fn are_made(&self) -> bool {
-        self.made.get().is_some()
+        self.made[0].get().is_some()
     }
 
     pub fn of(&self, index: usize) -> &Proof {
-        &self.all().bodies[index]
+        &self.all(self.read[index].edges.is_none()).bodies[index]
     }
 
     /// The solids of the file whose faces were proved not to cross.
-    pub fn passed(&self) -> &[Proved] {
-        &self.all().passed
+    pub fn passed(&self) -> impl Iterator<Item = &[Proved]> {
+        [false, true]
+            .map(|unread| &*self.all(unread).passed)
+            .into_iter()
     }
 
-    fn all(&self) -> &All {
-        self.made.get_or_init(|| {
+    fn all(&self, unread: bool) -> &All {
+        self.made[usize::from(unread)].get_or_init(|| {
             // Beside the request that asks, which pays the same whether it is the first.
             uncharged_memo(|| {
                 OperationAllowance::aside(n::DEFAULT_WORK)
-                    .run(|| self.make())
+                    .run(|| self.make(unread))
                     .0
             })
         })
@@ -155,12 +163,13 @@ impl Proofs {
     /// Builds each body exactly where that takes little, those with the fewest edges
     /// first, so that a costly body takes nothing from the others wherever its file
     /// puts it. A body that is not exact by then is left as it is.
-    fn make(&self) -> All {
+    fn make(&self, unread: bool) -> All {
         let _verdicts = crate::intersect::scope_of_its_own();
         let dec = &mut Decider::default();
         let mut bodies = vec![UNTRIED; self.read.len()];
-        let mut order: Vec<usize> = (0..bodies.len()).collect();
-        order.sort_by_key(|&index| self.read[index].edges.unwrap_or(usize::MAX));
+        let of_these = |index: &usize| self.read[*index].edges.is_none() == unread;
+        let mut order: Vec<usize> = (0..bodies.len()).filter(of_these).collect();
+        order.sort_by_key(|&index| self.read[index].edges);
         // What an attempt gave back it has spent all the same.
         let spent = || {
             let work = current_operation_work();

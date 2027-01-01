@@ -306,7 +306,9 @@ impl OpenedStep {
     /// answers as it would without, and spends less.
     pub fn known(&self) -> Known {
         let verdicts = crate::intersect::verdict_scope();
-        crate::intersect::trust(self.proofs.passed());
+        for passed in self.proofs.passed() {
+            crate::intersect::trust(passed);
+        }
         crate::intersect::trust(&self.proved);
         Known {
             _verdicts: verdicts,

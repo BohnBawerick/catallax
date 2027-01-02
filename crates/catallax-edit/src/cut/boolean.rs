@@ -131,6 +131,20 @@ struct Work<'a> {
     touching: BTreeSet<usize>,
 }
 
+/// How deep a face of one solid goes into a face of another before it goes
+/// through it: what the two solids' edges and faces are off by, and no less
+/// than any file is known to. Under it the two touch, and have one corner
+/// there; over it they cross, and have two.
+fn known_to(target: &Solid, tool: &Solid) -> f64 {
+    let loose = |s: &Solid| {
+        let edges = s.edges().iter().map(|e| e.tol);
+        edges
+            .chain(s.faces().iter().map(|f| f.tol))
+            .fold(0.0, f64::max)
+    };
+    (loose(target) + loose(tool)).clamp(KNOWN_TO, CONTACT)
+}
+
 impl<'a> Work<'a> {
     fn new(
         target: &'a Solid,
@@ -164,15 +178,7 @@ impl<'a> Work<'a> {
             loose: false,
             crossed: Vec::new(),
             through: BTreeSet::new(),
-            least: {
-                let loose = |s: &Solid| {
-                    let edges = s.edges().iter().map(|e| e.tol);
-                    edges
-                        .chain(s.faces().iter().map(|f| f.tol))
-                        .fold(0.0, f64::max)
-                };
-                (loose(target) + loose(tool)).clamp(KNOWN_TO, CONTACT)
-            },
+            least: known_to(target, tool),
             starts: [start, made],
             pieces: Vec::new(),
             of_edges: 0,

@@ -311,6 +311,9 @@ pub(crate) fn arrange(
 ) -> Result<Option<Arranged>, Refusal> {
     let count = sheets.faces().len();
     let known_of = |a: usize, b: usize| beside.get(&(a.min(b), a.max(b)));
+    // How deep one sheet goes into another before it goes through it: the same
+    // as where two bodies are cut, each sheet being as far off as any.
+    let least = known_to(sheets, sheets);
     let mut net = Net {
         read: Read::new(sheets, dec)?,
         paving: Paving::of(sheets.vertices().to_vec()),
@@ -387,7 +390,9 @@ pub(crate) fn arrange(
                 .iter()
                 .filter_map(|own| known_of(*own, face))
                 .collect();
-            for hit in roots::crossings(&e.curve, e.range, surface, reach, dec)? {
+            let deep = least.max(2.0 * (reach - JOIN));
+            let hits = roots::crossings_known_to(&e.curve, e.range, surface, reach, deep, dec)?;
+            for hit in hits {
                 let leaves = |t: &f64| {
                     let p = e.curve.point(*t);
                     joins.iter().any(|known| known.joins(&net.read, p))
@@ -496,11 +501,12 @@ pub(crate) fn arrange(
     let search = |i: usize, dec: &mut Decider| {
         let (k, face): (usize, usize) = through[i];
         let e = &all[k].edge;
-        roots::crossings(
+        roots::crossings_known_to(
             &e.curve,
             e.range,
             &sheets.faces()[face].surface,
             CONTACT,
+            least,
             dec,
         )
     };
@@ -534,7 +540,10 @@ pub(crate) fn arrange(
                         on = Some((as_now, on_curve(&net, shares)));
                     }
                     let known = &on.as_ref().expect("just read").1;
-                    if grazes(&e.curve, t, known, &surface, CONTACT, dec)? {
+                    // A corner stands for a place only as far as the curve
+                    // keeps within what the sheets are known to: deeper, it
+                    // goes through the face and comes back at a corner more.
+                    if grazes(&e.curve, t, known, &surface, least, dec)? {
                         continue;
                     }
                 }

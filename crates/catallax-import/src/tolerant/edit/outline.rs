@@ -510,7 +510,7 @@ const TUCKED: f64 = 2e-9;
 /// has such a hole where one touches an edge.
 pub(super) fn tucked(solid: &mut Solid) {
     let mut moves: Vec<(usize, V)> = Vec::new();
-    for f in &solid.faces() {
+    for f in solid.faces() {
         if f.loops.len() < 2 || f.surface.plane_frame().is_none() {
             continue;
         }

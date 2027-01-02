@@ -2087,19 +2087,20 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     // at the two places, into slivers that no boundary has.
     // The ways of the lines and conics at each corner.
     let mut ways = vec![Vec::new(); solid.vertices().len()];
-    for e in &solid.edges() {
+    for e in solid.edges() {
         if !matches!(*e.curve, Curve::Spline(_)) {
             for (v, t) in e.ends.into_iter().zip(e.range) {
                 ways[v].extend(e.curve.tangent(t));
             }
         }
     }
-    for e in &mut solid.edges_mut() {
+    for i in 0..solid.edges().len() {
+        let e = &solid.edges()[i];
         if let Curve::Spline(s) = &*e.curve {
             let ends = e.ends.map(|v| solid.vertices()[v].p);
             let along = e.ends.map(|v| ways[v].as_slice());
             if let Some(moved) = ended_on(s, ends, along) {
-                e.curve = std::sync::Arc::new(Curve::Spline(moved));
+                solid.edges_mut()[i].curve = std::sync::Arc::new(Curve::Spline(moved));
             }
         }
     }

@@ -594,7 +594,7 @@ pub(crate) fn arrange(
     }
     for shares in &all {
         dec.charge_work(4)?;
-        cut_curve(&mut net, shares, &mut pieces, &mut inner)?;
+        cut_curve(&mut net, shares, &parts, &mut pieces, &mut inner)?;
     }
     // Cut the faces, and ask of each part whether it stays.
     let mut out = Solid::of(
@@ -625,35 +625,7 @@ pub(crate) fn arrange(
             .collect();
         // A piece of the face's own boundary cuts nothing.
         let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
-        // An edge is stored with how far it is from each of its two faces. From
-        // the curve in which the two meet it may be farther: by rule T8 as far
-        // as that distance over the sine of half the angle between the faces.
-        // So a curve that two faces share is their edge again where it keeps
-        // that near the edge, and not only where it keeps within the edge's
-        // own tolerance.
-        // The faces here are sheets that share no edge, so whether the edge is
-        // one of the cut's two faces is asked of the place: it lies on the
-        // other face's surface as near as on its own.
-        let aside = |cut: usize, piece: usize| {
-            let next = (0..inner.len()).find(|f| *f != face && inner[*f].contains(&cut));
-            let Some(next) = next else {
-                return 0.0;
-            };
-            let at = pieces[piece].middle();
-            let tol = pieces[piece].tol;
-            let feet = [face, next].map(|f| sheets.faces()[f].surface.foot(at, None));
-            if feet.iter().any(|foot| foot.signed.abs() > tol + 4.0 * JOIN) {
-                return 0.0;
-            }
-            let [m, n] = feet.map(|foot| foot.normal);
-            let half = 0.5 * norm(sub(m, n)).min(norm(add(m, n)));
-            if half >= LINE_ACROSS {
-                crate::meet::meeting::along(tol, half, 0.0) - tol
-            } else {
-                0.0
-            }
-        };
-        let cuts = once(&pieces, &own, cuts, &aside);
+        let cuts = once(&pieces, &own, cuts);
         let found = regions(
             &net.read,
             0,
@@ -797,12 +769,7 @@ fn open_at(p: V) -> Refusal {
 
 /// The pieces that cut a face, without its `own` boundary's and with one of
 /// each that lie in one place: two there have no order round their ends.
-fn once(
-    pieces: &[Piece],
-    own: &BTreeSet<usize>,
-    cuts: &BTreeSet<usize>,
-    aside: &dyn Fn(usize, usize) -> f64,
-) -> Vec<usize> {
+fn once(pieces: &[Piece], own: &BTreeSet<usize>, cuts: &BTreeSet<usize>) -> Vec<usize> {
     let between = |i: usize| {
         let [a, b] = pieces[i].ends;
         [a.min(b), a.max(b)]
@@ -814,11 +781,9 @@ fn once(
     let mut out = Vec::new();
     for &i in cuts.difference(own) {
         let beside = there.entry(between(i)).or_default();
-        // Only a piece of the face's own boundary has a way to the side.
-        let off = |j: usize| if own.contains(&j) { aside(i, j) } else { 0.0 };
         if beside
             .iter()
-            .all(|j| runs_with(&pieces[i], &pieces[*j], off(*j)).is_none())
+            .all(|j| runs_with(&pieces[i], &pieces[*j], 0.0).is_none())
         {
             beside.push(i);
             out.push(i);
@@ -1051,11 +1016,37 @@ fn rolled(net: &Net<'_>, shares: &Shares) -> Option<Shares> {
     })
 }
 
+/// How far to the side of a piece of an edge the curve of two faces may run
+/// and be that edge. An edge is stored with how far it is from each of its two
+/// faces. From the curve in which the two meet it can be farther: by rule T8
+/// as far as that distance over the sine of half the angle between the faces.
+/// Nothing for a piece that is no edge of these two faces: it has no tolerance,
+/// or its middle lies off one of them.
+fn loose(surfaces: [&Surface; 2], piece: &Piece) -> f64 {
+    if piece.tol <= 0.0 {
+        return 0.0;
+    }
+    let feet = surfaces.map(|surface| surface.foot(piece.middle(), None));
+    if feet
+        .iter()
+        .any(|foot| foot.signed.abs() > piece.tol + 4.0 * JOIN)
+    {
+        return 0.0;
+    }
+    let [m, n] = feet.map(|foot| foot.normal);
+    let half = 0.5 * norm(sub(m, n)).min(norm(add(m, n)));
+    if half < LINE_ACROSS {
+        return 0.0;
+    }
+    crate::meet::meeting::along(piece.tol, half, 0.0) - piece.tol
+}
+
 /// Cuts a shared curve at the corners on it and gives the parts inside both
-/// faces to them.
+/// faces to them. `parts` are the pieces of each edge.
 fn cut_curve(
     net: &mut Net<'_>,
     shares: &Shares,
+    parts: &[Vec<usize>],
     pieces: &mut Vec<Piece>,
     inner: &mut [BTreeSet<usize>],
 ) -> Result<(), Refusal> {
@@ -1110,13 +1101,29 @@ fn cut_curve(
             continue;
         }
         let off = aside_at(solid, shares.faces, &e.curve, piece.middle());
-        // Where three faces share one line, it is one piece of all three.
+        // Where three faces share one line, it is one piece of all three. And
+        // where the curve runs along an edge that one of the two faces has, or
+        // that is laid in one, as near as that edge may be to their curve, it is
+        // that edge: decided here once for both faces, so that no face is cut
+        // along the edge and along a second copy of it.
         let [a, b] = shares.faces;
+        let surfaces = shares.faces.map(|f| &*solid.faces()[f].surface);
+        let edges = |f: usize| {
+            let uses = solid.faces()[f].loops.iter().flatten();
+            uses.flat_map(|u| parts[u.edge].iter().copied())
+        };
         let there = inner[a]
             .iter()
             .chain(&inner[b])
             .copied()
-            .find(|i| runs_with(&piece, &pieces[*i], off).is_some());
+            .chain(edges(a))
+            .chain(edges(b))
+            .find(|i| {
+                let other = &pieces[*i];
+                let between =
+                    other.ends == piece.ends || other.ends == [piece.ends[1], piece.ends[0]];
+                between && runs_with(&piece, other, off.max(loose(surfaces, other))).is_some()
+            });
         let own = there.unwrap_or(pieces.len());
         if there.is_none() {
             pieces.push(piece);
@@ -1158,7 +1165,7 @@ mod tests {
         ];
         let own = BTreeSet::from([0]);
         let cuts = BTreeSet::from([0, 1, 2, 3, 4]);
-        assert_eq!(once(&pieces, &own, &cuts, &|_, _| 0.0), [2, 4]);
+        assert_eq!(once(&pieces, &own, &cuts), [2, 4]);
     }
 
     /// An edge of a file that is 3.49e-5 mm from each of its two faces, which
@@ -1182,15 +1189,22 @@ mod tests {
             ends: [1, 0],
             tol: 0.0,
         };
-        let pieces = [edge, curve];
-        let own = BTreeSet::from([0]);
-        let cuts = BTreeSet::from([0, 1]);
-        // By the edge's own tolerance alone the two are two.
-        assert_eq!(once(&pieces, &own, &cuts, &|_, _| 0.0), [1]);
-        // By what rule T8 gives for faces at 63 degrees they are one.
-        let half_sine = (0.5 * 63.0_f64.to_radians()).sin();
-        let aside = crate::meet::meeting::along(3.49e-5, half_sine, 0.0) - 3.49e-5;
+        // Two flat faces through the edge, 63 degrees between their normals.
+        let lean = 63.0_f64.to_radians();
+        let flat = |normal: V| {
+            Surface::Plane(Frame::new([0.0; 3], normal, Some([1.0, 0.0, 0.0])).expect("a frame"))
+        };
+        let faces = [flat([0.0, 0.0, 1.0]), flat([0.0, lean.sin(), lean.cos()])];
+        let aside = loose([&faces[0], &faces[1]], &edge);
         assert!((aside - 3.19e-5).abs() < 1e-7, "{aside}");
-        assert!(once(&pieces, &own, &cuts, &|_, _| aside).is_empty());
+        // By the edge's own tolerance alone the two are two, by rule T8 one.
+        assert_eq!(runs_with(&curve, &edge, 0.0), None);
+        assert_eq!(runs_with(&curve, &edge, aside), Some(false));
+        // The curve has no tolerance and so no way to the side, and an edge
+        // that lies off one of the faces is not theirs.
+        assert_eq!(loose([&faces[0], &faces[1]], &curve), 0.0);
+        let mut off = line([0.0, 0.0, 1.0], [4.0, 0.0, 1.0], [0, 1]);
+        off.tol = 3.49e-5;
+        assert_eq!(loose([&faces[0], &faces[1]], &off), 0.0);
     }
 }

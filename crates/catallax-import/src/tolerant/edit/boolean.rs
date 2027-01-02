@@ -20,9 +20,9 @@ use super::geom::{
     Bounds, Curve, Frame, Surface, V, along, cross, dist, dot, mul, norm, sub, unit,
 };
 use super::roots;
+use super::seam::seams;
 use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
-use super::taken::seams;
 
 mod arrange;
 mod halves;

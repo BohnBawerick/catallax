@@ -1028,7 +1028,7 @@ fn corners_at(solid: &mut Solid, passed: &[(usize, f64, V)]) {
         own.sort_by(|a, b| a.0.total_cmp(&b.0));
         let first = solid.vertices().len();
         let parts = solid.edges().len();
-        super::taken::split(solid, edge, own.iter().map(|(t, _)| *t).collect());
+        super::seam::split(solid, edge, own.iter().map(|(t, _)| *t).collect());
         for (vertex, (_, pole)) in solid.vertices_mut()[first..].iter_mut().zip(own) {
             vertex.tol = vertex.tol.max(dist(vertex.p, pole));
             vertex.p = pole;
@@ -2190,7 +2190,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
         let mut places: Vec<f64> = cuts.iter().filter(|c| c.0 == edge).map(|c| c.1).collect();
         places.sort_by(f64::total_cmp);
         let first = solid.vertices().len();
-        super::taken::split(solid, edge, places.clone());
+        super::seam::split(solid, edge, places.clone());
         if solid.vertices().len() != first + places.len() {
             let e = &solid.edges()[edge];
             return Err(untraced(

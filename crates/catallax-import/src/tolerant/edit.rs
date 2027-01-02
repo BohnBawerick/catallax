@@ -55,6 +55,7 @@ mod profile;
 mod push;
 mod roll;
 mod roots;
+mod seam;
 mod section;
 mod series;
 mod sheet;

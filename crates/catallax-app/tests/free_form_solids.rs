@@ -226,7 +226,8 @@ fn a_noisy_sculpted_part_keeps_its_few_smooth_faces() {
 }
 
 /// Where the simple faces alone make a solid that says most of a part, spline faces take
-/// none of them away and lie no farther from the mesh than it does.
+/// none of them away and lie within half of the tolerance. A single triangle of the bump that
+/// was read as a plane is no such face.
 #[test]
 fn spline_faces_only_add_to_a_part_of_simple_ones() {
     let mut bump = pebble();
@@ -253,10 +254,14 @@ fn spline_faces_only_add_to_a_part_of_simple_ones() {
         [plain, fine(0.05)].map(|options| fitted(&mesh, options, &mut Decider::default()).unwrap());
     assert_eq!(plain.kind, SolidFile::Step);
     assert!(plain.faces.iter().any(|f| f.facet));
+    all_fitted(&free);
     for kind in ["plane", "cylinder"] {
-        assert!(kinds(&free, kind) >= kinds(&plain, kind), "{kind}");
+        let said = plain.faces.iter().filter(|f| f.triangles.len() > 1);
+        let said = said.filter(|f| !f.facet && f.surface.kind() == kind);
+        assert_eq!(kinds(&free, kind), said.count(), "{kind}");
     }
-    assert!(free.deviation_mm <= plain.deviation_mm);
+    assert!(kinds(&free, "spline") >= 1);
+    assert!(free.deviation_mm <= 0.025, "{}", free.deviation_mm);
     faces(&free, &mesh);
     near(cubic_mm_of(&free), cubic_mm(&part), 1e-4);
 }

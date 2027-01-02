@@ -13,7 +13,7 @@
 7. **Second fit.** Every face is fitted again through its edges, and along the smooth ones with the normal that both sides share. What the edges ask for fades out over a few triangles (Shepard's method with slopes; Franke and Nielson, 1980).
 8. **Checks.** The distance between a face and the mesh is measured both ways, in each span of the face. A point of the mesh can be near the side of a bulge whose top is far from the mesh. From the farthest places the search goes on uphill, so the stated distance is not just that of the points picked. Every edge is followed along the way it is written too. No edges of a face may cross, and the STEP file goes through the ordinary importer. It takes no gap over 0.01 mm. The opened solid is then weighed. One that does not weigh what the mesh does, or whose inside is not sure, is not handed out. A piece that fails is cut in two, up to six times. After that the piece alone stays flat, and the reason is given.
 
-Where the simple faces alone make a solid that says more than half of the mesh, spline faces may only add to it. They take no simple face from it, and the solid has to come as near to the mesh as that one does. So a small sculpted bump on a drilled plate, drawn at 0.01 mm, keeps its flat facets: they are nearer to the mesh than any smooth face.
+Where the simple faces alone make a solid that says more than half of the mesh, spline faces may only add to it. They take no simple face from it and lie within half of the tolerance. The mesh is off the real part by up to about as much, so both together stay within what was asked for. A single triangle that was read as a plane and runs on smoothly into the area does not count as a simple face. So a small sculpted bump on a drilled plate, drawn at 0.01 mm and fitted at 0.05 mm, becomes four spline faces within 0.017 mm.
 
 A mesh that cannot become a solid is given up early: when an area would take more than 100 pieces, when more than 40 % of many faces fail at once, or after 12 rounds. None of some 150 meshes that became solids came near these limits. They took at most 8 rounds and 32 spline faces, and at most 35 % failed at once.
 
@@ -54,10 +54,10 @@ For 213 solids, these, the recipe parts above, most of the machined ones below a
 
 The seven that stayed flat are four meshes of a knotted tube, a coarse ellipsoid, and a noisy spoon and superellipsoid. Their free-form faces do not come to fit together, or would be more than 2,000 with the flat rest. On the knots and the ellipsoid the triangles lie nearly the whole tolerance off the surface they were drawn from.
 
-Of 84 meshes of machined parts from public STEP files, 80 give the file they gave before there were spline faces, byte for byte. Of the other four:
+Of 84 meshes of machined parts from public STEP files, 81 give the file they gave before there were spline faces, byte for byte. Of the other three:
 
 - One that was flat throughout has five cylinders and nine planes.
-- Two keep all their simple faces. Spline faces take the place of more than 400 flat facets in each, and the solid is as near to the mesh and nearer to the true volume.
+- One keeps its simple faces. Two more cylinders and four spline faces take the place of 340 flat facets, 0.006 mm from the mesh where it was 0.005 before.
 - One has the same faces, but an edge no longer runs 0.19 mm past its corner and back.
 
 Reading all 84 takes 51.1 s on one thread where it took 50.0 s. Meshes that stay flat cost more, up to 1.8 times as long.
@@ -86,6 +86,7 @@ Sources: the asteroids are from [NASA 3D Resources](https://github.com/nasa/NASA
 
 ## Limits
 
+- A small bump on a part of simple faces can stay flat. Four of eleven did: one was drawn too coarsely for half of the tolerance, one had too few triangles, and on two a smooth face would have taken less than 1 mm² from the simple ones.
 - A mesh whose skin is rough at the size of its own triangles stays flat, unless the tolerance is well above that roughness. Golevka, 1996 HW1 and Spot stayed flat at 2 mm.
 - The tolerance has to be above half the chord error of the mesh, and comes out with few faces only well above it. A turned part drawn at 0.05 mm stayed flat at 0.05 mm and became nine faces at 0.1 mm.
 - What stays flat beside a smooth face keeps the mesh's own straight edges. Many such spots can still add up to more than the 2,000 faces a fitted solid may have, and then all of it stays flat.

@@ -287,10 +287,12 @@ pub fn fit_solid(
     }
     let mut last = None;
     let found = |r: &Reading| r.size <= 0.05 * whole;
+    // One triangle read as a plane says no more than a flat facet does.
     let simple = |solid: &FittedSolid| -> f64 {
         let faces = solid.faces.iter().filter(|f| !f.facet);
         faces
             .filter(|f| !matches!(f.surface, FittedSurface::FreeForm(_)))
+            .filter(|f| !matches!(f.surface, FittedSurface::Plane { .. }) || f.triangles.len() > 1)
             .flat_map(|f| &f.triangles)
             .map(|&t| shape.areas[t as usize])
             .sum()
@@ -302,14 +304,20 @@ pub fn fit_solid(
         free::bulge(&shape, &free.triangles) > 2.0 * within
     };
     // A solid with spline faces may add to one of simple faces alone. It takes nothing that
-    // those say, and comes as near to the mesh.
+    // those say, and its spline faces lie within half of the tolerance. The mesh is off the
+    // real part too, by up to about as much, and both together stay within what was asked.
+    let half = 0.5 * tolerance;
+    let beside = |plain: &FittedSolid| plain.deviation_mm.max(half);
     let adds = |smooth: &FittedSolid, plain: &FittedSolid| {
+        let mut splines = smooth
+            .faces
+            .iter()
+            .filter(|f| matches!(f.surface, FittedSurface::FreeForm(_)))
+            .peekable();
         simple(smooth) >= simple(plain) * (1.0 - 1e-9)
-            && smooth.deviation_mm <= plain.deviation_mm
-            && smooth
-                .faces
-                .iter()
-                .any(|f| matches!(f.surface, FittedSurface::FreeForm(_)))
+            && smooth.deviation_mm <= beside(plain)
+            && splines.peek().is_some()
+            && splines.all(|f| f.deviation_mm <= half)
     };
     // The solid of simple faces alone, where they say nearly all of the mesh. Spline faces
     // may add to them and not take from them.
@@ -352,7 +360,7 @@ pub fn fit_solid(
             free
         };
         let mut smooth = None;
-        free.within = plain.as_ref().map(|p| p.deviation_mm);
+        free.within = plain.as_ref().map(beside);
         let hopeless = hopeless || far_off(&free);
         if !reading.noisy && !none && !hopeless {
             match placed(&shape, reading.regions.clone(), Some(free), how, dec)? {
@@ -415,7 +423,7 @@ pub fn fit_solid(
             segment::segment(&shape, limits, noisy, passes, dec)?
         };
         let mut free = free::areas(&shape, &regions, limits, (true, plain.is_some()), dec)?;
-        free.within = plain.as_ref().map(|p| p.deviation_mm);
+        free.within = plain.as_ref().map(beside);
         if !free.triangles.is_empty() && !far_off(&free) {
             match placed(&shape, regions, Some(free), (limits, noisy), dec)? {
                 Ok(solid) if plain.as_ref().is_none_or(|p| adds(&solid, p)) => {

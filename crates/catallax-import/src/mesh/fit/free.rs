@@ -338,7 +338,8 @@ pub(super) fn by_chance(shape: &Shape, regions: &[Region], r: usize, limits: Lim
 
 /// Finds the areas that bend freely among the regions of a reading. With `all` every curved
 /// region is asked whether it is there by chance, else only those beside such an area. With
-/// `planes` a plane that the reading found stays one, however small.
+/// `planes` a plane of more than one triangle that the reading found stays one, however
+/// small.
 pub(super) fn areas(
     shape: &Shape,
     regions: &[Region],
@@ -432,7 +433,8 @@ pub(super) fn areas(
             }
             dec.charge_work(4 * regions[q].triangles.len() as u64 + 64)?;
             let small = if flat(&regions[q]) {
-                !planes && meeting.size(q) <= usual
+                // One triangle says no more than a flat facet does.
+                (!planes || regions[q].triangles.len() == 1) && meeting.size(q) <= usual
             } else {
                 chains.contains_key(&q) && meeting.size(q) <= 0.02 * loose
             };

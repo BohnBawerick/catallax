@@ -18,6 +18,7 @@ use catallax_numbers::{Rational, Sign};
 
 use crate::Vec3;
 use crate::exact::{cross, dot, rational_sqrt};
+pub(super) use catallax_numbers::vector::{add as sum, scale as scaled};
 
 pub(super) fn length64(a: V) -> f64 {
     dot64(a, a).sqrt()
@@ -83,14 +84,6 @@ fn largest(direction: V) -> usize {
 
 pub(super) fn is_unit(a: &Vec3) -> bool {
     dot(a, a) == Rational::one()
-}
-
-pub(super) fn scaled(a: &Vec3, by: &Rational) -> Vec3 {
-    a.each_ref().map(|value| value * by)
-}
-
-pub(super) fn sum(a: &Vec3, b: &Vec3) -> Vec3 {
-    std::array::from_fn(|i| &a[i] + &b[i])
 }
 
 pub(super) fn negated(a: &Vec3) -> Vec3 {

@@ -30,6 +30,7 @@ use super::{
 use crate::build::{Builder, chains, check_on_surface, on_written_curve};
 use crate::exact as rational;
 use crate::{Curve, Face as StepFace, OrientedEdge, Placement, Surface, Vec3};
+use catallax_numbers::vector::scale as scaled;
 
 type Balls = [Ball; 3];
 
@@ -536,10 +537,6 @@ fn foot(form: &CurveForm, p: &Vec3) -> Option<Point3> {
         }
         _ => None,
     }
-}
-
-fn scaled(v: &Balls, by: &Ball) -> Balls {
-    v.each_ref().map(|c| c * by)
 }
 
 fn length(v: &Balls) -> Option<Ball> {

@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use catallax_numbers::vector::{cross, dot};
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
 use catallax_shapes::{Curve as GeomCurve, Ellipse, Line, Point3, Vector3};
 
@@ -185,18 +186,6 @@ fn enclose_vector(v: &Vector3, dec: &Decider) -> Result<[Ball; 3], Refusal> {
 
 fn minus(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
     std::array::from_fn(|i| &a[i] - &b[i])
-}
-
-fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
-
-fn cross(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
 }
 
 /// The square root of an enclosure, with any part below zero dropped.

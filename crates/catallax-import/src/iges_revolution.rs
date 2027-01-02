@@ -24,6 +24,7 @@ use catallax_shapes::spline_tools::RationalSplineCurve;
 use crate::exact::{cross, dot, is_zero, rational_sqrt, sub};
 use crate::iges_sew::Piece;
 use crate::{Curve, ImportRefusal, Placement, SemiAngle, StepSplineCurve, Surface, Vec3};
+use catallax_numbers::vector::{add, scale};
 
 /// Working precision of the angle enclosures, in bits.
 const BITS: u32 = 256;
@@ -166,14 +167,6 @@ impl Frame {
 fn reject(v: &Vec3, axis: &Vec3) -> Vec3 {
     let along = &dot(v, axis) / &dot(axis, axis);
     std::array::from_fn(|i| &v[i] - &(&along * &axis[i]))
-}
-
-fn scale(v: &Vec3, k: &Rational) -> Vec3 {
-    std::array::from_fn(|i| &v[i] * k)
-}
-
-fn add(a: &Vec3, b: &Vec3) -> Vec3 {
-    std::array::from_fn(|i| &a[i] + &b[i])
 }
 
 fn ball(q: &Rational) -> Ball {

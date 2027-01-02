@@ -19,6 +19,7 @@ use catallax_recipe::{Operation, Pose};
 
 use crate::mesh::bvh::Bvh;
 use crate::mesh::{fast_box_distance, fast_triangle_distance_sq, outward_box, parse};
+use catallax_numbers::vector::sub;
 
 /// The stated triangle limit for a scan, the same as closed mesh import's.
 pub const MAX_SCAN_TRIANGLES: usize = crate::mesh::MAX_TRIANGLES;
@@ -220,10 +221,6 @@ pub(crate) fn rotation(pose: &Pose) -> Result<[[Rational; 3]; 3], Refusal> {
         ],
     ];
     Ok(m.map(|row| row.map(entry)))
-}
-
-fn sub(a: &[Rational; 3], b: &[Rational; 3]) -> [Rational; 3] {
-    std::array::from_fn(|i| &a[i] - &b[i])
 }
 
 fn fast_segment_distance_sq(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {

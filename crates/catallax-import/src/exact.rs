@@ -3,22 +3,7 @@
 use catallax_numbers::{Integer, Rational, Sign};
 
 use crate::Vec3;
-
-pub(crate) fn sub(a: &Vec3, b: &Vec3) -> Vec3 {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-
-pub(crate) fn dot(a: &Vec3, b: &Vec3) -> Rational {
-    (0..3).fold(Rational::zero(), |s, i| s + &a[i] * &b[i])
-}
-
-pub(crate) fn cross(a: &Vec3, b: &Vec3) -> Vec3 {
-    [
-        &a[1] * &b[2] - &a[2] * &b[1],
-        &a[2] * &b[0] - &a[0] * &b[2],
-        &a[0] * &b[1] - &a[1] * &b[0],
-    ]
-}
+pub(crate) use catallax_numbers::vector::{cross, dot, sub};
 
 pub(crate) fn is_zero(a: &Vec3) -> bool {
     a.iter().all(Rational::is_zero)

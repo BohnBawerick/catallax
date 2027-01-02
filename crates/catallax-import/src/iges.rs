@@ -50,6 +50,7 @@ use crate::{
     StepFile, StepSplineCurve, StepSplineSurface, Surface, SurfaceModel, SurfaceShell, Vec3,
     Vertex,
 };
+use catallax_numbers::vector::{cross, dot};
 
 /// One parameter of an entity or of the global section.
 #[derive(Clone, Debug)]
@@ -734,18 +735,6 @@ impl Motion {
             shift: self.point(&inner.shift),
         }
     }
-}
-
-fn dot(a: &Vec3, b: &Vec3) -> Rational {
-    (0..3).fold(Rational::zero(), |sum, i| sum + &a[i] * &b[i])
-}
-
-fn cross(a: &Vec3, b: &Vec3) -> Vec3 {
-    [
-        &a[1] * &b[2] - &a[2] * &b[1],
-        &a[2] * &b[0] - &a[0] * &b[2],
-        &a[0] * &b[1] - &a[1] * &b[0],
-    ]
 }
 
 /// A placement with its reference direction projected off the axis, as STEP's

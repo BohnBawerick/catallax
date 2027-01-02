@@ -16,7 +16,7 @@ A [recipe](RECIPE.md) is the part's feature tree and source of truth. The bounda
 
 ## Where each operation is built
 
-A step is built exactly where the exact construction has a form for it, and within a tolerance elsewhere ([which is which](EXACT-OR-FITTED.md)). This table names the code of both for every operation, so that a change to "the cut" or "the round" is made in every place that builds it. `tools/checks/test_one_home.py` fails when a place named here is gone or an operation has no row.
+A step is built exactly where the exact construction has a form for it, and within a tolerance elsewhere ([which is which](EXACT-OR-FITTED.md)). As a rule of thumb: a body made by the steps of a recipe is exact and its next step goes to the Exact column; a body opened from a file is most often not exact, and its steps go to the Within a tolerance column, as does a step on a made body that the exact builder refuses. `crates/catallax-features/src/evaluate_ways.rs` makes that choice for every step. This table names the code of both for every operation, so that a change to "the cut" or "the round" is made in every place that builds it. `tools/checks/test_one_home.py` fails when a place named here is gone or an operation has no row.
 
 | Operation | Exact | Within a tolerance |
 | --- | --- | --- |

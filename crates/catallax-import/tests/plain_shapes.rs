@@ -76,9 +76,16 @@ fn a_spline_cone_a_hundredth_of_a_millimetre_high_is_made_exact() {
 
 #[test]
 fn a_spline_part_of_a_cylinder_a_kilometre_off_is_made_exact() {
-    // Two radians of a cylinder of radius 10 and height 20.
     let bytes = include_bytes!("fixtures/plain/spline-partcyl-far.step");
-    proved_at(bytes, 2000.0);
+    proved_at(bytes, 2094.395_102_393_195_4);
+}
+
+#[test]
+fn a_body_built_off_its_spline_faces_is_not_called_exact() {
+    // A cone 10 m high. The build meets it to its rim by a slope that is good to
+    // a nanometre, which is 2e-7 mm off the file's face at that size.
+    let bytes = include_bytes!("fixtures/plain/spline-cone-large.step");
+    assert!(proved(bytes).is_err());
 }
 
 #[test]

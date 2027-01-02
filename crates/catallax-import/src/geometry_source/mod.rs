@@ -14,6 +14,7 @@ mod mapping;
 mod parametric;
 mod placed;
 mod plain_shapes;
+pub(crate) use plain_shapes::ON_IT;
 pub(crate) mod rules;
 mod sided;
 mod tolerant_step;

@@ -20,7 +20,7 @@ use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
 use std::sync::{Arc, OnceLock};
 
 use super::{AsRead, Tier, entity_of, guarded};
-use crate::geometry_source::{AngleUnit, UnsureSide, face_name};
+use crate::geometry_source::{AngleUnit, ON_IT, UnsureSide, face_name};
 use crate::intersect::Proved;
 use crate::tolerant::reading::{self, FileSource, Part};
 use crate::tolerant::{Change, Error, edit, native};
@@ -229,7 +229,7 @@ impl Proofs {
         };
         match built {
             Ok(exact) => Ok(exact),
-            Err(unproved) => match self.made_plain(index, dec)? {
+            Err(unproved) => match self.made_plain(index, unproved.error.as_ref(), dec)? {
                 Some(exact) => Ok(exact),
                 None => Err(unproved),
             },
@@ -237,8 +237,14 @@ impl Proofs {
     }
 
     /// The body built exactly with its splines that are plain shapes written as
-    /// those, or `None` where it has none such or is not built so either.
-    fn made_plain(&self, index: usize, dec: &mut Decider) -> Result<Option<Exact>, Error> {
+    /// those, or `None` where it has none such or is not built so either. `refused`
+    /// is why the body as written was not built.
+    fn made_plain(
+        &self,
+        index: usize,
+        refused: Option<&Error>,
+        dec: &mut Decider,
+    ) -> Result<Option<Exact>, Error> {
         let declared = &self.file.declared;
         let Some(body) = declared.bodies.get(index).and_then(entity_of) else {
             return Ok(None);
@@ -251,18 +257,33 @@ impl Proofs {
                 self.file
                     .parsed
                     .with_plain_shapes(body, &declared.mm_per_unit, radians, dec)?;
-            let Some(plain) = plain else {
+            let Some((plain, places)) = plain else {
                 return Ok(None);
             };
+            // A face whose spline is not admitted, and that is no plain shape, is
+            // still there and is refused the same way after as much work again.
+            if let Some(Error::Source(ImportRefusal::Unsupported {
+                entity, type_name, ..
+            })) = refused
+                && type_name.starts_with("ADVANCED_FACE (spline support admission")
+                && !places.contains_key(entity.as_str())
+            {
+                return Ok(None);
+            }
             let options = declared.options.clone();
             let again = reading::prepare_parsed(plain, options, &Pose::identity(), dec)?;
             // The plain file declares this body alone.
             let part = (self.read[index].otherwise(&again.declared.bodies[0]))
                 .then(|| again.read_one(0, dec))
                 .transpose()?;
-            self.build_of(&again, index, 0, part.as_ref(), dec)
-                .map(Some)
-                .map_err(|unproved| unproved.error.unwrap_or_else(unbuilt))
+            let exact = self
+                .build_of(&again, index, 0, part.as_ref(), dec)
+                .map_err(|unproved| unproved.error.unwrap_or_else(unbuilt))?;
+            // The build may move a surface to meet its neighbours, by more than a
+            // shape may be off its spline to be called that shape. So the finished
+            // body is held to the file's own faces.
+            let solid = edit::EditSolid::of_model(&exact.model, exact.body, dec)?;
+            Ok(solid.holds_faces(&places, ON_IT).then_some(exact))
         })();
         built.or_else(|error| {
             if native::control(&error) {

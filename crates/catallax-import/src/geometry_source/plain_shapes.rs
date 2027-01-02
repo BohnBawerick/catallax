@@ -4,6 +4,7 @@
 //!
 //! A shape is fitted to samples of the spline and taken only where every sample is on
 //! it within [`ON_IT`]. The exact build then judges the body as it judges any file.
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational};
@@ -14,11 +15,11 @@ use crate::part21::{Entity, Graph, Name, Param};
 
 /// How far a sample of a spline may be from the plain shape that stands for it, in
 /// millimetres: the rounding of the numbers a file writes, and no approximation.
-const ON_IT: f64 = 1e-8;
+pub(crate) const ON_IT: f64 = 1e-8;
 /// Samples taken between two knots in each direction.
 const PER_SPAN: usize = 5;
 
-type V = [f64; 3];
+pub(crate) type V = [f64; 3];
 
 fn add(a: V, b: V) -> V {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -157,6 +158,18 @@ impl Knots {
             .then_some(Self { degree, at })
     }
 
+    /// Parameters over each span, both its ends among them.
+    fn spread_over(&self, steps: usize) -> Vec<f64> {
+        let within = &self.at[self.degree..self.at.len() - self.degree];
+        within
+            .windows(2)
+            .filter(|w| w[1] > w[0])
+            .flat_map(|w| {
+                (0..=steps).map(move |k| w[0] + (w[1] - w[0]) * k as f64 / steps as f64)
+            })
+            .collect()
+    }
+
     /// The parameters sampled: inside each span, and none at an end of one.
     fn samples(&self) -> Vec<f64> {
         let within = &self.at[self.degree..self.at.len() - self.degree];
@@ -212,6 +225,10 @@ impl Knots {
 fn plain(h: [f64; 4]) -> V {
     [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
 }
+
+/// For each face of a file that was written as a plain shape, places of its spline,
+/// by the face's name.
+pub(crate) type SplinePlaces = BTreeMap<String, Vec<V>>;
 
 /// Places on a surface with the normal at each, and where the surface lies.
 type SurfaceSamples = (Vec<(V, V)>, Spread);
@@ -862,6 +879,40 @@ impl ParsedStep {
         Ok((places.len() >= 9).then_some((places, spread)))
     }
 
+    /// Places all over a spline surface, its edges among them, in millimetres, as
+    /// built bodies are: what the finished body is held to.
+    fn spline_places(
+        &self,
+        s: &SplineSurface,
+        unit_mm: f64,
+        dec: &mut Decider,
+    ) -> Result<Vec<V>, ImportRefusal> {
+        const ACROSS: usize = 16;
+        let (nu, nv) = (s.controls.len(), s.controls.first().map_or(0, Vec::len));
+        let (Some(u), Some(v)) = (
+            Knots::new(s.degree[0], &s.knots[0], nu),
+            Knots::new(s.degree[1], &s.knots[1], nv),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let mut rows = Vec::with_capacity(nu);
+        for (i, row) in s.controls.iter().enumerate() {
+            let weights = s.weights.as_ref().map(|w| w[i].as_slice());
+            rows.push(self.weighted(row, weights, unit_mm, dec)?);
+        }
+        let (us, vs) = (u.spread_over(ACROSS), v.spread_over(ACROSS));
+        dec.charge_work((us.len() * vs.len() * nu) as u64)
+            .map_err(|_| ImportRefusal::ResourceLimit)?;
+        let mut places = Vec::with_capacity(us.len() * vs.len());
+        for &b in &vs {
+            let column: Vec<[f64; 4]> = rows.iter().map(|row| v.point(row, b)).collect();
+            for &a in &us {
+                places.push(plain(u.point(&column, a)));
+            }
+        }
+        Ok(places)
+    }
+
     /// The plain surface a spline is, written into `out` in place of entity `id`, and
     /// whether its normal is against the spline's.
     fn plain_surface(
@@ -1080,7 +1131,7 @@ impl ParsedStep {
         unit_mm: &Rational,
         radians: bool,
         dec: &mut Decider,
-    ) -> Result<Option<Self>, ImportRefusal> {
+    ) -> Result<Option<(Self, SplinePlaces)>, ImportRefusal> {
         let unit_mm = unit_mm.to_f64_nearest();
         let graph = self
             .body_alone(body, &self.holders(), dec)
@@ -1100,6 +1151,7 @@ impl ParsedStep {
             })
             .collect();
         let (mut turned, mut changed) = (Vec::new(), false);
+        let mut written = BTreeMap::new();
         for (id, surface) in splines {
             let geometry = self.geometry(id, dec)?;
             match (surface, geometry) {
@@ -1111,6 +1163,7 @@ impl ParsedStep {
                         if against {
                             turned.push(id);
                         }
+                        written.insert(id, self.spline_places(&s, unit_mm, dec)?);
                     }
                 }
                 (false, Geometry::Curve(Curve::BSpline(s))) => {
@@ -1157,9 +1210,23 @@ impl ParsedStep {
                 }
             }
         }
-        Ok(Some(Self {
+        // Each face on a spline that was rewritten, with places of the spline.
+        let places = out
+            .graph
+            .iter()
+            .filter_map(|(id, e)| {
+                let args = e.part("ADVANCED_FACE").or_else(|| e.part("FACE_SURFACE"))?;
+                let Some(Param::Ref(surface)) = args.get(2) else {
+                    return None;
+                };
+                let places = written.get(surface)?;
+                Some((format!("#{id}"), places.clone()))
+            })
+            .collect();
+        let plain = Self {
             graph: Arc::new(out.graph),
             source: Arc::clone(&self.source),
-        }))
+        };
+        Ok(Some((plain, places)))
     }
 }

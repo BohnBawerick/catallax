@@ -435,7 +435,14 @@ fn placed(
     (limits, noisy): (Limits, bool),
     dec: &mut Decider,
 ) -> Result<Result<FittedSolid, Unfit>, Refusal> {
-    let Some((pose, rows)) = own_frame(shape, &regions, limits) else {
+    // Simple faces that are there by chance say nothing of how the part lies.
+    let chance = free.as_ref().filter(|f| f.all).map(|f| &f.gone);
+    let real = regions.iter().enumerate();
+    let real: Vec<&Region> = real
+        .filter(|(r, _)| !chance.is_some_and(|gone| gone.contains(r)))
+        .map(|(_, region)| region)
+        .collect();
+    let Some((pose, rows)) = own_frame(shape, &real, limits) else {
         let free = free.unwrap_or_default();
         return assemble(shape, regions, free, Pose::identity(), limits, dec);
     };
@@ -452,7 +459,7 @@ fn placed(
 /// The turn that squares the part to its two main directions, unless it is
 /// square to the coordinate axes already: the pose that puts the squared part
 /// back, and the rows that square it.
-fn own_frame(shape: &Shape, regions: &[Region], limits: Limits) -> Option<(Pose, [[f64; 3]; 3])> {
+fn own_frame(shape: &Shape, regions: &[&Region], limits: Limits) -> Option<(Pose, [[f64; 3]; 3])> {
     use linalg::{cross, dot, mul, norm, perpendicular, sub, unit};
     let angle = 8.0 * limits.vertex / shape.extent;
     const ONE: f64 = 1e-4;

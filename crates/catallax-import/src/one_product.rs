@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal};
 
+use crate::assembly::encode;
 use crate::geometry_source::{quoted, write_instance};
 use crate::part21::{Document, Entity, Graph, Param, parse_document};
 use crate::recorded;
@@ -177,8 +178,8 @@ fn belongings(graph: &Graph, head: &Head, dec: &mut Decider) -> Result<BTreeSet<
     Ok(own)
 }
 
-/// Gives the solids of a file the name that they have in the part. Of several, each after
-/// the first has its number too.
+/// Gives the solids of a file the name that they have in the part, which is written as the
+/// file has it. Of several, each after the first has its number too.
 fn name_items(graph: &mut Graph, items: &[u64], name: &str) {
     if name.is_empty() {
         return;
@@ -225,7 +226,7 @@ pub fn join_step_solids(
         let mut file = parse_document(own.step).map_err(malformed)?;
         let scale = crate::recognize::source_length_scale(&file.graph, dec).map_err(malformed)?;
         let head = Head::of(&file.graph)?;
-        name_items(&mut file.graph, &head.items, own.name);
+        name_items(&mut file.graph, &head.items, &encode(own.name));
         noted += usize::from(file.graph.values().any(|own| own.part("DATUM").is_some()));
         if noted > 1 {
             // Two datums of one part cannot have one letter.
@@ -256,7 +257,7 @@ pub fn join_step_solids(
         && let Some(entity) = file.graph.get_mut(&head.once["product"])
     {
         for value in entity.parts[0].1.iter_mut().take(2) {
-            *value = Param::Str(product.into());
+            *value = Param::Str(encode(product).into());
         }
     }
     let mut out = String::with_capacity(bytes as usize + 1024);
@@ -266,7 +267,7 @@ pub fn join_step_solids(
         quoted(&mut out, note);
     }
     out.push_str("),'2;1');\nFILE_NAME(");
-    quoted(&mut out, &format!("{product}.step"));
+    quoted(&mut out, &encode(&format!("{product}.step")));
     out.push_str(",'1970-01-01T00:00:00',(''),(''),'catallax','catallax','');\nFILE_SCHEMA((");
     for (index, schema) in file.schemas.iter().enumerate() {
         out.push_str(if index > 0 { "," } else { "" });

@@ -5,7 +5,7 @@
 //! it is the short arc that is turned, and not the whole circle.
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::edit::weigh_opened;
+use catallax_import::tolerant::edit::{weigh_opened, write_opened};
 use catallax_import::tolerant::opened::open_step;
 use catallax_numbers::Decider;
 use catallax_recipe::StepId;
@@ -134,4 +134,26 @@ fn slotted_spindles_with_a_few_digits_weigh_right() {
             "{name}: {volume:?} for {expected}"
         );
     }
+}
+
+/// The five-digit one was not saved. An edge of its slot runs through the pole of the
+/// turned face and ends 0.00001 mm past it, and the face's boundary was traced there
+/// with no corner at the pole: a reader took the face for another part of the surface,
+/// as OpenCASCADE does with the file it came from, which it reads as 19,614.8 mm3. The
+/// saved file has a corner at the pole and the boundaries in their order round it. It
+/// reads back as the body, and OpenCASCADE reads it as a valid solid of 1,481.8506 mm3.
+#[test]
+fn a_slotted_spindle_whose_edge_passes_a_pole_is_saved_and_read_back() {
+    let bytes = &include_bytes!("fixtures/slotted-spindle-8n3-5-digits.step")[..];
+    let dec = &mut Decider::default();
+    let step = StepId::new("part").unwrap();
+    let opened = open_step(bytes, &sha256_hex(bytes), &step, Default::default(), dec).unwrap();
+    let saved = write_opened(&opened, 0, dec).unwrap().bytes;
+    let again = open_step(&saved, &sha256_hex(&saved), &step, Default::default(), dec).unwrap();
+    assert_eq!(again.bodies().len(), 1);
+    let volume = weigh_opened(&again, 0, 1e-9, dec).unwrap().0.volume;
+    assert!(
+        (volume.value - 1481.8502).abs() < 0.01 && volume.error < 1.0,
+        "{volume:?}"
+    );
 }

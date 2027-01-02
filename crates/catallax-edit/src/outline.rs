@@ -691,11 +691,14 @@ impl Plan {
         })
     }
 
-    /// Where an edge of a patch's face comes to a pole that the line ends at and is not on
-    /// it at a corner: the edge, the parameter on it and the pole. Its curve in the
-    /// parameters jumps there along the side that is the pole.
+    /// Where an edge of a face of a patch or of a turned curve comes to a pole that the
+    /// line ends at and is not on it at a corner: the edge, the parameter on it and the
+    /// pole. Its curve in the parameters jumps there along the side that is the pole.
     fn crossed_tips(&self, solid: &Solid, read: &Read<'_>) -> Vec<(usize, f64, V)> {
-        if !matches!(&*self.surface, Surface::Patch(_)) {
+        if !matches!(
+            &*self.surface,
+            Surface::Patch(_) | Surface::Revolution { .. }
+        ) {
             return Vec::new();
         }
         let mut out: Vec<(usize, f64, V)> = Vec::new();
@@ -1963,6 +1966,82 @@ fn beside(solid: &Solid, u: Use, arrives: bool, reach: f64) -> (V, V) {
     (from, e.curve.point(high))
 }
 
+/// The uses that leave a pole, each with the use that arrives before it.
+///
+/// A pole is a whole side of the parameters, and a boundary that comes to it
+/// goes on along that side to where the next use leaves. So the uses follow
+/// one another by the parameter that turns round the pole, each read a little
+/// way from the pole where it has a value, in the direction that keeps the
+/// face on the left: with the face's normal up, the way along the side is the
+/// way off the pole turned a quarter clockwise. A seam arrives at one end of
+/// the side and leaves at the other, which are one line of the surface: the
+/// use that leaves along the line another arrives on comes last of all.
+///
+/// `ways` are the face's uses, those that arrive and those that leave; `round`
+/// is the parameter that turns and its period.
+fn round_pole(
+    solid: &Solid,
+    surface: &Surface,
+    normal: &dyn Fn(V) -> V,
+    (uses, arrive, leave): (&[Use], &[usize], &[usize]),
+    at: V,
+    (way, turn): (usize, f64),
+    reach: f64,
+) -> Result<Vec<(usize, usize)>, Refusal> {
+    let along = || untraced("two boundaries of a face come to a pole along one line", at);
+    let lost = || untraced("an edge of a face has no direction at a pole", at);
+    let on: Vec<f64> = leave
+        .iter()
+        .map(|l| {
+            surface
+                .foot(beside(solid, uses[*l], false, reach).1, None)
+                .uv[way]
+        })
+        .collect();
+    let mut taken = vec![false; leave.len()];
+    let mut pairs = Vec::with_capacity(arrive.len());
+    for &a in arrive {
+        let p = beside(solid, uses[a], true, reach).1;
+        let uv = surface.foot(p, None).uv;
+        // Which way the parameter goes along the side with the face on the left.
+        let mut on_round = uv;
+        on_round[way] += 0.25;
+        let n = normal(p);
+        let rise = dot(
+            cross(tangential(sub(p, at), n), n),
+            sub(surface.point(on_round), p),
+        );
+        if rise.is_nan() || rise == 0.0 {
+            return Err(lost());
+        }
+        let mut best: Option<(f64, usize)> = None;
+        for (k, l) in leave.iter().enumerate() {
+            let ahead = if rise > 0.0 {
+                on[k] - uv[way]
+            } else {
+                uv[way] - on[k]
+            };
+            let mut wide = ahead.rem_euclid(turn);
+            if wide <= 1e-6 || wide >= turn - 1e-6 {
+                if !both_ways(solid, uses[a], uses[*l]) {
+                    return Err(along());
+                }
+                wide = turn;
+            }
+            if best.is_none_or(|(least, _)| wide < least) {
+                best = Some((wide, k));
+            }
+        }
+        let (_, k) = best.ok_or_else(lost)?;
+        if taken[k] {
+            return Err(along());
+        }
+        taken[k] = true;
+        pairs.push((a, leave[k]));
+    }
+    Ok(pairs)
+}
+
 /// Whether two uses are of one line travelled both ways: one edge, or two
 /// edges on one stretch of a curve between the same two corners, as a face has
 /// where another touches it along a line.
@@ -1991,10 +2070,11 @@ fn both_ways(solid: &Solid, a: Use, b: Use) -> bool {
 /// what a step before happened to trace.
 ///
 /// At a pole the angle round the corner has no value on the surface, and a
-/// use is followed by the one "given" for it: a seam turns back there. A
-/// ball's pole is a point of the ball like any other, with a plane that
-/// touches it, and is taken like any other corner: the lines a ball's face
-/// is cut along meet there and part the face.
+/// use is followed by the one "given" for it: a seam turns back there. At the
+/// pole of a turned curve the uses follow one another round the pole
+/// ([`round_pole`]). A ball's pole is a point of the ball like any other, with
+/// a plane that touches it, and is taken like any other corner: the lines a
+/// ball's face is cut along meet there and part the face.
 fn walks(
     solid: &Solid,
     face: usize,
@@ -2032,6 +2112,20 @@ fn walks(
                 e.curve.length(e.range) / 8.0
             })
             .fold(f64::INFINITY, f64::min);
+        if matches!(surface, Surface::Revolution { .. })
+            && let Some((fixed, _)) = shape.pole_at(at)
+            && let Some(turn) = shape.periods[1 - fixed]
+        {
+            let n = |p: V| {
+                let n = f.surface.foot(p, None).normal;
+                if f.same { n } else { mul(n, -1.0) }
+            };
+            let ways = (uses, &arrive[..], &leave[..]);
+            for (a, l) in round_pole(solid, surface, &n, ways, at, (1 - fixed, turn), reach)? {
+                next[a] = Some(l);
+            }
+            continue;
+        }
         if shape.pole_at(at).is_some() && !matches!(surface, Surface::Sphere { .. }) {
             for a in arrive {
                 next[a] = Some(given[a]);

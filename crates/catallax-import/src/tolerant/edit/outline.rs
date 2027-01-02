@@ -891,8 +891,8 @@ fn crossings(
             one.push(c);
         }
     }
-    // Nor does a line go through a place where two boundaries touch: cut open there, the
-    // two would be one that passes the corner twice.
+    // Nor does a line go through a place where three boundaries touch: cut open there,
+    // two of them would be one that passes the corner twice.
     let place = |c: &Crossing| {
         let on = || solid.edges[c.edge].curve.point(c.t);
         c.corner.map_or_else(on, |v| solid.vertices[v].p)
@@ -909,10 +909,8 @@ fn crossings(
         });
         rows.count()
     };
-    let touch = one.iter().enumerate().any(|(i, a)| {
-        let mut far = one[i + 1..].iter();
-        far.any(|b| dist(place(a), place(b)) <= 1e-6) || at(place(a)) > 1
-    });
+    // Two that touch are walked past one another; of three, two come out joined.
+    let touch = one.iter().any(|c| at(place(c)) > 2);
     (!touch).then_some(one)
 }
 

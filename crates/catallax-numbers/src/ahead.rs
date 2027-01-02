@@ -1233,7 +1233,7 @@ pub struct Helpers {
     proofs: crate::operation::Proofs,
     roots: Arc<SharedRoots>,
     limits: crate::Limits,
-    steps: u64,
+    ends: crate::operation::Ends,
 }
 
 impl Helpers {
@@ -1258,7 +1258,7 @@ impl Helpers {
             proofs: crate::operation::proofs(),
             roots: Arc::default(),
             limits: crate::Limits::here(),
-            steps: crate::operation::steps_left(),
+            ends: crate::operation::ends(),
         })
     }
 
@@ -1313,7 +1313,7 @@ impl Helpers {
         crate::operation::enter_worker(
             self.reduced_angle_series,
             self.reuse_enclosures,
-            self.steps,
+            self.ends.clone(),
             &self.proofs,
         );
         STOPPED.with(|stopped| *stopped.borrow_mut() = Some(self.stopped.clone()));
@@ -1702,9 +1702,9 @@ struct Job {
     proofs: crate::operation::Proofs,
     /// Cold root proofs of this loop's workers.
     roots: Arc<SharedRoots>,
-    /// The writer's own, and the steps it may still go.
+    /// What ends the writer's request.
     limits: crate::Limits,
-    steps: u64,
+    ends: crate::operation::Ends,
     /// Items workers have finished or will never start.
     finished: Mutex<usize>,
     all_finished: Condvar,
@@ -1873,7 +1873,7 @@ fn run_item(job: &Arc<Job>, index: usize) {
     crate::operation::enter_worker(
         job.reduced_angle_series,
         job.reuse_enclosures,
-        job.steps,
+        job.ends.clone(),
         &job.proofs,
     );
     ITEM.with(|item| *item.borrow_mut() = Some((job.clone(), index)));
@@ -2032,7 +2032,7 @@ impl RunAhead {
             proofs: crate::operation::proofs(),
             roots: Arc::default(),
             limits: crate::Limits::here(),
-            steps: crate::operation::steps_left(),
+            ends: crate::operation::ends(),
             finished: Mutex::new(index + 1),
             all_finished: Condvar::new(),
         });
@@ -2378,7 +2378,7 @@ impl<T: Send + Sync + 'static> ValuesAhead<T> {
             proofs: crate::operation::proofs(),
             roots: Arc::default(),
             limits: crate::Limits::here(),
-            steps: crate::operation::steps_left(),
+            ends: crate::operation::ends(),
             finished: Mutex::new(index + 1),
             all_finished: Condvar::new(),
         });

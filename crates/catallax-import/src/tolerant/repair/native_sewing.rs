@@ -172,9 +172,15 @@ pub(super) fn sew(
             if !endpoints_fit {
                 continue;
             }
+            // An edge that cannot be sampled is sewn to nothing: what is broken about
+            // it is refused where its faces are fitted.
             for edge in [a, b] {
                 if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(edge) {
-                    entry.insert(sample_edge(reader, body, edge, dec)?);
+                    match sample_edge(reader, body, edge, dec) {
+                        Ok(sampled) => entry.insert(sampled),
+                        Err(error) if super::super::native::control(&error) => return Err(error),
+                        Err(_) => return Ok(None),
+                    };
                 }
             }
             let first = &samples[&a];
@@ -256,7 +262,11 @@ fn all_there_is(
             continue;
         }
         if let std::collections::btree_map::Entry::Vacant(entry) = samples.entry(coedge.edge) {
-            entry.insert(sample_edge(reader, body, coedge.edge, dec)?);
+            match sample_edge(reader, body, coedge.edge, dec) {
+                Ok(sampled) => entry.insert(sampled),
+                Err(error) if super::super::native::control(&error) => return Err(error),
+                Err(_) => return Ok(false),
+            };
         }
         let [first, ..] = samples[&coedge.edge];
         let long = samples[&coedge.edge]

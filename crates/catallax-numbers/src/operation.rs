@@ -52,6 +52,9 @@ struct State {
     // how many of them the request may go.
     steps: u64,
     most_steps: u64,
+    // The request's own `aborted` while a shared value is filled, whose
+    // charges do not hear a cancel (`uncharged_memo`). A tick does.
+    unheard: Option<Arc<AtomicBool>>,
 }
 
 /// The steps that go with one unit of an allowance, and the allowance below which no request
@@ -70,7 +73,11 @@ fn most_steps(limit: u64) -> u64 {
 /// What becomes of a request after another step.
 pub(crate) enum Step {
     Go,
+    /// It has gone all that it may.
     Spent,
+    /// Its application has cancelled it, or a task of it failed.
+    Aborted,
+    /// It is a helper's item that the writer does not want any more.
     Abandoned,
 }
 
@@ -84,6 +91,10 @@ pub(crate) fn step(steps: u64) -> Step {
         let Some(state) = active.as_mut() else {
             return Step::Go;
         };
+        let flag = state.unheard.as_ref().unwrap_or(&state.aborted);
+        if flag.load(AtomicOrdering::Acquire) {
+            return Step::Aborted;
+        }
         state.steps = state.steps.saturating_add(steps);
         if state.steps > state.most_steps {
             state.exhausted = true;
@@ -904,6 +915,7 @@ fn budget_scope<T>(limit: u64, worker: bool, run: impl FnOnce() -> T) -> (T, Ope
         ticks: 0,
         steps: 0,
         most_steps: most_steps(limit),
+        unheard: None,
     });
     ROOT_PROOFS.with(|proofs| proofs.borrow_mut().clear());
     ROOT_LIST_PROOFS.with(|proofs| proofs.borrow_mut().clear());
@@ -1587,7 +1599,46 @@ pub fn uncounted_memo<T>(fill: impl FnOnce() -> T) -> T {
 /// its own tally for the arithmetic it does with the value. Do not fill one
 /// while decisions are recorded ahead, where a record stands in for the
 /// arithmetic ([`enclosure_price_is_fixed`] is then false).
+///
+/// A cancel does not stop the fill: the value is every reader's, and many of
+/// them cannot take a refusal in its place. The cancelled request has the
+/// cancel still, and refuses at its next charge. Inside a guard a loop of the
+/// fill ends at its next tick, and the value is as if nobody had asked for it.
 pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
+    // The request's own flag, put back when the fill leaves by any way.
+    struct Held(Option<(u64, Arc<AtomicBool>, Option<Arc<AtomicBool>>)>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if let Some((request, aborted, unheard)) = self.0.take() {
+                let _ = ACTIVE.try_with(|slot| {
+                    if let Ok(mut active) = slot.try_borrow_mut()
+                        && let Some(state) = active.as_mut()
+                        && state.request == request
+                    {
+                        state.aborted = aborted;
+                        state.unheard = unheard;
+                    }
+                });
+            }
+        }
+    }
+    let _held = Held(ACTIVE.with(|slot| {
+        slot.borrow_mut().as_mut().map(|state| {
+            let unheard = Arc::new(AtomicBool::new(false));
+            let aborted = std::mem::replace(&mut state.aborted, unheard);
+            let outer = state.unheard.clone();
+            state.unheard.get_or_insert_with(|| aborted.clone());
+            (state.request, aborted, outer)
+        })
+    }));
+    beside_the_allowance(fill)
+}
+
+/// Runs work the request is charged nothing for, as [`uncharged_memo`] does,
+/// where the work is the request's own: a cancel and a deadline stop it. For
+/// work that costs more than a request may spend and is bounded by what it was
+/// given, such as opening a very large file.
+pub fn beside_the_allowance<T>(fill: impl FnOnce() -> T) -> T {
     // What the fill found of the request's counter.
     struct Counter {
         request: u64,
@@ -1712,13 +1763,28 @@ pub(crate) fn worker() -> bool {
     ACTIVE.with(|slot| slot.borrow().as_ref().is_some_and(|state| state.worker))
 }
 
-/// The steps that the request may still go, for its workers.
-pub(crate) fn steps_left() -> u64 {
+/// What ends the ticks of a request, for its workers.
+#[derive(Clone)]
+pub(crate) struct Ends {
+    most_steps: u64,
+    aborted: Option<Arc<AtomicBool>>,
+}
+
+pub(crate) fn ends() -> Ends {
     ACTIVE.with(|slot| {
-        slot.borrow().as_ref().map_or(u64::MAX, |state| {
-            state.most_steps.saturating_sub(state.steps)
-        })
+        let slot = slot.borrow();
+        let state = slot.as_ref();
+        Ends {
+            most_steps: state.map_or(u64::MAX, |own| own.most_steps.saturating_sub(own.steps)),
+            aborted: state.map(|own| own.unheard.as_ref().unwrap_or(&own.aborted).clone()),
+        }
     })
+}
+
+/// The steps that the request may still go.
+#[cfg(test)]
+pub(crate) fn steps_left() -> u64 {
+    ends().most_steps
 }
 
 /// The request's standing preferences, for its workers to copy.
@@ -1769,7 +1835,7 @@ impl Proofs {
 pub(crate) fn enter_worker(
     reduced_angle_series: bool,
     reuse_enclosures: bool,
-    most_steps: u64,
+    ends: Ends,
     proofs: &Proofs,
 ) {
     install(State {
@@ -1787,7 +1853,8 @@ pub(crate) fn enter_worker(
         worker: true,
         ticks: 0,
         steps: 0,
-        most_steps,
+        most_steps: ends.most_steps,
+        unheard: ends.aborted,
     });
     clear_proofs();
     ROOT_PROOFS.with(|slot| *slot.borrow_mut() = proofs.roots.clone());
@@ -1932,7 +1999,7 @@ mod allowance_tests {
         let (_, writer) = with_operation_budget(10, || {
             let snapshot = proofs();
             std::thread::spawn(move || {
-                enter_worker(false, false, u64::MAX, &snapshot);
+                enter_worker(false, false, ends(), &snapshot);
                 assert!(
                     std::panic::catch_unwind(|| {
                         OperationTask::capture().run(|| {

@@ -40,6 +40,8 @@ enum Why {
     Cancelled,
     Deadline,
     Steps,
+    /// The application has cancelled the request by its abort flag, or a task of it failed.
+    Aborted,
     /// A helper thread whose writer has gone on without it.
     Abandoned,
 }
@@ -49,7 +51,7 @@ impl Why {
         match self {
             Self::Cancelled => Refusal::new(CANCELLED, "the request was cancelled"),
             Self::Deadline => Refusal::new("numbers.deadline", "operation deadline passed"),
-            Self::Steps | Self::Abandoned => Refusal::new(
+            Self::Steps | Self::Aborted | Self::Abandoned => Refusal::new(
                 "numbers.operation-budget",
                 "operation work allowance exhausted",
             ),
@@ -202,13 +204,17 @@ fn beat(steps: u32) {
         Look::Go => match crate::operation::step(u64::from(steps)) {
             crate::operation::Step::Go => return,
             crate::operation::Step::Spent => Why::Steps,
+            crate::operation::Step::Aborted => Why::Aborted,
             crate::operation::Step::Abandoned => Why::Abandoned,
         },
     };
     if CAUGHT.get() && cfg!(panic = "unwind") {
         resume_unwind(Box::new(Stopped(why)));
     }
-    crate::operation::spend();
+    // The charges of an aborted request refuse already, but for those that fill a shared value.
+    if why != Why::Aborted {
+        crate::operation::spend();
+    }
 }
 
 /// Whether the request on this thread is over: for a charge, which refuses then. It looks every
@@ -345,6 +351,30 @@ mod tests {
         assert_eq!(guard(|| 7).unwrap(), 7);
     }
 
+    /// An application keeps a task of its request, and lets it fail to cancel the request.
+    #[test]
+    fn a_loop_ends_when_a_task_of_its_request_is_given_up() {
+        for fill in [false, true] {
+            ends("numbers.operation-budget", || {
+                with_operation_budget(10, || {
+                    let task = crate::OperationTask::capture();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(20));
+                        task.run(|| resume_unwind(Box::new(())))
+                    });
+                    guard(|| {
+                        let _ = first_way(|| match fill {
+                            true => crate::uncharged_memo(endless),
+                            false => endless(),
+                        });
+                        panic!("went on with another way");
+                    })
+                })
+                .0
+            });
+        }
+    }
+
     #[test]
     fn exact_arithmetic_that_charges_nothing_ends_too() {
         ends("numbers.deadline", || {
@@ -432,6 +462,30 @@ mod tests {
                 let dec = &mut Decider::default();
                 let _ = scoped_in_order(3, item, dec, |_, _, _| ControlFlow::<()>::Continue(()));
             })
+        });
+    }
+
+    #[test]
+    fn a_helper_ends_when_the_application_gives_its_request_up() {
+        ends("numbers.operation-budget", || {
+            with_operation_budget(10, || {
+                let task = crate::OperationTask::capture();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(20));
+                    task.run(|| resume_unwind(Box::new(())))
+                });
+                guard(|| {
+                    let item = |index: usize, _: &mut Decider| {
+                        if index == 1 {
+                            endless();
+                        }
+                    };
+                    let dec = &mut Decider::default();
+                    let _ =
+                        scoped_in_order(3, item, dec, |_, (), _| ControlFlow::<()>::Continue(()));
+                })
+            })
+            .0
         });
     }
 

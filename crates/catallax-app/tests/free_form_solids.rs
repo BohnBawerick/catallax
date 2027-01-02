@@ -225,6 +225,42 @@ fn a_noisy_sculpted_part_keeps_its_few_smooth_faces() {
     near(weight.volume.value, cubic_mm(&part), 3e-3);
 }
 
+/// Where the simple faces alone make a solid that says most of a part, spline faces take
+/// none of them away and lie no farther from the mesh than it does.
+#[test]
+fn spline_faces_only_add_to_a_part_of_simple_ones() {
+    let mut bump = pebble();
+    for point in bump["cage"]["points"].as_array_mut().unwrap() {
+        for x in point.as_array_mut().unwrap() {
+            let wide: f64 = x.as_str().unwrap().parse().unwrap();
+            *x = json!((wide / 8.0).to_string());
+        }
+    }
+    let steps = [
+        bump,
+        block("plate", ["60", "30", "6"], at("-20", "-15", "-6")),
+        boolean("cast", "union", "plate", "pebble"),
+        json!({"id": "pin", "op": "cylinder", "radius": "4", "height": "20", "pose": at("32", "0", "-15")}),
+        boolean("part", "subtract", "cast", "pin"),
+    ];
+    let part = evaluated(&steps, &ImportFiles::new(), &OpenedFiles::new());
+    let mesh = drawn(&part, "0.01", 0.0);
+    let plain = FitOptions {
+        free_form: false,
+        ..fine(0.05)
+    };
+    let [plain, free] =
+        [plain, fine(0.05)].map(|options| fitted(&mesh, options, &mut Decider::default()).unwrap());
+    assert_eq!(plain.kind, SolidFile::Step);
+    assert!(plain.faces.iter().any(|f| f.facet));
+    for kind in ["plane", "cylinder"] {
+        assert!(kinds(&free, kind) >= kinds(&plain, kind), "{kind}");
+    }
+    assert!(free.deviation_mm <= plain.deviation_mm);
+    faces(&free, &mesh);
+    near(cubic_mm_of(&free), cubic_mm(&part), 1e-4);
+}
+
 /// Noise turns the slivers along a foot any way. They still belong to the foot, and do not
 /// cut the skin above it into many faces.
 #[test]

@@ -1,17 +1,23 @@
 //! The faces, edges and vertices of a segmented mesh, written as a STEP solid.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
+use crate::mesh::bvh::Bvh;
 use crate::step_text::{StepText, tidy};
 
+use super::apart::{self, apart};
 use super::back::{Rim, between};
 use super::curves::{Curve, Spline, meet, onto, trace};
 use super::linalg::{V, add, dot, mul, norm, perpendicular, sub, unit};
-use super::seams::{self, Held};
+use super::seams::{self, Held, Soft};
 use super::segment::{Limits, Region, Shape, facing};
 use super::surface::FittedSurface;
+
+/// How far a straight edge may lie from the faces beside it. The importer takes 0.01 mm.
+const STRAIGHT: f64 = 0.002;
 
 /// A chain of mesh edges between two regions, seen from the first.
 struct Chain {
@@ -259,10 +265,66 @@ fn spread(
     out
 }
 
+/// What came of fitting free-form faces through their edges. One whose edges are as they
+/// were in an earlier round comes out as it did then.
+#[derive(Default)]
+pub(super) struct Refits(BTreeMap<u32, Refit>);
+
+struct Refit {
+    soft: Arc<Soft>,
+    edges: Vec<HeldTo>,
+    came: Result<Region, String>,
+}
+
+/// What an edge asked of the face.
+struct HeldTo {
+    points: Vec<V>,
+    beside: Option<FittedSurface>,
+    square: [Option<V>; 2],
+    facet: bool,
+}
+
+impl HeldTo {
+    fn of(held: &Held) -> Self {
+        Self {
+            points: held.seam.points.clone(),
+            beside: held.beside.cloned(),
+            square: held.square,
+            facet: held.facet,
+        }
+    }
+
+    fn same(&self, held: &Held) -> bool {
+        self.points == held.seam.points
+            && self.beside.as_ref() == held.beside
+            && self.square == held.square
+            && self.facet == held.facet
+    }
+}
+
+impl Refits {
+    fn known(&self, region: &Region, held: &[Held]) -> Option<Result<Region, String>> {
+        let before = self.0.get(&region.triangles[0])?;
+        let same = Arc::ptr_eq(&before.soft, region.soft.as_ref()?)
+            && before.edges.len() == held.len()
+            && before.edges.iter().zip(held).all(|(a, b)| a.same(b));
+        same.then(|| before.came.clone())
+    }
+
+    fn keep(&mut self, region: &Region, held: &[Held], came: Result<Region, String>) {
+        if let Some(soft) = region.soft.clone() {
+            let edges = held.iter().map(HeldTo::of).collect();
+            let refit = Refit { soft, edges, came };
+            self.0.insert(region.triangles[0], refit);
+        }
+    }
+}
+
 /// Finds every edge's curve and every corner's position, or says which region
 /// stands in the way.
 pub(super) fn build(
     [shape, raw]: [&Shape; 2],
+    (tree, refits): (&Bvh, &mut Refits),
     regions: &[Region],
     topology: Topology,
     limits: Limits,
@@ -580,6 +642,33 @@ pub(super) fn build(
             }
             continue;
         }
+        let (from, to) = (corners[&edge.ends[0]], corners[&edge.ends[1]]);
+        let arc = edge.curve.arc(from, to);
+        dec.charge_work(arc.len() as u64)?;
+        let strays = arc
+            .iter()
+            .any(|&p| apart::nearest(raw, tree, p, None).0 > limits.whole);
+        // How near its surfaces the edge has to stay.
+        let mut accuracy = 1e-6;
+        if strays {
+            // Two faces that meet at a very small angle cross in a long thin curve. Round
+            // its tip it runs off and comes back. The mesh's own edge does not.
+            let sides = [surface(a), surface(b)];
+            let off = |p: V| {
+                sides
+                    .iter()
+                    .map(|s| s.distance(p).abs())
+                    .fold(0.0, f64::max)
+            };
+            accuracy += 2.0 * off(from).max(off(to));
+            let straight = between(from, to).map(off).fold(0.0, f64::max) <= STRAIGHT;
+            edge.curve = match unit(sub(to, from)) {
+                Some(dir) if straight && chain.vertices.len() == 2 => {
+                    Curve::Line { origin: from, dir }
+                }
+                _ => Curve::Traced,
+            };
+        }
         if matches!(edge.curve, Curve::Traced) {
             // The spline through the points takes a dense solve.
             dec.charge_work((chain.vertices.len() as u64).pow(2) + 64)?;
@@ -591,7 +680,7 @@ pub(super) fn build(
             let last = points.len() - 1;
             points[0] = corners[&edge.ends[0]];
             points[last] = corners[&edge.ends[1]];
-            edge.spline = trace(surface(a), surface(b), &points, 1e-6);
+            edge.spline = trace(surface(a), surface(b), &points, accuracy);
             if edge.spline.is_none() {
                 return Ok(Err(vec![Problem {
                     regions: vec![a, b],
@@ -639,18 +728,32 @@ pub(super) fn build(
             })
             .collect();
         let usual = region.soft.as_ref().map_or(1.0, |s| s.edge);
-        let reason = match seams::tie(region, &held, dec)? {
-            Ok(tied) if seams::tangled(&tied.surface, &lines, usual) => {
-                "the edges of its free-form face would cross".into()
+        let tied = match refits.known(region, &held) {
+            Some(tied) => tied,
+            None => {
+                let tied = match seams::tie(region, &held, dec)? {
+                    Ok(tied) if seams::tangled(&tied.surface, &lines, usual) => {
+                        Err("the edges of its free-form face would cross".into())
+                    }
+                    Ok(tied) => {
+                        dec.charge_work(tied.triangles.len() as u64)?;
+                        let off = apart(raw, tree, &tied);
+                        if off <= limits.whole {
+                            Ok(tied)
+                        } else {
+                            Err(format!("its free-form face is {off:.3} mm from the mesh"))
+                        }
+                    }
+                    Err(reason) => Err(reason),
+                };
+                refits.keep(region, &held, tied.clone());
+                tied
             }
+        };
+        let reason = match tied {
             Ok(tied) => {
-                dec.charge_work(tied.triangles.len() as u64)?;
-                let off = super::deviation(raw, &tied);
-                if off <= limits.whole {
-                    last.push(tied);
-                    continue;
-                }
-                format!("its free-form face is {off:.3} mm from the mesh")
+                last.push(tied);
+                continue;
             }
             Err(reason) => reason,
         };
@@ -673,6 +776,33 @@ pub(super) fn build(
 }
 
 impl Solid {
+    /// Points along every edge as it is written, with the regions beside it. Those of
+    /// [`Self::rims`] are near the mesh's own edges and miss what runs past a corner.
+    pub fn along(&self, shape: &Shape) -> Vec<([u32; 2], V)> {
+        let mut out = Vec::new();
+        for (chain, edge) in self.topology.chains.iter().zip(&self.edges) {
+            let [from, to] = edge.ends.map(|v| self.corners[&v]);
+            let mut see = |p: V| out.push((chain.sides, p));
+            match edge.curve {
+                Curve::Traced => {}
+                Curve::Line { .. } => {
+                    let moved = |v: u32, p: V| p != shape.points[v as usize];
+                    if moved(edge.ends[0], from) || moved(edge.ends[1], to) {
+                        [from, to]
+                            .into_iter()
+                            .chain(between(from, to))
+                            .for_each(&mut see);
+                    }
+                }
+                Curve::Circle { .. } | Curve::Ellipse { .. } if chain.ring => {}
+                Curve::Circle { .. } | Curve::Ellipse { .. } => {
+                    edge.curve.arc(from, to).into_iter().for_each(&mut see);
+                }
+            }
+        }
+        out
+    }
+
     /// Points of every curved edge between the mesh's vertices.
     pub fn rims(&self, shape: &Shape) -> Vec<Rim> {
         let mut rims = Vec::new();

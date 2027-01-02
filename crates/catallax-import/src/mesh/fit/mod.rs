@@ -12,6 +12,7 @@
 //! only while a grid of points on each of them lies within it, and while the
 //! edges it gets stay as close to the mesh between the mesh's own vertices.
 
+mod apart;
 mod back;
 mod curves;
 mod free;
@@ -30,9 +31,11 @@ use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::Pose;
 
 use super::ClosedMesh;
+use super::bvh::Bvh;
 use crate::step_text::admit;
 use crate::tolerant::edit::weigh_opened;
 use crate::tolerant::opened::OpenedStep;
+use apart::apart;
 use free::Free;
 pub use patch::FreeFormSurface;
 use pieces::{Areas, Turns};
@@ -292,6 +295,22 @@ pub fn fit_solid(
             .map(|&t| shape.areas[t as usize])
             .sum()
     };
+    // Where a smooth surface would bulge farther from the flat triangles than is allowed,
+    // even halfway between them and their corners.
+    let far_off = |free: &Free| {
+        let within = free.within.unwrap_or(tolerance).min(tolerance);
+        free::bulge(&shape, &free.triangles) > 2.0 * within
+    };
+    // A solid with spline faces may add to one of simple faces alone. It takes nothing that
+    // those say, and comes as near to the mesh.
+    let adds = |smooth: &FittedSolid, plain: &FittedSolid| {
+        simple(smooth) >= simple(plain) * (1.0 - 1e-9)
+            && smooth.deviation_mm <= plain.deviation_mm
+            && smooth
+                .faces
+                .iter()
+                .any(|f| matches!(f.surface, FittedSurface::FreeForm(_)))
+    };
     // The solid of simple faces alone, where they say nearly all of the mesh. Spline faces
     // may add to them and not take from them.
     let mut plain = None;
@@ -300,7 +319,13 @@ pub fn fit_solid(
         .filter(|r| options.free_form && found(r))
     {
         let how = (reading.limits, reading.noisy);
-        let free = free::areas(&shape, &reading.regions, reading.limits, false, dec)?;
+        let free = free::areas(
+            &shape,
+            &reading.regions,
+            reading.limits,
+            (false, false),
+            dec,
+        )?;
         let none = free.triangles.is_empty();
         let given: f64 = free
             .triangles
@@ -321,7 +346,14 @@ pub fn fit_solid(
                 }
             }
         }
+        let mut free = if plain.is_some() && !none {
+            free::areas(&shape, &reading.regions, reading.limits, (false, true), dec)?
+        } else {
+            free
+        };
         let mut smooth = None;
+        free.within = plain.as_ref().map(|p| p.deviation_mm);
+        let hopeless = hopeless || far_off(&free);
         if !reading.noisy && !none && !hopeless {
             match placed(&shape, reading.regions.clone(), Some(free), how, dec)? {
                 Ok(solid) => smooth = Some(solid),
@@ -329,7 +361,7 @@ pub fn fit_solid(
             }
         }
         let better = match (&smooth, &plain) {
-            (Some(smooth), Some(plain)) => simple(smooth) + given >= simple(plain),
+            (Some(smooth), Some(plain)) => adds(smooth, plain),
             (smooth, _) => smooth.is_some(),
         };
         if better {
@@ -337,6 +369,25 @@ pub fn fit_solid(
         }
         if none && let Some(solid) = plain {
             return Ok(solid);
+        }
+    }
+    // The first reading can give a solid too where it says less of the mesh. One that it says
+    // most of is as well described by it.
+    if let Some(reading) = readings.first_mut().filter(|r| {
+        options.free_form
+            && plain.is_none()
+            && !r.tried
+            && !r.noisy
+            && !r.regions.iter().all(flat)
+            && too_many(&r.regions).is_none()
+    }) {
+        let how = (reading.limits, reading.noisy);
+        match placed(&shape, reading.regions.clone(), None, how, dec)? {
+            Ok(solid) => plain = Some(solid).filter(|s| simple(s) >= 0.5 * whole),
+            Err(unfit) => {
+                reading.tried = true;
+                last = last.or(Some(unfit.refusal));
+            }
         }
     }
     if let (true, Some(first)) = (options.free_form, readings.first())
@@ -363,10 +414,11 @@ pub fn fit_solid(
             let passes = segment::PASSES[usize::from(noisy)];
             segment::segment(&shape, limits, noisy, passes, dec)?
         };
-        let free = free::areas(&shape, &regions, limits, true, dec)?;
-        if !free.triangles.is_empty() {
+        let mut free = free::areas(&shape, &regions, limits, (true, plain.is_some()), dec)?;
+        free.within = plain.as_ref().map(|p| p.deviation_mm);
+        if !free.triangles.is_empty() && !far_off(&free) {
             match placed(&shape, regions, Some(free), (limits, noisy), dec)? {
-                Ok(solid) if plain.as_ref().is_none_or(|p| simple(&solid) >= simple(p)) => {
+                Ok(solid) if plain.as_ref().is_none_or(|p| adds(&solid, p)) => {
                     return Ok(solid);
                 }
                 Ok(_) => {}
@@ -450,7 +502,10 @@ fn placed(
     let passes = segment::PASSES[usize::from(noisy && free.as_ref().is_some_and(|f| f.all))];
     let regions = segment::segment(&turned, limits, noisy, passes, dec)?;
     let free = match free {
-        Some(before) => free::areas(&turned, &regions, limits, before.all, dec)?,
+        Some(before) => Free {
+            within: before.within,
+            ..free::areas(&turned, &regions, limits, (before.all, before.planes), dec)?
+        },
         None => Free::default(),
     };
     assemble(&turned, regions, free, pose, limits, dec)
@@ -615,18 +670,6 @@ fn unsound(
 /// How closely a solid is weighed before it is handed on, as a share.
 const WEIGHED: f64 = 1e-5;
 
-fn deviation(shape: &Shape, region: &Region) -> f64 {
-    let between = match &region.surface {
-        FittedSurface::FreeForm(s) => seams::off(shape, &region.triangles, s),
-        _ => 0.0,
-    };
-    region
-        .triangles
-        .iter()
-        .map(|&t| shape.triangle_deviation(t, &region.surface))
-        .fold(between, f64::max)
-}
-
 fn flat(r: &Region) -> bool {
     matches!(r.surface, FittedSurface::Plane { .. })
 }
@@ -644,6 +687,16 @@ fn too_many(regions: &[Region]) -> Option<Unfit> {
     })
 }
 
+/// How often faces that do not fit are cut and the rest is put together again while there
+/// are free-form faces. Of some 150 meshes that became solids none took more than 8 rounds.
+/// The others went on for up to 600 and stayed flat.
+const MAX_ROUNDS: usize = 12;
+
+/// Where more than this share of many free-form faces fail at once, their halves do too.
+const MOST_FAIL: f64 = 0.4;
+
+const UNSETTLED: &str = "its free-form faces do not come to fit together";
+
 /// How far the noise of a scan may be taken out before fitting, as a share of the
 /// tolerance.
 const CALMED: f64 = 0.35;
@@ -657,6 +710,8 @@ struct Draft<'a> {
     shape: &'a Shape<'a>,
     /// The mesh as it came.
     raw: &'a Shape<'a>,
+    /// Its triangles by place.
+    tree: &'a Bvh,
     turns: Turns,
     regions: Vec<Region>,
     unfitted: Vec<Unfitted>,
@@ -665,6 +720,8 @@ struct Draft<'a> {
     areas: usize,
     /// Much of the mesh bends freely.
     all: bool,
+    /// How far off a simple face may be that the reading missed.
+    missed: f64,
 }
 
 impl Draft<'_> {
@@ -680,7 +737,7 @@ impl Draft<'_> {
         let mut areas = Areas::new(self.shape, &self.turns, triangles.iter().copied());
         // A simple face that was missed is off by a little more than the others.
         let near = Limits {
-            vertex: self.limits.vertex.max(0.02 * self.limits.whole),
+            vertex: self.limits.vertex.max(self.missed),
             ..self.limits
         };
         for members in areas.whole() {
@@ -705,9 +762,12 @@ impl Draft<'_> {
             }
             if pieces.is_empty() {
                 self.flatten(&members, reason.into(), dec)?;
-                continue;
+            } else {
+                self.soften(&mut areas, pieces, 0, reason, dec)?;
             }
-            self.soften(&mut areas, pieces, 0, reason, dec)?;
+            if self.regions.len() > MAX_FACES {
+                break;
+            }
         }
         Ok(())
     }
@@ -722,32 +782,39 @@ impl Draft<'_> {
         reason: &str,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let mut left: Vec<(pieces::Piece, u32)> = pieces.into_iter().map(|p| (p, halved)).collect();
-        while let Some((piece, halved)) = left.pop() {
+        let mut left = pieces;
+        let mut halved = halved;
+        while !left.is_empty() {
             let of = (self.areas, halved);
-            let off = match seams::soften(self.shape, areas, &piece, self.limits.whole, of, dec)? {
-                Ok(region) => {
-                    dec.charge_work(piece.triangles.len() as u64)?;
-                    let off = deviation(self.raw, &region);
-                    if off <= self.limits.whole {
-                        self.regions.push(region);
-                        continue;
+            let mut next = Vec::new();
+            for piece in left {
+                let whole = self.limits.whole;
+                let off = match seams::soften(self.shape, areas, &piece, whole, of, dec)? {
+                    Ok(region) => {
+                        dec.charge_work(piece.triangles.len() as u64)?;
+                        let off = apart(self.raw, self.tree, &region);
+                        if off <= whole {
+                            self.regions.push(region);
+                            continue;
+                        }
+                        off
                     }
-                    off
+                    Err(off) => off,
+                };
+                let halves = if halved < MAX_HALVED && piece.triangles.len() >= 32 {
+                    areas.halve(&piece.triangles, dec)?
+                } else {
+                    Vec::new()
+                };
+                if halves.len() < 2 {
+                    let why = format!("{reason}, and a free-form face stays {off:.3} mm off");
+                    self.flatten(&piece.triangles, why, dec)?;
+                    continue;
                 }
-                Err(off) => off,
-            };
-            let halves = if halved < MAX_HALVED && piece.triangles.len() >= 32 {
-                areas.halve(&piece.triangles, dec)?
-            } else {
-                Vec::new()
-            };
-            if halves.len() < 2 {
-                let why = format!("{reason}, and a free-form face stays {off:.3} mm off");
-                self.flatten(&piece.triangles, why, dec)?;
-                continue;
+                next.extend(halves);
             }
-            left.extend(halves.into_iter().map(|p| (p, halved + 1)));
+            left = next;
+            halved += 1;
         }
         Ok(())
     }
@@ -925,6 +992,11 @@ fn assemble(
         "no plane, cylinder, cone, sphere or torus fits it within {} mm",
         limits.whole
     );
+    let missed = 0.02 * limits.whole;
+    let limits = Limits {
+        whole: limits.whole.min(free.within.unwrap_or(f64::INFINITY)),
+        ..limits
+    };
     let mut gone = vec![false; regions.len()];
     for &r in &free.gone {
         gone[r] = true;
@@ -984,34 +1056,41 @@ fn assemble(
     let calmed = calmed.filter(|(_, noise)| *noise > 0.1 * limits.whole);
     let raw = shape;
     let shape = calmed.as_ref().map_or(raw, |(calm, _)| calm);
+    let tree = back::tree(raw);
     let mut draft = Draft {
         shape,
         raw,
+        tree: &tree,
         turns: Turns::new(shape, limits.whole),
         regions,
         unfitted,
         limits,
         areas: 0,
         all: free.all,
+        missed,
     };
     if !free.triangles.is_empty() {
         // One area can run on into the next over an edge that is not sharp.
         draft.set_free(&free.triangles, &why, dec)?;
+        if let Some(refusal) = too_many(&draft.regions) {
+            return Ok(Err(refusal));
+        }
         draft.regions.sort_by_key(|r| r.triangles[0]);
     }
     let areas_left = draft.unfitted.len();
     let mut corners: BTreeSet<u32> = BTreeSet::new();
-    let tree = back::tree(raw);
     // Settling may not cost the stated tolerance.
     let mut lost = BTreeMap::new();
     for (r, region) in draft.regions.iter().enumerate() {
         dec.charge_work(region.triangles.len() as u64)?;
-        if !region.facet && deviation(raw, region) > limits.whole {
+        if !region.facet && apart(raw, &tree, region) > limits.whole {
             let reason = format!("its {} is too far from the mesh", region.surface.kind());
             lost.insert(r, reason);
         }
     }
     draft.give_up(lost, dec)?;
+    let mut refits = solid::Refits::default();
+    let mut rounds = 0;
     loop {
         dec.charge_work(shape.normals.len() as u64)?;
         if draft.regions.iter().all(flat) {
@@ -1025,9 +1104,20 @@ fn assemble(
         if let Some(refusal) = too_many(&draft.regions) {
             return Ok(Err(refusal));
         }
+        rounds += usize::from(draft.regions.iter().any(|r| r.soft.is_some()));
+        if rounds > MAX_ROUNDS {
+            return Ok(Err(refuse("mesh-fit.free-form", UNSETTLED).into()));
+        }
         corners.extend(draft.facet_corners());
         let topology = solid::topology(shape, &draft.regions, &corners);
-        let solid = match solid::build([shape, raw], &draft.regions, topology, limits, dec)? {
+        let solid = match solid::build(
+            [shape, raw],
+            (&tree, &mut refits),
+            &draft.regions,
+            topology,
+            limits,
+            dec,
+        )? {
             Ok(solid) => solid,
             Err(problems) => {
                 let mut lost: BTreeMap<usize, String> = BTreeMap::new();
@@ -1041,6 +1131,12 @@ fn assemble(
                     if let Some(r) = draft.weakest(problem.regions) {
                         lost.insert(r, problem.reason);
                     }
+                }
+                let soft = draft.regions.iter().filter(|r| r.soft.is_some()).count();
+                let fail = lost.keys().filter(|&&r| draft.regions[r].soft.is_some());
+                let fail = fail.count();
+                if soft >= 20 && fail as f64 > MOST_FAIL * soft as f64 {
+                    return Ok(Err(refuse("mesh-fit.free-form", UNSETTLED).into()));
                 }
                 draft.give_up(lost, dec)?;
                 continue;

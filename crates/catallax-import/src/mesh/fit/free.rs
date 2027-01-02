@@ -28,6 +28,10 @@ pub(super) struct Free {
     pub back: Vec<(u32, usize)>,
     /// Simple faces were asked about wherever they are.
     pub all: bool,
+    /// Planes stayed planes.
+    pub planes: bool,
+    /// What the solid is held to, where that is less than the tolerance.
+    pub within: Option<f64>,
 }
 
 /// Fewer triangles than this show no shape of their own.
@@ -228,6 +232,31 @@ fn miss(points: &[V]) -> Option<f64> {
     Some(far * (square / (points.len() - TERMS) as f64).sqrt())
 }
 
+/// How far a smooth surface through the corners of these triangles usually lies from their
+/// middles. One that runs halfway between the two is off by half of it.
+pub(super) fn bulge(shape: &Shape, triangles: &[u32]) -> f64 {
+    let own: HashSet<u32> = triangles.iter().copied().collect();
+    let mut found = Vec::new();
+    for &t in triangles {
+        let corners = shape.corners(t);
+        for slot in 0..3 {
+            let u = shape.mesh.twin(t, slot);
+            if u < t || !own.contains(&u) {
+                continue;
+            }
+            let (n, m) = (shape.normals[t as usize], shape.normals[u as usize]);
+            if dot(n, m) < shape.turn_cos {
+                continue;
+            }
+            let long = norm(sub(corners[(slot + 1) % 3], corners[slot]));
+            let wide = (shape.areas[t as usize] + shape.areas[u as usize]) / long;
+            found.push(wide * norm(cross(n, m)) / 8.0);
+        }
+    }
+    found.sort_by(f64::total_cmp);
+    found.get(found.len() / 2).copied().unwrap_or(0.0)
+}
+
 /// Whether the misses of a region run on from corner to corner. Those of a real face are
 /// noise, each of its own. A surface that holds an area by chance bends another way than
 /// the area does, so its misses change slowly over it.
@@ -308,12 +337,13 @@ pub(super) fn by_chance(shape: &Shape, regions: &[Region], r: usize, limits: Lim
 }
 
 /// Finds the areas that bend freely among the regions of a reading. With `all` every curved
-/// region is asked whether it is there by chance, else only those beside such an area.
+/// region is asked whether it is there by chance, else only those beside such an area. With
+/// `planes` a plane that the reading found stays one, however small.
 pub(super) fn areas(
     shape: &Shape,
     regions: &[Region],
     limits: Limits,
-    all: bool,
+    (all, planes): (bool, bool),
     dec: &mut Decider,
 ) -> Result<Free, Refusal> {
     dec.charge_work(shape.normals.len() as u64 / 4 + 1)?;
@@ -402,7 +432,7 @@ pub(super) fn areas(
             }
             dec.charge_work(4 * regions[q].triangles.len() as u64 + 64)?;
             let small = if flat(&regions[q]) {
-                meeting.size(q) <= usual
+                !planes && meeting.size(q) <= usual
             } else {
                 chains.contains_key(&q) && meeting.size(q) <= 0.02 * loose
             };
@@ -456,6 +486,7 @@ pub(super) fn areas(
     if triangles.is_empty() {
         return Ok(Free {
             all,
+            planes,
             ..Free::default()
         });
     }
@@ -500,6 +531,8 @@ pub(super) fn areas(
         triangles,
         back,
         all,
+        planes,
+        within: None,
     })
 }
 

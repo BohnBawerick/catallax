@@ -193,6 +193,40 @@ impl FreeFormSurface {
         self.foot(p).1
     }
 
+    /// The distance of a point from the nearest place that steps downhill lead to, unless
+    /// it is less than `least` anyway. It is the distance to a point of the surface, so
+    /// the surface is never farther away.
+    pub(super) fn away(&self, p: V, least: f64) -> f64 {
+        let [x, y, z] = self.frame().local(p);
+        let mut at = [x, y];
+        let (mut height, mut slope) = self.heights.jet(at);
+        let mut best = (z - height).abs();
+        for _ in 0..12 {
+            if best < least {
+                break;
+            }
+            // To the nearest point of the tangent plane.
+            let d = [x - at[0], y - at[1], z - height];
+            let [a, b] = slope;
+            let right = [d[0] + a * d[2], d[1] + b * d[2]];
+            let (xx, xy, yy) = (1.0 + a * a, a * b, 1.0 + b * b);
+            let det = xx * yy - xy * xy;
+            let step = [
+                (right[0] * yy - right[1] * xy) / det,
+                (right[1] * xx - right[0] * xy) / det,
+            ];
+            let found = [1.0, 0.5, 0.25, 0.1, 0.03].iter().find_map(|share| {
+                let to = [at[0] + share * step[0], at[1] + share * step[1]];
+                let (height, slope) = self.heights.jet(to);
+                let far = norm([x - to[0], y - to[1], z - height]);
+                (far < best * (1.0 - 1e-6)).then_some((to, height, slope, far))
+            });
+            let Some(next) = found else { break };
+            (at, height, slope, best) = next;
+        }
+        best
+    }
+
     /// Fits a surface to the first samples and through the ties, with no more knots
     /// than it takes to come as near to the second ones as the goal asks. The inner
     /// error is how far off the last one stays.

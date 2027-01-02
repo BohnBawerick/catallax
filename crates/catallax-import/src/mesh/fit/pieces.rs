@@ -19,8 +19,11 @@ use super::segment::Shape;
 const LEAN: f64 = 0.45;
 /// Below this a triangle says nothing of the height over the plane any more.
 pub(super) const STEEP: f64 = 0.2;
-/// The most pieces one mesh is cut into.
-const MAX_PIECES: usize = 400;
+/// The most pieces an area is cut into. Of some 150 meshes that became solids none had more
+/// than 32 spline faces. Those cut into more than 70 pieces stayed flat.
+const MAX_PIECES: usize = 100;
+/// So many rounds of cutting without a piece more lead nowhere.
+const STALLED: usize = 8;
 
 /// Not taken by a piece yet, and not to be taken.
 const NONE: u32 = u32::MAX;
@@ -179,6 +182,7 @@ impl<'a, 'm> Areas<'a, 'm> {
     pub fn cut(&self, members: &[u32], dec: &mut Decider) -> Result<Vec<Piece>, Refusal> {
         let mut seeds = vec![self.middle(members, self.facing(members))];
         let mut best = Vec::new();
+        let mut stalled = 0;
         for round in 0..64 {
             dec.charge_work(members.len() as u64)?;
             let mut parts = Vec::new();
@@ -206,12 +210,14 @@ impl<'a, 'm> Areas<'a, 'm> {
             if wrong.is_empty() {
                 break;
             }
-            if round == 63 || seeds.len() + wrong.len() > MAX_PIECES {
+            stalled += 1;
+            if stalled > STALLED || round == 63 || seeds.len() + wrong.len() > MAX_PIECES {
                 return Ok(Vec::new());
             }
             for t in wrong {
                 if !seeds.contains(&t) {
                     seeds.push(t);
+                    stalled = 0;
                 }
             }
         }

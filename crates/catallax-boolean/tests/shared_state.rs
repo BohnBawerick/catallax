@@ -142,6 +142,18 @@ const KNOWN: &[(&str, &str, Kind)] = &[
     // The grouped atomic type import matches the scanner. It is a compiled-out
     // namespace binding, not an additional runtime cell.
     ("catallax-numbers/src/operation.rs", "atomic", Kind::Setting),
+    // What can stop the request (`stop.rs`). The counters say when a thread next
+    // looks at the clock, and are in no charge. A helper is given the scope of
+    // its writer, whose flag and deadline can only end the request.
+    ("catallax-numbers/src/stop.rs", "LEFT", Kind::PerThread),
+    ("catallax-numbers/src/stop.rs", "CHARGES", Kind::PerThread),
+    ("catallax-numbers/src/stop.rs", "PRICED", Kind::PerThread),
+    ("catallax-numbers/src/stop.rs", "CAUGHT", Kind::PerThread),
+    (
+        "catallax-numbers/src/stop.rs",
+        "SCOPE",
+        Kind::RequestFailure,
+    ),
     // What the number types have counted on this thread for its installed
     // counter, and whether the count is closed. A worker's is its own, and it
     // reaches the writer only with a record the writer adopts.

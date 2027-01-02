@@ -27,12 +27,12 @@ pub const CANCELLED: &str = "numbers.cancelled";
 
 /// Ticks between two looks at the clock.
 const LOOK: u32 = 16;
-/// The steps of one tick, and of one unit of exact arithmetic: a round of a tight loop in
-/// binary64 takes about as long as two limb operations.
+/// The steps of one tick, and of an operation on exact numbers beside its price. A step is about
+/// a third of a nanosecond, in tight loops and on long numbers alike.
 const TICK: u32 = 16;
-const UNIT: u32 = 8;
-/// Exact arithmetic between two looks, in units of work: less than a millisecond of it.
-const ARITHMETIC: u32 = 4096;
+const OPERATION: u32 = 64;
+/// The steps of exact arithmetic between two looks: some microseconds of it.
+const ARITHMETIC: u32 = 1 << 15;
 
 /// Why a request ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +91,7 @@ impl Scope {
 thread_local! {
     static LEFT: Cell<u32> = const { Cell::new(0) };
     static CHARGES: Cell<u32> = const { Cell::new(0) };
-    static UNITS: Cell<u32> = const { Cell::new(0) };
+    static PRICED: Cell<u32> = const { Cell::new(0) };
     /// Whether what a tick unwinds to on this thread takes it for what it is.
     static CAUGHT: Cell<bool> = const { Cell::new(false) };
     static SCOPE: RefCell<Option<Arc<Scope>>> = const { RefCell::new(None) };
@@ -177,16 +177,17 @@ pub fn tick() {
     }
 }
 
-/// What the number types call with the price of each operation, charged or not. A unit of it is
-/// a step, so an exact loop that charges nothing ends like one in binary64.
+/// What the number types call with the price of each operation, charged or not. So an exact loop
+/// that charges nothing ends like one in binary64.
 #[inline]
 pub(crate) fn worked(price: u64) {
-    let units = (UNITS.get()).saturating_add(u32::try_from(price).unwrap_or(u32::MAX).max(1));
-    if units < ARITHMETIC {
-        UNITS.set(units);
+    let price = u32::try_from(price).unwrap_or(u32::MAX);
+    let steps = PRICED.get().saturating_add(price.saturating_add(OPERATION));
+    if steps < ARITHMETIC {
+        PRICED.set(steps);
     } else {
-        UNITS.set(0);
-        beat(units.saturating_mul(UNIT));
+        PRICED.set(0);
+        beat(steps);
     }
 }
 
@@ -389,12 +390,14 @@ mod tests {
         let (_, work) = with_operation_budget(10, || {
             let left = crate::operation::steps_left();
             crate::operation::step(left - 1_000_000);
-            let first = crate::refund_on_refusal(|| first_way(endless));
-            assert_eq!(first.unwrap_err().code, "numbers.operation-budget");
-            assert!(crate::operation::steps_left() > 700_000);
-            assert!(!current_operation_work().exhausted);
-            // Outside a guard nobody catches a tick, so none unwinds.
-            assert_eq!(guard(|| first_way(|| 5).unwrap()).unwrap(), 5);
+            guard(|| {
+                let first = crate::refund_on_refusal(|| first_way(endless));
+                assert_eq!(first.unwrap_err().code, "numbers.operation-budget");
+                assert!(crate::operation::steps_left() > 700_000);
+                assert!(!current_operation_work().exhausted);
+                assert_eq!(first_way(|| 5).unwrap(), 5);
+            })
+            .unwrap();
         });
         assert!(!work.exhausted);
     }

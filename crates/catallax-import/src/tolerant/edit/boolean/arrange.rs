@@ -635,7 +635,7 @@ pub(in crate::tolerant::edit) fn arrange(
             .collect();
         // A piece of the face's own boundary cuts nothing.
         let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
-        let cuts: Vec<usize> = cuts.difference(&own).copied().collect();
+        let cuts = once(&pieces, &own, cuts);
         let found = regions(
             &net.read,
             0,
@@ -730,6 +730,7 @@ pub(in crate::tolerant::edit) fn arrange(
     if out.faces.is_empty() {
         return Ok(None);
     }
+    weld(&mut out.faces, &pieces);
     if let Some(piece) = open_edge(&out) {
         return Err(open_at(pieces[piece].middle()));
     }
@@ -756,6 +757,7 @@ pub(in crate::tolerant::edit) fn arrange(
             }
         }));
         round.faces.extend(rims);
+        weld(&mut round.faces, &pieces);
         if let Some(piece) = open_edge(&round) {
             return Err(open_at(pieces[piece].middle()));
         }
@@ -777,6 +779,31 @@ fn open_at(p: V) -> Refusal {
             p[0], p[1], p[2]
         ),
     )
+}
+
+/// The pieces that cut a face, without its `own` boundary's and with one of
+/// each that lie in one place: two there have no order round their ends.
+fn once(pieces: &[Piece], own: &BTreeSet<usize>, cuts: &BTreeSet<usize>) -> Vec<usize> {
+    let between = |i: usize| {
+        let [a, b] = pieces[i].ends;
+        [a.min(b), a.max(b)]
+    };
+    let mut there: BTreeMap<[usize; 2], Vec<usize>> = BTreeMap::new();
+    for &i in own {
+        there.entry(between(i)).or_default().push(i);
+    }
+    let mut out = Vec::new();
+    for &i in cuts.difference(own) {
+        let beside = there.entry(between(i)).or_default();
+        if beside
+            .iter()
+            .all(|j| runs_with(&pieces[i], &pieces[*j], 0.0).is_none())
+        {
+            beside.push(i);
+            out.push(i);
+        }
+    }
+    out
 }
 
 /// Joins the parts of a face that have the same fate across the cuts between
@@ -849,12 +876,56 @@ pub(super) fn darts(row: &[Use], parts: &[Vec<usize>]) -> Vec<Dart> {
     out
 }
 
-/// An edge that does not have as many uses one way as the other.
-fn open_edge(solid: &Solid) -> Option<usize> {
-    let mut uses = vec![0i32; solid.edges.len()];
-    for u in solid.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+/// Makes one edge of two in one place that are each short of what the other
+/// has too much of. Where walls that lie back to back are gone, the faces that
+/// went on into them are left with an edge each along one line.
+fn weld(faces: &mut [Face], pieces: &[Piece]) {
+    let mut open: BTreeMap<[usize; 2], Vec<(usize, i32)>> = BTreeMap::new();
+    for (edge, over) in balance(faces, pieces.len()).into_iter().enumerate() {
+        if over != 0 {
+            let [a, b] = pieces[edge].ends;
+            open.entry([a.min(b), a.max(b)])
+                .or_default()
+                .push((edge, over));
+        }
+    }
+    // The edge that stands for each welded one, and whether it runs its way.
+    let mut stands: BTreeMap<usize, (usize, bool)> = BTreeMap::new();
+    for row in open.values() {
+        for (i, &(edge, over)) in row.iter().enumerate() {
+            if stands.contains_key(&edge) {
+                continue;
+            }
+            let other = row[i + 1..].iter().find_map(|&(other, more)| {
+                let same = runs_with(&pieces[other], &pieces[edge], 0.0)?;
+                let fits = over == if same { -more } else { more };
+                (fits && !stands.contains_key(&other)).then_some((other, same))
+            });
+            if let Some((other, same)) = other {
+                stands.insert(other, (edge, same));
+            }
+        }
+    }
+    for u in faces.iter_mut().flat_map(|f| f.loops.iter_mut().flatten()) {
+        if let Some(&(edge, same)) = stands.get(&u.edge) {
+            u.edge = edge;
+            u.forward = u.forward == same;
+        }
+    }
+}
+
+/// How many more uses each edge has one way than the other.
+fn balance(faces: &[Face], edges: usize) -> Vec<i32> {
+    let mut uses = vec![0i32; edges];
+    for u in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
         uses[u.edge] += if u.forward { 1 } else { -1 };
     }
+    uses
+}
+
+/// An edge that does not have as many uses one way as the other.
+fn open_edge(solid: &Solid) -> Option<usize> {
+    let uses = balance(&solid.faces, solid.edges.len());
     uses.iter().position(|n| *n != 0)
 }
 
@@ -1032,4 +1103,39 @@ fn cut_curve(
         inner[b].insert(own);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(from: V, to: V, ends: [usize; 2]) -> Piece {
+        let long = dist(from, to);
+        Piece {
+            curve: Arc::new(Curve::Line {
+                o: from,
+                d: sub(to, from).map(|x| x / long),
+            }),
+            range: [0.0, long],
+            ends,
+            tol: 0.0,
+        }
+    }
+
+    /// Two walls that lie back to back each lay an edge along one line of the
+    /// face they end on, and a wall may lay one where the face has its own.
+    #[test]
+    fn a_face_is_cut_once_along_pieces_that_lie_in_one_place() {
+        let [a, b, c] = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0]];
+        let pieces = [
+            line(a, b, [0, 1]),
+            line(b, a, [1, 0]),
+            line(b, c, [1, 2]),
+            line(c, b, [2, 1]),
+            line(a, c, [0, 2]),
+        ];
+        let own = BTreeSet::from([0]);
+        let cuts = BTreeSet::from([0, 1, 2, 3, 4]);
+        assert_eq!(once(&pieces, &own, &cuts), [2, 4]);
+    }
 }

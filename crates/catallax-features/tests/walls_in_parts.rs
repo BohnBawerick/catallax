@@ -289,3 +289,85 @@ fn a_short_bend_in_an_edge_is_read() {
     let off = judged("short bend", &part, &drawn, Some(6.0), &[Move(0.2)]);
     assert!(off.is_empty(), "{off:#?}");
 }
+
+/// A fin twice as thick as the wall has the two walls moved into it come to lie
+/// in one plane, back to back, with nothing between them. The rounds under the
+/// fin go on into them, and meet each other where they were.
+#[test]
+fn walls_that_come_to_lie_back_to_back_are_no_faces() {
+    let fin = Drawn(vec![
+        To([0.0, 0.0]),
+        To([30.0, 0.0]),
+        To([30.0, 10.0]),
+        To([18.0, 10.0]),
+        To([18.0, 20.0]),
+        To([16.0, 20.0]),
+        To([16.0, 10.0]),
+        To([0.0, 10.0]),
+    ]);
+    let part = fin.imported(Some(10.0));
+    let off = judged("fin", &part, &fin, Some(10.0), &[Wall(1.0)]);
+    assert!(off.is_empty(), "{off:#?}");
+    // Opened at an end, the walls cut that face along one line.
+    let end = serde_json::from_value(json!({"near": ["5", "2", "0"]})).unwrap();
+    let wall = part
+        .shell(
+            &[end],
+            1.0,
+            &StepId::new("wall").unwrap(),
+            &mut Decider::default(),
+        )
+        .expect("a wall");
+    let weight = wall.weigh(1e-6, &mut Decider::default()).expect("a weight");
+    // Less than the part, ten high, is the hollow of the base and what the two
+    // rounds leave under the fin, nine high.
+    let hollow = 28.0 * 8.0 + 2.0 - std::f64::consts::FRAC_PI_2;
+    let volume = 3200.0 - 9.0 * hollow;
+    assert!(
+        (weight.volume.value - volume).abs() < 1e-5,
+        "{} for {volume}",
+        weight.volume.value
+    );
+}
+
+/// Two pockets sunk into one face, the rib between them twice as thick as the
+/// wall: the walls moved out of the pockets lie back to back and end on the
+/// opened face, both along one line of it. One pocket is longer, so each wall
+/// also goes on alone past the other's end.
+#[test]
+fn a_face_is_cut_once_along_walls_that_lie_back_to_back() {
+    let block = |id: &str, at: [&str; 3], size: [&str; 3]| {
+        json!({"id": id, "op": "block", "size": size,
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": at}})
+    };
+    let sink = |id: &str, from: &str, tool: &str| json!({"id": id, "op": "boolean", "kind": "subtract", "target": from, "tool": tool});
+    let part = exact(&[
+        block("body", ["0", "0", "0"], ["40", "20", "10"]),
+        block("left", ["6", "6", "6"], ["8", "8", "6"]),
+        block("right", ["16", "8", "6"], ["8", "10", "6"]),
+        sink("one", "body", "left"),
+        sink("two", "one", "right"),
+    ]);
+    let top = serde_json::from_value(json!({"near": ["2", "2", "10"]})).unwrap();
+    let wall = part
+        .shell(
+            &[top],
+            1.0,
+            &StepId::new("wall").unwrap(),
+            &mut Decider::default(),
+        )
+        .expect("a wall");
+    let weight = wall.weigh(1e-6, &mut Decider::default()).expect("a weight");
+    // What is within a millimetre under and beside a pocket, with the pocket:
+    // its block, slabs on the sides and under, and the rounds between them.
+    let pi = std::f64::consts::PI;
+    let left = 256.0 + 128.0 + 64.0 + 4.0 * pi + 8.0 * pi + 2.0 * pi / 3.0;
+    let right = 320.0 + 144.0 + 80.0 + 4.0 * pi + 9.0 * pi + 2.0 * pi / 3.0;
+    let hollow = 38.0 * 18.0 * 9.0 - left - right;
+    let volume = 8000.0 - 256.0 - 320.0 - hollow;
+    assert!(
+        (weight.volume.value - volume).abs() < 1e-5,
+        "{} for {volume}",
+        weight.volume.value
+    );
+}

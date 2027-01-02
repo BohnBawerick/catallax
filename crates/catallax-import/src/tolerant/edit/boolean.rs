@@ -1201,27 +1201,33 @@ fn regions(
                 Curve::Spline(_) => 2.0 * FIT,
                 _ => 1e-12,
             };
-            let parted = |share: f64| {
+            // Where `clear`, by more than the two starts are apart as well: the
+            // ends at a corner are not quite in one place, and curves that touch
+            // there may part by less than that close in, which turns them past
+            // each other.
+            let parted = |share: f64, clear: bool| {
                 let n = side_at(share);
-                let ways: Vec<(Dart, V, f64)> = all
+                let ways: Vec<(Dart, V, f64, V)> = all
                     .iter()
-                    .map(|d| (*d, way(*d, share, n), stray(d)))
+                    .map(|d| (*d, way(*d, share, n), stray(d), from_corner(*d, share)[0]))
                     .collect();
-                ways.iter().enumerate().all(|(i, (d, a, x))| {
-                    ways[i + 1..].iter().all(|(e, b, y)| {
+                ways.iter().enumerate().all(|(i, (d, a, x, from))| {
+                    ways[i + 1..].iter().all(|(e, b, y, other)| {
                         let angle = turn(n, *a, *b).abs();
                         // How far apart they are, and not how far along each was
                         // read.
                         let gap = angle.sin().abs() * norm(*a).min(norm(*b));
                         // A line travelled both ways is one way out and back.
-                        angle > 1e-3 || gap > x + y || one_line(*d, *e)
+                        let apart = if clear { dist(*from, *other) } else { 0.0 };
+                        angle > 1e-3 || gap > x + y + apart || one_line(*d, *e)
                     })
                 })
             };
             // No two cross between the corner and where the shortest ends, so the
             // order is the same all the way to it.
             let shares = (0..8).map(|k| 0.004 * f64::from(1 << k));
-            let Some(share) = shares.into_iter().find(|s| parted(*s)) else {
+            let told = |clear: bool| shares.clone().find(|s| parted(*s, clear));
+            let Some(share) = told(true).or_else(|| told(false)) else {
                 return Err(refuse(
                     "tolerant.section",
                     format!(
@@ -4044,5 +4050,124 @@ mod zone_tests {
         );
         assert!(zones(&solid, Corners::Held)[0].tol < 0.012);
         assert!(zones(&solid, Corners::Met)[0].tol > 0.1);
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::*;
+
+    /// A circle that touches a straight cut from below, at a corner a little beside
+    /// its highest point and that little under the line, as a fitted corner may be.
+    /// Read close in, the circle leaves upward, past the line it stays under.
+    #[test]
+    fn a_circle_that_touches_a_cut_beside_its_top_parts_the_face() {
+        // The corner is this far before the top, on the circle and under the line.
+        let beside = 7.7e-4_f64;
+        let centre = [5.0 + beside, 3.0, 0.0];
+        let touch = [5.0, 3.0 + (4.0 - beside * beside).sqrt(), 0.0];
+        let turn = (touch[1] - centre[1]).atan2(touch[0] - centre[0]);
+        let points = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 5.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [5.2, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 5.0, 0.0],
+            touch,
+            [5.2, 5.0, 0.0],
+            [centre[0], 1.0, 0.0],
+        ];
+        let line = |a: usize, b: usize| {
+            let from: V = if a == 7 { [5.0, 5.0, 0.0] } else { points[a] };
+            let to: V = if b == 7 { [5.0, 5.0, 0.0] } else { points[b] };
+            let long = dist(from, to);
+            Piece {
+                curve: Arc::new(Curve::Line {
+                    o: from,
+                    d: sub(to, from).map(|x| x / long),
+                }),
+                range: [0.0, long],
+                ends: [a, b],
+                tol: 0.0,
+            }
+        };
+        let circle = Arc::new(Curve::Ellipse {
+            f: Frame::new(centre, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).expect("a frame"),
+            a: 2.0,
+            b: 2.0,
+        });
+        let arc = |range: [f64; 2], ends: [usize; 2]| Piece {
+            curve: Arc::clone(&circle),
+            range,
+            ends,
+            tol: 0.0,
+        };
+        let low = 1.5 * std::f64::consts::PI;
+        // The boundary, then the cuts.
+        let mut pieces: Vec<Piece> = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 0)]
+            .map(|(a, b)| line(a, b))
+            .into();
+        let boundary = pieces.len();
+        pieces.extend([line(6, 7), line(7, 8), line(8, 2), line(8, 4)]);
+        pieces.extend([
+            arc([turn, low], [7, 9]),
+            arc([low, turn + std::f64::consts::TAU], [9, 7]),
+        ]);
+        let vertices: Vec<Vertex> = points.map(|p| Vertex { p, tol: 1e-9 }).into();
+        let solid = Solid {
+            vertices: vertices.clone(),
+            edges: pieces[..boundary]
+                .iter()
+                .map(|p| Edge {
+                    curve: Arc::clone(&p.curve),
+                    range: p.range,
+                    ends: p.ends,
+                    tol: 0.0,
+                })
+                .collect(),
+            faces: vec![Face {
+                surface: Arc::new(Surface::Plane(
+                    Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).expect("a frame"),
+                )),
+                same: true,
+                loops: vec![
+                    (0..boundary)
+                        .map(|edge| Use {
+                            edge,
+                            forward: true,
+                        })
+                        .collect(),
+                ],
+                points: Vec::new(),
+                origins: Vec::new(),
+                tol: 0.0,
+                moved: 0.0,
+                body: 0,
+            }],
+            ..Solid::default()
+        };
+        let read = Read::new(&solid, &mut Decider::default()).expect("a face");
+        let row = (0..boundary).map(|piece| Dart {
+            piece,
+            forward: true,
+        });
+        let cuts: Vec<usize> = (boundary..pieces.len()).collect();
+        let parts = regions(
+            &read,
+            0,
+            0,
+            &[row.collect()],
+            &cuts,
+            &pieces,
+            boundary,
+            &vertices,
+            &[],
+            false,
+        )
+        .expect("the face is cut");
+        // Above the line on either hand of the upright, the disc, and round it.
+        assert_eq!(parts.len(), 4);
     }
 }

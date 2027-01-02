@@ -871,6 +871,15 @@ fn publish_swept(
         Ok(admitted) => admitted,
         Err(manifest) => return Ok(manifest),
     };
+    // A step after the sweep went on within a tolerance, and a file holds the body.
+    if built.body.opened().is_some() {
+        let written = tolerant_step(&built.body, Some(tolerance))
+            .and_then(|bytes| Ok((bytes, tolerant_counts(&built.body, dec)?)));
+        return match written {
+            Ok((bytes, counts)) => publish_tolerant(&built.body, bytes, counts, out),
+            Err(error) => Ok(refused(error.code, error.detail)),
+        };
+    }
     publish_solid(
         &Writable::of(&built.body),
         [recipe.result.as_str(), &recipe.name],

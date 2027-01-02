@@ -1,6 +1,7 @@
 //! Ordered feature evaluation, with bounds derived from the recipe definitions.
 
 use crate::Profile;
+use crate::model_body::ModelBody;
 use catallax_boolean::{BoolOp, boolean};
 use catallax_measure::BoundingBox;
 use catallax_numbers::{Ball, BudgetPolicy, Decider, Rational, Real, Refusal};
@@ -640,6 +641,11 @@ fn evaluate_impl(
             records: step::Published::new(&state.fillets, &state.chamfers),
             angles: &angles,
         };
+        // A step that the context does not serve is built as without one.
+        let aside = match &modes.numerical {
+            Some(context) if !context.serves(step) => modes.numerical.take(),
+            _ => None,
+        };
         let step::Outcome {
             value,
             changes,
@@ -668,6 +674,9 @@ fn evaluate_impl(
             step: step.id.clone(),
             refusal,
         })?;
+        if aside.is_some() {
+            modes.numerical = aside;
+        }
         debug_assert!(
             declared.covers(effects),
             "step {} touched {effects:?}, beyond its declared {declared:?}",
@@ -725,7 +734,22 @@ pub(crate) fn numerical_sweep_impl(
     files: &ImportFiles<'_>,
     context: &mut crate::general_sweep::Context,
     dec: &mut Decider,
-) -> Result<(Model, BodyId), BuildError> {
+) -> Result<Prepared, BuildError> {
+    // A step after a sweep goes on within a tolerance as it does anywhere.
+    let mut within = numerical_fillet::Context::with_opened(&recipe.name, &Default::default());
+    within.answer = (recipe.steps.last())
+        .filter(|step| step.id == recipe.result)
+        .map(|step| (step.id.clone(), Arc::new(recipe.clone())));
+    // Those that read a swept body, by way of any steps: what else the recipe
+    // does keeps the answer of the exact construction.
+    let mut swept = BTreeSet::new();
+    for step in &recipe.steps {
+        let sweeps = matches!(step.op, Operation::Sweep { .. } | Operation::Loft { .. });
+        if sweeps || step.op.inputs().iter().any(|(id, _)| swept.contains(*id)) {
+            swept.insert(step.id.clone());
+        }
+    }
+    within.only = Some(swept);
     let state = evaluate_impl(
         recipe,
         files,
@@ -733,12 +757,36 @@ pub(crate) fn numerical_sweep_impl(
         Some(context),
         EvaluationState::default(),
         0,
-        None,
+        Some(&mut within),
         recipe,
         dec,
     )?;
-    let body = state.values.bodies[&recipe.result].body;
-    Ok((state.values.model, body))
+    if let Some(value) = state.values.bodies.get(&recipe.result) {
+        let body = value.body;
+        return Ok(Prepared::Exact(Box::new(state.values.model), body));
+    }
+    let refused = |refusal| BuildError::Geometry {
+        step: recipe.result.clone(),
+        refusal,
+    };
+    match within.published(recipe, dec).map_err(refused)? {
+        Some(result) => Ok(Prepared::Within(Box::new(result.into_model()))),
+        None => {
+            let held = within.held.remove(&recipe.result).ok_or_else(|| {
+                let told = "the step holds no body";
+                refused(Refusal::new("features.unsupported", told))
+            })?;
+            let body = ModelBody::new(Arc::new(recipe.clone()), Arc::unwrap_or_clone(held));
+            Ok(Prepared::Within(Box::new(body)))
+        }
+    }
+}
+
+/// What the steps of a recipe with sweeps leave: the body of the model that the
+/// sweeps and the exact steps built, or the body a step within a tolerance made.
+pub(crate) enum Prepared {
+    Exact(Box<Model>, BodyId),
+    Within(Box<ModelBody>),
 }
 
 /// Evaluate the opt-in numerical source and its edits atomically. Every stage shares

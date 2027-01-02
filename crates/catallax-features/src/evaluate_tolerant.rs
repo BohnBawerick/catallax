@@ -243,6 +243,13 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
+    /// Whether a step is built with this context, where not every step is.
+    pub(crate) fn serves(&self, step: &Step) -> bool {
+        self.only
+            .as_ref()
+            .is_none_or(|only| only.contains(&step.id))
+    }
+
     /// Whether a step that the exact construction refuses goes on within a
     /// stated tolerance. Every step that edits a body does, on any body.
     pub(super) fn goes_on(&self, step: &Step, recipe: &Recipe) -> bool {

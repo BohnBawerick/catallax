@@ -232,6 +232,7 @@ impl ParsedStep {
     /// place of it, exactly. It holds the entities that the body reaches, the
     /// representations that hold it with no other item, and their units: as much as one
     /// who reads this body reads, so that a file of many far bodies is read once for each.
+    /// What is stored of it is of the copy and not of the body where it stands.
     pub(crate) fn body_brought(
         &self,
         body: EntityId,
@@ -262,7 +263,10 @@ impl ParsedStep {
         }
         Ok(Self {
             graph: Arc::new(placing.graph),
-            source: Arc::clone(&own.source),
+            source: Arc::new(SourceIdentity {
+                laid: crate::tolerant::LaidBodies::default(),
+                ..(*own.source).clone()
+            }),
         })
     }
 }

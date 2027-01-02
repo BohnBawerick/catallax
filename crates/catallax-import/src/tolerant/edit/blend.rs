@@ -132,7 +132,7 @@ fn laws(source: &Solid, asks: &[RadiusAsk]) -> Result<Vec<Arc<Law>>, Refusal> {
                 "each radius law must resolve to one input edge",
             ));
         };
-        let edge = &source.edges[e];
+        let edge = &source.edges()[e];
         let [a, b] = edge.ends;
         if a == b {
             return Err(refuse(
@@ -142,11 +142,12 @@ fn laws(source: &Solid, asks: &[RadiusAsk]) -> Result<Vec<Arc<Law>>, Refusal> {
         }
         let names = |v: usize| {
             let here: Vec<_> = source
-                .faces
+                .faces()
                 .iter()
                 .filter(|face| {
                     let uses = face.loops.iter().flatten();
-                    uses.flat_map(|u| source.edges[u.edge].ends).any(|w| w == v)
+                    uses.flat_map(|u| source.edges()[u.edge].ends)
+                        .any(|w| w == v)
                 })
                 .flat_map(|face| face.origins.iter())
                 .collect();
@@ -200,7 +201,7 @@ fn carried_on(source: &Solid, chosen: &mut Vec<Chosen>, mut laws: Vec<Arc<Law>>)
         return laws;
     }
     let law_of = |laws: &[Arc<Law>], e: usize| {
-        let edge = &source.edges[e];
+        let edge = &source.edges()[e];
         let p = edge.curve.point(edge.middle());
         laws.iter()
             .find(|law| law.through(p, edge.tol.max(1e-6)))
@@ -212,8 +213,8 @@ fn carried_on(source: &Solid, chosen: &mut Vec<Chosen>, mut laws: Vec<Arc<Law>>)
     for &(e, _) in chosen.iter() {
         match law_of(&laws, e) {
             Some(law) => {
-                for v in source.edges[e].ends {
-                    at.insert(v, law.radius(source.vertices[v].p));
+                for v in source.edges()[e].ends {
+                    at.insert(v, law.radius(source.vertices()[v].p));
                 }
             }
             None => bare.push(e),
@@ -222,10 +223,10 @@ fn carried_on(source: &Solid, chosen: &mut Vec<Chosen>, mut laws: Vec<Arc<Law>>)
     let mut none = BTreeSet::new();
     while let Some(k) = bare
         .iter()
-        .position(|e| source.edges[*e].ends.iter().any(|v| at.contains_key(v)))
+        .position(|e| source.edges()[*e].ends.iter().any(|v| at.contains_key(v)))
     {
         let e = bare.remove(k);
-        let edge = &source.edges[e];
+        let edge = &source.edges()[e];
         let [a, b] = edge.ends.map(|v| at.get(&v).copied());
         let radii = [a.or(b).unwrap_or(0.0), b.or(a).unwrap_or(0.0)];
         // Law::radius is never quite nothing.
@@ -270,7 +271,7 @@ fn ramps(
     let unsupported = |why: &str| refuse("fillet.unsupported-corner", why);
     let mut ends: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &(e, _) in chosen {
-        let [a, b] = solid.edges[e].ends;
+        let [a, b] = solid.edges()[e].ends;
         if a != b {
             ends.entry(a).or_default().push(e);
             ends.entry(b).or_default().push(e);
@@ -291,11 +292,11 @@ fn ramps(
             .iter()
             .flat_map(|e| read.users[*e].iter().map(|(face, _)| *face))
             .collect();
-        let p = solid.vertices[v].p;
+        let p = solid.vertices()[v].p;
         let normals: Vec<V> = faces
             .iter()
-            .filter(|face| matches!(*solid.faces[**face].surface, Surface::Plane(_)))
-            .map(|face| outward(&solid.faces[*face], p))
+            .filter(|face| matches!(*solid.faces()[**face].surface, Surface::Plane(_)))
+            .map(|face| outward(&solid.faces()[*face], p))
             .collect();
         let square = |i: usize| dot(normals[i], normals[(i + 1) % 3]).abs() <= 1e-9;
         if faces.len() != 3 || normals.len() != 3 || !(0..3).all(square) {
@@ -322,12 +323,12 @@ fn ramps(
     }
     let mut shortest = setback;
     for &(e, _) in chosen {
-        let [a, b] = solid.edges[e].ends;
+        let [a, b] = solid.edges()[e].ends;
         let at = [a, b].map(|v| patched.contains(&v));
         if a == b || !(at[0] || at[1]) {
             continue;
         }
-        let length = dist(solid.vertices[a].p, solid.vertices[b].p);
+        let length = dist(solid.vertices()[a].p, solid.vertices()[b].p);
         let share = if at[0] && at[1] { 0.5 } else { 1.0 };
         let mut reach = setback;
         // An edge of just the length asked is long enough.
@@ -346,7 +347,7 @@ fn ramps(
         }
         for (k, v) in [a, b].into_iter().enumerate() {
             if at[k] {
-                let vertex = solid.vertices[v].p;
+                let vertex = solid.vertices()[v].p;
                 out.entry(e).or_default().push(Ramp {
                     vertex,
                     setback: reach,
@@ -367,8 +368,8 @@ type Chosen = (usize, usize);
 
 /// Each edge's two uses: the face and the direction there.
 fn users(solid: &Solid) -> Vec<Vec<(usize, bool)>> {
-    let mut out = vec![Vec::new(); solid.edges.len()];
-    for (i, face) in solid.faces.iter().enumerate() {
+    let mut out = vec![Vec::new(); solid.edges().len()];
+    for (i, face) in solid.faces().iter().enumerate() {
         for u in face.loops.iter().flatten() {
             out[u.edge].push((i, u.forward));
         }
@@ -383,10 +384,10 @@ fn outward(face: &Face, p: V) -> V {
 
 /// Whether the two faces of an edge go on into each other without a crease.
 fn smooth(solid: &Solid, faces: [usize; 2], edge: usize) -> bool {
-    let e = &solid.edges[edge];
+    let e = &solid.edges()[edge];
     e.curve.samples(e.range).into_iter().all(|t| {
         let p = e.curve.point(t);
-        let [a, b] = faces.map(|f| outward(&solid.faces[f], p));
+        let [a, b] = faces.map(|f| outward(&solid.faces()[f], p));
         dot(a, b) > 0.0 && norm(cross(a, b)) < 2e-3
     })
 }
@@ -400,7 +401,10 @@ fn select(
 ) -> Result<Vec<Chosen>, Refusal> {
     let users = users(solid);
     let matches = |face: usize, pattern: &OriginPattern| {
-        solid.faces[face].origins.iter().any(|o| pattern.matches(o))
+        solid.faces()[face]
+            .origins
+            .iter()
+            .any(|o| pattern.matches(o))
     };
     let mut chosen: Vec<Chosen> = Vec::new();
     let real: Vec<(usize, [usize; 2])> = users
@@ -429,13 +433,16 @@ fn select(
                     if !forward && !backward {
                         continue;
                     }
-                    let ends = solid.edges[*edge].ends;
+                    let ends = solid.edges()[*edge].ends;
                     let touches = reference.touching.iter().all(|pattern| {
-                        solid.faces.iter().enumerate().any(|(i, face)| {
+                        solid.faces().iter().enumerate().any(|(i, face)| {
                             matches(i, pattern)
                                 && face.loops.iter().flatten().any(|u| {
                                     u.edge != *edge
-                                        && solid.edges[u.edge].ends.iter().any(|v| ends.contains(v))
+                                        && solid.edges()[u.edge]
+                                            .ends
+                                            .iter()
+                                            .any(|v| ends.contains(v))
                                 })
                         })
                     });
@@ -454,7 +461,7 @@ fn select(
                 {
                     let p = near.0.each_ref().map(|x| x.value().to_f64_nearest());
                     let gap = |edge: usize| {
-                        let e = &solid.edges[edge];
+                        let e = &solid.edges()[edge];
                         let chords = super::solid::Chords::of(e, 1e-3);
                         dist(chords.near_point(e, p), p)
                     };
@@ -510,8 +517,8 @@ fn select(
 /// by whichever reference is read first.
 fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), Refusal> {
     let users = users(solid);
-    let mut at: Vec<Vec<usize>> = vec![Vec::new(); solid.vertices.len()];
-    for (i, e) in solid.edges.iter().enumerate() {
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); solid.vertices().len()];
+    for (i, e) in solid.edges().iter().enumerate() {
         if users[i].len() == 2 {
             at[e.ends[0]].push(i);
             if e.ends[1] != e.ends[0] {
@@ -520,7 +527,7 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), 
         }
     }
     let leaving = |edge: usize, v: usize| {
-        let e = &solid.edges[edge];
+        let e = &solid.edges()[edge];
         let k = usize::from(e.ends[0] != v);
         let t = e.curve.tangent(e.range[k]);
         t.map(|t| if k == 0 { t } else { mul(t, -1.0) })
@@ -529,7 +536,7 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), 
     while i < chosen.len() {
         let (edge, first) = chosen[i];
         i += 1;
-        let ends = solid.edges[edge].ends;
+        let ends = solid.edges()[edge].ends;
         if ends[0] == ends[1] {
             continue;
         }
@@ -555,9 +562,9 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), 
                 }
                 // The face on the first setback's side goes on, or its
                 // smooth neighbour does.
-                let p = solid.vertices[v].p;
-                let n = outward(&solid.faces[first], p);
-                let facing = |f: usize| dot(outward(&solid.faces[f], p), n);
+                let p = solid.vertices()[v].p;
+                let n = outward(&solid.faces()[first], p);
+                let facing = |f: usize| dot(outward(&solid.faces()[f], p), n);
                 let same = if own.contains(&a) && !own.contains(&b) {
                     if a == first { a } else { b }
                 } else if own.contains(&b) && !own.contains(&a) {
@@ -617,14 +624,14 @@ type Looking = (Arc<Surface>, bool);
 
 impl Want {
     fn of(solid: &Solid, users: &[Vec<(usize, bool)>], (edge, first): Chosen) -> Self {
-        let e = &solid.edges[edge];
+        let e = &solid.edges()[edge];
         let other = users[edge].iter().map(|(face, _)| *face);
         let other = other
             .into_iter()
             .find(|face| *face != first)
             .unwrap_or(first);
         let looking = |face: usize| {
-            let f = &solid.faces[face];
+            let f = &solid.faces()[face];
             (Arc::clone(&f.surface), f.same)
         };
         Self {
@@ -653,7 +660,7 @@ impl Want {
     /// The edges that are left of it.
     fn edges(&self, solid: &Solid, users: &[Vec<(usize, bool)>]) -> Vec<Chosen> {
         let mut out = Vec::new();
-        for (i, e) in solid.edges.iter().enumerate() {
+        for (i, e) in solid.edges().iter().enumerate() {
             if !self.shares(e) {
                 continue;
             }
@@ -661,7 +668,7 @@ impl Want {
                 continue;
             };
             let is = |face: usize, (surface, same): &Looking| {
-                let f = &solid.faces[face];
+                let f = &solid.faces()[face];
                 f.same == *same && (Arc::ptr_eq(&f.surface, surface) || *f.surface == **surface)
             };
             let [first, other] = &self.faces;
@@ -680,7 +687,7 @@ impl Want {
 fn runs(read: &Read<'_>, supports: &Supports<'_>, chosen: &[Chosen], blend: Blend) -> Vec<Run> {
     let solid = read.solid;
     let at = |v: usize| -> Vec<usize> {
-        let here = |(e, _): &&Chosen| solid.edges[*e].ends.contains(&v);
+        let here = |(e, _): &&Chosen| solid.edges()[*e].ends.contains(&v);
         chosen.iter().filter(here).map(|(e, _)| *e).collect()
     };
     let sign = |edge: usize| {
@@ -689,7 +696,7 @@ fn runs(read: &Read<'_>, supports: &Supports<'_>, chosen: &[Chosen], blend: Blen
         };
         Side::new(supports, edge, [a, b], blend).map_or(0.0, |side| side.ball)
     };
-    let last = |link: &Link| solid.edges[link.edge].ends[usize::from(link.forward)];
+    let last = |link: &Link| solid.edges()[link.edge].ends[usize::from(link.forward)];
     // An edge as the link after one, if a run can go on to it.
     let onto = |link: &Link, next: usize| -> Option<Link> {
         let v = last(link);
@@ -718,7 +725,7 @@ fn runs(read: &Read<'_>, supports: &Supports<'_>, chosen: &[Chosen], blend: Blen
         Some(Link {
             edge: next,
             faces,
-            forward: solid.edges[next].ends[0] == v,
+            forward: solid.edges()[next].ends[0] == v,
         })
     };
     // The link after one, if a run goes on.
@@ -746,7 +753,7 @@ fn runs(read: &Read<'_>, supports: &Supports<'_>, chosen: &[Chosen], blend: Blen
             faces: if a == *first { [a, b] } else { [b, a] },
             forward: true,
         };
-        let ends = solid.edges[*edge].ends;
+        let ends = solid.edges()[*edge].ends;
         let mut links = vec![start];
         let mut closed = ends[0] == ends[1];
         if !closed {
@@ -792,7 +799,7 @@ fn waiting(
     chosen: &[Chosen],
     blend: Blend,
 ) -> BTreeSet<usize> {
-    let mut at: Vec<[Vec<usize>; 2]> = vec![Default::default(); read.solid.vertices.len()];
+    let mut at: Vec<[Vec<usize>; 2]> = vec![Default::default(); read.solid.vertices().len()];
     for (edge, _) in chosen {
         let [(a, _), (b, _)] = read.users[*edge][..] else {
             continue;
@@ -800,7 +807,7 @@ fn waiting(
         let Some(side) = Side::new(supports, *edge, [a, b], blend) else {
             continue;
         };
-        for v in read.solid.edges[*edge].ends {
+        for v in read.solid.edges()[*edge].ends {
             at[v][usize::from(side.ball > 0.0)].push(*edge);
         }
     }
@@ -820,7 +827,7 @@ fn meets(solid: &Solid, chosen: &[Chosen]) -> Result<(), Refusal> {
     // The ways out of each vertex along the chosen edges.
     let mut ways: BTreeMap<usize, Vec<V>> = BTreeMap::new();
     for &(edge, _) in chosen {
-        let e = &solid.edges[edge];
+        let e = &solid.edges()[edge];
         for (k, sense) in [1.0, -1.0].into_iter().enumerate() {
             let (_, d) = e.curve.at(e.range[k]);
             if let Some(way) = unit(d) {
@@ -876,7 +883,7 @@ pub(crate) fn blend(
     run_on(source, &mut chosen, ordered)?;
     let laws = carried_on(source, &mut chosen, laws);
     let without_law = |&(e, _): &Chosen| {
-        let edge = &source.edges[e];
+        let edge = &source.edges()[e];
         let p = edge.curve.point(edge.middle());
         !laws.iter().any(|law| law.through(p, edge.tol.max(1e-6)))
     };
@@ -902,14 +909,9 @@ pub(crate) fn blend(
         let faces = std::iter::once(outer)
             .chain(voids)
             .flat_map(|shell| shells[shell].iter())
-            .map(|face| source.faces[*face].clone())
+            .map(|face| source.faces()[*face].clone())
             .collect();
-        let mut lump = Solid {
-            vertices: source.vertices.clone(),
-            edges: source.edges.clone(),
-            faces,
-            ..Solid::default()
-        };
+        let mut lump = Solid::of(source.vertices().to_vec(), source.edges().to_vec(), faces);
         lump.compact();
         lump.join_edges();
         lump.compact();
@@ -957,11 +959,11 @@ fn asked_radii(
     let read = Read::new(source, dec)?;
     let off = 1e-3_f64.max(10.0 * source.tolerance());
     let new: Vec<_> = made
-        .faces
+        .faces()
         .iter()
         .filter(|face| face.origins.iter().any(|origin| origin.step == *step))
         .collect();
-    for (e, edge) in source.edges.iter().enumerate() {
+    for (e, edge) in source.edges().iter().enumerate() {
         let (middle, within) = (edge.curve.point(edge.middle()), edge.tol.max(1e-6));
         let Some(law) = laws.iter().find(|law| law.through(middle, within)) else {
             continue;
@@ -1093,11 +1095,15 @@ fn replace(
             let three = |v: usize| {
                 let here = chosen
                     .iter()
-                    .filter(|(e, _)| read.solid.edges[*e].ends.contains(&v));
+                    .filter(|(e, _)| read.solid.edges()[*e].ends.contains(&v));
                 here.count() == 3
             };
             // Without its patch a corner would be left as a mitre.
-            if (0..read.solid.vertices.len()).filter(|v| three(*v)).count() != balls.len() {
+            if (0..read.solid.vertices().len())
+                .filter(|v| three(*v))
+                .count()
+                != balls.len()
+            {
                 return Err(refuse(
                     "fillet.unsupported-corner",
                     "a corner of three rounds with continuous curvature needs three planes square \
@@ -1215,14 +1221,14 @@ fn carry(
         }
         // A piece of a wall between its foot and the strip is part of the wall.
         let side = |solid: &Solid, face: usize| -> Option<f64> {
-            let uses = solid.faces[face].loops.iter().flatten();
-            let ends = uses.flat_map(|u| solid.edges[u.edge].ends);
-            let off = ends.map(|v| column.beyond(solid.vertices[v].p));
+            let uses = solid.faces()[face].loops.iter().flatten();
+            let ends = uses.flat_map(|u| solid.edges()[u.edge].ends);
+            let off = ends.map(|v| column.beyond(solid.vertices()[v].p));
             off.reduce(|a, b| if a.abs() > b.abs() { a } else { b })
         };
         let find = |solid: &Solid| {
-            (0..solid.faces.len()).find_map(|piece| {
-                let own = &solid.faces[piece];
+            (0..solid.faces().len()).find_map(|piece| {
+                let own = &solid.faces()[piece];
                 let [short, long] = column
                     .walls
                     .iter()
@@ -1231,8 +1237,8 @@ fn carry(
                     return None;
                 }
                 let edges: BTreeSet<usize> = own.loops.iter().flatten().map(|u| u.edge).collect();
-                let wall = (0..solid.faces.len()).find(|j| {
-                    let face = &solid.faces[*j];
+                let wall = (0..solid.faces().len()).find(|j| {
+                    let face = &solid.faces()[*j];
                     *j != piece
                         && face.same == own.same
                         && [short, long].iter().any(|s| Arc::ptr_eq(s, &face.surface))
@@ -1243,7 +1249,7 @@ fn carry(
             })
         };
         while let Some((piece, wall, long)) = find(&made) {
-            made.faces[wall].surface = long;
+            made.faces_mut()[wall].surface = long;
             unite(&mut made, piece, wall);
         }
         made.join_edges();
@@ -1255,10 +1261,10 @@ fn carry(
 
 /// The piece of a face that closes the body under a foot.
 fn under(solid: &Solid, foot: &Stand) -> Option<usize> {
-    solid.faces.iter().position(|face| {
+    solid.faces().iter().position(|face| {
         Arc::ptr_eq(&face.surface, &foot.surface)
             && face.loops.iter().flatten().any(|u| {
-                let e = &solid.edges[u.edge];
+                let e = &solid.edges()[u.edge];
                 Arc::ptr_eq(&e.curve, &foot.curve) && (e.range[0]..=e.range[1]).contains(&foot.at)
             })
     })
@@ -1295,7 +1301,7 @@ fn column(
     let Some(disc) = under(lump, foot) else {
         return Ok(Err(LOST));
     };
-    let face = &lump.faces[disc];
+    let face = &lump.faces()[disc];
     let [row] = &face.loops[..] else {
         return Ok(Err(LOST));
     };
@@ -1311,7 +1317,7 @@ fn column(
             return Ok(Err(LOST));
         }
         walls.push(if a == disc { b } else { a });
-        let e = &lump.edges[u.edge];
+        let e = &lump.edges()[u.edge];
         let at = |k: i32| e.range[0] + (e.range[1] - e.range[0]) * (f64::from(k) + 0.5) / 16.0;
         points.push((0..16).map(|k| e.curve.point(at(k))).collect());
     }
@@ -1321,13 +1327,13 @@ fn column(
     let base = if foot.adds { mul(out, -1.0) } else { out };
     let mut ways = vec![base];
     for wall in &walls {
-        ways.extend(lump.faces[*wall].surface.axis().map(|(_, axis)| axis));
+        ways.extend(lump.faces()[*wall].surface.axis().map(|(_, axis)| axis));
     }
     for u in row {
         let v = lump.run(*u)[0];
         for wall in &walls {
-            for w in lump.faces[*wall].loops.iter().flatten() {
-                let e = &lump.edges[w.edge];
+            for w in lump.faces()[*wall].loops.iter().flatten() {
+                let e = &lump.edges()[w.edge];
                 if row.iter().any(|own| own.edge == w.edge) || !e.ends.contains(&v) {
                     continue;
                 }
@@ -1341,9 +1347,9 @@ fn column(
     let straight = |way: V, far: f64| -> Option<Vec<Arc<Surface>>> {
         let long: Vec<Arc<Surface>> = walls
             .iter()
-            .map(|wall| match &*lump.faces[*wall].surface {
+            .map(|wall| match &*lump.faces()[*wall].surface {
                 Surface::Patch(patch) => Arc::new(Surface::Patch(patch.carried_on(2.0 * far))),
-                _ => Arc::clone(&lump.faces[*wall].surface),
+                _ => Arc::clone(&lump.faces()[*wall].surface),
             })
             .collect();
         let keeps = long.iter().zip(&points).all(|(surface, points)| {
@@ -1401,20 +1407,20 @@ fn column(
         let mut corners: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
         let mut ups: BTreeMap<usize, usize> = BTreeMap::new();
         for u in row {
-            for v in lump.edges[u.edge].ends {
+            for v in lump.edges()[u.edge].ends {
                 if corners.contains_key(&v) {
                     continue;
                 }
-                let near = lump.vertices[v];
-                let at = solid.vertices.len();
-                solid.vertices.push(near);
-                solid.vertices.push(Vertex {
+                let near = lump.vertices()[v];
+                let at = solid.vertices().len();
+                solid.vertices_mut().push(near);
+                solid.vertices_mut().push(Vertex {
                     p: shift.point(near.p),
                     tol: near.tol,
                 });
                 corners.insert(v, [at, at + 1]);
-                ups.insert(v, solid.edges.len());
-                solid.edges.push(Edge {
+                ups.insert(v, solid.edges().len());
+                solid.edges_mut().push(Edge {
                     curve: Arc::new(Curve::Line { o: near.p, d: way }),
                     range: [0.0, depth],
                     ends: [at, at + 1],
@@ -1426,10 +1432,10 @@ fn column(
         // round the way to the left.
         let mut turn: Vec<(Use, [usize; 2])> = Vec::new();
         for u in row {
-            let e = &lump.edges[u.edge];
-            let at = solid.edges.len();
+            let e = &lump.edges()[u.edge];
+            let at = solid.edges().len();
             for k in 0..2 {
-                solid.edges.push(Edge {
+                solid.edges_mut().push(Edge {
                     curve: if k == 0 {
                         Arc::clone(&e.curve)
                     } else {
@@ -1470,11 +1476,11 @@ fn column(
                 ..face.clone()
             },
         ];
-        solid.faces.extend(ends);
+        solid.faces_mut().extend(ends);
         for (k, (u, at)) in turn.iter().enumerate() {
-            let e = &lump.edges[u.edge];
+            let e = &lump.edges()[u.edge];
             let n = row.iter().position(|own| own.edge == u.edge).unwrap_or(k);
-            let wall = &lump.faces[walls[n]];
+            let wall = &lump.faces()[walls[n]];
             let [a, b] = lump.run(*u);
             let loops = if a == b {
                 vec![vec![one(at[0], u.forward)], vec![one(at[1], !u.forward)]]
@@ -1489,7 +1495,7 @@ fn column(
             let (p, d) = e.curve.at(e.middle());
             let ahead = if u.forward { d } else { mul(d, -1.0) };
             let normal = long[n].foot(p, None).normal;
-            solid.faces.push(Face {
+            solid.faces_mut().push(Face {
                 surface: Arc::clone(&long[n]),
                 same: dot(normal, cross(ahead, way)) > 0.0,
                 loops,
@@ -1504,7 +1510,7 @@ fn column(
             walls: walls
                 .iter()
                 .zip(&long)
-                .map(|(wall, long)| [Arc::clone(&lump.faces[*wall].surface), Arc::clone(long)])
+                .map(|(wall, long)| [Arc::clone(&lump.faces()[*wall].surface), Arc::clone(long)])
                 .collect(),
             floor,
             way: if foot.adds { -side } else { side },
@@ -1625,11 +1631,11 @@ fn balls(
     step: &StepId,
 ) -> Vec<Ball> {
     let solid = read.solid;
-    (0..solid.vertices.len())
+    (0..solid.vertices().len())
         .filter_map(|v| {
             let here: Vec<(usize, [usize; 2])> = chosen
                 .iter()
-                .filter(|(e, _)| solid.edges[*e].ends.contains(&v))
+                .filter(|(e, _)| solid.edges()[*e].ends.contains(&v))
                 .filter_map(|(e, _)| match read.users[*e][..] {
                     [(a, _), (b, _)] => Some((*e, [a, b])),
                     _ => None,
@@ -1643,9 +1649,9 @@ fn balls(
 
 /// The face of the same surface that a piece shares an edge with.
 pub(super) fn wall_of(solid: &Solid, piece: usize) -> Option<usize> {
-    let own = &solid.faces[piece];
+    let own = &solid.faces()[piece];
     let edges: BTreeSet<usize> = own.loops.iter().flatten().map(|u| u.edge).collect();
-    solid.faces.iter().enumerate().position(|(i, face)| {
+    solid.faces().iter().enumerate().position(|(i, face)| {
         i != piece
             && face.same == own.same
             && Arc::ptr_eq(&face.surface, &own.surface)
@@ -1657,12 +1663,12 @@ pub(super) fn wall_of(solid: &Solid, piece: usize) -> Option<usize> {
 /// walls, which take the longer surface.
 pub(super) fn join_walls(lump: &mut Solid, carried: &[[Arc<Surface>; 2]]) {
     let find = |lump: &Solid| {
-        lump.faces.iter().enumerate().find_map(|(i, piece)| {
+        lump.faces().iter().enumerate().find_map(|(i, piece)| {
             let [own, long] = carried
                 .iter()
                 .find(|[_, long]| Arc::ptr_eq(long, &piece.surface))?;
             let edges: BTreeSet<usize> = piece.loops.iter().flatten().map(|u| u.edge).collect();
-            let wall = lump.faces.iter().enumerate().position(|(j, face)| {
+            let wall = lump.faces().iter().enumerate().position(|(j, face)| {
                 j != i
                     && face.same == piece.same
                     && [own, long].iter().any(|s| Arc::ptr_eq(s, &face.surface))
@@ -1673,7 +1679,7 @@ pub(super) fn join_walls(lump: &mut Solid, carried: &[[Arc<Surface>; 2]]) {
     };
     let mut joined = false;
     while let Some((piece, wall, long)) = find(lump) {
-        lump.faces[wall].surface = long;
+        lump.faces_mut()[wall].surface = long;
         unite(lump, piece, wall);
         joined = true;
     }
@@ -1687,12 +1693,12 @@ pub(super) fn join_walls(lump: &mut Solid, carried: &[[Arc<Surface>; 2]]) {
 /// lines the body is one deep or none.
 fn check(lump: &Solid, step: &StepId, kind: &Blend, dec: &mut Decider) -> Result<(), Refusal> {
     let read = Read::new(lump, dec)?;
-    let strips: Vec<usize> = (0..lump.faces.len())
-        .filter(|i| lump.faces[*i].origins.iter().any(|o| o.step == *step))
+    let strips: Vec<usize> = (0..lump.faces().len())
+        .filter(|i| lump.faces()[*i].origins.iter().any(|o| o.step == *step))
         .collect();
     let edges = |face: usize| -> BTreeSet<usize> {
-        let uses = lump.faces[face].loops.iter().flatten();
-        uses.flat_map(|u| lump.edges[u.edge].ends).collect()
+        let uses = lump.faces()[face].loops.iter().flatten();
+        uses.flat_map(|u| lump.edges()[u.edge].ends).collect()
     };
     for (k, a) in strips.iter().enumerate() {
         for b in &strips[k + 1..] {
@@ -1702,7 +1708,7 @@ fn check(lump: &Solid, step: &StepId, kind: &Blend, dec: &mut Decider) -> Result
             // Over a very short edge the strips before and after it come as
             // near as their corners are loose.
             let loose = |v: &usize, w: &usize| {
-                let (v, w) = (&lump.vertices[*v], &lump.vertices[*w]);
+                let (v, w) = (&lump.vertices()[*v], &lump.vertices()[*w]);
                 let tol = v.tol + w.tol;
                 (dist(v.p, w.p) <= tol).then_some(tol)
             };
@@ -1723,7 +1729,7 @@ fn check(lump: &Solid, step: &StepId, kind: &Blend, dec: &mut Decider) -> Result
     }
     let mut new: BTreeSet<usize> = strips.iter().copied().collect();
     for strip in &strips {
-        for u in lump.faces[*strip].loops.iter().flatten() {
+        for u in lump.faces()[*strip].loops.iter().flatten() {
             new.extend(read.users[u.edge].iter().map(|(face, _)| *face));
         }
     }

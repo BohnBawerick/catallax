@@ -37,7 +37,7 @@ pub(super) fn thicken(
     };
     let mut out = Solid::default();
     for &i in &chosen {
-        let face = &source.faces[i];
+        let face = &source.faces()[i];
         let Surface::Plane(plane) = &*face.surface else {
             return Err(flat(
                 "Coming soon: only flat faces of such a part are thickened",
@@ -66,7 +66,7 @@ pub(super) fn thicken(
         let mut posts: BTreeMap<usize, usize> = BTreeMap::new();
         let mut reach = Bounds::EMPTY;
         for u in uses() {
-            let edge = &source.edges[u.edge];
+            let edge = &source.edges()[u.edge];
             for s in 0..=8 {
                 let range = edge.range;
                 let p = edge
@@ -78,22 +78,22 @@ pub(super) fn thicken(
             for (k, h) in [low, high].into_iter().enumerate() {
                 let ends = edge.ends.map(|v| {
                     *corners[k].entry(v).or_insert_with(|| {
-                        let own = &source.vertices[v];
-                        out.vertices.push(Vertex {
+                        let own = &source.vertices()[v];
+                        out.vertices_mut().push(Vertex {
                             p: add(own.p, mul(n, h)),
                             tol: own.tol,
                         });
-                        out.vertices.len() - 1
+                        out.vertices().len() - 1
                     })
                 });
                 rims[k].entry(u.edge).or_insert_with(|| {
-                    out.edges.push(Edge {
+                    out.edges_mut().push(Edge {
                         curve: Arc::new(level(h).curve(&edge.curve)),
                         range: edge.range,
                         ends,
                         tol: edge.tol,
                     });
-                    out.edges.len() - 1
+                    out.edges().len() - 1
                 });
             }
         }
@@ -132,11 +132,11 @@ pub(super) fn thicken(
             if k == 0 {
                 end.turn_over();
             }
-            out.faces.push(end);
+            out.faces_mut().push(end);
         }
         // The walls.
         for u in uses() {
-            let edge = &source.edges[u.edge];
+            let edge = &source.edges()[u.edge];
             let [bottom, top] = [0, 1].map(|k| Use {
                 edge: rims[k][&u.edge],
                 forward: u.forward,
@@ -151,14 +151,14 @@ pub(super) fn thicken(
                 let mut post = |v: usize| {
                     *posts.entry(v).or_insert_with(|| {
                         let ends = [corners[0][&v], corners[1][&v]];
-                        let o = out.vertices[ends[0]].p;
-                        out.edges.push(Edge {
+                        let o = out.vertices()[ends[0]].p;
+                        out.edges_mut().push(Edge {
                             curve: Arc::new(Curve::Line { o, d: n }),
                             range: [0.0, t],
                             ends,
-                            tol: source.vertices[v].tol,
+                            tol: source.vertices()[v].tol,
                         });
-                        out.edges.len() - 1
+                        out.edges().len() - 1
                     })
                 };
                 let [from, to] = if u.forward {
@@ -176,7 +176,7 @@ pub(super) fn thicken(
                 };
                 vec![vec![bottom, up, back, down]]
             };
-            let lower = &out.edges[rims[0][&u.edge]];
+            let lower = &out.edges()[rims[0][&u.edge]];
             let run = lower.curve.clone();
             let surface = swept::along(&run, n, edge.range, &reach)
                 .ok_or_else(|| flat("a wall could not be swept from an edge"))?;
@@ -189,9 +189,9 @@ pub(super) fn thicken(
             let p = along(run.point(middle), n, 0.5 * t);
             let same = dot(surface.foot(p, None).normal, outward) > 0.0;
             let name = (face.origins.first())
-                .zip(beside(u.edge, i).and_then(|f| source.faces[f].origins.first()))
+                .zip(beside(u.edge, i).and_then(|f| source.faces()[f].origins.first()))
                 .and_then(|(a, b)| EdgeName::new(a.clone(), b.clone()).ok());
-            out.faces.push(Face {
+            out.faces_mut().push(Face {
                 surface: Arc::new(surface),
                 same,
                 loops,
@@ -209,14 +209,14 @@ pub(super) fn thicken(
             });
         }
     }
-    if out.faces.is_empty() {
+    if out.faces().is_empty() {
         return Err(flat("no face was chosen"));
     }
     // Each chosen face makes a solid of its own.
     let mut first = 0;
     for (body, &i) in chosen.iter().enumerate() {
-        let walls: usize = source.faces[i].loops.iter().map(Vec::len).sum();
-        for face in &mut out.faces[first..first + 2 + walls] {
+        let walls: usize = source.faces()[i].loops.iter().map(Vec::len).sum();
+        for face in &mut out.faces_mut()[first..first + 2 + walls] {
             face.body = body;
         }
         first += 2 + walls;

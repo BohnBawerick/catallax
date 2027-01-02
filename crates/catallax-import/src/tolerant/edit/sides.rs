@@ -117,12 +117,12 @@ fn without_width(read: &Read<'_>, loops: &[Vec<Use>]) -> bool {
     let edges: Vec<usize> = loops.iter().flatten().map(|used| used.edge).collect();
     let body = (WIDTH_SHARE * read.bounds.size()).min(NO_WIDTH);
     let on_another = |edge: &usize| {
-        let own = &read.solid.edges[*edge];
+        let own = &read.solid.edges()[*edge];
         let [from, to] = own.range;
         [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|share| {
             let p = own.curve.point(from + share * (to - from));
             edges.iter().any(|other| {
-                let near = (own.tol + read.solid.edges[*other].tol).max(body);
+                let near = (own.tol + read.solid.edges()[*other].tol).max(body);
                 other != edge && read.nearest_on(*other, p).gap <= near
             })
         })
@@ -138,7 +138,7 @@ fn without_width(read: &Read<'_>, loops: &[Vec<Use>]) -> bool {
 /// and it goes round as the file has it.
 fn region(read: &Read<'_>, face: usize, flat_torn: bool) -> Option<Region> {
     region_but(read, face, flat_torn, &BTreeSet::new()).or_else(|| {
-        let loops = &read.solid.faces[face].loops;
+        let loops = &read.solid.faces()[face].loops;
         let empty: BTreeSet<usize> = (0..loops.len())
             .filter(|&row| without_width(read, &loops[row..=row]))
             .collect();
@@ -154,7 +154,7 @@ fn region_but(
     flat_torn: bool,
     but: &BTreeSet<usize>,
 ) -> Option<Region> {
-    let own = &read.solid.faces[face];
+    let own = &read.solid.faces()[face];
     let mut count = BTreeMap::<usize, u32>::new();
     for used in own.loops.iter().flatten() {
         *count.entry(used.edge).or_default() += 1;
@@ -184,7 +184,7 @@ fn region_but(
         of.push(first..strands.len());
     }
     let chart = read.chart(face);
-    let loose = |edge: usize| read.solid.edges[edge].tol;
+    let loose = |edge: usize| read.solid.edges()[edge].tol;
     // Two edges as near each other as they are loose cross here and there, and what a
     // path tells of the two sides is chance. A face with no width whose path answers
     // contradict one another is taken as written; a wider one is read by the clearest
@@ -234,7 +234,7 @@ fn region_but(
         .collect();
     let in_it = |p: V| chart.within(p, &part, near) == Some(true);
     let mut alone = own.points.iter();
-    let told = either && alone.any(|point| in_it(read.solid.vertices[*point].p));
+    let told = either && alone.any(|point| in_it(read.solid.vertices()[*point].p));
     Some(Region {
         wrong,
         either: either && !told,
@@ -244,7 +244,7 @@ fn region_but(
 
 /// Turns some loops of a solid.
 fn turned(solid: &mut Solid, face: usize, loops: impl Iterator<Item = bool>) {
-    for (row, turn) in solid.faces[face].loops.iter_mut().zip(loops) {
+    for (row, turn) in solid.faces_mut()[face].loops.iter_mut().zip(loops) {
         if turn {
             row.reverse();
             for used in row {
@@ -271,13 +271,13 @@ impl Joined {
     /// The faces of a solid by the edges they share, which two faces travel opposite ways.
     /// Gives a face that cannot be turned so.
     fn of(solid: &Solid) -> Result<Self, usize> {
-        let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges.len()];
-        for (face, own) in solid.faces.iter().enumerate() {
+        let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges().len()];
+        for (face, own) in solid.faces().iter().enumerate() {
             for used in own.loops.iter().flatten() {
                 users[used.edge].push((face, used.forward));
             }
         }
-        let mut joined = Self::new(solid.faces.len());
+        let mut joined = Self::new(solid.faces().len());
         for pair in &users {
             if let [(a, way_a), (b, way_b)] = pair[..]
                 && a != b
@@ -325,7 +325,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
 }
 
 fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Sides, Refusal> {
-    let count = solid.faces.len();
+    let count = solid.faces().len();
     let read = Read::new(solid, dec)?;
     let closes = read
         .users
@@ -389,8 +389,9 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
     };
     let mut owner: Vec<(usize, bool)> = (0..count).map(|face| (face, false)).collect();
     for face in (0..count).filter(|face| regions[*face].either) {
-        let place = probe.faces.len();
-        probe.faces.push(probe.faces[face].clone());
+        let place = probe.faces().len();
+        let again = probe.faces()[face].clone();
+        probe.faces_mut().push(again);
         turned(&mut probe, place, std::iter::repeat(true));
         owner.push((face, true));
     }
@@ -457,7 +458,7 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
             }
             turns.push(Turn {
                 normal: false,
-                loops: vec![false; solid.faces[face].loops.len()],
+                loops: vec![false; solid.faces()[face].loops.len()],
             });
             continue;
         };
@@ -498,7 +499,11 @@ fn thickness(read: &Read<'_>, first: usize, shell: &[usize]) -> Option<f64> {
         for p in points {
             let others = shell.iter().filter(|other| *other != face);
             let near = others.filter_map(|other| {
-                let off = read.solid.faces[*other].surface.foot(p, None).signed.abs();
+                let off = read.solid.faces()[*other]
+                    .surface
+                    .foot(p, None)
+                    .signed
+                    .abs();
                 let on_it = off <= NOTHING && read.beside(*other, p, 2.0 * NOTHING) == Place::In;
                 on_it.then_some(off)
             });
@@ -511,7 +516,7 @@ fn thickness(read: &Read<'_>, first: usize, shell: &[usize]) -> Option<f64> {
 /// Turns the faces of a solid and their loops as it was found that they have to be.
 pub(super) fn put_right(solid: &mut Solid, turns: &[Turn]) {
     for (face, turn) in turns.iter().enumerate() {
-        solid.faces[face].same ^= turn.normal;
+        solid.faces_mut()[face].same ^= turn.normal;
         turned(solid, face, turn.loops.iter().copied());
     }
 }
@@ -572,16 +577,16 @@ fn alone(probe: &mut Solid, regions: &mut [Region], dec: &mut Decider) -> Result
     {
         let read = Read::new(probe, dec)?;
         for face in (0..regions.len()).filter(|face| regions[*face].either) {
-            let own = &probe.faces[face];
+            let own = &probe.faces()[face];
             let others = (0..regions.len()).filter(|other| {
-                *other != face && one_surface(&own.surface, &probe.faces[*other].surface)
+                *other != face && one_surface(&own.surface, &probe.faces()[*other].surface)
             });
             // The middles of the other's edges that are not this one's.
-            let places = others.flat_map(|other| probe.faces[other].loops.iter().flatten());
+            let places = others.flat_map(|other| probe.faces()[other].loops.iter().flatten());
             let told = places
                 .filter(|used| !own.loops.iter().flatten().any(|w| w.edge == used.edge))
                 .find_map(|used| {
-                    let edge = &probe.edges[used.edge];
+                    let edge = &probe.edges()[used.edge];
                     match read.beside(face, edge.curve.point(edge.middle()), 1e-6) {
                         Place::In => Some(true),
                         Place::Out => Some(false),
@@ -646,12 +651,12 @@ fn all_but_a_round(read: &Read<'_>, regions: &[Region]) -> Option<usize> {
     (0..regions.len())
         .filter(|face| regions[*face].either)
         .find(|face| {
-            let beside: Vec<(usize, V)> = solid.faces[*face]
+            let beside: Vec<(usize, V)> = solid.faces()[*face]
                 .loops
                 .iter()
                 .flatten()
                 .filter_map(|used| {
-                    let (edge, pair) = (&solid.edges[used.edge], &read.users[used.edge]);
+                    let (edge, pair) = (&solid.edges()[used.edge], &read.users[used.edge]);
                     let other = pair
                         .iter()
                         .map(|(other, _)| *other)
@@ -661,7 +666,7 @@ fn all_but_a_round(read: &Read<'_>, regions: &[Region]) -> Option<usize> {
                 .collect();
             // Two faces of one surface, such as the halves of a wall, are one here.
             let off =
-                |other: usize, p: V| solid.faces[other].surface.foot(p, None).signed.abs() > 1e-5;
+                |other: usize, p: V| solid.faces()[other].surface.foot(p, None).signed.abs() > 1e-5;
             beside
                 .iter()
                 .any(|(a, p)| beside.iter().any(|(b, q)| off(*a, *q) || off(*b, *p)))
@@ -676,7 +681,7 @@ const LOOKS: usize = 12;
 /// spread over it. Along a parameter that does not close, the places are spread between
 /// those of its edges.
 fn smaller_part(read: &Read<'_>, face: usize) -> bool {
-    let (solid, own) = (read.solid, &read.solid.faces[face]);
+    let (solid, own) = (read.solid, &read.solid.faces()[face]);
     let uses: Vec<_> = own.loops.iter().flatten().collect();
     let part: BTreeSet<Side> = uses
         .iter()
@@ -686,7 +691,7 @@ fn smaller_part(read: &Read<'_>, face: usize) -> bool {
     let along_edges: Vec<[f64; 2]> = uses
         .iter()
         .flat_map(|used| {
-            let edge = &solid.edges[used.edge];
+            let edge = &solid.edges()[used.edge];
             let [from, to] = edge.range;
             [0.0, 0.25, 0.5, 0.75, 1.0].map(|share| {
                 let p = edge.curve.point(from + share * (to - from));
@@ -730,14 +735,14 @@ fn smaller_part(read: &Read<'_>, face: usize) -> bool {
 /// part of its surface: the two run on across the edge.
 fn smooth(read: &Read<'_>, regions: &[Region]) -> Vec<Table> {
     let (solid, count) = (read.solid, regions.len());
-    let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges.len()];
-    for (face, own) in solid.faces.iter().enumerate().take(count) {
+    let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges().len()];
+    for (face, own) in solid.faces().iter().enumerate().take(count) {
         for used in own.loops.iter().flatten() {
             users[used.edge].push((face, used.forward));
         }
     }
     let mut out = Vec::new();
-    for (edge, pair) in solid.edges.iter().zip(&users) {
+    for (edge, pair) in solid.edges().iter().zip(&users) {
         let [(a, _), (b, _)] = pair[..] else {
             continue;
         };
@@ -935,10 +940,10 @@ impl Lines<'_> {
 
     /// How far a face may be from where it is drawn.
     fn room(&self, face: usize) -> f64 {
-        let own = &self.read.solid.faces[face];
+        let own = &self.read.solid.faces()[face];
         let edges = own.loops.iter().flatten();
         edges.fold(own.tol, |most, used| {
-            most.max(self.read.solid.edges[used.edge].tol)
+            most.max(self.read.solid.edges()[used.edge].tol)
         })
     }
 

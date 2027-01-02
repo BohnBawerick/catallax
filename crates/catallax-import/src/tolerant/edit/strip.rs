@@ -163,7 +163,7 @@ impl<'a> Supports<'a> {
         let mut made = self.made.borrow_mut();
         made.entry(face)
             .or_insert_with(|| {
-                let f = &self.read.solid.faces[face];
+                let f = &self.read.solid.faces()[face];
                 Support {
                     face,
                     own: Arc::clone(&f.surface),
@@ -998,7 +998,7 @@ impl<'a> Side<'a> {
         let solid = supports.read.solid;
         let mut into = [0.0; 2];
         for i in 0..2 {
-            let u = solid.faces[faces[i]]
+            let u = solid.faces()[faces[i]]
                 .loops
                 .iter()
                 .flatten()
@@ -1007,7 +1007,7 @@ impl<'a> Side<'a> {
         }
         let own = faces.map(|face| supports.of(face));
         let law = {
-            let e = &supports.read.solid.edges[edge];
+            let e = &supports.read.solid.edges()[edge];
             let (p, within) = (e.curve.point(e.middle()), e.tol.max(1e-6));
             let mut laws = supports.laws.iter();
             laws.find(|law| law.through(p, within)).cloned()
@@ -1032,7 +1032,7 @@ impl<'a> Side<'a> {
             law,
             path: None,
         };
-        let e = &solid.edges[edge];
+        let e = &solid.edges()[edge];
         let mut ball = None;
         for t in e.curve.samples(e.range) {
             let (p, d) = e.curve.at(t);
@@ -1074,7 +1074,7 @@ impl<'a> Side<'a> {
     pub fn curve(&self) -> &Arc<Curve> {
         match &self.path {
             Some(path) => &path.curve,
-            None => &self.supports.read.solid.edges[self.edge].curve,
+            None => &self.supports.read.solid.edges()[self.edge].curve,
         }
     }
 
@@ -1256,7 +1256,7 @@ pub(super) fn beyond(
     q: V,
     own: &dyn Fn(usize) -> bool,
 ) -> Option<usize> {
-    let f = &read.solid.faces[face];
+    let f = &read.solid.faces()[face];
     if f.loops.is_empty()
         || !f.surface.foot(q, None).border && read.place(face, q, 1e-7) != Place::Out
     {
@@ -1273,7 +1273,7 @@ pub(super) fn beyond(
         .iter()
         .map(|(f, _)| *f)
         .find(|f| *f != face)?;
-    let p = read.solid.edges[edge].curve.point(near.t);
+    let p = read.solid.edges()[edge].curve.point(near.t);
     let (a, b) = (read.normal(face, p), read.normal(next, p));
     (dot(a, b) > 0.0 && norm(cross(a, b)) < SMOOTH).then_some(next)
 }
@@ -1365,7 +1365,7 @@ pub(super) fn stretches<'a>(side: &Side<'a>, dec: &mut Decider) -> Result<Rests<
 }
 
 fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
-    let e = &side.supports.read.solid.edges[side.edge];
+    let e = &side.supports.read.solid.edges()[side.edge];
     let [from, to] = e.range;
     let mut at = e.curve.samples(e.range);
     at.extend((1..12).map(|k| from + (to - from) * f64::from(k) / 12.0));

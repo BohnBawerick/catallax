@@ -186,7 +186,7 @@ impl EditSolid {
     ) -> Result<Option<Self>, Refusal> {
         let mut given = self.solid.clone();
         level::joined(&mut given);
-        let mut named = given.faces.iter().enumerate().filter(|(_, face)| {
+        let mut named = given.faces().iter().enumerate().filter(|(_, face)| {
             let origins = face.origins.iter();
             origins.into_iter().any(|origin| pattern.matches(origin))
         });
@@ -226,7 +226,7 @@ fn pad(
     [from, to]: [f64; 2],
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    let face = &read.solid.faces[index];
+    let face = &read.solid.faces()[index];
     let plane = |why: &'static str| refuse("wrap.sketch-plane", why);
     let normal = unit(cross(sketch.axes[0], sketch.axes[1]))
         .ok_or_else(|| plane("the sketch has no plane"))?;
@@ -371,17 +371,17 @@ fn pad(
             spans
         };
         let n = spans.len();
-        let first = solid.vertices.len();
+        let first = solid.vertices().len();
         for (piece, a, _) in &spans {
             let at = roll.flat(sketch, (piece.at)(*a));
             for h in [from, to] {
-                solid.vertices.push(Vertex {
+                solid.vertices_mut().push(Vertex {
                     p: roll.point(at, h),
                     tol: 2.0 * FIT,
                 });
             }
         }
-        let start = solid.edges.len();
+        let start = solid.edges().len();
         let mut fits = Vec::with_capacity(n);
         for (i, (piece, a, b)) in spans.iter().enumerate() {
             let both = |t: f64| {
@@ -392,7 +392,7 @@ fn pad(
             let fit = fitted(&both, dec)?;
             let next = (i + 1) % n;
             for (k, at) in [0, 3].into_iter().enumerate() {
-                solid.edges.push(Edge {
+                solid.edges_mut().push(Edge {
                     curve: Arc::new(Curve::Spline(Spline {
                         degree: 3,
                         knots: fit.knots.clone(),
@@ -411,14 +411,14 @@ fn pad(
             }
             fits.push(fit);
         }
-        let uprights = solid.edges.len();
+        let uprights = solid.edges().len();
         for i in 0..n {
             let ends = [first + 2 * i, first + 2 * i + 1];
-            let [p, q] = ends.map(|v| solid.vertices[v].p);
+            let [p, q] = ends.map(|v| solid.vertices()[v].p);
             let way =
                 unit(sub(q, p)).ok_or_else(|| refuse("wrap.height", "the wrap has no height"))?;
             debug_assert!(norm(way) > 0.0);
-            solid.edges.push(Edge {
+            solid.edges_mut().push(Edge {
                 curve: Arc::new(Curve::Line { o: p, d: way }),
                 range: [0.0, dist(p, q)],
                 ends,
@@ -460,7 +460,7 @@ fn pad(
     }
     let outward = out > 0.0;
     for (k, (loops, h)) in [(low, from), (high, to)].into_iter().enumerate() {
-        solid.faces.push(Face {
+        solid.faces_mut().push(Face {
             surface: offset(h),
             // The surface looks away from its axis.
             same: (k == 1) == outward,
@@ -472,6 +472,6 @@ fn pad(
             body: 0,
         });
     }
-    solid.faces.extend(walls);
+    solid.faces_mut().extend(walls);
     Ok(solid)
 }

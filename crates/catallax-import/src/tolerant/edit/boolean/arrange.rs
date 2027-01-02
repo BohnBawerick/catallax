@@ -218,7 +218,7 @@ impl Net<'_> {
             return;
         }
         let gap = dist(
-            self.read.solid.edges[edge].curve.point(t),
+            self.read.solid.edges()[edge].curve.point(t),
             self.vertices[v].p,
         );
         self.vertices[v].tol = self.vertices[v].tol.max(gap);
@@ -240,7 +240,7 @@ struct Shares {
 
 /// How far from the curve of two faces a corner on it may be.
 fn aside_at(solid: &Solid, faces: [usize; 2], curve: &Curve, p: V) -> f64 {
-    let surfaces = faces.map(|f| Arc::clone(&solid.faces[f].surface));
+    let surfaces = faces.map(|f| Arc::clone(&solid.faces()[f].surface));
     aside(curve, &surfaces, p)
 }
 
@@ -325,24 +325,24 @@ pub(in crate::tolerant::edit) fn arrange(
     keep: &mut Sort<'_>,
     dec: &mut Decider,
 ) -> Result<Option<Arranged>, Refusal> {
-    let count = sheets.faces.len();
+    let count = sheets.faces().len();
     let known_of = |a: usize, b: usize| beside.get(&(a.min(b), a.max(b)));
     let mut net = Net {
         read: Read::new(sheets, dec)?,
-        vertices: sheets.vertices.clone(),
+        vertices: sheets.vertices().to_vec(),
         paves: sheets
-            .edges
+            .edges()
             .iter()
             .map(|e| vec![(e.range[0], e.ends[0]), (e.range[1], e.ends[1])])
             .collect(),
-        lies: vec![Vec::new(); sheets.edges.len()],
+        lies: vec![Vec::new(); sheets.edges().len()],
         touched: Vec::new(),
     };
     // Edges that lie in one face cross each other there.
     for (i, &(a, face)) in laid.iter().enumerate() {
         for &(b, _) in laid[i + 1..].iter().filter(|(b, f)| *f == face && *b != a) {
             dec.charge_work(4)?;
-            let edges = [a, b].map(|e| &sheets.edges[e]);
+            let edges = [a, b].map(|e| &sheets.edges()[e]);
             let chords = [a, b].map(|e| net.read.chords[e].clone());
             let reach = JOIN + edges[0].tol + edges[1].tol;
             let slack = reach + 2.0 * (chords[0].sag + chords[1].sag);
@@ -372,12 +372,12 @@ pub(in crate::tolerant::edit) fn arrange(
     // edge, the face and the place on the edge.
     let mut found: Vec<(f64, usize, usize, f64)> = Vec::new();
     // The faces that each edge lies in beside those that it bounds.
-    let mut held: Vec<Vec<usize>> = vec![Vec::new(); sheets.edges.len()];
+    let mut held: Vec<Vec<usize>> = vec![Vec::new(); sheets.edges().len()];
     for &(edge, face) in laid {
         held[edge].push(face);
     }
-    for edge in 0..sheets.edges.len() {
-        let e = &sheets.edges[edge];
+    for edge in 0..sheets.edges().len() {
+        let e = &sheets.edges()[edge];
         let reach = JOIN + e.tol;
         let users: Vec<usize> = net.read.users[edge].iter().map(|u| u.0).collect();
         if users.is_empty() && held[edge].is_empty() {
@@ -396,7 +396,7 @@ pub(in crate::tolerant::edit) fn arrange(
                 continue;
             }
             dec.charge_work(1)?;
-            let surface = &sheets.faces[face].surface;
+            let surface = &sheets.faces()[face].surface;
             // Where the face goes on from a face of the edge, the edge leaves
             // it at their common edge.
             let joins: Vec<&Known> = users
@@ -427,13 +427,13 @@ pub(in crate::tolerant::edit) fn arrange(
     // stretch, and a corner in the stretch is the whole contact.
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (steep, edge, face, t) in found {
-        let e = &sheets.edges[edge];
+        let e = &sheets.edges()[edge];
         let reach = JOIN + e.tol;
         let p = e.curve.point(t);
         if !net.within(face, p, reach) {
             continue;
         }
-        let surface = &sheets.faces[face].surface;
+        let surface = &sheets.faces()[face].surface;
         if steep.is_finite()
             && grazes(
                 &e.curve,
@@ -464,10 +464,10 @@ pub(in crate::tolerant::edit) fn arrange(
             // What is read of a pair here is not charged, and a stop is asked for.
             dec.charge_traversal(0)?;
             let common = net.read.boxes[a].overlap(&net.read.boxes[b]);
-            let (s, t) = (&*sheets.faces[a].surface, &*sheets.faces[b].surface);
+            let (s, t) = (&*sheets.faces()[a].surface, &*sheets.faces()[b].surface);
             // Two faces in one surface share no curve. Their boundaries, which
             // other faces cut, are what parts them.
-            let one = Arc::ptr_eq(&sheets.faces[a].surface, &sheets.faces[b].surface)
+            let one = Arc::ptr_eq(&sheets.faces()[a].surface, &sheets.faces()[b].surface)
                 || s.same_over(t, &common.grown(JOIN), CONTACT) == Some(true);
             let mut pair = Pair {
                 faces: [a, b],
@@ -512,7 +512,13 @@ pub(in crate::tolerant::edit) fn arrange(
     let search = |i: usize, dec: &mut Decider| {
         let (k, face): (usize, usize) = through[i];
         let e = &all[k].edge;
-        roots::crossings(&e.curve, e.range, &sheets.faces[face].surface, CONTACT, dec)
+        roots::crossings(
+            &e.curve,
+            e.range,
+            &sheets.faces()[face].surface,
+            CONTACT,
+            dec,
+        )
     };
     let mut on: Option<OnCurve> = None;
     each(through.len(), search, dec, |i, found, dec| {
@@ -521,7 +527,7 @@ pub(in crate::tolerant::edit) fn arrange(
         let [a, b] = shares.faces;
         let e = &shares.edge;
         dec.charge_work(1)?;
-        let surface = Arc::clone(&sheets.faces[face].surface);
+        let surface = Arc::clone(&sheets.faces()[face].surface);
         for hit in found(dec)? {
             let ends = if lying(&e.curve, hit.over, &surface, CONTACT) {
                 hit.over.to_vec()
@@ -564,7 +570,7 @@ pub(in crate::tolerant::edit) fn arrange(
     // Every corner is known. The edges are cut, then the shared curves.
     let mut pieces: Vec<Piece> = Vec::new();
     let mut parts: Vec<Vec<usize>> = Vec::new();
-    for (e, paves) in sheets.edges.iter().zip(&mut net.paves) {
+    for (e, paves) in sheets.edges().iter().zip(&mut net.paves) {
         paves.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut own = Vec::new();
         for pair in paves.windows(2) {
@@ -607,9 +613,9 @@ pub(in crate::tolerant::edit) fn arrange(
         cut_curve(&mut net, shares, &mut pieces, &mut inner)?;
     }
     // Cut the faces, and ask of each part whether it stays.
-    let mut out = Solid {
-        vertices: net.vertices.clone(),
-        edges: pieces
+    let mut out = Solid::of(
+        net.vertices.clone(),
+        pieces
             .iter()
             .map(|p| Edge {
                 curve: Arc::clone(&p.curve),
@@ -618,15 +624,15 @@ pub(in crate::tolerant::edit) fn arrange(
                 tol: p.tol,
             })
             .collect(),
-        ..Solid::default()
-    };
+        Vec::new(),
+    );
     // The faces of the solid, and what is left round it beside the outer faces.
     let (mut sources, mut rims) = (Vec::new(), Vec::new());
     // The parts of each face. A face that fails is refused at its turn below.
     let mut cut_faces = Vec::with_capacity(inner.len());
     for (face, cuts) in inner.iter().enumerate() {
         dec.charge_traversal(0)?;
-        let f = &sheets.faces[face];
+        let f = &sheets.faces()[face];
         let rows: Vec<Vec<Dart>> = f
             .loops
             .iter()
@@ -668,7 +674,7 @@ pub(in crate::tolerant::edit) fn arrange(
     })?;
     let mut found_inside = found_inside.into_iter();
     for (face, (cuts, found)) in cut_faces.into_iter().enumerate() {
-        let f = &sheets.faces[face];
+        let f = &sheets.faces()[face];
         dec.charge_work(1 + 4 * cuts.len() as u64)?;
         let found = found?;
         let mut own: Vec<(Stay, Face)> = Vec::new();
@@ -716,7 +722,7 @@ pub(in crate::tolerant::edit) fn arrange(
             if stays == Stay::Turned {
                 let mut part = part;
                 part.turn_over();
-                out.faces.push(part);
+                out.faces_mut().push(part);
                 continue;
             }
             if stays == Stay::Kept {
@@ -724,22 +730,18 @@ pub(in crate::tolerant::edit) fn arrange(
                 other.turn_over();
                 rims.push(other);
             }
-            out.faces.push(part);
+            out.faces_mut().push(part);
         }
     }
-    if out.faces.is_empty() {
+    if out.faces().is_empty() {
         return Ok(None);
     }
     if let Some(piece) = open_edge(&out) {
         return Err(open_at(pieces[piece].middle()));
     }
-    let mut round = Solid {
-        vertices: out.vertices.clone(),
-        edges: out.edges.clone(),
-        ..Solid::default()
-    };
+    let mut round = Solid::of(out.vertices().to_vec(), out.edges().to_vec(), Vec::new());
     if !outer.is_empty() {
-        round.faces.extend(outer.iter().map(|face| {
+        round.faces_mut().extend(outer.iter().map(|face| {
             Face {
                 loops: face
                     .loops
@@ -755,7 +757,7 @@ pub(in crate::tolerant::edit) fn arrange(
                 ..face.clone()
             }
         }));
-        round.faces.extend(rims);
+        round.faces_mut().extend(rims);
         if let Some(piece) = open_edge(&round) {
             return Err(open_at(pieces[piece].middle()));
         }
@@ -851,8 +853,8 @@ pub(super) fn darts(row: &[Use], parts: &[Vec<usize>]) -> Vec<Dart> {
 
 /// An edge that does not have as many uses one way as the other.
 fn open_edge(solid: &Solid) -> Option<usize> {
-    let mut uses = vec![0i32; solid.edges.len()];
-    for u in solid.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+    let mut uses = vec![0i32; solid.edges().len()];
+    for u in solid.faces().iter().flat_map(|f| f.loops.iter().flatten()) {
         uses[u.edge] += if u.forward { 1 } else { -1 };
     }
     uses.iter().position(|n| *n != 0)

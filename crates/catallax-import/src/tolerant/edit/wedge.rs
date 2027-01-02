@@ -42,7 +42,7 @@ impl Sharp {
         let [(a, _), (b, _)] = read.users[edge][..] else {
             return Vec::new();
         };
-        let e = &read.solid.edges[edge];
+        let e = &read.solid.edges()[edge];
         [0.25, 0.5, 0.75]
             .into_iter()
             .map(|share| {
@@ -73,18 +73,18 @@ impl Sharp {
         let apart = dist(self.looks[0], self.looks[1]);
         let like =
             |face: usize, k: usize| dist(read.normal(face, self.at), self.looks[k]) < 0.25 * apart;
-        (0..solid.faces.len())
+        (0..solid.faces().len())
             .filter(|face| read.boxes[*face].grown(near).holds(self.at))
-            .flat_map(|face| solid.faces[face].loops.iter().flatten())
+            .flat_map(|face| solid.faces()[face].loops.iter().flatten())
             .any(|u| {
                 let [(a, _), (b, _)] = read.users[u.edge][..] else {
                     return false;
                 };
                 read.chords[u.edge]
                     .bounds
-                    .grown(near + solid.edges[u.edge].tol)
+                    .grown(near + solid.edges()[u.edge].tol)
                     .holds(self.at)
-                    && read.nearest_on(u.edge, self.at).gap <= near + solid.edges[u.edge].tol
+                    && read.nearest_on(u.edge, self.at).gap <= near + solid.edges()[u.edge].tol
                     && ((like(a, 0) && like(b, 1)) || (like(a, 1) && like(b, 0)))
             })
     }
@@ -95,12 +95,12 @@ impl Sharp {
 /// on the face's surface.
 fn points(read: &Read<'_>, face: usize) -> Vec<V> {
     let solid = read.solid;
-    let surface = &solid.faces[face].surface;
+    let surface = &solid.faces()[face].surface;
     let mut out = read.points_in(face);
     out.truncate(4);
-    let uses = solid.faces[face].loops.iter().flatten();
+    let uses = solid.faces()[face].loops.iter().flatten();
     out.extend(uses.map(|u| {
-        let e = &solid.edges[u.edge];
+        let e = &solid.edges()[u.edge];
         surface.point(surface.foot(e.curve.point(e.middle()), None).uv)
     }));
     out
@@ -111,13 +111,13 @@ fn points(read: &Read<'_>, face: usize) -> Vec<V> {
 pub(super) type Mark = (*const Surface, bool, Vec<(*const Curve, [u64; 2], bool)>);
 
 pub(super) fn mark(solid: &Solid, face: usize) -> Mark {
-    let f = &solid.faces[face];
+    let f = &solid.faces()[face];
     let mut uses: Vec<_> = f
         .loops
         .iter()
         .flatten()
         .map(|u| {
-            let e = &solid.edges[u.edge];
+            let e = &solid.edges()[u.edge];
             (Arc::as_ptr(&e.curve), e.range.map(f64::to_bits), u.forward)
         })
         .collect();
@@ -148,7 +148,7 @@ pub(super) fn judge(
 ) -> Result<(), Refusal> {
     let reads = [Read::new(before, dec)?, Read::new(after, dec)?];
     for place in sharp {
-        dec.charge_work(2 + after.faces.len() as u64 / 64)?;
+        dec.charge_work(2 + after.faces().len() as u64 / 64)?;
         if place.stays(&reads[1]) {
             let p = place.at;
             return Err(refuse(
@@ -191,16 +191,16 @@ pub(super) fn differs(
 ) -> Result<Option<(usize, V)>, Refusal> {
     let reads = [Read::new(before, dec)?, Read::new(after, dec)?];
     let marks = [before, after].map(|solid| -> BTreeSet<Mark> {
-        (0..solid.faces.len()).map(|f| mark(solid, f)).collect()
+        (0..solid.faces().len()).map(|f| mark(solid, f)).collect()
     });
     for k in 0..2 {
         let (from, to) = (&reads[k], &reads[1 - k]);
         // The other body's faces by their surface: a face that stays keeps it.
         let mut by: BTreeMap<*const Surface, Vec<usize>> = BTreeMap::new();
-        for (g, face) in to.solid.faces.iter().enumerate() {
+        for (g, face) in to.solid.faces().iter().enumerate() {
             by.entry(Arc::as_ptr(&face.surface)).or_default().push(g);
         }
-        for (f, face) in from.solid.faces.iter().enumerate() {
+        for (f, face) in from.solid.faces().iter().enumerate() {
             if marks[1 - k].contains(&mark(from.solid, f)) {
                 continue;
             }
@@ -209,12 +209,12 @@ pub(super) fn differs(
             for x in all {
                 let out = from.normal(f, x);
                 let on = |g: usize| {
-                    let face = &to.solid.faces[g];
+                    let face = &to.solid.faces()[g];
                     // Past the end of its surface a face goes on to its own edges, as far
                     // as they are off it. It is written with a longer surface there.
                     let edges = face.loops.iter().flatten();
                     let loose = edges
-                        .map(|u| to.solid.edges[u.edge].tol)
+                        .map(|u| to.solid.edges()[u.edge].tol)
                         .fold(0.0, f64::max);
                     if !to.boxes[g].grown(ON + loose).holds(x) {
                         return false;
@@ -226,7 +226,7 @@ pub(super) fn differs(
                 };
                 let same = by.get(&Arc::as_ptr(&face.surface));
                 if same.is_some_and(|faces| faces.iter().any(|g| on(*g)))
-                    || (0..to.solid.faces.len()).any(on)
+                    || (0..to.solid.faces().len()).any(on)
                     || within(x)
                 {
                     continue;

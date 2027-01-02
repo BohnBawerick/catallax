@@ -93,7 +93,7 @@ impl Column {
         let mut take = |h: f64, room: f64| {
             range = [range[0].min(h - room), range[1].max(h + room)];
         };
-        match &*read.solid.faces[face].surface {
+        match &*read.solid.faces()[face].surface {
             Surface::Plane(f) => {
                 let lean = dot(f.z, self.w);
                 let slope = (1.0 - lean * lean).max(0.0).sqrt();
@@ -108,7 +108,7 @@ impl Column {
                 }
                 // A flat face lies in the hull of its boundary.
                 let mut own = [f64::INFINITY, f64::NEG_INFINITY];
-                for u in read.solid.faces[face].loops.iter().flatten() {
+                for u in read.solid.faces()[face].loops.iter().flatten() {
                     let chords = &read.chords[u.edge];
                     let room = if chords.p.len() > 2 { chords.sag } else { 1e-9 };
                     for q in &chords.p {
@@ -157,7 +157,7 @@ fn entered(read: &Read, face: usize, q: V, w: V) -> bool {
 }
 
 fn reaches(read: &Read, face: usize, q: V) -> bool {
-    let f = &read.solid.faces[face];
+    let f = &read.solid.faces()[face];
     f.surface.foot(q, None).signed.abs() <= NEAR + f.tol
 }
 
@@ -167,7 +167,7 @@ fn one(read: &Read, faces: &[usize], q: V) -> Start {
         return Start::None;
     };
     let side = |face: usize| {
-        let f = read.solid.faces[face].surface.plane_frame()?;
+        let f = read.solid.faces()[face].surface.plane_frame()?;
         Some((f.o, read.normal(face, q)))
     };
     let Some((point, normal)) = side(first) else {
@@ -215,9 +215,9 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
     let up = mul(w, -1.0);
     // Where the axis runs along a wall, a line just inside it tells of the
     // material.
-    let wall = (0..read.solid.faces.len()).find(|face| {
+    let wall = (0..read.solid.faces().len()).find(|face| {
         read.boxes[*face].grown(NEAR).holds(p)
-            && read.solid.faces[*face].surface.foot(p, None).signed.abs() <= ON
+            && read.solid.faces()[*face].surface.foot(p, None).signed.abs() <= ON
             && read.beside(*face, p, ON) != Place::Out
             && dot(read.normal(*face, p), w).abs() <= 1e-6
     });
@@ -225,11 +225,11 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
     let far = 1.0 + read.bounds.size() + read.bounds.away(p);
     let path = Curve::Line { o: p, d: up };
     let mut found: Vec<(Crossing, bool)> = Vec::new();
-    for face in 0..read.solid.faces.len() {
+    for face in 0..read.solid.faces().len() {
         if column.heights(read, face).is_none() {
             continue;
         }
-        let surface = &read.solid.faces[face].surface;
+        let surface = &read.solid.faces()[face].surface;
         for hit in super::roots::crossings(&path, [-far, far], surface, ON, dec)? {
             let at = path.point(hit.t);
             if !entered(read, face, at, w) {
@@ -263,7 +263,7 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
         }
         // Every face the hole can enter at this place starts it, as the two
         // sides of a groove do.
-        let here: Vec<usize> = (0..read.solid.faces.len())
+        let here: Vec<usize> = (0..read.solid.faces().len())
             .filter(|face| {
                 read.boxes[*face].grown(NEAR).holds(crossing.at)
                     && reaches(read, *face, crossing.at)
@@ -296,7 +296,7 @@ const AROUND: usize = 16;
 /// that the place is in an opening of it: seen from there within the mouth, it
 /// leaves no gap of half a turn.
 fn surrounds(read: &Read, face: usize, at: V, column: &Column) -> bool {
-    let surface = &read.solid.faces[face].surface;
+    let surface = &read.solid.faces()[face].surface;
     let mut seen = [false; AROUND];
     for (k, aside) in round_about(column) {
         if !seen[k] {
@@ -359,14 +359,14 @@ fn rises_to(
 fn front_from(read: &Read, column: &Column, (point, normal): Side) -> f64 {
     let front = |q: V| dot(sub(q, point), normal) > ON;
     let ahead = |face: usize| {
-        if read.solid.faces[face].surface.plane_frame().is_some() {
-            let mut uses = read.solid.faces[face].loops.iter().flatten();
+        if read.solid.faces()[face].surface.plane_frame().is_some() {
+            let mut uses = read.solid.faces()[face].loops.iter().flatten();
             uses.any(|u| read.chords[u.edge].p.iter().any(|q| front(*q)))
         } else {
             read.boxes[face].corners().iter().any(|q| front(*q))
         }
     };
-    (0..read.solid.faces.len())
+    (0..read.solid.faces().len())
         .filter_map(|face| Some((face, column.heights(read, face)?)))
         .filter(|(face, [_, high])| *high > ON && ahead(*face))
         .fold(f64::INFINITY, |least, (_, [low, _])| least.min(low))
@@ -393,13 +393,13 @@ pub(crate) fn find(
     let read = Read::new(solid, dec)?;
     let column = Column { p, w, r };
     let above = |face: usize| column.heights(&read, face).is_some_and(|h| h[1] > ON);
-    if !(0..solid.faces.len()).any(above) {
+    if !(0..solid.faces().len()).any(above) {
         return Ok(HoleStart::Beyond);
     }
     match start_face(&read, &column, dec)? {
         Start::None => {
             let low = |face: usize| column.heights(&read, face).filter(|h| h[1] > ON);
-            let front = (0..solid.faces.len())
+            let front = (0..solid.faces().len())
                 .filter_map(low)
                 .fold(f64::INFINITY, |least, [low, _]| least.min(low));
             Ok(between(0.0, front).unwrap_or(HoleStart::Height(0.0)))
@@ -488,7 +488,7 @@ fn in_front(
         let normal = f.vector(over.normal(face, q));
         let q = f.point(q);
         starts.iter().any(|own| {
-            read.solid.faces[*own].surface.foot(q, None).signed.abs() <= 1e-5
+            read.solid.faces()[*own].surface.foot(q, None).signed.abs() <= 1e-5
                 && dot(read.normal(*own, q), normal) > 0.0
         })
     };
@@ -506,8 +506,8 @@ fn in_front(
     let mut next = 0;
     while let Some(&face) = known.get(next) {
         next += 1;
-        for u in over.solid.faces[face].loops.iter().flatten() {
-            let e = &over.solid.edges[u.edge];
+        for u in over.solid.faces()[face].loops.iter().flatten() {
+            let e = &over.solid.edges()[u.edge];
             let q = e.curve.point(e.middle());
             for (other, _) in &over.users[u.edge] {
                 if known.contains(other) {
@@ -583,7 +583,7 @@ pub(super) fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
     let n = ends[0].len();
     let mut out = Solid::default();
     for p in ends.iter().flatten() {
-        out.vertices.push(Vertex { p: *p, tol: 0.0 });
+        out.vertices_mut().push(Vertex { p: *p, tol: 0.0 });
     }
     // Along the first copy, along the second, and from one to the other.
     let next = |i: usize| (i + 1) % n;
@@ -593,8 +593,8 @@ pub(super) fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
         .chain(pairs.map(|pair| pair.map(|v| v + n)))
         .chain((0..n).map(|i| [i, i + n]));
     for ends in runs {
-        let [a, b] = ends.map(|v| out.vertices[v].p);
-        out.edges.push(Edge {
+        let [a, b] = ends.map(|v| out.vertices()[v].p);
+        out.edges_mut().push(Edge {
             curve: Arc::new(Curve::Line {
                 o: a,
                 d: unit(sub(b, a))?,
@@ -606,7 +606,7 @@ pub(super) fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
     }
     let one = |edge: usize, forward: bool| Use { edge, forward };
     let mut flat = |o: V, normal: V, row: Vec<Use>| -> Option<()> {
-        out.faces.push(Face {
+        out.faces_mut().push(Face {
             surface: Arc::new(Surface::Plane(Frame::new(o, normal, None)?)),
             same: true,
             loops: vec![row],
@@ -666,7 +666,7 @@ impl EditSolid {
         let Some(mut front) = front(point, direction, (on, normal), wide, high) else {
             return Ok(self.clone());
         };
-        for face in &mut front.faces {
+        for face in front.faces_mut() {
             face.origins = start.to_vec();
         }
         Ok(Self {

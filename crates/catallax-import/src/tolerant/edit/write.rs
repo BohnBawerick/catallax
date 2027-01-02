@@ -1998,15 +1998,14 @@ fn ended_on(s: &Spline<3>, ends: [V; 2]) -> Option<Spline<3>> {
     let n = s.controls.len();
     let mut controls = s.controls.clone();
     let mut moved = false;
-    for (end, t, near) in [(ends[0], low, [0, 1]), (ends[1], high, [n - 1, n - 2])] {
+    for (end, t, k) in [(ends[0], low, 0), (ends[1], high, n - 1)] {
         let by = super::geom::sub(end, s.at(t).0);
         let far = super::geom::norm(by);
         // No more than a file is written to, and none where the spline is there.
         if n >= 4 && far > 0.0 && far <= WRITTEN_TO {
-            // The two at the end move alike, so the end keeps its direction.
-            for k in near {
-                controls[k] = super::geom::add(controls[k], by);
-            }
+            // The end control alone: the rest of the spline stays as clear of the edges
+            // beside it as it was fitted.
+            controls[k] = super::geom::add(controls[k], by);
             moved = true;
         }
     }

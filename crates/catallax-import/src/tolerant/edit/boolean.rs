@@ -1030,6 +1030,9 @@ struct Region {
     chart: Option<Arc<Chart>>,
 }
 
+/// The closed boundaries a cut face is split into, and which each dart is in.
+type Split = (Vec<Vec<Dart>>, BTreeMap<Dart, usize>);
+
 fn ends(pieces: &[Piece], d: Dart) -> [usize; 2] {
     let [a, b] = pieces[d.piece].ends;
     if d.forward { [a, b] } else { [b, a] }
@@ -1149,126 +1152,163 @@ fn regions(
     let one_line = |a: Dart, b: Dart| {
         a.piece == b.piece || runs_with(&pieces[a.piece], &pieces[b.piece], 0.0).is_some()
     };
-    for (v, out) in &leave {
-        let p = vertices[*v].p;
-        if out.len() < 2 {
-            if crossed.contains(v) {
-                return Err(stops_at(p));
+    // The side the curves are counted from is that of the face's normal at the
+    // corner. A spline surface of a file may fold back over itself by a few
+    // micrometres right at its border, and the normal at the corner then points
+    // the other way from the face, so the curves do not close there. Only then
+    // is the side read again where the directions are, on a curve across the
+    // face, which is past the fold a little way out.
+    let closed = |past_fold: bool| -> Result<Split, Refusal> {
+        let mut next = next.clone();
+        for (v, out) in &leave {
+            let p = vertices[*v].p;
+            if out.len() < 2 {
+                if crossed.contains(v) {
+                    return Err(stops_at(p));
+                }
+                continue;
             }
-            continue;
-        }
-        let n = read.normal(face, p);
-        // Read every direction the same small way out from the vertex, and
-        // farther out where two leave together: a fitted curve may be off by
-        // FIT, so curves that touch are told apart only where they have
-        // parted by more.
-        let least = out
-            .iter()
-            .map(|d| pieces[d.piece].length())
-            .fold(f64::INFINITY, f64::min);
-        let way = |d: Dart, share: f64| {
-            let share = (share * least / pieces[d.piece].length()).max(1e-6);
-            let [a, b] = leaving(pieces, d, share);
-            tangential(sub(b, a), n)
-        };
-        // Every dart that leaves, and the way back along each that arrives.
-        let mut all: BTreeSet<Dart> = out.iter().copied().collect();
-        all.extend(
-            darts
+            // Read every direction the same small way out from the vertex, and
+            // farther out where two leave together: a fitted curve may be off by
+            // FIT, so curves that touch are told apart only where they have
+            // parted by more.
+            let least = out
                 .iter()
-                .filter(|d| ends(pieces, **d)[1] == *v)
-                .map(|d| Dart {
-                    piece: d.piece,
-                    forward: !d.forward,
-                }),
-        );
-        // Lines and conics are exact. A fitted curve leaves in its own true
-        // direction and may stray by FIT farther on, so it is told from its
-        // neighbour by a clear angle, or by a gap wider than it strays.
-        let stray = |d: &Dart| match &*pieces[d.piece].curve {
-            Curve::Spline(_) => 2.0 * FIT,
-            _ => 1e-12,
-        };
-        let parted = |share: f64| {
-            let ways: Vec<(Dart, V, f64)> =
-                all.iter().map(|d| (*d, way(*d, share), stray(d))).collect();
-            ways.iter().enumerate().all(|(i, (d, a, x))| {
-                ways[i + 1..].iter().all(|(e, b, y)| {
-                    let angle = turn(n, *a, *b).abs();
-                    // How far apart they are, and not how far along each was
-                    // read.
-                    let gap = angle.sin().abs() * norm(*a).min(norm(*b));
-                    // A line travelled both ways is one way out and back.
-                    angle > 1e-3 || gap > x + y || one_line(*d, *e)
-                })
-            })
-        };
-        // No two cross between the corner and where the shortest ends, so the
-        // order is the same all the way to it.
-        let shares = (0..8).map(|k| 0.004 * f64::from(1 << k));
-        let Some(share) = shares.into_iter().find(|s| parted(*s)) else {
-            return Err(refuse(
-                "tolerant.section",
-                format!(
-                    "two curves leave a corner too close together near ({:.4}, {:.4}, {:.4})",
-                    p[0], p[1], p[2]
-                ),
-            ));
-        };
-        let way = |d: Dart| way(d, share);
-        let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
-        for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
-            let back = way(Dart {
-                piece: arriving.piece,
-                forward: !arriving.forward,
-            });
-            let twin = Dart {
-                piece: arriving.piece,
-                forward: !arriving.forward,
+                .map(|d| pieces[d.piece].length())
+                .fold(f64::INFINITY, f64::min);
+            let from_corner = |d: Dart, share: f64| {
+                let share = (share * least / pieces[d.piece].length()).max(1e-6);
+                leaving(pieces, d, share)
             };
-            let mut best: Option<(f64, Dart)> = None;
-            for (d, w) in out.iter().zip(&ways) {
-                // Clockwise from the way back.
-                let mut angle = -turn(n, back, *w);
-                if *d == twin || one_line(*d, twin) && angle.abs() <= 1e-3 {
-                    angle = std::f64::consts::TAU;
-                } else if angle <= 1e-9 {
-                    angle += std::f64::consts::TAU;
+            let at_corner = read.normal(face, p);
+            let side_at = |share: f64| {
+                if !past_fold {
+                    return at_corner;
                 }
-                if best.is_none_or(|b| angle < b.0) {
-                    best = Some((angle, *d));
-                }
-            }
-            next.insert(*arriving, best.expect("a way on").1);
-        }
-    }
-    let mut cycles: Vec<Vec<Dart>> = Vec::new();
-    let mut cycle_of: BTreeMap<Dart, usize> = BTreeMap::new();
-    for d in &darts {
-        if cycle_of.contains_key(d) {
-            continue;
-        }
-        let mut row = Vec::new();
-        let mut at = *d;
-        loop {
-            if cycle_of.insert(at, cycles.len()).is_some() {
-                let p = vertices[ends(pieces, at)[0]].p;
+                let across = out.iter().filter(|d| inner.contains(&d.piece));
+                let mut there = across.filter_map(|d| {
+                    // A curve that has turned back by here is still on the fold.
+                    let [a, b] = from_corner(*d, share);
+                    let [_, on] = from_corner(*d, 1.01 * share);
+                    let away = dot(sub(on, b), sub(b, a)) > 0.0;
+                    away.then(|| read.normal(face, b))
+                });
+                there
+                    .find(|n| dot(*n, at_corner) < 0.0)
+                    .unwrap_or(at_corner)
+            };
+            let way = |d: Dart, share: f64, n: V| {
+                let [a, b] = from_corner(d, share);
+                tangential(sub(b, a), n)
+            };
+            // Every dart that leaves, and the way back along each that arrives.
+            let mut all: BTreeSet<Dart> = out.iter().copied().collect();
+            all.extend(
+                darts
+                    .iter()
+                    .filter(|d| ends(pieces, **d)[1] == *v)
+                    .map(|d| Dart {
+                        piece: d.piece,
+                        forward: !d.forward,
+                    }),
+            );
+            // Lines and conics are exact. A fitted curve leaves in its own true
+            // direction and may stray by FIT farther on, so it is told from its
+            // neighbour by a clear angle, or by a gap wider than it strays.
+            let stray = |d: &Dart| match &*pieces[d.piece].curve {
+                Curve::Spline(_) => 2.0 * FIT,
+                _ => 1e-12,
+            };
+            let parted = |share: f64| {
+                let n = side_at(share);
+                let ways: Vec<(Dart, V, f64)> = all
+                    .iter()
+                    .map(|d| (*d, way(*d, share, n), stray(d)))
+                    .collect();
+                ways.iter().enumerate().all(|(i, (d, a, x))| {
+                    ways[i + 1..].iter().all(|(e, b, y)| {
+                        let angle = turn(n, *a, *b).abs();
+                        // How far apart they are, and not how far along each was
+                        // read.
+                        let gap = angle.sin().abs() * norm(*a).min(norm(*b));
+                        // A line travelled both ways is one way out and back.
+                        angle > 1e-3 || gap > x + y || one_line(*d, *e)
+                    })
+                })
+            };
+            // No two cross between the corner and where the shortest ends, so the
+            // order is the same all the way to it.
+            let shares = (0..8).map(|k| 0.004 * f64::from(1 << k));
+            let Some(share) = shares.into_iter().find(|s| parted(*s)) else {
                 return Err(refuse(
                     "tolerant.section",
                     format!(
-                        "the curves across a face do not cut it into closed parts near ({:.4}, {:.4}, {:.4})",
+                        "two curves leave a corner too close together near ({:.4}, {:.4}, {:.4})",
                         p[0], p[1], p[2]
                     ),
                 ));
-            }
-            row.push(at);
-            at = next[&at];
-            if at == *d {
-                break;
+            };
+            let n = side_at(share);
+            let way = |d: Dart| way(d, share, n);
+            let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
+            for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
+                let back = way(Dart {
+                    piece: arriving.piece,
+                    forward: !arriving.forward,
+                });
+                let twin = Dart {
+                    piece: arriving.piece,
+                    forward: !arriving.forward,
+                };
+                let mut best: Option<(f64, Dart)> = None;
+                for (d, w) in out.iter().zip(&ways) {
+                    // Clockwise from the way back.
+                    let mut angle = -turn(n, back, *w);
+                    if *d == twin || one_line(*d, twin) && angle.abs() <= 1e-3 {
+                        angle = std::f64::consts::TAU;
+                    } else if angle <= 1e-9 {
+                        angle += std::f64::consts::TAU;
+                    }
+                    if best.is_none_or(|b| angle < b.0) {
+                        best = Some((angle, *d));
+                    }
+                }
+                next.insert(*arriving, best.expect("a way on").1);
             }
         }
-        cycles.push(row);
-    }
+        let mut cycles: Vec<Vec<Dart>> = Vec::new();
+        let mut cycle_of: BTreeMap<Dart, usize> = BTreeMap::new();
+        for d in &darts {
+            if cycle_of.contains_key(d) {
+                continue;
+            }
+            let mut row = Vec::new();
+            let mut at = *d;
+            loop {
+                if cycle_of.insert(at, cycles.len()).is_some() {
+                    let p = vertices[ends(pieces, at)[0]].p;
+                    return Err(refuse(
+                        "tolerant.section",
+                        format!(
+                            "the curves across a face do not cut it into closed parts near ({:.4}, {:.4}, {:.4})",
+                            p[0], p[1], p[2]
+                        ),
+                    ));
+                }
+                row.push(at);
+                at = next[&at];
+                if at == *d {
+                    break;
+                }
+            }
+            cycles.push(row);
+        }
+        Ok((cycles, cycle_of))
+    };
+    let (cycles, cycle_of) = match closed(false) {
+        Ok(found) => found,
+        Err(why) => closed(true).map_err(|_| why)?,
+    };
     let used = darts.iter().map(|d| {
         let p = &pieces[d.piece];
         (d.piece, Arc::clone(&p.curve), p.range)

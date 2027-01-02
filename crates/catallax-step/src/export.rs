@@ -2035,7 +2035,7 @@ impl<'a> Exporter<'a> {
             catallax_numbers::OperationSpan::begin("brep", &"export", "step.planning", self.dec);
         let trimmed_rows = self.plan_spline_fillets(bodies.iter().copied().chain(envelope))?;
         self.plan_rational_patches(bodies.iter().copied().chain(envelope))?;
-        self.plan_row_atlases(bodies.iter().copied().chain(envelope));
+        self.plan_row_atlases(bodies.iter().copied().chain(envelope))?;
         self.register_rows(trimmed_rows)?;
         self.plan_linear_bands(bodies.iter().copied().chain(envelope))?;
         self.plan_mitre_bands(bodies.iter().copied().chain(envelope))?;

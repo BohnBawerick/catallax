@@ -38,12 +38,9 @@ fn open_with(source: &[u8], allowance: u64) -> OpenedStep {
     opened
 }
 
-/// Opens with no work left for a proof, so what opens is the tolerant solid.
+/// Opens and proves nothing, so what opens is the tolerant solid.
 fn open(source: &[u8]) -> OpenedStep {
-    // More than any part here takes to open, so that little is left to prove.
-    let whole = open_with(source, 1_000_000);
-    let reading = whole.read_work_used() + whole.native_admission_work_used();
-    open_with(source, reading + 50)
+    open_with(source, 1_000_000).unproved()
 }
 
 /// The number of faces of a body that opened within a tolerance, and its largest one.
@@ -597,7 +594,7 @@ fn a_recorded_tolerance_does_not_cost_a_file_its_solid() {
         ("plain", plain.as_slice()),
         ("recorded", recorded.as_bytes()),
     ] {
-        let opened = open_with(source, allowance);
+        let opened = open_with(source, allowance).unproved();
         assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid, "{what}");
     }
 }

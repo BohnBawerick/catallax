@@ -419,7 +419,7 @@ def opening(row, checkpoint):
         read_work_used=checkpoint["read_work_used"],
         file_admission_work_used=checkpoint["file_admission_work_used"],
         native_admission_work_used=checkpoint.get("native_admission_work_used"),
-        checked_upgrade_work_used=checkpoint.get("checked_upgrade_work_used"),
+        write_work_used=checkpoint.get("write_work_used"),
         first_refusal=cause(checkpoint["first_refusal"]),
     )
     row["proofs"] = dict(Counter(b["proof"] for b in bodies))

@@ -5,7 +5,7 @@
 //! was judged wrongly and the other part of its surface was weighed.
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::edit::{EditSolid, weigh_opened};
+use catallax_import::tolerant::edit::{EditSolid, weigh_opened, write_opened};
 use catallax_import::tolerant::opened::open_step;
 use catallax_numbers::Decider;
 use catallax_recipe::StepId;
@@ -49,6 +49,30 @@ fn a_barrel_of_splines_far_off_weighs_what_it_does_at_home() {
 fn an_egg_turned_from_an_ellipse_far_off_weighs_what_it_does_at_home() {
     let file = include_bytes!("fixtures/far/turned-egg.step");
     weighs(file, 161.946_452, [0.0, 0.0, -1.904_717_5]);
+}
+
+/// Writing a far body works where its numbers hold it: the paths are fitted and judged
+/// there, and the file's points are moved out.
+#[test]
+fn a_far_body_is_written_and_its_file_weighs_the_same() {
+    for (file, volume, centre) in [
+        (
+            &include_bytes!("fixtures/far/spline-barrel.step")[..],
+            1_743.206_93,
+            [0.0; 3],
+        ),
+        (
+            &include_bytes!("fixtures/far/turned-egg.step")[..],
+            161.946_452,
+            [0.0, 0.0, -1.904_717_5],
+        ),
+    ] {
+        let dec = &mut Decider::default();
+        let step = StepId::new("part").unwrap();
+        let opened = open_step(file, &sha256_hex(file), &step, Default::default(), dec).unwrap();
+        let written = write_opened(&opened, 0, dec).unwrap();
+        weighs(&written.bytes, volume, centre);
+    }
 }
 
 /// An egg at the origin beside a drilled plate 70 km away. Each body is read where its own

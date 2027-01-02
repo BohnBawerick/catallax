@@ -41,7 +41,14 @@ impl EditSolid {
         };
         let mut sheet = Solid::default();
         let mut touched = BTreeSet::new();
-        for (curve, [from, to]) in taken::wire(model, wire, dec)? {
+        let pieces = taken::wire(model, wire, dec)?;
+        let ends: Vec<V> = pieces
+            .iter()
+            .flat_map(|(curve, range)| range.map(|t| curve.point(t)))
+            .collect();
+        // Whether the path stops at a point, rather than going on from it.
+        let stops = |p: V| ends.iter().filter(|end| dist(**end, p) <= 1e-6).count() < 2;
+        for (curve, [from, to]) in pieces {
             const SAMPLES: u32 = 96;
             let at = |k: f64| from + (to - from) * k / f64::from(SAMPLES);
             let face = |t: f64| on(curve.point(t));
@@ -74,8 +81,22 @@ impl EditSolid {
                     end = high;
                 }
                 if let Some(f) = here {
-                    let a = start - if entered { past(start) } else { 0.0 };
-                    let b = end + if next.is_some() { past(end) } else { 0.0 };
+                    // A path that stops beside the face's border crosses it: as
+                    // typed, its end is a little short of the border or past it.
+                    let short = |t: f64| {
+                        let p = curve.point(t);
+                        stops(p) && matches!(read.beside(f, p, ON), Place::On(_))
+                    };
+                    let a = match entered {
+                        true => start - past(start),
+                        false if short(start) => start - 2.0 * past(start),
+                        false => start,
+                    };
+                    let b = match next {
+                        Some(_) => end + past(end),
+                        None if short(end) => end + 2.0 * past(end),
+                        None => end,
+                    };
                     runs.push((f, a, b));
                 }
                 if let Some(next) = next {

@@ -229,6 +229,18 @@ fn a_path_imprints_the_top_of_an_opened_plate() {
         "segments": [{"kind": "line", "id": "across", "to": ["6", "9", "6.00004"]}]});
     let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
     near("off the face", built(&[path, mark]), plate);
+    // And its ends a little short of the border that they are meant to lie on.
+    let path = json!({"id": "line", "op": "path", "start": ["6", "-7.9995", "6"],
+        "segments": [{"kind": "line", "id": "across", "to": ["6", "7.999", "6"]}]});
+    let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+    near(
+        "short of the border",
+        built(&[path.clone(), mark.clone()]),
+        plate,
+    );
+    let mut then = vec![path, mark];
+    then.extend(corner_off("mark"));
+    near("then", built(&then), plate - 24.0);
 }
 
 const ROD: &[u8] =

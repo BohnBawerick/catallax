@@ -28,6 +28,7 @@
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 
 use crate::{BallSide, Circle, Point3, Surface, Torus, TorusSheet, Vector3, math};
+use catallax_numbers::vector::{cross2 as cross, dot, scale as scaled};
 
 fn unsupported(detail: impl Into<String>) -> Refusal {
     Refusal::new("shapes.rolling-torus", detail)
@@ -36,20 +37,11 @@ fn unsupported(detail: impl Into<String>) -> Refusal {
 // A point or direction of the half-plane through the axis, `[rho, z]`.
 type Pair = [Real; 2];
 
-fn dot(a: &Pair, b: &Pair) -> Real {
-    &(&a[0] * &b[0]) + &(&a[1] * &b[1])
-}
-fn cross(a: &Pair, b: &Pair) -> Real {
-    &(&a[0] * &b[1]) - &(&a[1] * &b[0])
-}
 fn minus(a: &Pair, b: &Pair) -> Pair {
     [&a[0] - &b[0], &a[1] - &b[1]]
 }
 fn plus(a: &Pair, b: &Pair) -> Pair {
     [&a[0] + &b[0], &a[1] + &b[1]]
-}
-fn scaled(a: &Pair, by: &Real) -> Pair {
-    [&a[0] * by, &a[1] * by]
 }
 // A quarter turn from `rho` toward `z`.
 fn turned(a: &Pair) -> Pair {

@@ -1,6 +1,7 @@
 //! Shared certified arithmetic for frames and polynomial definitions.
 
 use crate::{Point3, Vector3};
+pub(crate) use catallax_numbers::vector::{add, scale};
 use catallax_numbers::{
     Ball, Decider, Integer, MPoly, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign,
 };
@@ -217,13 +218,6 @@ pub(crate) fn frame(
         unit(&axis.cross(reference), precision, dec)?,
         unit(axis, precision, dec)?,
     ])
-}
-
-pub(crate) fn add(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    std::array::from_fn(|i| &a[i] + &b[i])
-}
-pub(crate) fn scale(a: &[Ball; 3], c: &Ball) -> [Ball; 3] {
-    std::array::from_fn(|i| &a[i] * c)
 }
 
 // Exact affine bounds preserve tiny local coordinates at large rational offsets.

@@ -1,6 +1,7 @@
 //! Bernstein projection bounds for rational quadratic ruled charts.
 
 use super::*;
+use catallax_numbers::vector::{cross, dot};
 
 type V3 = [Rational; 3];
 
@@ -12,20 +13,8 @@ fn coordinates(values: [&Real; 3]) -> Option<V3> {
     ])
 }
 
-fn dot(a: &V3, b: &V3) -> Rational {
-    &a[0] * &b[0] + &a[1] * &b[1] + &a[2] * &b[2]
-}
-
 fn minus(a: &V3, b: &V3) -> V3 {
     std::array::from_fn(|i| &a[i] - &b[i])
-}
-
-fn cross(a: &V3, b: &V3) -> V3 {
-    [
-        &a[1] * &b[2] - &a[2] * &b[1],
-        &a[2] * &b[0] - &a[0] * &b[2],
-        &a[0] * &b[1] - &a[1] * &b[0],
-    ]
 }
 
 struct RuledControls {

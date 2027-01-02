@@ -14,6 +14,7 @@
 //! when precision is zero or exceeds the caller's `max_precision_bits`.
 
 use super::*;
+use catallax_numbers::vector::{add, cross, dot, scale};
 use std::{cmp::Ordering, collections::BinaryHeap};
 
 // Derivative multi-indices up to order three, in this order.
@@ -46,26 +47,6 @@ fn choose(n: usize, k: usize) -> i64 {
 }
 
 type Vector = [Ball; 3];
-
-fn cross(a: &Vector, b: &Vector) -> Vector {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
-}
-
-fn dot(a: &Vector, b: &Vector) -> Ball {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
-
-fn add(a: &Vector, b: &Vector) -> Vector {
-    std::array::from_fn(|k| &a[k] + &b[k])
-}
-
-fn scale(a: &Vector, factor: &Ball) -> Vector {
-    std::array::from_fn(|k| &a[k] * factor)
-}
 
 fn magnitude(value: &Ball) -> Rational {
     value.lo().abs().max(value.hi().abs())

@@ -30,6 +30,7 @@
 
 use crate::rolling_envelope::{plus, times};
 use crate::{BSplineSurface, Point3, Vector3, math};
+use catallax_numbers::vector::dot;
 use catallax_numbers::{
     Ball, BoxRoots, Decider, Outcome, PolySystem, Rational, Real, RealPoly, Refusal, RootBox, Sign,
 };
@@ -54,9 +55,6 @@ fn magnitude(value: &Ball) -> Rational {
 }
 fn meets(a: &Ball, c: &Ball) -> bool {
     a.lo() <= c.hi() && c.lo() <= a.hi()
-}
-fn dot(a: &[Ball; 3], c: &[Ball; 3]) -> Ball {
-    &(&(&a[0] * &c[0]) + &(&a[1] * &c[1])) + &(&a[2] * &c[2])
 }
 
 // Enclosed frame of one placed copy.

@@ -17,6 +17,7 @@ use catallax_numbers::{
 use std::sync::{Arc, Mutex};
 
 use crate::rational_sheet::{Halve, LineSheet, LocalFrame, Patch, cover, split_net};
+use catallax_numbers::vector::dot;
 
 #[path = "rolling_envelope/boundary.rs"]
 mod boundary;
@@ -1248,9 +1249,6 @@ impl RollingEnvelope {
 
 fn meets(a: &Ball, c: &Ball) -> bool {
     a.hi() >= c.lo() && a.lo() <= c.hi()
-}
-fn dot(a: &[Ball; 3], c: &[Ball; 3]) -> Ball {
-    &(&(&a[0] * &c[0]) + &(&a[1] * &c[1])) + &(&a[2] * &c[2])
 }
 
 // Chart directions in the definition frame: F = (z, x - y) is the certified

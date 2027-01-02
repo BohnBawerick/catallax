@@ -9,6 +9,7 @@ use catallax_numbers::{
 use catallax_numbers::transfer::{Codec, Reader, Registry, Writer};
 
 use crate::{BSplineCurve, BSplineSurface, Isometry, Point3, Pose, SplineBoundary, Vector3, math};
+use catallax_numbers::vector::{cross, dot};
 
 mod grid;
 mod hull;
@@ -500,18 +501,6 @@ fn box_balls(domain: &Domain, bits: u32) -> [Ball; 2] {
 
 fn magnitude(value: &Ball) -> Rational {
     value.lo().abs().max(value.hi().abs())
-}
-
-fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
-    &(&a[0] * &b[0]) + &(&a[1] * &b[1]) + &a[2] * &b[2]
-}
-
-fn cross(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    [
-        &a[1] * &b[2] - &a[2] * &b[1],
-        &a[2] * &b[0] - &a[0] * &b[2],
-        &a[0] * &b[1] - &a[1] * &b[0],
-    ]
 }
 
 fn split(domain: &Domain, widths: &[Rational; 2]) -> [Domain; 2] {

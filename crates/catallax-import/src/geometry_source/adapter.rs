@@ -31,7 +31,7 @@ struct Adapter<'a> {
 }
 
 /// The faces a body is read without: those whose own reading refused as
-/// unsupported, with that refusal.
+/// unsupported or malformed, with that refusal.
 struct LeaveOut {
     unread: Vec<(String, ImportRefusal)>,
 }
@@ -125,8 +125,8 @@ impl ParsedStep {
     }
 
     /// [`Self::body_definition`] for the reader, without any
-    /// face whose own reading refuses as unsupported. Those faces come back
-    /// with their refusals.
+    /// face whose own reading refuses as unsupported or malformed. Those faces
+    /// come back with their refusals.
     pub(crate) fn body_definition_leaving_out(
         &self,
         entity: EntityId,
@@ -256,7 +256,7 @@ impl Adapter<'_> {
         let active = self.leave_out.as_ref().map(|_| self.active.clone());
         match self.face(id) {
             Ok(face) => Ok(Some(face)),
-            Err(error @ ImportRefusal::Unsupported { .. }) => {
+            Err(error @ (ImportRefusal::Unsupported { .. } | ImportRefusal::Malformed { .. })) => {
                 if let Some((leave_out, active)) = self.leave_out.as_mut().zip(active) {
                     self.active = active;
                     leave_out.unread.push((format!("#{id}"), error));

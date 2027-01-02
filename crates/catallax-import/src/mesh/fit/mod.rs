@@ -309,7 +309,7 @@ pub fn fit_solid(
             .sum();
         // Where much of it bends freely after all, the simple faces alone come last.
         let mut hopeless = false;
-        if given <= 0.05 * whole {
+        if given <= 0.05 * whole && !reading.regions.iter().all(flat) {
             reading.tried = true;
             match placed(&shape, reading.regions.clone(), None, how, dec)? {
                 Ok(solid) => plain = Some(solid),

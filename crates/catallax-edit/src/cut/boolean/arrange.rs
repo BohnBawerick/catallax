@@ -11,11 +11,11 @@
 
 use std::ops::ControlFlow;
 
-use crate::close::{CONTACT, CUT_BESIDE, FIT_STRAY, JOIN};
+use crate::close::{CONTACT, CUT_BESIDE, FIT_STRAY, JOIN, LINE_ACROSS};
 use catallax_numbers::scoped_offered;
 
 use super::*;
-use crate::geom::Part;
+use crate::geom::{Part, add};
 use crate::meet::section::{Shared, sections_in};
 
 /// What is known of two faces that go on into each other and also cross.
@@ -625,7 +625,34 @@ pub(crate) fn arrange(
             .collect();
         // A piece of the face's own boundary cuts nothing.
         let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
-        let cuts = once(&pieces, &own, cuts);
+        // An edge is stored with how far it is from each of its two faces. From
+        // the curve in which the two meet it may be farther: by rule T8 as far
+        // as that distance over the sine of half the angle between the faces.
+        // So a curve that two faces share is their edge again where it keeps
+        // that near the edge, and not only where it keeps within the edge's
+        // own tolerance.
+        let aside = |cut: usize, piece: usize| {
+            let Some(edge) = parts.iter().position(|own| own.contains(&piece)) else {
+                return 0.0;
+            };
+            let next = net.read.users[edge].iter().find(|(user, _)| *user != face);
+            let Some(&(next, _)) = next else {
+                return 0.0;
+            };
+            if !inner[next].contains(&cut) {
+                return 0.0;
+            }
+            let at = pieces[piece].middle();
+            let [m, n] = [face, next].map(|f| sheets.faces()[f].surface.foot(at, None).normal);
+            let half = 0.5 * norm(sub(m, n)).min(norm(add(m, n)));
+            let tol = pieces[piece].tol;
+            if half >= LINE_ACROSS {
+                crate::meet::meeting::along(tol, half, 0.0) - tol
+            } else {
+                0.0
+            }
+        };
+        let cuts = once(&pieces, &own, cuts, &aside);
         let found = regions(
             &net.read,
             0,
@@ -769,7 +796,12 @@ fn open_at(p: V) -> Refusal {
 
 /// The pieces that cut a face, without its `own` boundary's and with one of
 /// each that lie in one place: two there have no order round their ends.
-fn once(pieces: &[Piece], own: &BTreeSet<usize>, cuts: &BTreeSet<usize>) -> Vec<usize> {
+fn once(
+    pieces: &[Piece],
+    own: &BTreeSet<usize>,
+    cuts: &BTreeSet<usize>,
+    aside: &dyn Fn(usize, usize) -> f64,
+) -> Vec<usize> {
     let between = |i: usize| {
         let [a, b] = pieces[i].ends;
         [a.min(b), a.max(b)]
@@ -781,9 +813,11 @@ fn once(pieces: &[Piece], own: &BTreeSet<usize>, cuts: &BTreeSet<usize>) -> Vec<
     let mut out = Vec::new();
     for &i in cuts.difference(own) {
         let beside = there.entry(between(i)).or_default();
+        // Only a piece of the face's own boundary has a way to the side.
+        let off = |j: usize| if own.contains(&j) { aside(i, j) } else { 0.0 };
         if beside
             .iter()
-            .all(|j| runs_with(&pieces[i], &pieces[*j], 0.0).is_none())
+            .all(|j| runs_with(&pieces[i], &pieces[*j], off(*j)).is_none())
         {
             beside.push(i);
             out.push(i);
@@ -1123,6 +1157,39 @@ mod tests {
         ];
         let own = BTreeSet::from([0]);
         let cuts = BTreeSet::from([0, 1, 2, 3, 4]);
-        assert_eq!(once(&pieces, &own, &cuts), [2, 4]);
+        assert_eq!(once(&pieces, &own, &cuts, &|_, _| 0.0), [2, 4]);
+    }
+
+    /// An edge of a file that is 3.49e-5 mm from each of its two faces, which
+    /// meet at 63 degrees, may be 6.7e-5 mm from the curve in which they meet.
+    /// That curve, 4.9e-5 mm from the edge at its middle, is the edge again.
+    #[test]
+    fn the_curve_of_two_faces_is_their_loose_edge_again() {
+        let [a, b] = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+        let mut edge = line(a, b, [0, 1]);
+        edge.tol = 3.49e-5;
+        // An arc through both ends that rises 4.9e-5 over the line between them.
+        let rise = 4.9e-5;
+        let radius = (4.0 + rise * rise) / (2.0 * rise);
+        let centre = [2.0, rise - radius, 0.0];
+        let frame = Frame::new(centre, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).expect("a frame");
+        let half = (2.0 / radius).asin();
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let curve = Piece {
+            curve: Arc::new(Curve::circle(frame, radius)),
+            range: [quarter - half, quarter + half],
+            ends: [1, 0],
+            tol: 0.0,
+        };
+        let pieces = [edge, curve];
+        let own = BTreeSet::from([0]);
+        let cuts = BTreeSet::from([0, 1]);
+        // By the edge's own tolerance alone the two are two.
+        assert_eq!(once(&pieces, &own, &cuts, &|_, _| 0.0), [1]);
+        // By what rule T8 gives for faces at 63 degrees they are one.
+        let half_sine = (0.5 * 63.0_f64.to_radians()).sin();
+        let aside = crate::meet::meeting::along(3.49e-5, half_sine, 0.0) - 3.49e-5;
+        assert!((aside - 3.19e-5).abs() < 1e-7, "{aside}");
+        assert!(once(&pieces, &own, &cuts, &|_, _| aside).is_empty());
     }
 }

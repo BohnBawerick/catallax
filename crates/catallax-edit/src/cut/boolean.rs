@@ -1185,17 +1185,80 @@ fn regions(
             // order is the same all the way to it.
             let shares = (0..8).map(|k| 0.004 * f64::from(1 << k));
             let told = |clear: bool| shares.clone().find(|s| parted(*s, clear));
-            let Some(share) = told(true).or_else(|| told(false)) else {
-                return Err(refuse(
-                    "tolerant.section",
-                    format!(
-                        "two curves leave a corner too close together near ({:.4}, {:.4}, {:.4})",
-                        p[0], p[1], p[2]
-                    ),
-                ));
+            // Where no one distance parts them all, a short piece at the corner
+            // has kept every reading too close in for two curves that touch
+            // there. Those two do not cross before the shorter of them ends
+            // either, so they are read as far out as the two of them go, and the
+            // rest stay read close in.
+            let farther = || -> Option<BTreeMap<Dart, f64>> {
+                let base = 0.004;
+                let n = side_at(base);
+                let told = |d: Dart, e: Dart, at: [f64; 2]| {
+                    let (a, b) = (way(d, at[0], n), way(e, at[1], n));
+                    let angle = turn(n, a, b).abs();
+                    let gap = angle.sin().abs() * norm(a).min(norm(b));
+                    let apart = dist(from_corner(d, at[0])[0], from_corner(e, at[1])[0]);
+                    angle > 1e-3 || gap > stray(&d) + stray(&e) + apart || one_line(d, e)
+                };
+                let list: Vec<Dart> = all.iter().copied().collect();
+                // The curves that leave together, in groups.
+                let mut group: Vec<usize> = (0..list.len()).collect();
+                for i in 0..list.len() {
+                    for j in i + 1..list.len() {
+                        if !told(list[i], list[j], [base; 2]) {
+                            let (keep, gone) = (group[i], group[j]);
+                            for g in &mut group {
+                                if *g == gone {
+                                    *g = keep;
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut own: BTreeMap<Dart, f64> = list.iter().map(|d| (*d, base)).collect();
+                for g in 0..list.len() {
+                    let together: Vec<Dart> = (0..list.len())
+                        .filter(|i| group[*i] == g)
+                        .map(|i| list[i])
+                        .collect();
+                    if together.len() < 2 {
+                        continue;
+                    }
+                    let short = together
+                        .iter()
+                        .map(|d| pieces[d.piece].length())
+                        .fold(f64::INFINITY, f64::min);
+                    let parts = |share: &f64| {
+                        together.iter().enumerate().all(|(i, d)| {
+                            together[i + 1..].iter().all(|e| told(*d, *e, [*share; 2]))
+                        })
+                    };
+                    let share = shares.clone().map(|s| s * short / least).find(parts)?;
+                    for d in together {
+                        own.insert(d, share);
+                    }
+                }
+                // Read so, every two have to be told apart.
+                let all_told = list
+                    .iter()
+                    .enumerate()
+                    .all(|(i, d)| list[i + 1..].iter().all(|e| told(*d, *e, [own[d], own[e]])));
+                all_told.then_some(own)
             };
-            let n = side_at(share);
-            let way = |d: Dart| way(d, share, n);
+            let own: BTreeMap<Dart, f64> = match told(true).or_else(|| told(false)) {
+                Some(share) => all.iter().map(|d| (*d, share)).collect(),
+                None => farther().ok_or_else(|| {
+                    refuse(
+                        "tolerant.section",
+                        format!(
+                            "two curves leave a corner too close together near ({:.4}, {:.4}, {:.4})",
+                            p[0], p[1], p[2]
+                        ),
+                    )
+                })?,
+            };
+            let n = side_at(own.values().copied().fold(f64::INFINITY, f64::min));
+            let way = |d: Dart| way(d, own[&d], n);
             let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
             for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
                 let back = way(Dart {
@@ -4204,5 +4267,156 @@ mod corner_tests {
         .expect("the face is cut");
         // Above the line on either hand of the upright, the disc, and round it.
         assert_eq!(parts.len(), 4);
+    }
+
+    /// A line and a circle that touch at a corner, both fitted curves, with a
+    /// piece of the circle 5.67e-5 mm long on the corner's other side. Read no
+    /// farther out than that piece goes, the two are 2e-10 mm apart and cannot
+    /// be told from each other; they run on for millimetres, and are.
+    #[test]
+    fn curves_that_touch_at_a_corner_beside_a_short_piece_are_read_as_far_as_they_go() {
+        use std::f64::consts::FRAC_PI_2;
+        // How far round the circle the short piece goes, in radians.
+        let turn = 0.5 * 5.67e-5;
+        let beside = 5.0 + 2.0 * turn.sin();
+        let points = [
+            [0.0, 0.0, 0.0],
+            [beside, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [beside, 10.0, 0.0],
+            [5.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 7.0, 0.0],
+            [5.0, 7.0, 0.0],
+            [beside, 5.0 + 2.0 * turn.cos(), 0.0],
+            [beside, 5.0 - 2.0 * turn.cos(), 0.0],
+        ];
+        let line = |a: usize, b: usize| {
+            let long = dist(points[a], points[b]);
+            Piece {
+                curve: Arc::new(Curve::Line {
+                    o: points[a],
+                    d: sub(points[b], points[a]).map(|x| x / long),
+                }),
+                range: [0.0, long],
+                ends: [a, b],
+                tol: 0.0,
+            }
+        };
+        // The same line and the same arc as splines, as fitted curves are.
+        let straight = |a: usize, b: usize| {
+            let long = dist(points[a], points[b]);
+            let spline = crate::geom::Spline {
+                degree: 1,
+                knots: vec![0.0, 0.0, long, long],
+                controls: vec![points[a], points[b]],
+                weights: None,
+                kept: Default::default(),
+            };
+            Piece {
+                curve: Arc::new(Curve::Spline(spline)),
+                range: [0.0, long],
+                ends: [a, b],
+                tol: 0.0,
+            }
+        };
+        let fitted = |piece: Piece| {
+            let spline = piece.curve.as_spline(piece.range).expect("a spline");
+            Piece {
+                range: spline.domain(),
+                curve: Arc::new(Curve::Spline(spline)),
+                ..piece
+            }
+        };
+        let frame = Frame::new([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0]));
+        let circle = Arc::new(Curve::circle(frame.expect("a frame"), 2.0));
+        let arc = |range: [f64; 2], ends: [usize; 2]| Piece {
+            curve: Arc::clone(&circle),
+            range,
+            ends,
+            tol: 0.0,
+        };
+        // The boundary, then the cuts: the line to the corner, a line down to
+        // it, a line across the circle beside it, and the circle in three.
+        let mut pieces: Vec<Piece> = [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 0),
+        ]
+        .map(|(a, b)| line(a, b))
+        .into();
+        let boundary = pieces.len();
+        pieces.extend([
+            straight(7, 8),
+            line(5, 8),
+            line(4, 9),
+            line(9, 10),
+            line(10, 1),
+            arc([FRAC_PI_2 - turn, FRAC_PI_2], [9, 8]),
+            arc([turn - FRAC_PI_2, FRAC_PI_2 - turn], [10, 9]),
+            fitted(arc([FRAC_PI_2, 3.0 * FRAC_PI_2 + turn], [8, 10])),
+        ]);
+        let vertices: Vec<Vertex> = points.map(|p| Vertex { p, tol: 1e-9 }).into();
+        let edges = pieces[..boundary]
+            .iter()
+            .map(|p| Edge {
+                curve: Arc::clone(&p.curve),
+                range: p.range,
+                ends: p.ends,
+                tol: 0.0,
+            })
+            .collect();
+        let solid = Solid::of(
+            vertices.clone(),
+            edges,
+            vec![Face {
+                surface: Arc::new(Surface::Plane(
+                    Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).expect("a frame"),
+                )),
+                same: true,
+                loops: vec![
+                    (0..boundary)
+                        .map(|edge| Use {
+                            edge,
+                            forward: true,
+                        })
+                        .collect(),
+                ],
+                points: Vec::new(),
+                origins: Vec::new(),
+                tol: 0.0,
+                moved: 0.0,
+                body: 0,
+            }],
+        );
+        let read = Read::new(&solid, &mut Decider::default()).expect("a face");
+        let row = (0..boundary).map(|piece| Dart {
+            piece,
+            forward: true,
+        });
+        let cuts: Vec<usize> = (boundary..pieces.len()).collect();
+        let parts = regions(
+            &read,
+            0,
+            0,
+            &[row.collect()],
+            &cuts,
+            &pieces,
+            boundary,
+            &vertices,
+            &[],
+            false,
+        )
+        .expect("the face is cut");
+        // Left of the line down and above the line to the corner, the sliver
+        // between the two lines down, right of them, under the line to the
+        // corner, and the two halves of the disc.
+        assert_eq!(parts.len(), 6);
     }
 }

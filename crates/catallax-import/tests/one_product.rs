@@ -2,7 +2,7 @@
 
 use catallax_import::tolerant::edit::{weigh_opened, write_fitted, write_opened};
 use catallax_import::tolerant::opened::{OpenedStep, open_step};
-use catallax_import::{PartSolid, join_step_solids, sha256_hex};
+use catallax_import::{PartFile, join_step_solids, sha256_hex};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_shapes::{Pose, Rotation, Vector3};
@@ -52,7 +52,7 @@ fn an_exact_and_a_fitted_body_are_one_part_with_two_named_solids() {
         let dec = &mut Decider::default();
         let [case, rod] = files(dec);
         let named = [("the case's lid", &case), ("", &rod), ("foot", &case)];
-        let solids = named.map(|(name, step)| PartSolid { name, step });
+        let solids = named.map(|(name, step)| PartFile { name, step });
         let part = join_step_solids("lamp", &solids, dec).unwrap();
         let text = std::str::from_utf8(&part).unwrap();
         let count = |what: &str| text.matches(what).count();
@@ -98,7 +98,7 @@ fn an_exact_and_a_fitted_body_are_one_part_with_two_named_solids() {
             catallax_import::recorded::recorded_tolerance(&rod)
         );
         // A part is joined again like any other.
-        let twice = [&part, &rod].map(|step| PartSolid { name: "", step });
+        let twice = [&part, &rod].map(|step| PartFile { name: "", step });
         let more = join_step_solids("", &twice, dec).unwrap();
         assert_eq!(open(&more, dec).bodies().len(), 4);
     });
@@ -110,9 +110,9 @@ fn what_is_no_one_part_is_refused() {
     let dec = &mut Decider::default();
     let [case, _] = files(dec);
     let refused = |step: &[&[u8]], dec: &mut Decider| {
-        let solids: Vec<PartSolid> = step
+        let solids: Vec<PartFile> = step
             .iter()
-            .map(|step| PartSolid { name: "", step })
+            .map(|step| PartFile { name: "", step })
             .collect();
         join_step_solids("part", &solids, dec).unwrap_err().code
     };

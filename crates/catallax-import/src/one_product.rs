@@ -15,7 +15,7 @@ use crate::recorded;
 
 /// A finished file with the solids of one body.
 #[derive(Clone, Copy, Debug)]
-pub struct PartSolid<'a> {
+pub struct PartFile<'a> {
     /// What the solid is called in the part. Empty where it keeps the name its file has.
     pub name: &'a str,
     /// The file, with one product.
@@ -209,7 +209,7 @@ fn name_items(graph: &mut Graph, items: &[u64], name: &str) {
 /// into each other: whether they may is for the caller to say.
 pub fn join_step_solids(
     product: &str,
-    solids: &[PartSolid<'_>],
+    solids: &[PartFile<'_>],
     dec: &mut Decider,
 ) -> Result<Vec<u8>, Refusal> {
     let bytes: u64 = solids.iter().map(|own| own.step.len() as u64).sum();

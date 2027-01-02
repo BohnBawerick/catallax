@@ -82,7 +82,7 @@ pub use iges_repair::{
 };
 pub use iges_step::{iges_bodies_as_step, iges_solids_as_step};
 pub use intersect::check_self_intersection;
-pub use one_product::{PartSolid, join_step_solids};
+pub use one_product::{PartFile, join_step_solids};
 pub use pmi::{
     GraphicCallout, GraphicPlane, PmiEdit, SkippedPmi, StepPmi, patch_step_pmi, read_step_pmi,
     read_step_pmi_of,

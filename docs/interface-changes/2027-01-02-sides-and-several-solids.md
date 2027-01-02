@@ -18,7 +18,7 @@ as a solid".
 
 ## Several solids in one part
 
-New: `catallax_import::join_step_solids(product, &[PartSolid { name, step }], dec)` joins
+New: `catallax_import::join_step_solids(product, &[PartFile { name, step }], dec)` joins
 finished STEP files into one file with one product that has all their solids. Each solid
 stands where its own file has it and has the name that is given. The files may be exact ones
 of `write_step` and ones within a tolerance, such as `Published::bytes`, side by side. The

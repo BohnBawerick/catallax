@@ -1017,6 +1017,10 @@ fn off_border(solid: &Solid, face: usize, mut surface: Surface) -> Surface {
         let (Surface::Patch(patch), Some(turn)) = (&surface, surface.turns()[way]) else {
             continue;
         };
+        // A patch with a pole is read round it, and taken from another line it is not.
+        if !collapsed(patch).is_empty() {
+            continue;
+        }
         let (start, near) = (patch.domain()[way][0], 1e-6 * turn);
         // What each edge covers of a turn: where it starts after the border, and how far
         // it goes on.

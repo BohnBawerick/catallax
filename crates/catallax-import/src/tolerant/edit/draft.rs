@@ -29,7 +29,6 @@ use catallax_recipe::FaceRef;
 
 use super::boolean::{Known, Stay, arrange, finish, through, touching};
 use super::draft_check::{Wall, missed};
-use super::gate::{self, Kept};
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, Uv, V, add, along, cross, dist, dot, mid, mul, norm, sub,
     unit,
@@ -3230,7 +3229,7 @@ pub(super) fn draft(
     draft: &Draft,
     keep: Option<&[V]>,
     dec: &mut Decider,
-) -> Result<(Solid, Kept), Refusal> {
+) -> Result<Solid, Refusal> {
     let law = Law::new(draft)?;
     let mut given = source.clone();
     level::joined(&mut given);
@@ -3274,8 +3273,7 @@ pub(super) fn draft(
     near.extend(out.touches.drain(..).map(|p| vec![p]));
     touching(&mut out, near, dec)?;
     out.name.clone_from(&source.name);
-    let judged = gate::written(&out, dec)?;
-    Ok((out, judged))
+    Ok(out)
 }
 
 /// A body and a lump that stood beside it: one body where a tilted wall has come to

@@ -573,6 +573,8 @@ The export refuses with `step.budget-exhausted` and writes nothing when the budg
 
 ## Writing
 
+Several `bodies` are several solids of one product. Solids of different models, and ones within a tolerance, become one product by `catallax_import::join_step_solids`, from the file that each of them has.
+
 `write_step(model, bodies, options, dec, out)` builds the whole file first and writes it to `out` only when everything succeeded, so a refusal writes nothing. An error from `out` is refused with `step.io-error`, whose detail is the error's text; the bytes already written are then undefined.
 The returned `StepReport` counts what the file holds: `solids` (items of `#16` other than `#17`), `faces`, `edges` (`EDGE_CURVE` entities) and `vertices` (`VERTEX_POINT` entities), each including what was added, and `added_vertices`, `added_edges`, `approximated_curves`, `max_deviation` and the per-gap `regularizations` records.
 `write_step_styled(model, bodies, options, styles, dec, out)` writes the same file with face colours and layers; its doc comment states the entities it writes.

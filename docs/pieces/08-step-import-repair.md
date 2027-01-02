@@ -100,7 +100,7 @@ The lower-level file entry keeps mixed solid and surface inputs as separate type
 A recipe that collects both kinds returns a surface boundary collection without asserting combined material; selecting a source solid still returns that solid.
 Surface models are not fitted.
 
-A surface model that is not exact opens as a sheet with its measured tolerances, in the same reader's view as a solid that is not exact. Its tier is `surface_body`. A step that needs a solid refuses it with "the imported body is not a closed solid".
+An opened file is asked what its bodies are and not what they are called: a surface model whose shell closes is a solid in `OpenedStep`, and `Declaration::declared_solid` says that the file calls it a surface. One that is open and not exact opens as a sheet with its measured tolerances, in the same reader's view as a solid that is not exact. Its tier is `surface_body`. A step that needs a solid refuses it with "the imported body is not a closed solid".
 The geometry admission and tolerance requirements for each face remain in force.
 Acceptance entries are `catallax-import --test surfaces`, `catallax-app --test surface_import`, and the surface command case in `catallax-cli --test verification`.
 

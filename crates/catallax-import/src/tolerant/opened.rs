@@ -17,8 +17,8 @@
 //! user asks for the exact body.
 
 use catallax_numbers::{
-    Decider, Rational, Refusal, current_operation_work, operation_budget_active, optional_work,
-    optional_work_leaving, uncharged_memo,
+    Decider, Rational, Refusal, beside_the_allowance, current_operation_work,
+    operation_budget_active, optional_work, optional_work_leaving,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use super::edit::sides::Turn;
 use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::reading::{self, FileSource, Found, Part, Reading, Stage};
@@ -35,7 +36,6 @@ use crate::{ImportRefusal, StepFile};
 
 mod proof;
 mod selected_step;
-pub(super) use proof::TURNED;
 use proof::{Exact, Proof, Proofs, Unproved};
 pub use selected_step::{SelectedStepBody, SelectedStepFile};
 
@@ -226,12 +226,15 @@ struct Homes {
     near: Mutex<BTreeMap<usize, Arc<OpenedStep>>>,
 }
 
+/// Why the sides of a body's faces are not sure, and what has to be turned on each face.
+type LateSides = (Option<String>, Vec<Turn>);
+
 /// What was worked out of one body, each with the work that it took. Whoever asks again
 /// is charged the same, so that no answer hangs on what was asked before.
 #[derive(Clone, Debug, Default)]
 struct Told {
-    /// Why it is not sure on which side of a face its material is, if it is not.
-    unsure: Option<(u64, Option<String>)>,
+    /// Which side of its faces is material, where only a later question found out.
+    sides: Option<(u64, LateSides)>,
     /// What it weighs with the names of its faces, for one accuracy.
     weight: Option<(u64, f64, Arc<Weighed>)>,
     /// Whether the copies of its edges on its faces were made, paid for and let go.
@@ -259,7 +262,8 @@ impl OpenedStep {
         let Some(outcome) = self.bodies.get(index) else {
             return Err(super::invalid("the file has no such body"));
         };
-        match outcome.proof() {
+        // A refusal that opening the file came to stands, and is not asked for again.
+        let told = match outcome.proof() {
             Proof::Exact(_) => {
                 self.asked.insert(index);
                 return Ok(());
@@ -267,13 +271,13 @@ impl OpenedStep {
             Proof::Not(Unproved {
                 error: Some(refusal),
                 left: false,
-            }) => return Err(refusal.clone()),
-            Proof::Not(_) => {}
-        }
+            }) => Some(refusal.clone()),
+            Proof::Not(_) => None,
+        };
         self.told = Arc::default();
         guarded(|| {
             let _verdicts = self.known();
-            let (proof, answer) = match self.proofs.one(index, dec) {
+            let (proof, answer) = match self.proofs.one(index, told, dec) {
                 Ok(exact) => {
                     self.asked.insert(index);
                     (Proof::Exact(Arc::new(exact)), Ok(()))
@@ -409,7 +413,7 @@ impl OpenedStep {
         if let Some(near) = near(&self.homes) {
             return Ok(Some((taken, near)));
         }
-        let moved = uncharged_memo(|| {
+        let moved = beside_the_allowance(|| {
             let moved = parsed.body_brought(body, off, holders, scale, dec)?;
             let options = self.file.declared.options.clone();
             let file = reading::prepare_parsed(moved, options, &Pose::identity(), dec)?;
@@ -446,24 +450,25 @@ impl OpenedStep {
         let id = entity_of(self.source().bodies.get(index)?)?;
         self.parsed_source().unsure_side(id)
     }
-    /// Why it is not sure on which side of a face the material of a body is, for one that
-    /// nothing had looked at ([`Self::sides_unread`]). `look` is asked once.
-    pub(super) fn unsure_as_sewn(
+    /// Why it is not sure on which side of a face the material of a body is, if it is not,
+    /// and else what has to be turned on each face, for a body that nothing had looked at
+    /// ([`Self::sides_unread`]). `look` is asked once.
+    pub(super) fn sides_as_sewn(
         &self,
         index: usize,
-        look: impl FnOnce(&mut Decider) -> Result<Option<String>, Refusal>,
+        look: impl FnOnce(&mut Decider) -> Result<LateSides, Refusal>,
         dec: &mut Decider,
-    ) -> Result<Option<String>, Refusal> {
-        let known = self.told(index, |told| told.unsure.clone());
-        if let Some((work, unsure)) = known {
+    ) -> Result<LateSides, Refusal> {
+        let known = self.told(index, |told| told.sides.clone());
+        if let Some((work, sides)) = known {
             dec.charge_work(work)?;
-            return Ok(unsure);
+            return Ok(sides);
         }
         let before = current_operation_work().used;
-        let unsure = look(dec)?;
+        let sides = look(dec)?;
         let work = current_operation_work().used.saturating_sub(before);
-        self.told(index, |told| told.unsure = Some((work, unsure.clone())));
-        Ok(unsure)
+        self.told(index, |told| told.sides = Some((work, sides.clone())));
+        Ok(sides)
     }
     /// What a body weighs, worked out once for the accuracy last asked for.
     pub(super) fn weighed(
@@ -646,6 +651,7 @@ impl OpenedStep {
         let stated = self.file.stated();
         let asked = Asked {
             stated: stated.as_ref(),
+            solid: (body.found.as_ref()).and_then(|own| self.file.encloses(index, own)),
             ..OPENED
         };
         let made = if body.found.is_some() {
@@ -684,12 +690,7 @@ impl OpenedStep {
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
-        let paid = self.told(index, |told| told.followed);
-        let made = if paid {
-            uncharged_memo(|| self.follow(index, dec))?
-        } else {
-            self.follow(index, dec)?
-        };
+        let made = self.follow_paid(index, dec)?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
@@ -705,9 +706,19 @@ impl OpenedStep {
         if let Some(solid) = self.bodies[index].followed.get() {
             return Ok(Arc::clone(solid));
         }
-        let made = self.follow(index, dec)?;
+        let made = self.follow_paid(index, dec)?;
         self.told(index, |told| told.followed = true);
         Ok(Arc::new(made))
+    }
+
+    /// The copies of a body's edges on its faces, uncharged where they were laid and
+    /// paid for before. A cancel still stops them.
+    fn follow_paid(&self, index: usize, dec: &mut Decider) -> Result<Filled, Error> {
+        if self.told(index, |told| told.followed) {
+            beside_the_allowance(|| self.follow(index, dec))
+        } else {
+            self.follow(index, dec)
+        }
     }
 
     fn follow(&self, index: usize, dec: &mut Decider) -> Result<Filled, Error> {
@@ -801,10 +812,10 @@ pub fn open_step_placed(
         };
         // A file this large costs more to open than a request may spend on all it does,
         // and what opening takes is bounded by the file itself. It is opened beside the
-        // allowance, which the steps on its bodies then have whole. The deadline still
-        // stops it.
+        // allowance, which the steps on its bodies then have whole. The deadline and a
+        // cancel still stop it.
         if bytes.len() > LARGE_FILE {
-            uncharged_memo(open)
+            beside_the_allowance(open)
         } else {
             open()
         }
@@ -883,6 +894,11 @@ fn write_solids(
         if current_operation_work().exhausted || dec.check_deadline().is_err() {
             return;
         }
+        // What closes is a solid, whatever the file calls it.
+        let asked = Asked {
+            solid: file.encloses(part.index, &part.found),
+            ..asked
+        };
         if let Ok(solid) = file.fill_laid(&part.draft, asked, dec) {
             outcome.solid = OnceLock::from(Arc::new(solid));
         }
@@ -1077,6 +1093,68 @@ mod tests {
         assert_eq!(again.unwrap().saved_controls(), controls);
     }
 
+    /// The one body of a file whose sides were too much to look at: the body and the marks
+    /// are both those of the file.
+    fn unread(text: &str, declared_solid: bool) -> OpenedStep {
+        let dec = &mut Decider::default();
+        let parsed = ParsedStep::from_graph(crate::part21::parse(text.as_bytes()).unwrap());
+        let (mm_per_unit, declarations, _) = parsed.native_inventory(dec).unwrap();
+        let id = declarations[0].entity;
+        assert!(parsed.sides_unread(id));
+        let angles = parsed.retained_body(id, &mm_per_unit).angles().unwrap();
+        let body = Declaration {
+            name: format!("#{id}"),
+            declared_solid,
+            source: parsed.retained_body(id, &mm_per_unit),
+        };
+        let source = DeclaredFile {
+            source_sha256: String::new(),
+            mm_per_unit,
+            options: ToleranceOptions::default(),
+            bodies: vec![body],
+        };
+        let file = FileSource {
+            parsed: Arc::new(parsed),
+            declared: Arc::new(source),
+            angles,
+        };
+        let step = StepId::new("source").unwrap();
+        open_prepared(&step, file, 0, dec).unwrap()
+    }
+
+    /// A closed skin that the file calls a surface is a solid once its sides are known.
+    /// Before that its faces may all look into it, and a solid of them has no volume to draw.
+    #[test]
+    fn a_closed_surface_that_nothing_has_looked_at_stays_a_surface() {
+        let text = box_step(BoxFixture::new(["2", "3", "4"]));
+        let (start, _) = text.match_indices("MANIFOLD_SOLID_BREP(").next().unwrap();
+        let (own, rest) = text[start..].split_once(';').unwrap();
+        let (_, shell) = own.trim_end_matches(')').rsplit_once(',').unwrap();
+        let head = &text[..start];
+        let skin = format!("{head}SHELL_BASED_SURFACE_MODEL('',({shell}));{rest}");
+        let inward: String = skin
+            .lines()
+            .map(|line| match line.contains("ADVANCED_FACE(") {
+                true if line.ends_with(".T.);") => line.replace(".T.);", ".F.);\n"),
+                true => line.replace(".F.);", ".T.);\n"),
+                false => format!("{line}\n"),
+            })
+            .collect();
+        for text in [&skin, &inward] {
+            let opened = unread(text, false);
+            let dec = &mut Decider::default();
+            let held = opened.solid(0, dec).unwrap();
+            assert_eq!(held.model.body(held.body).kind, BodyKind::Surface);
+            // Whoever asks for its weight has the sides found out.
+            let (weight, _) = crate::tolerant::edit::weigh_opened(&opened, 0, 1e-9, dec).unwrap();
+            assert!((weight.volume.value - 24.0).abs() < 1e-6, "{weight:?}");
+            // Opened in full, it is a solid that looks out.
+            let whole = open(text, n::DEFAULT_WORK);
+            let held = whole.solid(0, dec).unwrap();
+            assert_eq!(held.model.body(held.body).kind, BodyKind::Solid);
+        }
+    }
+
     /// What was too much to look at while the file opened is looked at before a proof,
     /// so a body with a wrong mark is not proved as it is marked.
     #[test]
@@ -1086,42 +1164,23 @@ mod tests {
         let end = start + text[start..].find(';').unwrap() - 4;
         let other = [".T.", ".F."][usize::from(&text[end..end + 3] == ".T.")];
         let wrong = format!("{}{other}{}", &text[..end], &text[end + 3..]);
-        // The body and the marks are both those of the one file, as they are when it was
-        // too much to look at.
         let proved = |text: &str| {
             let dec = &mut Decider::default();
-            let parsed = ParsedStep::from_graph(crate::part21::parse(text.as_bytes()).unwrap());
-            let (mm_per_unit, declarations, _) = parsed.native_inventory(dec).unwrap();
-            let id = declarations[0].entity;
-            assert!(parsed.sides_unread(id));
-            let angles = parsed.retained_body(id, &mm_per_unit).angles().unwrap();
-            let options = ToleranceOptions::default();
-            let body = Declaration {
-                name: format!("#{id}"),
-                declared_solid: true,
-                source: parsed.retained_body(id, &mm_per_unit),
-            };
-            let source = DeclaredFile {
-                source_sha256: String::new(),
-                mm_per_unit,
-                options,
-                bodies: vec![body],
-            };
-            let file = FileSource {
-                parsed: Arc::new(parsed),
-                declared: Arc::new(source),
-                angles,
-            };
-            let step = StepId::new("source").unwrap();
-            let mut opened = open_prepared(&step, file, 0, dec).unwrap();
+            let mut opened = unread(text, true);
             let answer = opened.prove(0, dec);
             assert!(!opened.bodies()[0].proof_left());
-            (answer, opened.bodies()[0].tier())
+            // A weight puts the marks right itself.
+            let (weight, _) = crate::tolerant::edit::weigh_opened(&opened, 0, 1e-9, dec).unwrap();
+            (answer, opened.bodies()[0].tier(), weight.volume.value)
         };
-        let (answer, tier) = proved(text);
+        let (answer, tier, volume) = proved(text);
         assert!(answer.is_ok(), "{answer:?}");
         assert_eq!(tier, Tier::ValidSolid);
-        let (answer, tier) = proved(&wrong);
+        let (answer, tier, same) = proved(&wrong);
+        assert!(
+            volume > 0.0 && (same - volume).abs() < 1e-9 * volume,
+            "{same} {volume}"
+        );
         assert_ne!(tier, Tier::ValidSolid);
         assert!(
             matches!(&answer, Err(Error::Source(ImportRefusal::NotSolid { detail, .. }))

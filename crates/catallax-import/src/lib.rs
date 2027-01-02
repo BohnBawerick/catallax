@@ -47,6 +47,7 @@ mod intersect;
 pub mod mesh;
 /// Numerical STEP admission with separate source repair and numerical evidence.
 pub mod numerical;
+mod one_product;
 mod part21;
 mod planar_arithmetic;
 /// Read and edit AP242 manufacturing information.
@@ -81,6 +82,7 @@ pub use iges_repair::{
 };
 pub use iges_step::{iges_bodies_as_step, iges_solids_as_step};
 pub use intersect::check_self_intersection;
+pub use one_product::{PartFile, join_step_solids};
 pub use pmi::{
     GraphicCallout, GraphicPlane, PmiEdit, SkippedPmi, StepPmi, patch_step_pmi, read_step_pmi,
     read_step_pmi_of,

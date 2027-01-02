@@ -217,6 +217,32 @@ impl EditSolid {
         })
     }
 
+    /// Whether each place is on the face it is held to, to within `within`. `places`
+    /// names faces as their file does, and each of them must be found.
+    pub(crate) fn holds_faces(
+        &self,
+        places: &BTreeMap<String, Vec<[f64; 3]>>,
+        within: f64,
+    ) -> bool {
+        let mut found = BTreeSet::new();
+        for face in &self.solid.faces {
+            for origin in &face.origins {
+                let Role::Imported { key } = &origin.role else {
+                    continue;
+                };
+                let Some(places) = places.get(key) else {
+                    continue;
+                };
+                let off = |p: &[f64; 3]| face.surface.foot(*p, None).signed.abs() > within;
+                if places.iter().any(off) {
+                    return false;
+                }
+                found.insert(key);
+            }
+        }
+        found.len() == places.len()
+    }
+
     /// Reads an exact body of a model, with its faces' origins.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(Self {
@@ -1440,20 +1466,20 @@ fn body_of(
         let at = |face: usize| names[&own[face]];
         let look = |dec: &mut Decider| {
             let sides = sides::settle(&solid, dec)?;
-            let wrong = sides.turns.iter().position(|turn| !turn.is_none());
-            Ok(match (sides.unsure, wrong) {
-                (Some(own), _) => Some(format!("face {}: {}", at(own.face), own.why)),
-                (None, Some(face)) => Some(format!("face {}: {}", at(face), super::opened::TURNED)),
-                (None, None) => None,
-            })
+            let named = |own: sides::Unsure| {
+                crate::geometry_source::UnsureSide::named(at(own.face).into(), own).told()
+            };
+            Ok((sides.unsure.map(named), sides.turns))
         };
-        solid.unsure = opened.unsure_as_sewn(index, look, dec)?;
+        let (unsure, turns) = opened.sides_as_sewn(index, look, dec)?;
+        sides::put_right(&mut solid, &turns);
+        solid.unsure = unsure;
     }
     Ok((solid, sources))
 }
 
 fn why(side: &crate::geometry_source::UnsureSide) -> String {
-    format!("face {}: {}", side.face, side.reason)
+    side.told()
 }
 
 /// Face colours and layers by face name, and body names by position, for

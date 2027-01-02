@@ -40,7 +40,8 @@
 //! where that proof leaves something open ([`super::apart::open`]).
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use std::sync::Arc;
 
@@ -252,16 +253,18 @@ impl Kept<'_> {
 
     /// The distance of a point from the nearest of the faces.
     fn nearest(&self, p: V, dec: &mut Decider) -> Result<f64, Refusal> {
-        let mut order: Vec<(f64, usize)> = self
+        // A heap, not a sort: only the first few faces are ever looked at, and
+        // there may be thousands. A distance from a box is not below zero, so
+        // its bits stand in its order.
+        let mut order: BinaryHeap<Reverse<(u64, usize)>> = self
             .faces
             .iter()
             .enumerate()
-            .map(|(k, face)| (from_box(&self.read.boxes[*face], p), k))
+            .map(|(k, face)| Reverse((from_box(&self.read.boxes[*face], p).to_bits(), k)))
             .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut best = f64::INFINITY;
-        for (least, k) in order {
-            if least >= best {
+        while let Some(Reverse((least, k))) = order.pop() {
+            if f64::from_bits(least) >= best {
                 break;
             }
             dec.charge_work(4)?;

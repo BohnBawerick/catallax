@@ -1486,7 +1486,42 @@ pub fn uncounted_memo<T>(fill: impl FnOnce() -> T) -> T {
 /// its own tally for the arithmetic it does with the value. Do not fill one
 /// while decisions are recorded ahead, where a record stands in for the
 /// arithmetic ([`enclosure_price_is_fixed`] is then false).
+///
+/// A cancel does not stop the fill: the value is every reader's, and many of
+/// them cannot take a refusal in its place. The cancelled request has the
+/// cancel still, and refuses at its next charge.
 pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
+    // The request's own flag, put back when the fill leaves by any way.
+    struct Held(Option<(u64, Arc<AtomicBool>)>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if let Some((request, aborted)) = self.0.take() {
+                let _ = ACTIVE.try_with(|slot| {
+                    if let Ok(mut active) = slot.try_borrow_mut()
+                        && let Some(state) = active.as_mut()
+                        && state.request == request
+                    {
+                        state.aborted = aborted;
+                    }
+                });
+            }
+        }
+    }
+    let _held = Held(ACTIVE.with(|slot| {
+        slot.borrow_mut().as_mut().map(|state| {
+            let unheard = Arc::new(AtomicBool::new(false));
+            let aborted = std::mem::replace(&mut state.aborted, unheard);
+            (state.request, aborted)
+        })
+    }));
+    beside_the_allowance(fill)
+}
+
+/// Runs work the request is charged nothing for, as [`uncharged_memo`] does,
+/// where the work is the request's own: a cancel and a deadline stop it. For
+/// work that costs more than a request may spend and is bounded by what it was
+/// given, such as opening a very large file.
+pub fn beside_the_allowance<T>(fill: impl FnOnce() -> T) -> T {
     // What the fill found of the request's counter.
     struct Counter {
         request: u64,

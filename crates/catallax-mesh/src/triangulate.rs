@@ -13,7 +13,8 @@ use catallax_shapes::{
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 use spade::{
     ConstrainedDelaunayTriangulation, HasPosition, HierarchyHintGenerator, Point2,
-    PositionInTriangulation, Triangulation, handles::FixedVertexHandle,
+    PositionInTriangulation, Triangulation,
+    handles::{FixedFaceHandle, FixedVertexHandle, InnerTag},
 };
 
 use crate::{
@@ -52,6 +53,13 @@ impl HasPosition for Node {
     }
 }
 type Cdt = ConstrainedDelaunayTriangulation<Node, (), (), (), HierarchyHintGenerator<f64>>;
+
+/// The place of a sample in the triangulation, which takes no number nearer to zero than
+/// about 1e-43: a corner that is found on a curved patch can be 1e-48 off its border. Only
+/// the place is put to zero. The sample keeps its UV, and its bounds are those of that.
+fn taken(point: Point2<f64>) -> Point2<f64> {
+    spade::mitigate_underflow(point)
+}
 
 /// What a refusal says where chords of two edges of one face cross.
 pub(crate) const CROSSED: &str = "boundary polylines cross at this display accuracy";
@@ -1002,12 +1010,7 @@ impl FaceBuilder<'_, '_> {
         } else {
             Point2::new(uv[0], uv[1] * self.stretch)
         };
-        if self.unproved {
-            // Keep the sampled UV; only the CDT coordinates need Spade's range.
-            spade::mitigate_underflow(point)
-        } else {
-            point
-        }
+        taken(point)
     }
 
     fn unplace_collapsed(station: f64, [x, y]: Uv) -> Uv {
@@ -1602,14 +1605,20 @@ impl FaceBuilder<'_, '_> {
                 // Query the fixed boundary triangulation before bulk loading.
                 // A new point on a rail would split only this face's constraint
                 // and destroy the shared polyline on its adjacent face.
-                match self.cdt.locate(self.place(uv)) {
+                let beside = match self.cdt.locate(self.place(uv)) {
                     PositionInTriangulation::OnVertex(_) => continue,
                     PositionInTriangulation::OnEdge(edge)
                         if self.cdt.is_constraint_edge(edge.as_undirected()) =>
                     {
                         continue;
                     }
-                    _ => {}
+                    PositionInTriangulation::OnFace(face) => Some(face),
+                    _ => None,
+                };
+                if let Some(face) = beside
+                    && self.hugs_border(face, uv)?
+                {
+                    continue;
                 }
                 let (nodes, indices) = queued.get_or_insert_with(|| {
                     let nodes = self.unload();
@@ -1629,6 +1638,36 @@ impl FaceBuilder<'_, '_> {
         } else {
             Ok(())
         }
+    }
+
+    /// Whether a place in a facet is as near a chord of a curved edge as the edge
+    /// runs from it. A point there may be on the edge itself, or past it for the
+    /// face on the other side, which keeps to the chord: a facet of the chord and
+    /// such a point would fold over that face.
+    fn hugs_border(&mut self, face: FixedFaceHandle<InnerTag>, uv: Uv) -> Result<bool, Refusal> {
+        let chords: Vec<_> = (self.cdt.face(face).adjacent_edges().into_iter())
+            .filter(|edge| edge.is_constraint_edge())
+            .filter_map(|edge| {
+                let [a, b] = edge.vertices().map(|vertex| vertex.data().mesh);
+                Some(([a, b], self.wishes.reach(a, b)?))
+            })
+            .collect();
+        if chords.is_empty() {
+            return Ok(false);
+        }
+        let at = (self.chart).preview_position(self.chart.canonical(uv), self.dec)?;
+        Ok(chords.iter().any(|&([a, b], reach)| {
+            let (a, b) = (self.positions[a], self.positions[b]);
+            let along: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+            let from: [f64; 3] = std::array::from_fn(|k| at[k] - a[k]);
+            let square: f64 = along.iter().map(|x| x * x).sum();
+            let share: f64 = (0..3).map(|k| from[k] * along[k]).sum::<f64>() / square;
+            let share = share.clamp(0.0, 1.0);
+            let off: f64 = (0..3)
+                .map(|k| (from[k] - share * along[k]) * (from[k] - share * along[k]))
+                .sum();
+            libm::sqrt(off) <= reach
+        }))
     }
 
     /// Doubles the seeded margin of each neighbouring tile, up to the whole
@@ -1921,15 +1960,7 @@ impl FaceBuilder<'_, '_> {
         let chart = self.chart;
         let finite_band = self.band.is_some();
         let stretch = self.stretch;
-        let unproved = self.unproved;
-        let place_band = |[u, v]: Uv| {
-            let point = Point2::new(u, v * stretch);
-            if unproved {
-                spade::mitigate_underflow(point)
-            } else {
-                point
-            }
-        };
+        let place_band = |[u, v]: Uv| taken(Point2::new(u, v * stretch));
         let round = |uv| refinement_uv(chart, finite_band, uv, true);
         let mut widen = false;
         for pass in 0..CENTROID_ROUNDS + SPLIT_ROUNDS {
@@ -3869,4 +3900,33 @@ fn constrain_lens_chord(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Corners as they were found on the patches of a public part, which was refused.
+    #[test]
+    fn a_corner_a_hair_off_the_border_of_its_patch_is_taken() {
+        let at = [
+            [4.582282125648812e-16, 5.62502151086458e-48],
+            [-2.568470932806095e-63, 1.0],
+            [1.0, 0.0],
+        ];
+        let mut cdt = Cdt::new();
+        for (mesh, [x, y]) in at.into_iter().enumerate() {
+            let uv = Point2::new(x, y);
+            let at = taken(uv);
+            assert!((at.x - x).abs() < 1e-40 && (at.y - y).abs() < 1e-40);
+            let node = Node {
+                uv,
+                at,
+                mesh,
+                error: 0,
+            };
+            cdt.insert(node).unwrap();
+        }
+        assert_eq!(cdt.num_inner_faces(), 1);
+    }
 }

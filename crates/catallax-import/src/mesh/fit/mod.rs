@@ -281,6 +281,7 @@ pub fn fit_solid(
             regions,
             loose,
             size,
+            tried: false,
         });
         if size <= 0.05 * whole {
             break;
@@ -299,7 +300,10 @@ pub fn fit_solid(
     // The solid of simple faces alone, where they say nearly all of the mesh. Spline faces
     // may add to them and not take from them.
     let mut plain = None;
-    if let Some(reading) = readings.last().filter(|r| options.free_form && found(r)) {
+    if let Some(reading) = readings
+        .last_mut()
+        .filter(|r| options.free_form && found(r))
+    {
         let how = (reading.limits, reading.noisy);
         let free = free::areas(&shape, &reading.regions, reading.limits, false, dec)?;
         let none = free.triangles.is_empty();
@@ -308,18 +312,25 @@ pub fn fit_solid(
             .iter()
             .map(|&t| shape.areas[t as usize])
             .sum();
-        let mut smooth = None;
-        if !reading.noisy && !none {
-            match placed(&shape, reading.regions.clone(), Some(free), how, dec)? {
-                Ok(solid) => smooth = Some(solid),
-                Err(refusal) => last = Some(refusal),
-            }
-        }
         // Where much of it bends freely after all, the simple faces alone come last.
+        let mut hopeless = false;
         if given <= 0.05 * whole {
+            reading.tried = true;
             match placed(&shape, reading.regions.clone(), None, how, dec)? {
                 Ok(solid) => plain = Some(solid),
-                Err(refusal) => last = last.or(Some(refusal)),
+                Err(unfit) => {
+                    // So many faces are left where simple ones gave way, not where it
+                    // bends freely.
+                    hopeless = unfit.faces > MAX_FACES + free.triangles.len();
+                    last = Some(unfit.refusal);
+                }
+            }
+        }
+        let mut smooth = None;
+        if !reading.noisy && !none && !hopeless {
+            match placed(&shape, reading.regions.clone(), Some(free), how, dec)? {
+                Ok(solid) => smooth = Some(solid),
+                Err(unfit) => last = Some(unfit.refusal),
             }
         }
         let better = match (&smooth, &plain) {
@@ -334,10 +345,11 @@ pub fn fit_solid(
         }
     }
     if let (true, Some(first)) = (options.free_form, readings.first())
-        && (plain.is_none() || !found(first))
+        && (!found(first) || fine.vertex > 0.1 * tolerance)
     {
-        // A mesh that is less rough than a reading allows shows faces in it by chance, so
-        // it is read by how rough it is.
+        // Simple faces that hold to the last digit are no chance. A mesh that is less rough
+        // than a reading allows shows faces in it by chance, so it is read by how rough it
+        // is.
         let all: Vec<u32> = (0..shape.normals.len() as u32).collect();
         let about = if first.loose.is_empty() {
             &all
@@ -357,13 +369,24 @@ pub fn fit_solid(
             segment::segment(&shape, limits, noisy, passes, dec)?
         };
         let free = free::areas(&shape, &regions, limits, true, dec)?;
+        trace(|| {
+            format!(
+                "share {:.4} first {:.4}",
+                free.triangles
+                    .iter()
+                    .map(|&t| shape.areas[t as usize])
+                    .sum::<f64>()
+                    / whole,
+                first.size / whole
+            )
+        }); // TRACE
         if !free.triangles.is_empty() {
             match placed(&shape, regions, Some(free), (limits, noisy), dec)? {
                 Ok(solid) if plain.as_ref().is_none_or(|p| simple(&solid) >= simple(p)) => {
                     return Ok(solid);
                 }
                 Ok(_) => {}
-                Err(refusal) => last = last.or(Some(refusal)),
+                Err(unfit) => last = last.or(Some(unfit.refusal)),
             }
         }
     }
@@ -371,17 +394,17 @@ pub fn fit_solid(
         return Ok(solid);
     }
     // Spline faces help nowhere, so the simple ones alone are the answer.
-    readings.retain(|r| !r.regions.iter().all(flat));
+    readings.retain(|r| !r.tried && !r.regions.iter().all(flat));
     readings.sort_by(|a, b| a.size.total_cmp(&b.size));
     for reading in readings {
-        if let Some(refusal) = too_many(&reading.regions) {
-            last = last.or(Some(refusal));
+        if let Some(unfit) = too_many(&reading.regions) {
+            last = last.or(Some(unfit.refusal));
             continue;
         }
         let how = (reading.limits, reading.noisy);
         match placed(&shape, reading.regions, None, how, dec)? {
             Ok(solid) => return Ok(solid),
-            Err(refusal) => last = last.or(Some(refusal)),
+            Err(unfit) => last = last.or(Some(unfit.refusal)),
         }
     }
     Err(last.unwrap_or_else(|| {
@@ -401,6 +424,21 @@ struct Reading {
     loose: Vec<u32>,
     /// Their area.
     size: f64,
+    /// Its simple faces alone did not make a solid.
+    tried: bool,
+}
+
+/// Why regions make no solid.
+struct Unfit {
+    refusal: Refusal,
+    /// How many faces it would have, where that is too many.
+    faces: usize,
+}
+
+impl From<Refusal> for Unfit {
+    fn from(refusal: Refusal) -> Self {
+        Self { refusal, faces: 0 }
+    }
 }
 
 /// Builds the solid of a reading, with spline faces for its free areas. A part turned in
@@ -412,7 +450,7 @@ fn placed(
     free: Option<Free>,
     (limits, noisy): (Limits, bool),
     dec: &mut Decider,
-) -> Result<Result<FittedSolid, Refusal>, Refusal> {
+) -> Result<Result<FittedSolid, Unfit>, Refusal> {
     let Some((pose, rows)) = own_frame(shape, &regions, limits) else {
         let free = free.unwrap_or_default();
         let out = assemble(shape, regions, free, Pose::identity(), limits, dec)?;
@@ -421,7 +459,7 @@ fn placed(
                 "placed: {:?}",
                 out.as_ref()
                     .map(|s| s.faces.len())
-                    .map_err(|e| e.detail.clone())
+                    .map_err(|e| e.refusal.detail.clone())
             )
         }); // TRACE
         return Ok(out);
@@ -439,7 +477,7 @@ fn placed(
             "placed: {:?}",
             out.as_ref()
                 .map(|s| s.faces.len())
-                .map_err(|e| e.detail.clone())
+                .map_err(|e| e.refusal.detail.clone())
         )
     }); // TRACE
     Ok(out)
@@ -616,15 +654,16 @@ fn flat(r: &Region) -> bool {
     matches!(r.surface, FittedSurface::Plane { .. })
 }
 
-fn too_many(regions: &[Region]) -> Option<Refusal> {
+fn too_many(regions: &[Region]) -> Option<Unfit> {
     let count = regions.len();
-    (count > MAX_FACES).then(|| {
-        refuse(
+    (count > MAX_FACES).then(|| Unfit {
+        refusal: refuse(
             "mesh-fit.free-form",
             format!(
                 "it would have {count} faces, more than the {MAX_FACES} a fitted solid may have"
             ),
-        )
+        ),
+        faces: count,
     })
 }
 
@@ -953,7 +992,7 @@ fn assemble(
     pose: Pose,
     limits: Limits,
     dec: &mut Decider,
-) -> Result<Result<FittedSolid, Refusal>, Refusal> {
+) -> Result<Result<FittedSolid, Unfit>, Refusal> {
     let why = format!(
         "no plane, cylinder, cone, sphere or torus fits it within {} mm",
         limits.whole
@@ -1046,7 +1085,7 @@ fn assemble(
                 "no curved face meets its neighbours where the mesh does",
                 |u| u.reason.as_str(),
             );
-            return Ok(Err(refuse("mesh-fit.no-curved-face", why)));
+            return Ok(Err(refuse("mesh-fit.no-curved-face", why).into()));
         }
         if let Some(refusal) = too_many(&draft.regions) {
             return Ok(Err(refusal));
@@ -1082,11 +1121,11 @@ fn assemble(
         let (step, keys) = solid.step(shape);
         let admitted = match admit(&step, dec)? {
             Ok(admitted) => admitted,
-            Err(why) => return Ok(Err(refuse("mesh-fit.not-solid", why))),
+            Err(why) => return Ok(Err(refuse("mesh-fit.not-solid", why).into())),
         };
         let soft = regions.iter().any(|r| r.soft.is_some());
         if let Some(why) = unsound(raw, &admitted.opened, soft.then_some(limits.whole), dec)? {
-            return Ok(Err(refuse("mesh-fit.not-solid", why)));
+            return Ok(Err(refuse("mesh-fit.not-solid", why).into()));
         }
         let mut largest = solid.edge_deviation;
         let mut faces = Vec::new();

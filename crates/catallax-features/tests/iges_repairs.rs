@@ -157,11 +157,42 @@ fn a_turned_shaft_with_a_groove_and_a_keyway_saves_and_reopens() {
     })
     .0
     .unwrap_or_else(|error| panic!("shaft: exact build refused: {error:?}"));
-    saves_and_reopens(
-        "shaft",
+    saves_and_reopens("shaft", &built.model, built.result, &[SourceFormat::Step]);
+
+    // The keyway's walls meet the round at irrational places, which no written number
+    // lies on, so the file is read back by the step that opens IGES parts.
+    let mut iges = Vec::new();
+    write_iges(
         &built.model,
-        built.result,
-        &[SourceFormat::Step, SourceFormat::Iges],
+        &[built.result],
+        &IgesOptions::default(),
+        &mut Decider::default(),
+        &mut iges,
+    )
+    .unwrap_or_else(|error| panic!("shaft: IGES save refused: {error:?}"));
+    let sha = sha256_hex(&iges);
+    let again = json!({
+        "format": FORMAT_V6,
+        "name": "shaft again",
+        "steps": [{
+            "id": "part", "op": "import_iges",
+            "file": {"name": "shaft.igs", "sha256": sha},
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+        }],
+        "result": "part",
+    })
+    .to_string();
+    let again = Recipe::parse(&again).unwrap();
+    let files = ImportFiles::from([(sha, &iges[..])]);
+    let reopened = catallax_numbers::with_operation_budget(400_000_000, || {
+        evaluate_with_files(&again, &files, &mut Decider::default())
+    })
+    .0
+    .unwrap_or_else(|error| panic!("shaft: IGES reopened refused: {error:?}"));
+    assert_close(
+        &first_volume(&built.model, built.result),
+        &first_volume(&reopened.model, reopened.result),
+        "shaft: IGES",
     );
 }
 

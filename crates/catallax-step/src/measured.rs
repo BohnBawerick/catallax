@@ -5,7 +5,7 @@
 //! header records the tolerance the caller states. Nothing is fitted and nothing is
 //! measured: whoever writes a body so judges the file.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{
@@ -123,6 +123,7 @@ pub fn write_measured_step(
         flat: None,
         heights: BTreeMap::new(),
         ends: Vec::new(),
+        sides: BTreeSet::new(),
     };
     let (items, representation, places) = writer.body(body, options.solid_name)?;
     let (mut graph, heights) = (writer.graph, writer.heights);
@@ -224,6 +225,8 @@ struct Writer<'a> {
     /// Where the curves written so far in the parameters of the face at hand
     /// end.
     ends: Vec<[f64; 2]>,
+    /// The uses of the face at hand that are the two sides of a seam.
+    sides: BTreeSet<CoedgeId>,
 }
 
 /// How near two ends of curves in a face's parameters are one place, as a
@@ -390,16 +393,16 @@ impl Writer<'_> {
         };
         Some(ends.each_ref().map(|[u, v]| [u.to_f64_nearest(), lower(v)]))
     }
-    /// The place where a fitted curve in the parameters of the face at hand
-    /// ends, as the face's straight curves and its earlier fitted ones have
-    /// it. Two curves that end at one corner are each traced to it their own
-    /// way, and their ends differ in the last digits. Where the two also touch
-    /// there, as a hole's boundary does that touches a rim, the one then ends
-    /// a hair across the other: a reader finds two boundaries that cross
-    /// beside their corner and cuts a piece of that length off one of them.
-    /// Written with one number they meet and do not cross. A straight curve
-    /// runs along a line of the parameters and is as exact as that line, so
-    /// it keeps its own ends, and a seam's two sides stay a turn apart.
+    /// The place where a curve in the parameters of the face at hand ends, as
+    /// the face's seam and its earlier curves have it. Two curves that end at
+    /// one corner are each traced to it their own way, and their ends differ
+    /// in the last digits. Where the two also touch there, as a hole's
+    /// boundary does that touches a rim, the one then ends a hair across the
+    /// other: a reader finds two boundaries that cross beside their corner
+    /// and cuts a piece of that length off one of them. Written with one
+    /// number they meet and do not cross. The two sides of a seam are where
+    /// the parameters begin and end, exactly a turn apart: they keep their own
+    /// ends, and the others take theirs.
     fn end(&mut self, p: [f64; 2]) -> [f64; 2] {
         let same = |a: f64, b: f64| (a - b).abs() <= SAME_END * (1.0 + a.abs().max(b.abs()));
         let known = self
@@ -678,7 +681,10 @@ impl Writer<'_> {
                 // With an end at each end of it: OpenCASCADE takes some arcs a turn before
                 // their range, and has an endless line a turn away there; beside a spline
                 // it drops one.
-                let ends = self.straight(face, coedge).ok_or_else(missing)?;
+                let mut ends = self.straight(face, coedge).ok_or_else(missing)?;
+                if !self.sides.contains(&coedge) {
+                    ends = ends.map(|p| self.end(p));
+                }
                 let controls = ends.map(|p| self.control(&p));
                 let knots = (counts(&[2, 2]), list(&range));
                 (self.spelled_spline(1, &controls, &[1.0; 2], knots), ends)
@@ -976,8 +982,18 @@ impl Writer<'_> {
             }));
             let surface = self.surface(face, &corners)?;
             surfaces.push(surface);
-            // Where the face's straight curves end: the fitted ones end there.
-            self.ends = (coedges.iter())
+            // The sides of the face's seams, and where they end: every other
+            // curve of the face that ends there ends on them.
+            let twice = |c: &&CoedgeId| {
+                let edge = model.coedge(**c).edge;
+                coedges
+                    .iter()
+                    .filter(|d| model.coedge(**d).edge == edge)
+                    .count()
+                    == 2
+            };
+            self.sides = coedges.iter().filter(twice).copied().collect();
+            self.ends = (self.sides.iter())
                 .filter_map(|c| self.straight(face, *c))
                 .flatten()
                 .collect();

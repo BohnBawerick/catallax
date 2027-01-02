@@ -193,6 +193,9 @@ pub(crate) fn meridian(
     )
 }
 
+/// How many cuts with crowding crossings are passed over for a clear one.
+const CROWDS: usize = 8;
+
 /// Whether every two crossings that follow each other along a cut are farther
 /// apart than twice what a reader resolves. Two that are not would leave a
 /// piece of the seam, or a gap in it, that a reader takes for a point: the
@@ -275,6 +278,9 @@ fn meridian_with(
     // interleave both families without changing the candidate set.
     let leaning = attempts.saturating_add(4);
     let mut fallback = None;
+    // The first cut whose crossings crowd, and how many such there were.
+    let mut crowded: Option<Meridian> = None;
+    let mut crowds = 0;
     for attempt in 0..leaning.saturating_add(attempts) {
         // A probe needs near-reference rays before exhausting exterior directions.
         let attempt = if !exterior && attempt >= 4 {
@@ -558,9 +564,6 @@ fn meridian_with(
                 break;
             }
         }
-        if regular && let Some(resolution) = resolution {
-            regular = apart(geometry, &crossings, torus, resolution, dec)?;
-        }
         if regular {
             if interior_cut && crossings.is_empty() {
                 continue;
@@ -569,6 +572,10 @@ fn meridian_with(
             if !aligned.is_empty() && !crossings.is_empty() {
                 continue;
             }
+            let crowd = match resolution {
+                Some(resolution) => !apart(geometry, &crossings, torus, resolution, dec)?,
+                None => false,
+            };
             let meridian = Meridian {
                 reference: match attempt {
                     0..=3 if as_stored => number::unit(&reference),
@@ -577,6 +584,18 @@ fn meridian_with(
                 crossings,
                 aligned,
             };
+            // A cut whose crossings crowd waits for a clear one in another
+            // direction. A near place shuts out one direction, so a few more
+            // are enough to look at; a face smaller than a reader resolves
+            // has no clear cut at all and keeps its first, as it always did.
+            if crowd {
+                crowded.get_or_insert(meridian);
+                crowds += 1;
+                if crowds == CROWDS {
+                    break;
+                }
+                continue;
+            }
             if !exterior {
                 if !meridian.crossings.is_empty() {
                     return Ok(meridian);
@@ -591,9 +610,12 @@ fn meridian_with(
             }
         }
     }
-    Err(number::budget(
-        "no transverse periodic meridian certificate",
-    ))
+    match fallback.or(crowded) {
+        Some(meridian) => Ok(meridian),
+        None => Err(number::budget(
+            "no transverse periodic meridian certificate",
+        )),
+    }
 }
 
 /// Whether every edge of a face is a whole circle with no vertex.

@@ -1687,7 +1687,7 @@ fn cover(
             return Err(refuse(
                 "tolerant.section",
                 format!(
-                    "two faces run along each other near ({:.4}, {:.4}, {:.4}), too close to tell apart",
+                    "the search for what two faces share did not end near ({:.4}, {:.4}, {:.4})",
                     middle[0], middle[1], middle[2]
                 ),
             ));
@@ -1908,13 +1908,19 @@ fn out_of(bounds: &Bounds, p: V) -> f64 {
 /// Whether it could be halved.
 fn halve(over: &Surface, part: Part, way: Option<usize>, stack: &mut Vec<Part>) -> bool {
     // Along the two sides and the middle: round a pole one side of a part is a
-    // point.
+    // point. Each by its two halves: a side that closes on itself, as the
+    // whole of a closed profile does, has no length from end to end.
     let long = |i: usize| {
         let [low, high] = part[1 - i];
+        let [from, to] = part[i];
         let across = [low, 0.5 * (low + high), high].map(|other| {
-            let mut ends = [[other; 2]; 2];
-            (ends[0][i], ends[1][i]) = (part[i][0], part[i][1]);
-            dist(over.point(ends[0]), over.point(ends[1]))
+            let at = |x: f64| {
+                let mut uv = [other; 2];
+                uv[i] = x;
+                over.point(uv)
+            };
+            let middle = at(0.5 * (from + to));
+            dist(at(from), middle) + dist(middle, at(to))
         });
         across.into_iter().fold(0.0, f64::max)
     };

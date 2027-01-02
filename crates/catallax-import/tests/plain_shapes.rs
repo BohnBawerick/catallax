@@ -77,7 +77,16 @@ fn a_spline_cone_a_hundredth_of_a_millimetre_high_is_made_exact() {
 #[test]
 fn a_spline_part_of_a_cylinder_a_kilometre_off_is_made_exact() {
     let bytes = include_bytes!("fixtures/plain/spline-partcyl-far.step");
-    proved_at(bytes, 2094.395_102_393_195_4);
+    proved_at(bytes, 2_094.395_102_393_195_4);
+}
+
+#[test]
+fn a_turned_part_of_a_ring_stored_as_spline_faces_is_made_exact() {
+    // Its end circles lie on the ring only after the exact build has moved the
+    // surfaces, and it then finds a point of the ring in fractions.
+    let bytes = include_bytes!("fixtures/plain/spline-parttorus-turned.step");
+    let pi = std::f64::consts::PI;
+    proved_at(bytes, 375.0 * pi * pi);
 }
 
 #[test]

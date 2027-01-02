@@ -218,7 +218,11 @@ impl EditSolid {
 
     /// Whether each place is on the face it is held to, to within `within`. `places`
     /// names faces as their file does, and each of them must be found.
-    pub(crate) fn holds_faces(&self, places: &BTreeMap<String, Vec<[f64; 3]>>, within: f64) -> bool {
+    pub(crate) fn holds_faces(
+        &self,
+        places: &BTreeMap<String, Vec<[f64; 3]>>,
+        within: f64,
+    ) -> bool {
         let mut found = BTreeSet::new();
         for face in &self.solid.faces {
             for origin in &face.origins {

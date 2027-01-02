@@ -164,9 +164,7 @@ impl Knots {
         within
             .windows(2)
             .filter(|w| w[1] > w[0])
-            .flat_map(|w| {
-                (0..=steps).map(move |k| w[0] + (w[1] - w[0]) * k as f64 / steps as f64)
-            })
+            .flat_map(|w| (0..=steps).map(move |k| w[0] + (w[1] - w[0]) * k as f64 / steps as f64))
             .collect()
     }
 

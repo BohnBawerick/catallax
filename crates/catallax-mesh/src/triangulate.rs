@@ -1960,7 +1960,6 @@ impl FaceBuilder<'_, '_> {
         let chart = self.chart;
         let finite_band = self.band.is_some();
         let stretch = self.stretch;
-        let unproved = self.unproved;
         let place_band = |[u, v]: Uv| taken(Point2::new(u, v * stretch));
         let round = |uv| refinement_uv(chart, finite_band, uv, true);
         let mut widen = false;

@@ -139,6 +139,14 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "AbortOnPanic",
         Kind::RequestFailure,
     ),
+    // A guard on the stack of `uncharged_memo`: the request's own flag, set aside
+    // while a shared value is filled, so that a cancel does not fail the fill, and
+    // put back after. No other thread reaches the guard.
+    (
+        "catallax-numbers/src/operation.rs",
+        "Held",
+        Kind::RequestFailure,
+    ),
     // The grouped atomic type import matches the scanner. It is a compiled-out
     // namespace binding, not an additional runtime cell.
     ("catallax-numbers/src/operation.rs", "atomic", Kind::Setting),

@@ -713,6 +713,7 @@
   "catallax-step pmi::only_fitted_diameters_get_saved_view_callouts": 2.4,
   "catallax-step pmi::p1_position_patch_refuses_a_dimension_linked_callout": 2.3,
   "catallax-step pmi::the_bracket_file_states_its_equivalent_unicode_strings": 2.3,
+  "catallax-step rod_under_rim::the_file_of_a_wall_with_a_hole_under_its_rim_reads_back_as_the_body": 3.1,
   "catallax-step seam_contract::a_tip_the_chart_cannot_resolve_inside_its_work_refuses_typed": 33.8,
   "catallax-step seam_contract::oblique_extrusions_answer_alike_at_one_two_and_four_threads": 7.0,
   "catallax-step seam_contract::offset_parts_answer_alike_at_one_two_and_four_threads": 78.9,

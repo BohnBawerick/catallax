@@ -581,9 +581,7 @@ fn lifted(
     })
 }
 
-pub(super) fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
+pub(super) use catallax_shapes::binary64::vector::dot;
 
 /// Whether every homogeneous weight is one number, so the weights cancel.
 fn one_weight(weights: impl IntoIterator<Item = f64>) -> bool {
@@ -856,7 +854,7 @@ impl Lifted {
                 unreachable!("lift admits a projected copy on a plane only")
             };
             let offset: [f64; 3] = std::array::from_fn(|axis| on_curve.value[axis] - origin[axis]);
-            let height = dot(&offset, &frame[2]);
+            let height = dot(offset, frame[2]);
             return Bounded {
                 value: frame[2].map(|n| n * height),
                 error: on_curve.error * CHART_ROUNDINGS,
@@ -889,7 +887,7 @@ impl Lifted {
     /// Returns the allowance and the evaluations it spent.
     pub(super) fn allowance(&self, t: f64, reach: f64) -> (f64, u64) {
         let here = self.residual(t);
-        let length = |r: &[f64; 3]| dot(r, r).sqrt();
+        let length = |r: &[f64; 3]| dot(*r, *r).sqrt();
         let gap = length(&here.value);
         let slope = [t - reach, t + reach]
             .iter()
@@ -909,7 +907,7 @@ impl Lifted {
             moved[axis] += step;
             let there = self.surface.point(moved).value;
             let change: [f64; 3] = std::array::from_fn(|k| there[k] - base[k]);
-            rate = rate.max(dot(&change, &change).sqrt() / step);
+            rate = rate.max(dot(change, change).sqrt() / step);
         }
         (
             here.error + rate * uv.error + resolution,

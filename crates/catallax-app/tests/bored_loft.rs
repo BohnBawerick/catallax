@@ -51,17 +51,17 @@ fn a_smooth_loft_with_a_bore_along_it_has_a_weight_and_a_file() {
             relative: Rational::parse("1/1000000000000").unwrap(),
             absolute: Rational::zero(),
         };
-        let middle = |model, body, dec: &mut Decider| {
+        let middle = |model, body, width: f64, dec: &mut Decider| {
             let found = volume(model, body, &accuracy, dec).unwrap().value;
             let [low, high] = [found.lo, found.hi].map(|end| end.to_f64_nearest());
-            assert!(high - low < 1e-6, "{low} to {high}");
+            assert!(high - low < width, "{low} to {high}");
             (low + high) / 2.0
         };
         let plain = catallax_features::evaluate(&recipe(false), dec).unwrap();
         let bored = catallax_features::evaluate(&recipe(true), dec).unwrap();
-        let expected = middle(&plain.model, plain.result, dec)
+        let expected = middle(&plain.model, plain.result, 1e-6, dec)
             - std::f64::consts::PI * RADIUS * RADIUS * HEIGHT;
-        let weight = middle(&bored.model, bored.result, dec);
+        let weight = middle(&bored.model, bored.result, 1e-6, dec);
         assert!((weight - expected).abs() < 1e-6, "{weight} for {expected}");
 
         let mut file = Vec::new();
@@ -78,7 +78,8 @@ fn a_smooth_loft_with_a_bore_along_it_has_a_weight_and_a_file() {
         assert_eq!(opened.bodies().len(), 1);
         let solid = opened.solid(0, dec).unwrap();
         assert_eq!(solid.model.counts(solid.body).faces, 7);
-        let read = middle(&solid.model, solid.body, dec);
+        // The file states a tolerance, and the weight says what that leaves open.
+        let read = middle(&solid.model, solid.body, 1e-3, dec);
         assert!((read - expected).abs() < 1e-6, "{read} for {expected}");
     });
     assert!(!work.exhausted, "{} work units", work.used);

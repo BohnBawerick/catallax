@@ -9,6 +9,9 @@
 //! distance is measured from needs no length, only a ratio, and the simplest one
 //! is what its designer drew: a chamfer's is (1, 1, 0).
 
+pub(super) use catallax_shapes::binary64::vector::{
+    V, along as add64, cross as cross64, dot as dot64,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Rational, Sign};
@@ -16,21 +19,6 @@ use catallax_numbers::{Rational, Sign};
 use crate::Vec3;
 use crate::exact::{cross, dot, rational_sqrt};
 
-pub(super) type V = [f64; 3];
-
-pub(super) fn add64(a: V, b: V, by: f64) -> V {
-    std::array::from_fn(|i| a[i] + b[i] * by)
-}
-pub(super) fn dot64(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-pub(super) fn cross64(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
 pub(super) fn length64(a: V) -> f64 {
     dot64(a, a).sqrt()
 }

@@ -1,34 +1,9 @@
 //! Small binary64 vector and matrix helpers for surface fitting.
 
-pub(super) type V = [f64; 3];
+pub(super) use catallax_shapes::binary64::vector::{
+    V, add, cross, dot, length as norm, scaled as mul, sub, unit_above_tiny as unit,
+};
 
-pub(super) fn add(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-pub(super) fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-pub(super) fn mul(a: V, s: f64) -> V {
-    a.map(|x| x * s)
-}
-pub(super) fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-pub(super) fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-pub(super) fn norm(a: V) -> f64 {
-    dot(a, a).sqrt()
-}
-/// The unit vector along `a`, or `None` when it has no usable direction.
-pub(super) fn unit(a: V) -> Option<V> {
-    let n = norm(a);
-    (n.is_finite() && n > 1e-300).then(|| mul(a, 1.0 / n))
-}
 /// A unit vector normal to the unit vector `a`: a coordinate axis when `a` is one.
 pub(super) fn perpendicular(a: V) -> V {
     let least = (0..3)

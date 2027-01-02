@@ -10,6 +10,7 @@
 //! loses in them, are the tolerances of the edge, its vertices and the face. A
 //! file's own u/v curves are not read: every trace comes from the 3D curve.
 
+use catallax_shapes::binary64::vector::sub as subtract;
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational};
@@ -191,9 +192,6 @@ fn point(point: &crate::Vec3) -> Result<NativeSample, Error> {
             .map(|x| 8.0 * f64::EPSILON * x.abs())
             .sum(),
     })
-}
-fn subtract(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|axis| a[axis] - b[axis])
 }
 fn norm(a: [f64; 3]) -> f64 {
     libm::hypot(libm::hypot(a[0], a[1]), a[2])

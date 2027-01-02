@@ -32,6 +32,7 @@
 //! The result is then proved closed, oriented and free of crossings, exactly,
 //! as an imported mesh is.
 
+use catallax_shapes::binary64::vector::{V, cross, dot, sub};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, BinaryHeap};
 
@@ -52,22 +53,6 @@ pub struct Outcome {
 
 fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal::new(code, detail)
-}
-
-type V = [f64; 3];
-
-fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// The quadric `x^T A x + 2 b.x + c` of Garland and Heckbert.

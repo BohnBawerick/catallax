@@ -3,6 +3,7 @@
 //! measured in binary64 on the triangles; nothing is a proof.
 
 use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::vector::{along as moved, cross, dot, length as norm, sub};
 
 use super::bvh::{Bvh, overlap};
 use super::{count_along_x, outward_box};
@@ -27,26 +28,6 @@ pub struct Skin {
     bounds: (P, P),
     /// How far the triangles may lie from the faces they stand for.
     slack: f64,
-}
-
-fn sub(a: P, b: P) -> P {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn moved(a: P, d: P, s: f64) -> P {
-    std::array::from_fn(|i| a[i] + d[i] * s)
-}
-fn dot(a: P, b: P) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: P, b: P) -> P {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: P) -> f64 {
-    dot(a, a).sqrt()
 }
 
 /// The middle of the segment in which two triangles cross.

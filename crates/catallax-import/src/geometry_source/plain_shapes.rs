@@ -4,6 +4,10 @@
 //!
 //! A shape is fitted to samples of the spline and taken only where every sample is on
 //! it within [`ON_IT`]. The exact build then judges the body as it judges any file.
+pub(crate) use catallax_shapes::binary64::vector::V;
+use catallax_shapes::binary64::vector::{
+    add, cross, dot, length_libm as norm, scaled as scale, sub,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -19,30 +23,6 @@ pub(crate) const ON_IT: f64 = 1e-8;
 /// Samples taken between two knots in each direction.
 const PER_SPAN: usize = 5;
 
-pub(crate) type V = [f64; 3];
-
-fn add(a: V, b: V) -> V {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-fn sub(a: V, b: V) -> V {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn scale(a: V, s: f64) -> V {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: V) -> f64 {
-    libm::sqrt(dot(a, a))
-}
 fn unit(a: V) -> Option<V> {
     let long = norm(a);
     (long > 1e-12).then(|| scale(a, 1.0 / long))

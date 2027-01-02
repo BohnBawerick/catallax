@@ -7,6 +7,7 @@
 
 use catallax_numbers::Ball;
 use catallax_shapes::Point3;
+use catallax_shapes::binary64::vector::distance;
 use catallax_trace::curve_fit::approximate_within_at;
 use catallax_trace::spline::BSplineCurve as Curve64;
 use catallax_trace::vector::Vector3;
@@ -40,10 +41,6 @@ fn f64_of(q: &Rational) -> f64 {
 fn exact(value: f64) -> Result<Rational, ImportError> {
     Rational::from_f64_exact(value)
         .ok_or_else(|| unsupported("a fitted spline value is not finite"))
-}
-
-fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
 /// Where `curve` is at `t`, in binary64.

@@ -16,6 +16,7 @@ use catallax_topology::{
 };
 
 use crate::{StepOptions, StepRegularization, number};
+use catallax_numbers::vector::{cross, dot, sub};
 
 mod ribbon;
 mod short;
@@ -47,15 +48,6 @@ enum Repair {
     Short(short::Short),
 }
 
-fn sub(a: &P, b: &P) -> P {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-fn dot(a: &P, b: &P) -> Rational {
-    (0..3).fold(Rational::zero(), |s, i| s + &a[i] * &b[i])
-}
-fn cross(a: &P, b: &P) -> P {
-    std::array::from_fn(|i| &a[(i + 1) % 3] * &b[(i + 2) % 3] - &a[(i + 2) % 3] * &b[(i + 1) % 3])
-}
 fn zero(p: &P) -> bool {
     p.iter().all(Rational::is_zero)
 }

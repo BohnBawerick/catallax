@@ -5,6 +5,7 @@ use crate::{
     Seams, fit, number,
     uv::{self, Jet},
 };
+use catallax_numbers::vector::{cross, dot};
 use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
 
 #[cfg(test)]
@@ -13,16 +14,6 @@ mod tests;
 type R3 = [Rational; 3];
 type B3 = [Ball; 3];
 
-fn dot(a: &R3, b: &R3) -> Rational {
-    (0..3).fold(Rational::zero(), |sum, i| sum + &a[i] * &b[i])
-}
-fn cross(a: &R3, b: &R3) -> R3 {
-    [
-        &a[1] * &b[2] - &a[2] * &b[1],
-        &a[2] * &b[0] - &a[0] * &b[2],
-        &a[0] * &b[1] - &a[1] * &b[0],
-    ]
-}
 fn ball(value: &Rational, p: u32) -> Ball {
     Ball::from_rational(value, p)
 }

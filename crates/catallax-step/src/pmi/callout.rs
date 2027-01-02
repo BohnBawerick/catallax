@@ -15,6 +15,8 @@ use catallax_numbers::{Integer, Rational};
 
 use super::{Camera, Process, SurfaceTexture};
 use crate::number::integer_sqrt;
+pub(crate) use catallax_numbers::vector::cross;
+use catallax_numbers::vector::dot;
 
 /// A point of the drawing in file units, millimetres.
 pub(crate) type Point = [Rational; 3];
@@ -346,20 +348,6 @@ fn unit_axis(axis: &Point) -> Point {
     let squared = dot(&scaled, &scaled);
     let scale = crate::number::rational(&(&Rational::one() / &(&largest * &root(&squared))), 17);
     axis.each_ref().map(|value| value * &scale.value)
-}
-
-fn dot(a: &Point, b: &Point) -> Rational {
-    a.iter()
-        .zip(b)
-        .fold(Rational::zero(), |sum, (a, b)| &sum + &(a * b))
-}
-
-pub(crate) fn cross(a: &Point, b: &Point) -> Point {
-    std::array::from_fn(|i| {
-        let j = (i + 1) % 3;
-        let k = (i + 2) % 3;
-        &(&a[j] * &b[k]) - &(&a[k] * &b[j])
-    })
 }
 
 impl Drawing {

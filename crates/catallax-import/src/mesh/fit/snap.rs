@@ -9,7 +9,7 @@
 use super::linalg::{V, add, cross, dot, mul, norm, sub, unit};
 use super::segment::{Limits, Region, Shape};
 use super::surface::{FittedSurface, circle, cylinder_about, cylindrical};
-use FittedSurface::{Cone, Cylinder, Plane, Sphere, Torus};
+use FittedSurface::{Cone, Cylinder, FreeForm, Plane, Sphere, Torus};
 
 /// `x` with the fewest decimals, at most six, that stay within `slack`.
 pub(super) fn round_within(x: f64, slack: f64) -> f64 {
@@ -115,6 +115,7 @@ pub(super) fn settle(shape: &Shape, regions: &mut [Region], limits: Limits) {
         Cone { .. } => 2,
         Torus { .. } => 3,
         Sphere { .. } => 4,
+        FreeForm(_) => 5,
     };
     let areas: Vec<f64> = regions.iter().map(area).collect();
     order.sort_by(|&a, &b| {
@@ -137,7 +138,7 @@ pub(super) fn settle(shape: &Shape, regions: &mut [Region], limits: Limits) {
             }
         }
         let angle = 4.0 * slack / norm(sub(hi, lo)).max(slack);
-        let raw = regions[r].surface;
+        let raw = regions[r].surface.clone();
         let budget = 2.0 * worst(&raw, &points).max(slack);
         let settled = settled(raw, &points, &known, angle, slack, budget);
         match settled {
@@ -173,6 +174,7 @@ fn settled(
     };
     let count = points.len() as f64;
     match raw {
+        FreeForm(_) => raw,
         Plane { normal, .. } => {
             let n = known.direction(normal, angle);
             let at = points.iter().map(|&p| dot(p, n)).sum::<f64>() / count;
@@ -285,7 +287,7 @@ fn settled(
         }
         Sphere { center, radius } => {
             let r = round_within(radius, slack);
-            let mut best = raw;
+            let mut best = raw.clone();
             for &(o, a) in &known.lines {
                 let on = add(o, mul(a, round_within(dot(center, a), slack)));
                 if norm(sub(on, center)) <= 4.0 * slack {
@@ -334,7 +336,7 @@ fn join_tangents(shape: &Shape, regions: &mut [Region], limits: Limits) {
             .collect();
         beside.sort_unstable();
         beside.dedup();
-        let raw = regions[r].surface;
+        let raw = regions[r].surface.clone();
         let (center, radius, axis) = match raw {
             Cylinder {
                 origin,
@@ -348,7 +350,7 @@ fn join_tangents(shape: &Shape, regions: &mut [Region], limits: Limits) {
                 minor,
                 ..
             } => (center, minor, Some(axis)),
-            Plane { .. } | Cone { .. } => continue,
+            Plane { .. } | Cone { .. } | FreeForm(_) => continue,
         };
         let torus = matches!(raw, Torus { .. });
         // Each touched plane fixes the centre's height above it.
@@ -418,7 +420,7 @@ fn join_tangents(shape: &Shape, regions: &mut [Region], limits: Limits) {
                     minor,
                 }
             }
-            Plane { .. } | Cone { .. } => unreachable!("skipped above"),
+            Plane { .. } | Cone { .. } | FreeForm(_) => unreachable!("skipped above"),
         };
         let points = region_points(shape, &regions[r]);
         if next != raw && worst(&next, &points) <= worst(&raw, &points).max(limits.vertex) * 2.0 {

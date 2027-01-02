@@ -159,6 +159,27 @@ impl<'a> Axis<'a> {
         let knots = self.knots;
         (self.degree..self.count).filter(move |i| knots[*i] < knots[i + 1])
     }
+    /// The mean of the knots inside a control's reach. A linear function has its own
+    /// value for that control there (the Greville abscissa).
+    pub(super) fn mean(&self, control: usize) -> f64 {
+        let inner = &self.knots[control + 1..=control + self.degree];
+        inner.iter().sum::<f64>() / self.degree as f64
+    }
+    /// The last derivative of a span that is not zero, one number all over it, from
+    /// the controls the span is made of.
+    pub(super) fn last(&self, span: usize, controls: &[f64]) -> f64 {
+        let mut d = controls.to_vec();
+        for round in 0..self.degree {
+            let order = (self.degree - round) as f64;
+            d = (0..d.len() - 1)
+                .map(|i| {
+                    let width = self.width(span + 1 + i + round - self.degree, span + 1 + i);
+                    order * (d[i + 1] - d[i]) / width
+                })
+                .collect();
+        }
+        d[0]
+    }
     /// The functions that are not zero on a span, and as many of their
     /// derivatives as there are more rows.
     ///

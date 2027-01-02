@@ -67,6 +67,52 @@ pub(super) fn solve(mut m: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     b.iter().all(|x| x.is_finite()).then_some(b)
 }
 
+/// Solves a symmetric positive definite system in place by Cholesky's method.
+/// `matrix` holds the lower half by rows of `width` numbers, each row ending on the
+/// diagonal. False where the matrix is not positive definite.
+pub(super) fn band_solve(matrix: &mut [f64], width: usize, b: &mut [f64]) -> bool {
+    let n = b.len();
+    let last = width - 1;
+    for i in 0..n {
+        let first = i.saturating_sub(last);
+        for j in first..=i {
+            let from = first.max(j.saturating_sub(last));
+            let (upper, lower) = matrix.split_at_mut(i * width);
+            let own = &lower[last - (i - from)..last - (i - j)];
+            let sum = if j == i {
+                own.iter().map(|x| x * x).sum::<f64>()
+            } else {
+                let other = &upper[j * width + last - (j - from)..j * width + last];
+                own.iter().zip(other).map(|(x, y)| x * y).sum()
+            };
+            let value = lower[last - (i - j)] - sum;
+            if j == i {
+                if value.is_nan() || value <= 0.0 {
+                    return false;
+                }
+                lower[last] = value.sqrt();
+            } else {
+                lower[last - (i - j)] = value / upper[j * width + last];
+            }
+        }
+    }
+    for i in 0..n {
+        let first = i.saturating_sub(last);
+        let row = &matrix[i * width..(i + 1) * width];
+        let sum: f64 = (first..i).map(|j| row[last - (i - j)] * b[j]).sum();
+        b[i] = (b[i] - sum) / row[last];
+    }
+    for i in (0..n).rev() {
+        let row = &matrix[i * width..(i + 1) * width];
+        b[i] /= row[last];
+        let x = b[i];
+        for j in i.saturating_sub(last)..i {
+            b[j] -= row[last - (i - j)] * x;
+        }
+    }
+    b.iter().all(|x| x.is_finite())
+}
+
 /// Eigenvalues, ascending, and unit eigenvectors of a symmetric 3 by 3 matrix.
 pub(super) fn eigen(mut a: [[f64; 3]; 3]) -> [(f64, V); 3] {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];

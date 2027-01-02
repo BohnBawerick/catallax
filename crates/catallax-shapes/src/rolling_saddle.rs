@@ -1916,7 +1916,12 @@ impl RollingSaddle {
             // A worker leaves the shared cache unfilled for the writer.
             return Ok(Arc::new(self.local_grid(tolerance, max_points, dec)?));
         }
-        let mut cache = self.data.net.grid.lock().expect("no panic holds this lock");
+        let mut cache = self
+            .data
+            .net
+            .grid
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         #[cfg(feature = "work-span")]
         let span_owner = std::ptr::from_ref(&self.data.net.grid) as usize as u64;
         match cache.as_ref() {

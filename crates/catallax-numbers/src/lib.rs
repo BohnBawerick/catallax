@@ -109,7 +109,7 @@ pub use poly::{MPoly, Monomial, UPoly};
 pub use rational::Rational;
 pub use real::{Real, ShortRational};
 pub use real_poly::RealPoly;
-pub use stop::{CANCELLED, Limits, stoppable, tick};
+pub use stop::{CANCELLED, Limits, first_way, stoppable, tick};
 pub use system::{BoxRoots, IsolatedRoot, PolySystem, RootBox};
 pub use unit_roots::{UnitRoot, UnitRoots};
 pub use watch::Watch;

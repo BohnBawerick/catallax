@@ -547,7 +547,10 @@ impl ExplicitTrace {
             return Ok(jets);
         }
         let key = (t.mid(), t.rad(), t.precision(), order);
-        let mut cache = self.jets.lock().expect("trace Taylor enclosure lock");
+        let mut cache = self
+            .jets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         dec.check_deadline()?;
         if let Some(position) = cache.iter().position(|(input, _)| input == &key) {
             #[cfg(feature = "work-span")]

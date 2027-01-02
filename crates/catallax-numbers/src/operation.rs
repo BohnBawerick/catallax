@@ -59,6 +59,8 @@ struct State {
 /// that builds anything comes near them.
 const STEPS: u64 = 1_000_000;
 const USUAL: u64 = 20_000_000;
+/// The part of its steps that a request gives to a way that has another one after it.
+const FIRST_WAY: u64 = 4;
 
 fn most_steps(limit: u64) -> u64 {
     limit.max(USUAL).saturating_mul(STEPS)
@@ -92,6 +94,32 @@ pub(crate) fn step(steps: u64) -> Step {
         }
         Step::Go
     })
+}
+
+/// Lowers the steps that the request may go to a part of those it has left, until it is dropped.
+pub(crate) fn part_of_steps() -> impl Drop {
+    struct Lowered(Option<(u64, u64)>);
+    impl Drop for Lowered {
+        fn drop(&mut self) {
+            if let Some((request, most)) = self.0.take() {
+                let _ = ACTIVE.try_with(|slot| {
+                    if let Ok(mut active) = slot.try_borrow_mut()
+                        && let Some(state) = active.as_mut()
+                        && state.request == request
+                    {
+                        state.most_steps = most;
+                    }
+                });
+            }
+        }
+    }
+    Lowered(ACTIVE.with(|slot| {
+        slot.borrow_mut().as_mut().map(|state| {
+            let most = state.most_steps;
+            state.most_steps = state.steps + most.saturating_sub(state.steps) / FIRST_WAY;
+            (state.request, most)
+        })
+    }))
 }
 
 /// Spends the allowance, so that the next charge refuses.
@@ -1452,6 +1480,7 @@ pub(crate) fn uncharged() -> u64 {
 /// decider's rate, unless the count is closed on this thread.
 #[inline]
 pub(crate) fn count_arithmetic(price: u64) {
+    crate::stop::worked(price);
     ARITHMETIC.with(|count| {
         let mut now = count.get();
         if now.closed == 0 {
@@ -1464,6 +1493,7 @@ pub(crate) fn count_arithmetic(price: u64) {
 /// Counts `times` operations that cost `price` each, as that many calls of
 /// [`count_arithmetic`] do.
 pub(crate) fn count_arithmetic_times(price: u64, times: u64) {
+    crate::stop::worked(price.saturating_mul(times));
     ARITHMETIC.with(|count| {
         let mut now = count.get();
         if now.closed == 0 {

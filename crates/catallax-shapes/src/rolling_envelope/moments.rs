@@ -467,7 +467,9 @@ fn cached_moments<T, K: Clone + PartialEq>(
         // A worker leaves the shared cache unfilled for the writer.
         return Ok(Arc::new(compute()?));
     }
-    let mut known = cache.lock().expect("no panic holds this lock");
+    let mut known = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     #[cfg(feature = "work-span")]
     let span_owner = std::ptr::from_ref(cache) as usize as u64;
     if let Some((key, moments)) = known.as_ref()

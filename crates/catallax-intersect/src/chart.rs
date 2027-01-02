@@ -198,7 +198,10 @@ impl Scalar for Ball {
                 .expect("interval jets have a decider")
                 .enclose_at(x, p)?);
         }
-        let mut cached = cache.balls.lock().expect("trace constant enclosure lock");
+        let mut cached = cache
+            .balls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A hit skips the enclosure's charge, so it waits for the fill.
         #[cfg(feature = "work-span")]
         let span_owner = std::ptr::from_ref(&cache.balls) as usize as u64;

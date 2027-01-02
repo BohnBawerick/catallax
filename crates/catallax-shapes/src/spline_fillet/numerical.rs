@@ -265,12 +265,16 @@ impl Problem {
     ) -> Result<NumericalSpineNode, Refusal> {
         let key = (tau.clone(), seed.map(f64::to_bits));
         let cell = &self.solved[usize::from(!catallax_numbers::shared_caches())];
-        if let Some(node) = cell.lock().expect("solved stations").get(&key) {
+        if let Some(node) = cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
             return Ok(node.clone());
         }
         let node = self.solve_anew(tau, seed, dec)?;
         cell.lock()
-            .expect("solved stations")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, node.clone());
         Ok(node)
     }

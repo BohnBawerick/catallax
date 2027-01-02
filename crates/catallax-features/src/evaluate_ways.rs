@@ -107,6 +107,18 @@ fn made(
             dec,
         )
     };
+    // A way that has another one after it gets a part of the steps, and one that is stopped
+    // there leaves a model that nobody may read.
+    let (kept, mut stopped) = ((fits || goes_on).then(|| model.clone()), false);
+    let exact = || {
+        if kept.is_none() {
+            return exact();
+        }
+        catallax_numbers::first_way(exact).unwrap_or_else(|why| {
+            stopped = true;
+            Err(why)
+        })
+    };
     // What a way that says no has charged is left to the next one.
     let exact = match &step.op {
         // The cap of its tier, which the builders set once they have resolved
@@ -130,6 +142,10 @@ fn made(
         }
         Err(why) => why,
     };
+    if let Some(kept) = kept.filter(|_| stopped) {
+        *model = kept;
+        *changes = Changes::default();
+    }
     if fits {
         let attempt = work().refunded - refunded;
         *changes = Changes::default();

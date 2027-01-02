@@ -27,6 +27,8 @@ pub const CANCELLED: &str = "numbers.cancelled";
 
 /// Ticks between two looks at the clock.
 const LOOK: u32 = 16;
+/// Exact arithmetic between two looks, in units of work: less than a millisecond of it.
+const ARITHMETIC: u32 = 4096;
 
 /// Why a request ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +87,7 @@ impl Scope {
 thread_local! {
     static LEFT: Cell<u32> = const { Cell::new(0) };
     static CHARGES: Cell<u32> = const { Cell::new(0) };
+    static UNITS: Cell<u32> = const { Cell::new(0) };
     /// Whether what a tick unwinds to on this thread takes it for what it is.
     static CAUGHT: Cell<bool> = const { Cell::new(false) };
     static SCOPE: RefCell<Option<Arc<Scope>>> = const { RefCell::new(None) };
@@ -163,22 +166,35 @@ fn look() -> Look {
 pub fn tick() {
     let left = LEFT.get();
     if left == 0 {
-        beat();
+        LEFT.set(LOOK - 1);
+        beat(LOOK);
     } else {
         LEFT.set(left - 1);
     }
 }
 
+/// What the number types call with the price of each operation, charged or not. A unit of it is
+/// a step, so an exact loop that charges nothing ends like one in binary64.
+#[inline]
+pub(crate) fn worked(price: u64) {
+    let units = (UNITS.get()).saturating_add(u32::try_from(price).unwrap_or(u32::MAX).max(1));
+    if units < ARITHMETIC {
+        UNITS.set(units);
+    } else {
+        UNITS.set(0);
+        beat(units);
+    }
+}
+
 #[cold]
-fn beat() {
-    LEFT.set(LOOK - 1);
+fn beat(steps: u32) {
     // A value that is dropped while its thread unwinds may have loops of its own.
     if std::thread::panicking() {
         return;
     }
     let why = match look() {
         Look::Over(why) => why,
-        Look::Go => match crate::operation::step(u64::from(LOOK)) {
+        Look::Go => match crate::operation::step(u64::from(steps)) {
             crate::operation::Step::Go => return,
             crate::operation::Step::Spent => Why::Steps,
             crate::operation::Step::Abandoned => Why::Abandoned,
@@ -218,6 +234,21 @@ pub fn stoppable<T>(
     enter(deadline, cancel, run).map_err(|panic| match panic.downcast::<Stopped>() {
         Ok(stopped) => stopped.0.refusal(),
         Err(panic) => crate::guard::fault(&*panic),
+    })
+}
+
+/// Runs a way to build something that has another way after it. It may go a part of the steps
+/// that the request has left, and `Err` says that it was stopped there: what it was building is
+/// to be dropped, and the other way has the rest. A failed check and the end of the request go
+/// through.
+pub fn first_way<T>(run: impl FnOnce() -> T) -> Result<T, Refusal> {
+    let _part = crate::operation::part_of_steps();
+    if !CAUGHT.get() {
+        return Ok(run());
+    }
+    catch_unwind(AssertUnwindSafe(run)).map_err(|panic| match panic.downcast_ref::<Stopped>() {
+        Some(Stopped(Why::Steps)) => Why::Steps.refusal(),
+        _ => resume_unwind(panic),
     })
 }
 

@@ -147,8 +147,11 @@ impl SpanHull {
     // The piece's controls at a precision, cached for its latest one.
     fn controls(&self, bits: u32, dec: &Decider) -> Result<Option<Controls>, Refusal> {
         // A worker leaves the shared cache unread and unfilled for the writer.
-        let mut cache = catallax_numbers::shared_caches()
-            .then(|| self.controls.lock().expect("no panic holds this lock"));
+        let mut cache = catallax_numbers::shared_caches().then(|| {
+            self.controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         #[cfg(feature = "work-span")]
         let span_owner = std::ptr::from_ref(&self.controls) as usize as u64;
         if let Some((held, controls)) = cache.as_deref().and_then(Option::as_ref)

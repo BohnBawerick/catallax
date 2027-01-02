@@ -743,12 +743,20 @@ impl Program {
 
     fn enclosure(&self, index: usize, work: &mut Work) -> Checked<Ball> {
         let key = (work.precision, index);
-        if let Some(known) = self.enclosures.lock().unwrap().get(&key) {
+        if let Some(known) = self
+            .enclosures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
             work.charge()?;
             return Ok(known.clone());
         }
         let found = work.real(&self.exact[index])?;
-        self.enclosures.lock().unwrap().insert(key, found.clone());
+        self.enclosures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, found.clone());
         Ok(found)
     }
 

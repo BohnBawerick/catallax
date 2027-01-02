@@ -2725,7 +2725,10 @@ pub(crate) fn enclose_root(
     let start = w.used;
     let mut scratch = true;
     let bracket = if own_cache {
-        let cache = root.enclosures.lock().unwrap();
+        let cache = root
+            .enclosures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let allowance = w.policy.max_work.saturating_sub(w.used);
         if let Some(certificate) = cache.get(&p)
             && certificate.cost <= allowance
@@ -2763,7 +2766,10 @@ pub(crate) fn enclose_root(
         lower_sign,
     });
     if own_cache {
-        let mut cache = root.enclosures.lock().unwrap();
+        let mut cache = root
+            .enclosures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if cache.len() == 8 && !cache.contains_key(&p) {
             cache.pop_first();
         }

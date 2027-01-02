@@ -30,8 +30,13 @@ impl RollingEnvelope {
         dec: &Decider,
     ) -> Result<Arc<EnvelopeGrid>, Refusal> {
         // A worker leaves the shared cache unread and unfilled for the writer.
-        let mut cache = catallax_numbers::shared_caches()
-            .then(|| self.data.net.grid.lock().expect("no panic holds this lock"));
+        let mut cache = catallax_numbers::shared_caches().then(|| {
+            self.data
+                .net
+                .grid
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         #[cfg(feature = "work-span")]
         let span_owner = std::ptr::from_ref(&self.data.net.grid) as usize as u64;
         if let Some((key, grid)) = cache.as_deref().and_then(Option::as_ref)

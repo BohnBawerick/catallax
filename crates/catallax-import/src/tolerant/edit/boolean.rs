@@ -3428,7 +3428,11 @@ fn add_curve(
                         ends: [a, b],
                         tol: 0.0,
                     };
-                    let off = aside(piece.middle());
+                    // The two corners are as far from the edge and the curve as their
+                    // tolerances say, and so is what lies between them.
+                    let off = aside(piece.middle())
+                        .max(work.vertices[a].tol)
+                        .max(work.vertices[b].tol);
                     let loose = (0..2).find_map(|side| {
                         let uses = work.reads[side].solid.faces[faces[side]].loops.iter();
                         uses.flatten()

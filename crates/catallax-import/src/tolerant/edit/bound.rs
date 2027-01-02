@@ -85,9 +85,12 @@ pub(crate) fn whole_gap_at(curve: &Curve, range: [f64; 2], surface: &Surface) ->
 /// foot of its middle with how far the piece reaches.
 fn fitted_gap(piece: Vec<Point>, surface: &Surface, enough: f64, tries: &mut u64) -> Option<f64> {
     const MOST: usize = 1024;
+    const ASKED: usize = 8;
     let mut stack = vec![piece];
     let (mut most, mut read) = (0.0f64, 0.0f64);
-    for _ in 0..MOST {
+    // One that is only asked whether it keeps near is cut again by its caller, which
+    // reads far more cheaply than more halves of it would be here.
+    for _ in 0..if enough > 0.0 { ASKED } else { MOST } {
         let Some(piece) = stack.pop() else {
             return Some(most);
         };

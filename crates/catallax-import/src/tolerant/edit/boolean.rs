@@ -1140,7 +1140,11 @@ fn regions(
     // the other way from the face, so the curves do not close there. Only then
     // is the side read again where the directions are, on a curve across the
     // face, which is past the fold a little way out.
-    let closed = |past_fold: bool| -> Result<Split, Refusal> {
+    // Directions are read along each curve from its own end, and the ends at a
+    // corner may be as far apart as the corner is wide. Beside a curve that
+    // touches another that turns them past each other, and only then is each
+    // read from the corner itself.
+    let closed = |past_fold: bool, from_vertex: bool| -> Result<Split, Refusal> {
         let mut next = next.clone();
         for (v, out) in &leave {
             let p = vertices[*v].p;
@@ -1181,7 +1185,7 @@ fn regions(
             };
             let way = |d: Dart, share: f64, n: V| {
                 let [a, b] = from_corner(d, share);
-                tangential(sub(b, a), n)
+                tangential(sub(b, if from_vertex { p } else { a }), n)
             };
             // Every dart that leaves, and the way back along each that arrives.
             let mut all: BTreeSet<Dart> = out.iter().copied().collect();
@@ -1287,9 +1291,11 @@ fn regions(
         }
         Ok((cycles, cycle_of))
     };
-    let (cycles, cycle_of) = match closed(false) {
+    let (cycles, cycle_of) = match closed(false, false) {
         Ok(found) => found,
-        Err(why) => closed(true).map_err(|_| why)?,
+        Err(why) => closed(true, false)
+            .or_else(|_| closed(false, true))
+            .map_err(|_| why)?,
     };
     let used = darts.iter().map(|d| {
         let p = &pieces[d.piece];

@@ -2858,6 +2858,9 @@ fn meet_again(
     // Whether they have been off each other past the corner, and on which
     // hand of the second the first was then.
     let mut parted: Option<bool> = None;
+    // Curves that leave a corner along each other are within a hair beside it, as any two
+    // that touch there are. So lying on each other counts from this far out, in mm.
+    const LAIN: f64 = 1e-2;
     // Whether they have lain on each other anywhere past the corner.
     let mut lain = false;
     while s <= 0.5 {
@@ -2875,7 +2878,7 @@ fn meet_again(
             let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= ON;
             let on = gap.abs() <= ON && (near(STEP) || near(1.0 / STEP));
             let left = gap > 0.0;
-            lain |= gap.abs() <= ON;
+            lain |= gap.abs() <= ON && dist(p, corner) > LAIN;
             // Together again: on each other after they have parted, or on
             // the other hand of each other.
             let again = match parted {

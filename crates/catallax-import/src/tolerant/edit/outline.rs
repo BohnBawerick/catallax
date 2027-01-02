@@ -897,10 +897,21 @@ fn crossings(
         let on = || solid.edges[c.edge].curve.point(c.t);
         c.corner.map_or_else(on, |v| solid.vertices[v].p)
     };
+    // One corner may be where they touch, so the boundaries at a place are counted.
+    let at = |p: V| {
+        let rows = paths.iter().filter(|(row, path)| {
+            path.samples.iter().any(|s| {
+                let edge = &solid.edges[solid.faces_use(*row, s.at).edge];
+                edge.ends
+                    .iter()
+                    .any(|v| dist(solid.vertices[*v].p, p) <= 1e-6)
+            })
+        });
+        rows.count()
+    };
     let touch = one.iter().enumerate().any(|(i, a)| {
-        let far = one[i + 1..].iter();
-        far.filter(|b| b.corner != a.corner || a.corner.is_none())
-            .any(|b| dist(place(a), place(b)) <= 1e-6)
+        let mut far = one[i + 1..].iter();
+        far.any(|b| dist(place(a), place(b)) <= 1e-6) || at(place(a)) > 1
     });
     (!touch).then_some(one)
 }

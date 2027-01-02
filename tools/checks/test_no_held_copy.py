@@ -15,7 +15,7 @@ TYPE = re.compile(
     r"\b(?:struct|enum|union)\s+\w+[^;{(=]*(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\([^;]*\))"
     r"|\btype\s+\w+[^;]*;"
 )
-COPY = re.compile(r"\bEditSolid\b|\bedit::Solid\b")
+COPY = re.compile(r"\bEditSolid\b|\bedit::Solid\b|\bsolid::Solid\b|\bcatallax_edit::Solid\b")
 # The type that a recipe holds, and what none of its fields may be.
 HELD = re.compile(r"\bpub struct StoredSolid \{(.*?)\n\}", re.S)
 WORKED_ON = re.compile(r"\b(?:Solid|EditSolid)\b")
@@ -49,6 +49,8 @@ class NoHeldCopy(unittest.TestCase):
             "enum Kept {\n    Fresh(Arc<EditSolid>),\n}",
             "enum Kept {\n    Own { solid: EditSolid },\n}",
             "struct Body(edit::Solid);",
+            "struct Body(catallax_edit::solid::Solid);",
+            "struct Body {\n    solid: Arc<solid::Solid>,\n}",
             "type Bodies = BTreeMap<StepId, EditSolid>;",
         ):
             self.assertTrue(holders(planted), planted)

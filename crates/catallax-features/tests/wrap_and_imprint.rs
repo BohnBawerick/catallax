@@ -224,6 +224,11 @@ fn a_path_imprints_the_top_of_an_opened_plate() {
         then.extend(corner_off("mark"));
         near("then", built(&then), plate - 24.0);
     }
+    // A path read off a part to four places is a little off a slanted face.
+    let path = json!({"id": "line", "op": "path", "start": ["6", "-9", "6.00004"],
+        "segments": [{"kind": "line", "id": "across", "to": ["6", "9", "6.00004"]}]});
+    let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+    near("off the face", built(&[path, mark]), plate);
 }
 
 const ROD: &[u8] =

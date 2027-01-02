@@ -64,6 +64,7 @@ use super::elementary::{
 use super::path::{Cover, Frame, Path};
 use super::{BITS, gap, interval, q};
 use crate::geometry::{enclose, sign};
+use catallax_numbers::vector::add as sum;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Isometry, Point3, Vector3};
 
@@ -238,9 +239,6 @@ pub(crate) fn basis_of(axis: &Vector3, dec: &mut Decider) -> Result<[Vector3; 2]
         }
     }
     Err(gap("no basis perpendicular to the axis"))
-}
-fn sum(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    std::array::from_fn(|i| &a[i] + &b[i])
 }
 fn scaled(t: &Ball, a: &[Ball; 3]) -> [Ball; 3] {
     std::array::from_fn(|i| t * &a[i])

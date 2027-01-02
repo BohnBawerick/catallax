@@ -5,6 +5,7 @@ mod deviation;
 pub mod scan;
 use crate::Plan;
 use catallax_import::mesh::ClosedMesh;
+use catallax_numbers::vector::cross2 as cross;
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::{BooleanKind, Number, Operation, Pose, Recipe, Step, StepId};
 pub use deviation::{SampledDeviation, Sampling, filled_envelope_control, sampled_deviation};
@@ -83,9 +84,6 @@ fn fail(message: &str) -> Refusal {
 }
 fn id(s: &str) -> StepId {
     StepId::new(s).expect("static id")
-}
-fn cross(a: &[Rational; 2], b: &[Rational; 2]) -> Rational {
-    &a[0] * &b[1] - &a[1] * &b[0]
 }
 fn circle(points: &[P]) -> Result<([Rational; 2], Rational), Refusal> {
     if points.len() < 3 {

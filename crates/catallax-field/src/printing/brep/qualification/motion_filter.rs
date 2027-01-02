@@ -3,6 +3,7 @@
 //! an uncertain pair goes through the Bernstein test.
 
 use catallax_numbers::Interval;
+use catallax_numbers::vector::by_value::cross as cross_i;
 use catallax_shapes::binary64::vector::{V, cross, dot, sub};
 
 type IV = [Interval; 3];
@@ -14,12 +15,6 @@ pub(super) struct Filter {
 
 fn point(x: f64) -> Interval {
     Interval::point(x).expect("finite filter coordinate")
-}
-fn cross_i(a: IV, b: IV) -> IV {
-    std::array::from_fn(|i| {
-        let [j, k] = [(i + 1) % 3, (i + 2) % 3];
-        a[j] * b[k] - a[k] * b[j]
-    })
 }
 fn dot_i(a: IV, b: IV) -> Interval {
     (0..3).fold(point(0.0), |v, i| v + a[i] * b[i])

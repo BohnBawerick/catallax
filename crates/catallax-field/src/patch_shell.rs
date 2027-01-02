@@ -19,6 +19,7 @@
 //! [Checkpoint 2 decisions, section 4.6]: ../../../docs/archive/checkpoints/checkpoint-2-decisions.md
 
 use crate::spline_spine::exact;
+use catallax_numbers::vector::{cross, dot, sub};
 
 pub(crate) mod print_boundary;
 
@@ -72,22 +73,6 @@ const DIRECTIONS: [[(i64, i64); 3]; 8] = [
 ];
 
 type V = [Rational; 3];
-
-fn sub(a: &V, b: &V) -> V {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-
-fn dot(a: &V, b: &V) -> Rational {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
-
-fn cross(a: &V, b: &V) -> V {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
-}
 
 fn point(p: &RPoint3) -> V {
     [p.x.clone(), p.y.clone(), p.z.clone()]

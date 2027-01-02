@@ -22,6 +22,7 @@
 
 use crate::import_step::{rational, rational_sqrt, unsupported};
 use crate::{Face, Location, features::Feature, profile};
+use catallax_numbers::vector::{cross2 as cross, dot, sub};
 use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
 use catallax_recipe::{
     Axis, ElementId, Loop as Sketch, Number, Point2, Point3, Pose, Role, Segment, StepId, Turn,
@@ -34,15 +35,6 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A point of the meridian half-plane: distance from the axis, then height.
 type Pair = [Rational; 2];
 
-fn dot(a: &Pair, b: &Pair) -> Rational {
-    &a[0] * &b[0] + &a[1] * &b[1]
-}
-fn cross(a: &Pair, b: &Pair) -> Rational {
-    &a[0] * &b[1] - &a[1] * &b[0]
-}
-fn sub(a: &Pair, b: &Pair) -> Pair {
-    [&a[0] - &b[0], &a[1] - &b[1]]
-}
 /// A quarter turn counter-clockwise.
 fn left(v: &Pair) -> Pair {
     [-&v[1], v[0].clone()]

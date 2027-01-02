@@ -1,17 +1,7 @@
 //! Exact ray parity checks the producer's outer-shell and cavity ownership.
+use catallax_numbers::vector::{cross, dot, sub};
 use catallax_numbers::{Decider, Rational, Refusal};
 type Point = [Rational; 3];
-fn sub(a: &Point, b: &Point) -> Point {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-fn cross(a: &Point, b: &Point) -> Point {
-    std::array::from_fn(|i| {
-        &(&a[(i + 1) % 3] * &b[(i + 2) % 3]) - &(&a[(i + 2) % 3] * &b[(i + 1) % 3])
-    })
-}
-fn dot(a: &Point, b: &Point) -> Rational {
-    (0..3).fold(Rational::zero(), |sum, i| &sum + &(&a[i] * &b[i]))
-}
 fn inside(
     point: &Point,
     shell: &[[usize; 3]],

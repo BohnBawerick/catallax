@@ -3,6 +3,7 @@
 //! fillets expose their certified contact sectors to the display evaluator;
 //! these caches never replace or widen the feature definition.
 use crate::{Location, geometry, profile};
+use catallax_numbers::vector::{cross2 as cross, sub};
 use catallax_numbers::{Interval, Rational};
 use catallax_recipe::Role;
 use catallax_shapes::{Isometry, RVector3, Vector3};
@@ -10,12 +11,6 @@ use catallax_shapes::{Isometry, RVector3, Vector3};
 type P = [Rational; 2];
 fn q(n: i64) -> Rational {
     Rational::from_i64(n)
-}
-fn cross(a: &P, b: &P) -> Rational {
-    &a[0] * &b[1] - &a[1] * &b[0]
-}
-fn sub(a: &P, b: &P) -> P {
-    [&a[0] - &b[0], &a[1] - &b[1]]
 }
 fn on_segment(p: &P, edge: &profile::Edge) -> bool {
     cross(&sub(p, &edge.start), &sub(&edge.end, &edge.start)).is_zero()

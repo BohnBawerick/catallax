@@ -18,6 +18,7 @@ use catallax_shapes::{Isometry, RPoint3, Rotation};
 
 use crate::Location;
 use crate::metric::{PRECISION, Scalar};
+use catallax_numbers::vector::dot;
 
 #[derive(Clone)]
 pub(crate) struct MeshLeaf {
@@ -44,10 +45,6 @@ fn frame_error() -> Refusal {
         "import.mesh-pose",
         "a mesh pose must be an exact rational rigid motion",
     )
-}
-
-fn dot(a: &[Rational; 3], b: &[Rational; 3]) -> Rational {
-    &(&a[0] * &b[0]) + &(&(&a[1] * &b[1]) + &(&a[2] * &b[2]))
 }
 
 fn apply(m: &[[Rational; 3]; 3], v: &[Rational; 3]) -> [Rational; 3] {

@@ -1,6 +1,7 @@
 //! Field trim predicates over validated recipe loops. Validation stays in features.
 
 use crate::Location;
+pub(crate) use catallax_numbers::vector::{cross2 as cross, dot, sub};
 use catallax_numbers::{
     Decider, Integer, Outcome, Rational, Real, Refusal, Sign, StrictSign, UPoly,
 };
@@ -92,15 +93,6 @@ fn root_sign(a: &Real, b: &Real, d: &Real, dec: &mut Decider) -> Result<Sign, Re
         Sign::Negative => sb,
         Sign::Zero => Sign::Zero,
     })
-}
-pub(crate) fn sub(a: &P, b: &P) -> P {
-    [&a[0] - &b[0], &a[1] - &b[1]]
-}
-pub(crate) fn cross(a: &P, b: &P) -> Rational {
-    &a[0] * &b[1] - &a[1] * &b[0]
-}
-pub(crate) fn dot(a: &P, b: &P) -> Rational {
-    &a[0] * &b[0] + &a[1] * &b[1]
 }
 pub(crate) fn real(p: &P) -> X {
     p.clone().map(Real::from)

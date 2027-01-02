@@ -10,6 +10,7 @@ use crate::{
     FaceId,
     display::{Mesh, Options, Triangle},
 };
+use catallax_numbers::vector::by_value::cross as cross_interval;
 
 struct Sample {
     position: [f64; 3],
@@ -314,8 +315,4 @@ impl Builder<'_> {
         }
         Ok(())
     }
-}
-
-fn cross_interval(a: [Interval; 3], b: [Interval; 3]) -> [Interval; 3] {
-    std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
 }

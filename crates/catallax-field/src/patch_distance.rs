@@ -37,6 +37,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+use catallax_numbers::vector::cross;
 use catallax_numbers::{Decider, Interval, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{RPoint3, RationalPatch};
 
@@ -649,14 +650,6 @@ enum Root {
 /// units in the last place of a dyadic line of the span, and a ray in
 /// another direction decides.
 const CROSSING_DEPTH: u32 = 40;
-
-fn cross(a: &[Rational; 3], b: &[Rational; 3]) -> [Rational; 3] {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
-}
 
 /// Halves a tensor Bernstein net of the given degrees, u-major, along `v`
 /// or along `u`, by de Casteljau's algorithm at one half.

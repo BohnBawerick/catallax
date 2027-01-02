@@ -1,6 +1,7 @@
 //! Complete oriented boundary moments of a rectangle intersected with disks.
 use super::{Circle, Counter, q};
 use crate::geometry;
+use catallax_numbers::vector::{cross2 as cross, dot};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use std::cmp::Ordering;
 
@@ -27,12 +28,6 @@ fn offset(point: &Point, circle: &Circle) -> Point {
         &point[0] - &r(&circle.centre[0]),
         &point[1] - &r(&circle.centre[1]),
     ]
-}
-fn cross(a: &Point, b: &Point) -> Real {
-    &a[0] * &b[1] - &a[1] * &b[0]
-}
-fn dot(a: &Point, b: &Point) -> Real {
-    &a[0] * &b[0] + &a[1] * &b[1]
 }
 fn half(v: &Point, dec: &mut Decider) -> Result<bool, Refusal> {
     Ok(match sign(&v[1], dec)? {

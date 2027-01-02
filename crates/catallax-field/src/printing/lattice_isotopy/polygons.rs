@@ -5,6 +5,7 @@
 
 use super::{Box3, Budget, Model, Point, Support, q, refusal};
 use crate::Instruction;
+use catallax_numbers::vector::{cross, dot, sub as difference};
 use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
 use catallax_recipe::BooleanKind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,19 +15,6 @@ mod regions;
 type Polygon = Vec<Point>;
 type Triangles = (Vec<Point>, Vec<[usize; 3]>);
 
-fn difference(a: &Point, b: &Point) -> Point {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-fn dot(a: &Point, b: &Point) -> Rational {
-    (0..3).fold(q(0), |sum, i| &sum + &(&a[i] * &b[i]))
-}
-fn cross(a: &Point, b: &Point) -> Point {
-    std::array::from_fn(|i| {
-        let j = (i + 1) % 3;
-        let k = (i + 2) % 3;
-        &(&a[j] * &b[k]) - &(&a[k] * &b[j])
-    })
-}
 fn nonzero(p: &Point) -> bool {
     p.iter().any(|v| !v.is_zero())
 }

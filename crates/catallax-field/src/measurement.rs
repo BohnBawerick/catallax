@@ -12,6 +12,7 @@ use catallax_shapes::{
 use catallax_topology::{FaceId, Loop, Model};
 
 pub use crate::offset_spline::{OffsetSweepMeasurement, measure_elliptic_offset_sweep};
+use catallax_numbers::vector::dot;
 
 const BITS: u32 = 128;
 
@@ -146,9 +147,6 @@ fn unit(v: &Vector3, dec: &Decider) -> Result<[Ball; 3], Refusal> {
         dec.enclose_at(&(&v.y / &length), BITS)?,
         dec.enclose_at(&(&v.z / &length), BITS)?,
     ])
-}
-fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
-    &a[0] * &b[0] + &a[1] * &b[1] + &a[2] * &b[2]
 }
 fn relative(p: &[Ball; 3], origin: &[Ball; 3]) -> [Ball; 3] {
     std::array::from_fn(|i| &p[i] - &origin[i])

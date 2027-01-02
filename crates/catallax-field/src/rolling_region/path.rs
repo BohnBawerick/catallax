@@ -23,6 +23,7 @@ use std::collections::BinaryHeap;
 
 use super::{BITS, DEPTH, PANELS, Relation, gap, interval, q};
 use crate::geometry::{enclose, sign};
+use catallax_numbers::vector::{cross, dot, sub};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::Point3;
 
@@ -162,19 +163,6 @@ pub struct Answer {
     pub distance: Range,
 }
 
-fn sub(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
-fn cross(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
-}
 pub(super) fn squared(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
     let d = sub(a, b);
     dot(&d, &d)

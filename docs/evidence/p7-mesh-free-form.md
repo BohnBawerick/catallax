@@ -59,11 +59,13 @@ These come from public collections. They are not in the repository. Each was sca
 
 The three that became solids took a cut and a hole, and OpenCASCADE read all six files as valid. At 0.5 mm only Geographos became one, with 25 spline faces, and at 0.3 mm none of the seven tried did.
 
-Sources: the asteroids are from [NASA 3D Resources](https://github.com/nasa/NASA-3D-Resources), "free and without copyright". Spot is by Keenan Crane, [CC0](https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/).
+Three more meshes could not be fitted at all. A sculpted ogre and the meteorite Block Island have open edges, and the asteroid Vesta has 398,174 triangles.
+
+Sources: the asteroids are from [NASA 3D Resources](https://github.com/nasa/NASA-3D-Resources), "free and without copyright". Spot and the ogre are by Keenan Crane, [CC0](https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/).
 
 ## Limits
 
-- A mesh whose skin is rough at the size of its own triangles stays flat, unless the tolerance is well above that roughness. Half of the scans above show it.
+- A mesh whose skin is rough at the size of its own triangles stays flat, unless the tolerance is well above that roughness. Mithra, Golevka, 1996 HW1 and Spot stayed flat at 2 mm.
 - The tolerance has to be several times the chord error of the mesh. A part drawn at 0.03 mm did not fit at 0.05 mm and did at 0.1 mm.
 - One piece that fails takes its whole area with it. A scan is often one area.
 - The faces do not meet quite smoothly. OpenCASCADE compared their normals at 201 points of every smooth edge. In the twelve parts of known shape the median turn is at most 0.03 degrees and the largest 1.1. In the six solids from scans the median is 0.5 to 0.9 degrees and 1 point in 20 turns by more than 3 to 7. Single places turn by 15 to 87 degrees, so a scan can show a crease there.

@@ -501,8 +501,9 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
 
 const OUTSIDE: &str = "a hole of a face lies outside the boundary that goes round the face";
 
-/// The farthest that a straight edge is moved to clear a hole that touches it, in mm.
-const TUCKED: f64 = 1e-7;
+/// The farthest that a straight edge is moved to clear a hole that touches it, in mm:
+/// the rounding of a turned body. A hole that is farther past is refused.
+const TUCKED: f64 = 5e-10;
 
 /// Moves each straight edge of a plane face that a hole passes by a hair out to where
 /// the hole reaches, with the corners at its ends. A body turned into rounded numbers

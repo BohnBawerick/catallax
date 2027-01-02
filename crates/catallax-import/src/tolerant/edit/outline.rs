@@ -1076,10 +1076,65 @@ fn draw_to(solid: &mut Solid, edge: usize, point: V) {
     }
 }
 
+/// A closed spline patch of a face that is cut no more, taken from another of its lines
+/// on where the face lies across its border and leaves a gap elsewhere. A spline has no
+/// parameters past its limits, so a boundary over the border would jump to the other side
+/// of the patch.
+fn off_border(solid: &Solid, face: usize, mut surface: Surface) -> Surface {
+    for way in 0..2 {
+        let (Surface::Patch(patch), Some(turn)) = (&surface, surface.turns()[way]) else {
+            continue;
+        };
+        // A patch with a pole is read round it, and taken from another line it is not.
+        if !collapsed(patch).is_empty() {
+            continue;
+        }
+        let (start, near) = (patch.domain()[way][0], 1e-6 * turn);
+        // What each edge covers of a turn: where it starts after the border, and how far
+        // it goes on.
+        let mut covered: Vec<[f64; 2]> = Vec::new();
+        for u in solid.faces[face].loops.iter().flatten() {
+            let e = &solid.edges[u.edge];
+            let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0;
+            let mut places = (0..=48).map(|k| surface.foot(e.curve.point(at(k)), None).uv[way]);
+            let Some(first) = places.next() else { continue };
+            let (mut last, mut low, mut high) = (first, first, first);
+            for next in places {
+                last += (next - last + 0.5 * turn).rem_euclid(turn) - 0.5 * turn;
+                (low, high) = (low.min(last), high.max(last));
+            }
+            let from = (low - start).rem_euclid(turn);
+            let from = if from > turn - near { 0.0 } else { from };
+            covered.push([from, from + high - low]);
+        }
+        if covered.iter().all(|[_, to]| *to <= turn + near) {
+            continue;
+        }
+        // The widest gap that the edges leave. The first of them is there again a turn on.
+        covered.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut gap = [0.0; 2];
+        let mut to = covered.iter().fold(0.0f64, |far, x| far.max(x[1])) - turn;
+        for [from, end] in &covered {
+            if from - to > gap[1] - gap[0] {
+                gap = [to, *from];
+            }
+            to = to.max(*end);
+        }
+        if gap[1] - gap[0] > 4.0 * near {
+            let cut = start + (0.5 * (gap[0] + gap[1])).rem_euclid(turn);
+            surface = Surface::Patch(patch.rolled(way, cut));
+        }
+    }
+    surface
+}
+
 /// The surface of a face that is cut no more, turned about its axis where the face lies
 /// across its first line and leaves another free. Read plainly, OpenCASCADE puts some
 /// paths of such a face a turn away from the others, and its boundary is open there.
 pub(super) fn off_first_line(solid: &Solid, face: usize, surface: Surface) -> Surface {
+    if matches!(surface, Surface::Patch(_)) {
+        return off_border(solid, face, surface);
+    }
     let frame = match &surface {
         Surface::Cylinder { f, .. }
         | Surface::Cone { f, .. }
@@ -2007,46 +2062,62 @@ fn walks(
             let n = f.surface.foot(at, None).normal;
             if f.same { n } else { mul(n, -1.0) }
         };
-        let lost = || untraced("an edge of a face has no direction at its corner", at);
-        let mut on: Vec<V> = Vec::with_capacity(leave.len());
-        for l in &leave {
-            on.push(heading(solid, n, uses[*l], false, reach).ok_or_else(lost)?);
-        }
-        let mut taken = vec![false; leave.len()];
-        for a in arrive {
-            let back = heading(solid, n, uses[a], true, reach).ok_or_else(lost)?;
-            // The face lies from the way on, anticlockwise, to the way back.
-            let mut best: Option<(f64, usize)> = None;
-            let mut second = f64::INFINITY;
-            for (k, l) in leave.iter().enumerate() {
-                let mut wide = turn(n, on[k], back).rem_euclid(full);
-                if wide <= 1e-9 || wide >= full - 1e-9 {
-                    if !both_ways(solid, uses[a], uses[*l]) {
-                        return Err(untraced(
-                            "two boundaries of a face leave a corner along each other",
-                            at,
-                        ));
-                    }
-                    // A line travelled both ways is turned back along last.
-                    wide = full;
-                }
-                match best {
-                    Some((least, _)) if wide >= least => second = second.min(wide),
-                    _ => {
-                        second = best.map_or(second, |b| b.0);
-                        best = Some((wide, k));
-                    }
-                }
-            }
-            let (least, k) = best.expect("a corner with departures");
-            if second - least <= 1e-9 || taken[k] {
-                return Err(untraced(
+        let paired = |reach: f64| -> Result<Vec<(usize, usize)>, Refusal> {
+            let lost = || untraced("an edge of a face has no direction at its corner", at);
+            let along = || {
+                untraced(
                     "two boundaries of a face leave a corner along each other",
                     at,
-                ));
+                )
+            };
+            let mut on: Vec<V> = Vec::with_capacity(leave.len());
+            for l in &leave {
+                on.push(heading(solid, n, uses[*l], false, reach).ok_or_else(lost)?);
             }
-            taken[k] = true;
-            next[a] = Some(leave[k]);
+            let mut taken = vec![false; leave.len()];
+            let mut pairs = Vec::with_capacity(arrive.len());
+            for &a in &arrive {
+                let back = heading(solid, n, uses[a], true, reach).ok_or_else(lost)?;
+                // The face lies from the way on, anticlockwise, to the way back.
+                let mut best: Option<(f64, usize)> = None;
+                let mut second = f64::INFINITY;
+                for (k, l) in leave.iter().enumerate() {
+                    let mut wide = turn(n, on[k], back).rem_euclid(full);
+                    if wide <= 1e-9 || wide >= full - 1e-9 {
+                        if !both_ways(solid, uses[a], uses[*l]) {
+                            return Err(along());
+                        }
+                        // A line travelled both ways is turned back along last.
+                        wide = full;
+                    }
+                    match best {
+                        Some((least, _)) if wide >= least => second = second.min(wide),
+                        _ => {
+                            second = best.map_or(second, |b| b.0);
+                            best = Some((wide, k));
+                        }
+                    }
+                }
+                let (least, k) = best.expect("a corner with departures");
+                if second - least <= 1e-9 || taken[k] {
+                    return Err(along());
+                }
+                taken[k] = true;
+                pairs.push((a, leave[k]));
+            }
+            Ok(pairs)
+        };
+        // An edge that bends may cross another before the reach, and the two then stand the
+        // other way round there than at the corner. Where the reach tells no order, less
+        // of each edge is looked at.
+        let pairs = paired(reach).or_else(|first| {
+            [8.0, 64.0, 512.0]
+                .into_iter()
+                .find_map(|part| paired(reach / part).ok())
+                .ok_or(first)
+        })?;
+        for (a, l) in pairs {
+            next[a] = Some(l);
         }
     }
     let mut done = vec![false; uses.len()];
@@ -2073,7 +2144,6 @@ fn walks(
     Ok(loops)
 }
 
-/// Cuts the faces open as planned.
 /// A stretch of a closed spline in the curve's own parameters: the places of a line round a
 /// face are counted from wherever the first crossing is, and a curve read past its
 /// parameters goes on straight. A stretch over the curve's start is taken from the curve
@@ -2097,6 +2167,7 @@ fn within_the_curve(line: &Arc<Curve>, range: [f64; 2]) -> (Arc<Curve>, [f64; 2]
     (Arc::new(Curve::Spline(own)), [begin, begin + (to - from)])
 }
 
+/// Cuts the faces open as planned.
 fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
     // Every edge is cut at its crossings first, so that no cut moves a place
     // another plan found.

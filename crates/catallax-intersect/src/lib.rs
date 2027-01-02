@@ -954,7 +954,20 @@ pub fn trace(
     to: Option<PointId>,
     dec: &mut Decider,
 ) -> Answered<CurveTrace> {
-    arc::trace(geom, c, from, to, dec)
+    arc::trace(geom, c, from, to, None, dec)
+}
+
+/// [`trace`] for an edge of a body with tolerances: a corner off a spline by no more than
+/// `within` millimetres ends the arc at the nearest point of the spline.
+pub fn trace_within(
+    geom: &GeomStore,
+    c: CurveId,
+    from: Option<PointId>,
+    to: Option<PointId>,
+    within: Option<&catallax_numbers::Rational>,
+    dec: &mut Decider,
+) -> Answered<CurveTrace> {
+    arc::trace(geom, c, from, to, within, dec)
 }
 
 /// Exact normal-offset profile quarter at an axial coordinate of its original

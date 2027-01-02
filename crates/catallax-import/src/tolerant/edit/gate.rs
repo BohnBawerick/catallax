@@ -52,7 +52,7 @@ use crate::geometry_source::{
 use crate::mesh::bvh::Bvh;
 use crate::tolerant::gaps::EdgeGap;
 use crate::tolerant::opened::OpenedStep;
-use crate::tolerant::plain::{Held, Meter, PlainReader, PlainSurface};
+use crate::tolerant::plain::{Held, Meter, PlainCurve, PlainReader, PlainSurface};
 use crate::tolerant::reading::{self, FileSource};
 
 fn failed(detail: impl Into<String>) -> Refusal {
@@ -1081,6 +1081,8 @@ fn outlines(
         // give, has no second view. An edge that is one point has no curve
         // to read: the boundary goes along a side of the parameters there.
         let mut rows: Vec<Vec<(Flat, [f64; 2], bool)>> = Vec::new();
+        // For each curve, its edge's own curve in space and the stretch of it.
+        let mut space_rows: Vec<Vec<(Arc<PlainCurve>, [f64; 2])>> = Vec::new();
         // For each curve that is a seam's, the parameter its two copies are
         // apart in, in the rows' order.
         let mut seams: Vec<Vec<Option<usize>>> = Vec::new();
@@ -1114,6 +1116,7 @@ fn outlines(
             let mut seam_row = Vec::new();
             let mut corner_row = Vec::new();
             let mut twice_row = Vec::new();
+            let mut space_row = Vec::new();
             let count = boundary.edges.len();
             for n in 0..count {
                 // A boundary the file turns round is travelled from its last
@@ -1278,6 +1281,8 @@ fn outlines(
                     }
                 }
                 row.push((flat, [low.min(high), low.max(high)], along));
+                let [from, to] = between;
+                space_row.push((space, [from.min(to), from.max(to)]));
                 seam_row.push(seam);
                 corner_row.push(loose);
                 twice_row.push(used.get(&usage.edge).is_some_and(|n| *n > 1));
@@ -1287,11 +1292,40 @@ fn outlines(
                 seams.push(seam_row);
                 corner_rows.push(corner_row);
                 twice_rows.push(twice_row);
+                space_rows.push(space_row);
             }
         }
         if !whole || rows.is_empty() {
             continue;
         }
+        // The place "s" of the way along an edge's own curve in space, from the corner the
+        // boundary leaves it at, or with "back" from the one it arrives at.
+        let along = |r: usize, c: usize, back: bool, meter: &mut Meter, s: f64| {
+            let (curve, [low, high]) = &space_rows[r][c];
+            let s = if rows[r][c].2 != back { s } else { 1.0 - s };
+            curve.point(low + (high - low) * s, meter).0
+        };
+        // Whether that reader repairs a crossing of the curves "c" and "n" of a boundary,
+        // one after the other, "at" so far along each.
+        let beside = |r: usize, c: usize, n: usize, at: [f64; 2], meter: &mut Meter| {
+            let count = rows[r].len();
+            [(c, n, at), (n, c, [at[1], at[0]])]
+                .into_iter()
+                .filter(|(before, after, _)| (before + 1) % count == *after)
+                .any(|(before, after, [on_before, on_after])| {
+                    let (mut own, mut other) = (Meter::default(), Meter::default());
+                    let mut first = |s: f64| along(r, after, false, &mut own, s);
+                    let mut second = |s: f64| along(r, before, true, &mut other, s);
+                    let corner = first(0.0);
+                    let repaired = reader_repairs(
+                        corner,
+                        [(&mut first, on_after), (&mut second, 1.0 - on_before)],
+                    );
+                    meter.merge(own);
+                    meter.merge(other);
+                    repaired
+                })
+        };
         // A curve's place at a part of the way along the boundary's stretch
         // of it.
         let reading = |(flat, [low, high], along): &(Flat, [f64; 2], bool), s: f64| {
@@ -1664,8 +1698,8 @@ fn outlines(
                 }
                 let (fine, others) = (finer(*row, *k, *a), finer(*other, *n, *b));
                 let mut crosses = false;
-                for x in fine.windows(2) {
-                    for y in others.windows(2) {
+                for (i, x) in fine.windows(2).enumerate() {
+                    for (j, y) in others.windows(2).enumerate() {
                         if !crossing([x[0], x[1]], [y[0], y[1]]) {
                             continue;
                         }
@@ -1677,11 +1711,20 @@ fn outlines(
                         let from = [y[0][0] - x[0][0], y[0][1] - x[0][1]];
                         let s = (from[0] * e[1] - from[1] * e[0]) / (d[0] * e[1] - d[1] * e[0]);
                         let p = at([x[0][0] + s * d[0], x[0][1] + s * d[1]], &mut meter);
-                        let corner = corners(*k, *a)
+                        let mut forgiven = corners(*k, *a)
                             .into_iter()
                             .chain(corners(*n, *b))
                             .any(|uv| dist(at(uv, &mut meter), p) <= allow);
-                        crosses |= !corner;
+                        // Two curves one after the other that cross beside their corner.
+                        let stretch = [*k % READINGS, *n % READINGS];
+                        if !forgiven && row == other && stretch.iter().all(|k| *k < READINGS - 1) {
+                            let u = (from[0] * d[1] - from[1] * d[0]) / (d[0] * e[1] - d[1] * e[0]);
+                            let on = [(stretch[0], i, s), (stretch[1], j, u)]
+                                .map(|(k, part, s)| (k as f64 + (part as f64 + s) / 8.0) / last);
+                            let [c, n] = [*k / READINGS, *n / READINGS];
+                            forgiven = c != n && beside(*row, c, n, on, &mut meter);
+                        }
+                        crosses |= !forgiven;
                     }
                 }
                 if crosses {
@@ -1717,10 +1760,22 @@ fn outlines(
                     (&before.0.0, &after.0.0),
                     (Flat::Line { .. }, Flat::Line { .. })
                 );
-                let (followed, found) =
-                    meet_again(&leaving, &arriving, closed_form, &mut |uv: [f64; 2]| {
-                        at(uv, &mut meter)
-                    });
+                // The two edges in space, each from the corner.
+                let (mut own, mut other) = (Meter::default(), Meter::default());
+                let (followed, found) = meet_again(
+                    &leaving,
+                    &arriving,
+                    closed_form,
+                    &mut |uv: [f64; 2]| at(uv, &mut meter),
+                    &mut |s, t| {
+                        let mut first = |s: f64| along(r, next, false, &mut own, s);
+                        let mut second = |s: f64| along(r, c, true, &mut other, s);
+                        let corner = first(0.0);
+                        reader_repairs(corner, [(&mut first, s), (&mut second, t)])
+                    },
+                );
+                own.charge(dec).map_err(super::from_import)?;
+                other.charge(dec).map_err(super::from_import)?;
                 if followed {
                     dec.charge_work(32)?;
                 }
@@ -2722,6 +2777,7 @@ fn meet_again(
     b: &dyn Fn(f64) -> [f64; 2],
     closed_form: bool,
     space: &mut dyn FnMut([f64; 2]) -> V,
+    repaired: &mut dyn FnMut(f64, f64) -> bool,
 ) -> (bool, Option<V>) {
     /// How near two curves are on each other for that check.
     const ON: f64 = 1e-10;
@@ -2802,6 +2858,9 @@ fn meet_again(
     // Whether they have been off each other past the corner, and on which
     // hand of the second the first was then.
     let mut parted: Option<bool> = None;
+    // Whether they have been apart anywhere on the way by more than that reader can tell.
+    // Two that never are lie on each other to it, for however far.
+    let mut told_apart = false;
     while s <= 0.5 {
         let uv = a(s);
         let (t, gap) = nearest(uv, guess);
@@ -2826,10 +2885,14 @@ fn meet_again(
             if again {
                 let straight =
                     bow(space(a(0.5 * s)), p) <= STRAIGHT && bow(space(b(0.5 * t)), q) <= STRAIGHT;
-                if (on && closed_form) || !straight {
+                // A crossing of two curves that it has told apart is what that reader
+                // repairs before it checks. Two that lay on each other all the way are
+                // kept refused: measured, its check does not take them.
+                if (on && closed_form) || (!straight && (on || !told_apart || !repaired(s, t))) {
                     return (true, Some(p));
                 }
             }
+            told_apart |= dist(p, space(b(t))) > CORNER;
             // A place that is forgiven is as the corner: they part anew.
             parted = (!on).then_some(left);
             if dist(p, q) > TOLD {
@@ -2839,6 +2902,35 @@ fn meet_again(
         s *= STEP;
     }
     (true, None)
+}
+
+/// Whether OpenCASCADE's reader repairs a place where two edges that leave one corner
+/// cross, before it checks the boundary ("ShapeFix_Wire::FixIntersectingEdges", read in
+/// its source). It widens the two edges and their corners to as far as each edge's curve in
+/// space gets from the straight way between the corner and the crossing, and half the gap
+/// there, where that is less than the way itself and than the widest tolerance it gives,
+/// 1 mm. What is widened so, its check then takes for the corner's.
+///
+/// Each edge is given from the corner (0) to its other end (1), and the crossing is "to"
+/// of the way along it.
+fn reader_repairs(corner: V, edges: [(&mut dyn FnMut(f64) -> V, f64); 2]) -> bool {
+    /// The widest tolerance that reader gives in repairing.
+    const WIDEST: f64 = 1.0;
+    let [(a, s), (b, t)] = edges;
+    let (p, q) = (a(s), b(t));
+    let (crossing, half) = (mid(p, q), 0.5 * dist(p, q));
+    let Some(way) = unit(sub(crossing, corner)) else {
+        return true;
+    };
+    let away = dist(crossing, corner);
+    let narrow = |edge: &mut dyn FnMut(f64) -> V, to: f64| {
+        (1..=16).all(|k| {
+            let aside = cross(sub(edge(to * f64::from(k) / 16.0), corner), way);
+            let bow = dot(aside, aside).sqrt();
+            bow < away && half + bow < WIDEST
+        })
+    };
+    narrow(a, s) && narrow(b, t)
 }
 
 /// On a plane a reader makes the curves in the parameters from the edges
@@ -2873,10 +2965,24 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
             let closed_form = [before, after]
                 .iter()
                 .all(|u| !matches!(*solid.edges[u.edge].curve, super::geom::Curve::Spline(_)));
-            let (followed, found) =
-                meet_again(&leaving, &arriving, closed_form, &mut |uv: [f64; 2]| {
-                    frame.point([uv[0], uv[1], 0.0])
-                });
+            let along = |edge: usize, starts: bool| {
+                let e = &solid.edges[edge];
+                let [low, high] = e.range;
+                let (near, far) = if starts { (low, high) } else { (high, low) };
+                move |s: f64| e.curve.point(near + (far - near) * s)
+            };
+            let mut first = along(after.edge, after.forward);
+            let mut second = along(before.edge, !before.forward);
+            let (followed, found) = meet_again(
+                &leaving,
+                &arriving,
+                closed_form,
+                &mut |uv: [f64; 2]| frame.point([uv[0], uv[1], 0.0]),
+                &mut |s, t| {
+                    let corner = first(0.0);
+                    reader_repairs(corner, [(&mut first, s), (&mut second, t)])
+                },
+            );
             if followed {
                 dec.charge_work(32)?;
             }
@@ -3715,10 +3821,13 @@ mod tests {
             let angle = std::f64::consts::PI - 0.5 * s;
             [apart + 2.0 * angle.cos(), 2.0 * angle.sin()]
         };
-        let (followed, found) =
-            super::meet_again(&first, &second, closed_form, &mut |uv: [f64; 2]| {
-                [uv[0], uv[1], 0.0]
-            });
+        let (followed, found) = super::meet_again(
+            &first,
+            &second,
+            closed_form,
+            &mut |uv: [f64; 2]| [uv[0], uv[1], 0.0],
+            &mut |_, _| false,
+        );
         (followed, found.is_some())
     }
 
@@ -3735,6 +3844,24 @@ mod tests {
         assert!((low - 6.0).abs() < 1e-12 && (high - 6.5).abs() < 1e-12);
         let [low, high] = super::own_turn([7.0, 7.5], None);
         assert!((low - 7.0).abs() < 1e-12 && (high - 7.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_crossing_is_repaired_where_both_edges_bow_less_than_it_is_far() {
+        // A straight edge and one that leaves along it, bows off and comes back to cross it.
+        let mut straight = |s: f64| [s, 0.0, 0.0];
+        let mut bent = |s: f64| [s, 0.01 * s * (1.0 - s), 0.0];
+        assert!(super::reader_repairs(
+            [0.0; 3],
+            [(&mut straight, 1.0), (&mut bent, 1.0)]
+        ));
+        // One that goes a long way round to end beside the corner bows more than it is far.
+        let mut straight = |s: f64| [0.1 * s, 0.0, 0.0];
+        let mut round = |s: f64| [0.1 * s, (std::f64::consts::PI * s).sin(), 0.0];
+        assert!(!super::reader_repairs(
+            [0.0; 3],
+            [(&mut straight, 1.0), (&mut round, 1.0)]
+        ));
     }
 
     #[test]
@@ -3755,11 +3882,11 @@ mod tests {
         let slant = |s: f64| [s * 5f64.to_radians().cos(), s * 5f64.to_radians().sin()];
         let mut space = |uv: [f64; 2]| [uv[0], uv[1], 0.0];
         assert_eq!(
-            super::meet_again(&along, &up, true, &mut space),
+            super::meet_again(&along, &up, true, &mut space, &mut |_, _| false),
             (false, None)
         );
         assert_eq!(
-            super::meet_again(&along, &slant, true, &mut space),
+            super::meet_again(&along, &slant, true, &mut space, &mut |_, _| false),
             (true, None)
         );
         // A fitted curve that leaves a circle's corner at a small angle and
@@ -3767,7 +3894,8 @@ mod tests {
         // way there.
         let round = |s: f64| [2.0 * (0.5 * s).cos(), 2.0 * (0.5 * s).sin()];
         let back = |s: f64| [2.0 + 0.25 * s * s - 1.5e-3 * s, s];
-        let (followed, found) = super::meet_again(&round, &back, false, &mut space);
+        let (followed, found) =
+            super::meet_again(&round, &back, false, &mut space, &mut |_, _| false);
         assert!(followed && found.is_some());
         // A line whose corner is a little inside a circle's end crosses it once, at an
         // angle of 2.8 degrees, a millionth of a millimetre up, as in public part
@@ -3781,13 +3909,15 @@ mod tests {
                     3.0 * (angle.cos() - 0.048f64.cos()) + inside,
                 ]
             };
-            let (followed, found) = super::meet_again(&along, &arc, true, &mut space);
+            let (followed, found) =
+                super::meet_again(&along, &arc, true, &mut space, &mut |_, _| false);
             assert!(followed && found.is_none(), "{inside:e}: {found:?}");
         }
         // A curve that winds round a line by a thousandth of a micron crosses
         // it again and again, and is not straight between.
         let wound = |s: f64| [s, 1e-6 * (2000.0 * s).sin()];
-        let (followed, found) = super::meet_again(&along, &wound, false, &mut space);
+        let (followed, found) =
+            super::meet_again(&along, &wound, false, &mut space, &mut |_, _| false);
         assert!(followed && found.is_some());
     }
 

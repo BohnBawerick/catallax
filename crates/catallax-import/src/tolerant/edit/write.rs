@@ -676,6 +676,33 @@ fn trace(
             }
         }
     }
+    // Readings at an end of a path on a border where its patch meets itself are on both of
+    // that border's sides. They are taken on the side the path goes on from.
+    if let Some(patch) = patch {
+        for back in [false, true] {
+            for i in (0..2).filter(|i| closed[*i]) {
+                let [low, high] = patch.domain()[i];
+                let turn = high - low;
+                let on = |x: f64| (x - low).abs().min((high - x).abs()) <= 1e-6 * turn;
+                let count = path.len();
+                let from_end = |k: usize| if back { count - 1 - k } else { k };
+                let Some(clear) = (0..count).find(|k| !on(path[from_end(*k)].1[i])) else {
+                    continue;
+                };
+                let next = path[from_end(clear)].1[i];
+                for k in 0..clear {
+                    let here = &mut path[from_end(k)].1[i];
+                    if (next - *here).abs() > 0.5 * turn {
+                        *here = if (*here - low).abs() < (high - *here).abs() {
+                            high
+                        } else {
+                            low
+                        };
+                    }
+                }
+            }
+        }
+    }
     if !u.forward {
         path.reverse();
     }

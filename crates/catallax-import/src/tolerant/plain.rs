@@ -80,6 +80,10 @@ impl Meter {
         self.0 = self.0.saturating_add(price);
         operation_work_left().is_none_or(|left| self.0 / 64 <= left)
     }
+    /// Takes over what another has counted.
+    pub(super) fn merge(&mut self, other: Meter) {
+        self.0 = self.0.saturating_add(other.0);
+    }
     /// Charges the whole units and keeps the rest.
     pub(super) fn charge(&mut self, dec: &mut Decider) -> Result<(), Error> {
         let units = self.0 / 64;

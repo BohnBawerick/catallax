@@ -3,7 +3,7 @@
 //! The reader of a file and the check of a written result measure every edge
 //! against its faces. This keeps what they found and measures nothing.
 
-pub use super::edit::solid::Gap;
+pub use catallax_edit::solid::Gap;
 
 /// The widest gap between an edge and one of its faces.
 #[derive(Clone, Debug, PartialEq)]

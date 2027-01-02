@@ -20,6 +20,7 @@
 //! that no two faces pass through each other away from their edges.
 
 use std::collections::{BTreeMap, BTreeSet};
+use weigh::Weighs as _;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, OriginPattern, Role, StepId};
@@ -28,52 +29,26 @@ use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, nume
 
 use super::opened::OpenedStep;
 
-mod apart;
-mod blend;
-mod boolean;
-mod bound;
-mod chart;
-mod check;
-pub(crate) mod close;
-mod corner;
-mod draft;
-mod draft_check;
-mod drill;
-pub(super) mod fitted;
 mod gate;
-pub(super) mod geom;
 mod halve;
 mod iges;
-mod level;
-mod lists;
-mod lumps;
-mod mark;
 mod model;
-mod outline;
-mod parts;
-mod profile;
-mod push;
-mod roll;
-mod roots;
-mod seam;
-mod section;
-mod series;
-mod sheet;
-pub(crate) mod sides;
-pub(super) mod solid;
-mod split;
-mod start;
 mod steps;
-mod strip;
-mod swept;
 mod taken;
-mod thicken;
-mod turned;
-mod unroll;
-mod upto;
-mod wedge;
 mod weigh;
 mod write;
+
+pub(crate) use catallax_edit::cut::boolean;
+pub(crate) use catallax_edit::face::{mark, push, split, unroll};
+pub(crate) use catallax_edit::hole::{drill, start, upto};
+pub(crate) use catallax_edit::hollow::{level, thicken};
+pub(crate) use catallax_edit::meet::{bound, section};
+#[cfg(test)]
+pub(crate) use catallax_edit::round::strip;
+pub(crate) use catallax_edit::round::{blend, wedge};
+pub(crate) use catallax_edit::{
+    check, close, draft, fitted, geom, lumps, outline, seam, sides, solid, swept,
+};
 
 use blend::Extra;
 pub use blend::{Blend, Corner, RadiusAsk};

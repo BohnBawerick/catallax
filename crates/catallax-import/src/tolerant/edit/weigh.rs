@@ -96,9 +96,19 @@ fn breaks(curve: &Curve, range: [f64; 2]) -> Vec<f64> {
     }
 }
 
-impl Solid {
+/// The weighing of a working solid.
+pub(crate) trait Weighs {
     /// What the solid weighs, over its own faces and with the tolerances it stores.
-    pub fn weigh(&self, within: f64, dec: &mut Decider) -> Result<Weight, Refusal> {
+    fn weigh(&self, within: f64, dec: &mut Decider) -> Result<Weight, Refusal>;
+    /// Refuses a closed solid that holds no volume, or less than none.
+    fn check_volume(&self, dec: &mut Decider) -> Result<(), Refusal>;
+    /// The solid's faces and edges as the weigher takes them.
+    fn boundary(&self) -> Boundary<'_>;
+}
+
+impl Weighs for Solid {
+    /// What the solid weighs, over its own faces and with the tolerances it stores.
+    fn weigh(&self, within: f64, dec: &mut Decider) -> Result<Weight, Refusal> {
         if let Some(why) = &self.unsure {
             return Err(Refusal::new("measure.side-not-sure", why.clone()));
         }
@@ -114,7 +124,7 @@ impl Solid {
     /// It is weighed coarsely, and the work is given back: a look at a finished result is
     /// to lose no step. That work is bounded, and small beside what made the result. A
     /// solid that takes more, or that cannot be weighed, is not judged.
-    pub fn check_volume(&self, dec: &mut Decider) -> Result<(), Refusal> {
+    fn check_volume(&self, dec: &mut Decider) -> Result<(), Refusal> {
         const WITHIN: f64 = 1e-2;
         const WORK: u64 = catallax_topology::numerical::DEFAULT_WORK / 20;
         let mut found: Option<Result<Measured, Refusal>> = None;

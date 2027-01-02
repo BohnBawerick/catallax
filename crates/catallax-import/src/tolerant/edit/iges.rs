@@ -127,7 +127,13 @@ pub(super) fn turned(curve: &Spline<3>, f: &Frame) -> Patch {
     }
 }
 
-impl Curve {
+/// A working curve as the spline an IGES file holds.
+trait AsSplineOver {
+    /// The curve over a range as a spline.
+    fn spline(&self, range: [f64; 2]) -> Spline<3>;
+}
+
+impl AsSplineOver for Curve {
     /// The curve over a range as a spline. A conic gives rational quadratics
     /// that pass the same points, at the same parameters where they join.
     fn spline(&self, range: [f64; 2]) -> Spline<3> {

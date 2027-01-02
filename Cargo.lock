@@ -200,6 +200,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "catallax-edit"
+version = "0.8.0"
+dependencies = [
+ "catallax-numbers",
+ "catallax-recipe",
+ "catallax-shapes",
+ "catallax-topology",
+ "libm",
+]
+
+[[package]]
 name = "catallax-features"
 version = "0.8.0"
 dependencies = [
@@ -258,6 +269,7 @@ name = "catallax-import"
 version = "0.8.0"
 dependencies = [
  "catallax-boolean",
+ "catallax-edit",
  "catallax-iges",
  "catallax-intersect",
  "catallax-measure",

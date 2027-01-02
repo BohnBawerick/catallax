@@ -35,6 +35,7 @@
 //! copies and its boundaries, would say of it what they say of the input, so
 //! they are not asked of it again. Membership is asked of the whole body.
 
+use super::weigh::Weighs as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

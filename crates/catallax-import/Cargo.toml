@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 catallax-boolean.workspace = true
+catallax-edit.workspace = true
 catallax-iges.workspace = true
 catallax-intersect.workspace = true
 catallax-measure.workspace = true

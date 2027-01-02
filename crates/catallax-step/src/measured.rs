@@ -122,6 +122,7 @@ pub fn write_measured_step(
         shared: BTreeMap::new(),
         flat: None,
         heights: BTreeMap::new(),
+        ends: Vec::new(),
     };
     let (items, representation, places) = writer.body(body, options.solid_name)?;
     let (mut graph, heights) = (writer.graph, writer.heights);
@@ -220,7 +221,15 @@ struct Writer<'a> {
     /// What the curves in a surface's parameters are in.
     flat: Option<Id>,
     heights: BTreeMap<FaceId, Rational>,
+    /// Where the curves written so far in the parameters of the face at hand
+    /// end.
+    ends: Vec<[f64; 2]>,
 }
+
+/// How near two ends of curves in a face's parameters are one place, as a
+/// share of the numbers themselves: the last digits of a number, and far under
+/// what any reader resolves.
+const SAME_END: f64 = 1e-12;
 
 fn unwritten(what: impl Into<String>) -> Refusal {
     Refusal::new("step.unwritten-shape", what)
@@ -358,14 +367,50 @@ impl Writer<'_> {
         curve: &BSplineCurve,
         place: impl Fn(&Self, &Point3) -> Result<Vec<f64>, Refusal>,
     ) -> Result<Id, Refusal> {
-        let mut controls = Vec::with_capacity(curve.controls().len());
-        for p in curve.controls() {
-            let p = place(self, p)?;
-            controls.push(self.control(&p));
-        }
+        let places = curve.controls().map(|p| place(self, p));
+        let places = places.collect::<Result<Vec<_>, _>>()?;
+        self.spline_at(curve, &places)
+    }
+    /// A spline whose controls stand at the given places.
+    fn spline_at(&mut self, curve: &BSplineCurve, places: &[Vec<f64>]) -> Result<Id, Refusal> {
+        let controls: Vec<Id> = places.iter().map(|p| self.control(p)).collect();
         let weights = curve.weights().map(|w| self.near(w));
         let weights = weights.collect::<Result<Vec<_>, _>>()?;
         Ok(self.spelled_spline(curve.degree(), &controls, &weights, knots(curve.knots())))
+    }
+    /// The two ends of a coedge's curve in its face's parameters, where that
+    /// curve is a straight one.
+    fn straight(&self, face: FaceId, coedge: CoedgeId) -> Option<[[f64; 2]; 2]> {
+        let TracePath::Straight(ends) = &self.model.trace(coedge)?.path else {
+            return None;
+        };
+        let lower = |v: &Rational| match self.heights.get(&face) {
+            Some(height) => (v - height).to_f64_nearest(),
+            None => v.to_f64_nearest(),
+        };
+        Some(ends.each_ref().map(|[u, v]| [u.to_f64_nearest(), lower(v)]))
+    }
+    /// The place where a fitted curve in the parameters of the face at hand
+    /// ends, as the face's straight curves and its earlier fitted ones have
+    /// it. Two curves that end at one corner are each traced to it their own
+    /// way, and their ends differ in the last digits. Where the two also touch
+    /// there, as a hole's boundary does that touches a rim, the one then ends
+    /// a hair across the other: a reader finds two boundaries that cross
+    /// beside their corner and cuts a piece of that length off one of them.
+    /// Written with one number they meet and do not cross. A straight curve
+    /// runs along a line of the parameters and is as exact as that line, so
+    /// it keeps its own ends, and a seam's two sides stay a turn apart.
+    fn end(&mut self, p: [f64; 2]) -> [f64; 2] {
+        let same = |a: f64, b: f64| (a - b).abs() <= SAME_END * (1.0 + a.abs().max(b.abs()));
+        let known = self
+            .ends
+            .iter()
+            .find(|q| same(q[0], p[0]) && same(q[1], p[1]));
+        if let Some(known) = known {
+            return *known;
+        }
+        self.ends.push(p);
+        p
     }
     fn spelled_spline(
         &mut self,
@@ -628,12 +673,12 @@ impl Writer<'_> {
             None => v.to_f64_nearest(),
         };
         let curve = match &trace.path {
-            TracePath::Straight(ends) => {
+            TracePath::Straight(_) => {
                 let range = self.range(self.model.coedge(coedge).edge)?;
                 // With an end at each end of it: OpenCASCADE takes some arcs a turn before
                 // their range, and has an endless line a turn away there; beside a spline
                 // it drops one.
-                let ends = ends.each_ref().map(|[u, v]| [u.to_f64_nearest(), lower(v)]);
+                let ends = self.straight(face, coedge).ok_or_else(missing)?;
                 let controls = ends.map(|p| self.control(&p));
                 let knots = (counts(&[2, 2]), list(&range));
                 (self.spelled_spline(1, &controls, &[1.0; 2], knots), ends)
@@ -642,13 +687,15 @@ impl Writer<'_> {
                 let place = |own: &Self, p: &Point3| -> Result<Vec<f64>, Refusal> {
                     Ok(vec![own.near(&p.x)?, lower(&own.exact(&p.y)?)])
                 };
-                let mut all = curve.controls();
-                let first = all.next().ok_or_else(missing)?;
+                let places = curve.controls().map(|p| place(self, p));
+                let mut places = places.collect::<Result<Vec<_>, _>>()?;
+                let last = places.len().checked_sub(1).ok_or_else(missing)?;
                 let (a, b) = (
-                    place(self, first)?,
-                    place(self, all.last().unwrap_or(first))?,
+                    self.end([places[0][0], places[0][1]]),
+                    self.end([places[last][0], places[last][1]]),
                 );
-                (self.spline(curve, place)?, [[a[0], a[1]], [b[0], b[1]]])
+                (places[0], places[last]) = (a.to_vec(), b.to_vec());
+                (self.spline_at(curve, &places)?, [a, b])
             }
         };
         let (curve, [a, b]) = curve;
@@ -929,6 +976,11 @@ impl Writer<'_> {
             }));
             let surface = self.surface(face, &corners)?;
             surfaces.push(surface);
+            // Where the face's straight curves end: the fitted ones end there.
+            self.ends = (coedges.iter())
+                .filter_map(|c| self.straight(face, *c))
+                .flatten()
+                .collect();
             let flat = matches!(
                 model.geom().surface(model.face(face).surface),
                 Surface::Plane(_)

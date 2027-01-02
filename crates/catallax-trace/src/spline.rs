@@ -1034,6 +1034,7 @@ impl BSplineSurface {
                 let d = (test - self.points[u * self.counts[1] + v].euclidean()).length_squared();
                 for (list, nearest) in [(&mut result.nearest, true), (&mut result.farthest, false)]
                 {
+                    catallax_numbers::tick();
                     let at = list
                         .iter()
                         .position(|&(old, _)| if nearest { d < old } else { d > old })

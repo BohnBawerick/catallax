@@ -1270,6 +1270,7 @@ impl Solid {
             let mut corner: BTreeMap<usize, usize> = BTreeMap::new();
             for row in &face.loops {
                 for (k, u) in row.iter().enumerate() {
+                    catallax_numbers::tick();
                     let next = row[(k + 1) % row.len()];
                     used[u.edge] = true;
                     let last = end(u.edge, usize::from(u.forward));

@@ -723,6 +723,7 @@ pub(super) fn build(
             let mut start_path = Vec::new();
             let mut end_path = Vec::new();
             for (k, s) in segments.iter().enumerate() {
+                catallax_numbers::tick();
                 let mut layers = Vec::with_capacity(2);
                 for layer in 0..2 {
                     let ends =

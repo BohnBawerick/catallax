@@ -219,6 +219,7 @@ pub(crate) fn build(
             let mut taus: [[Rational; 2]; 2] = std::array::from_fn(|_| [q(0), q(0)]);
             let mut ends = Vec::with_capacity(2);
             for (end, at) in source.edge_ends(seat.edge).into_iter().enumerate() {
+                catallax_numbers::tick();
                 if let Some((edge, tau, copy)) =
                     end_sections.remove(&(chain_index, strip_index, at))
                 {

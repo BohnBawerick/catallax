@@ -750,6 +750,7 @@ pub(crate) fn build(
                 levels,
                 patches,
             } = loop {
+                catallax_numbers::tick();
                 match fit_patches(
                     profile,
                     segments,

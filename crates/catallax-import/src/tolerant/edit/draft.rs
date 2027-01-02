@@ -2368,6 +2368,7 @@ impl Outline {
                 let near = 1e-6 + e.tol + sag;
                 let mut from = plan.flat(points[0], last);
                 for p in &points[1..] {
+                    catallax_numbers::tick();
                     let to = plan.flat(*p, from);
                     chords.push(([from, to], near));
                     for i in 0..2 {

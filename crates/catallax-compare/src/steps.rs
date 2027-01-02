@@ -80,6 +80,7 @@ pub fn independent_steps(
                 .materials
                 .retain(|m| prefix.steps.iter().any(|s| s.id == m.region));
             let build = |field: bool| {
+                // No limits: the request begins on this thread.
                 std::thread::scope(|scope| {
                     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn_scoped(scope, || {
                         let ((construction, work), log) = with_operation_log(|| with_operation_budget(max_work, || {

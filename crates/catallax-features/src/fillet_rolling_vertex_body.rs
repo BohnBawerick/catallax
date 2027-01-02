@@ -125,6 +125,7 @@ pub(crate) fn build(
             let tau = ends.map(|(corner, section)| corners[corner].sections[section].tau.clone());
             let mut ids = [[0; 2]; 2];
             for (end, &(corner, section)) in ends.iter().enumerate() {
+                catallax_numbers::tick();
                 for side in 0..2 {
                     let contact = geometry[corner][section].contacts[side].contact;
                     if corners[corner].faces[contact] != strip.source.faces[side] {

@@ -283,6 +283,7 @@ fn stretched(
                 continue;
             };
             for uv in ends {
+                catallax_numbers::tick();
                 for i in 0..2 {
                     if along[i] {
                         uv[i] = &uv[i] * &scale;

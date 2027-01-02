@@ -27,6 +27,9 @@ pub const CANCELLED: &str = "numbers.cancelled";
 
 /// Ticks between two looks at the clock.
 const LOOK: u32 = 16;
+/// The steps of one tick: a round of a loop in binary64 takes about as long as so many units of
+/// exact arithmetic.
+const TICK: u32 = 16;
 /// Exact arithmetic between two looks, in units of work: less than a millisecond of it.
 const ARITHMETIC: u32 = 4096;
 
@@ -167,7 +170,7 @@ pub fn tick() {
     let left = LEFT.get();
     if left == 0 {
         LEFT.set(LOOK - 1);
-        beat(LOOK);
+        beat(LOOK * TICK);
     } else {
         LEFT.set(left - 1);
     }

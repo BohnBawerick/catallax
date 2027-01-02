@@ -96,6 +96,7 @@ pub(super) fn extrude(
             let mut start_path = Vec::new();
             let mut end_path = Vec::new();
             for (i, s) in segments.iter().enumerate() {
+                catallax_numbers::tick();
                 let mut edges = Vec::with_capacity(2);
                 for (layer, offset) in [&zero, &vector].into_iter().enumerate() {
                     let curve = if let Some((c, radius_sq, _)) = &s.circle {

@@ -738,6 +738,7 @@ fn copies(
                     if let Some((last, q)) = before {
                         let mut way = 0.0;
                         for i in (0..2).filter(|i| closes[*i]) {
+                            catallax_numbers::tick();
                             let step = 1e-6 * (1.0 + last[i].abs());
                             let mut beside = last;
                             beside[i] += step;
@@ -755,8 +756,10 @@ fn copies(
                             let mut at = q;
                             let mut way = 0.0;
                             for n in 1..=WAY {
+                                catallax_numbers::tick();
                                 let s = f64::from(n) / f64::from(WAY);
                                 for i in (0..2).filter(|i| closes[*i]) {
+                                    catallax_numbers::tick();
                                     from[i] = last[i] + s * (uv[i] - last[i]);
                                 }
                                 let to = surface.point(from, &mut meter);
@@ -1341,6 +1344,7 @@ fn outlines(
             let count = row.len();
             let anchor = seams[r].iter().position(Option::is_some).unwrap_or(0);
             for step in 1..count {
+                catallax_numbers::tick();
                 let (c, before) = ((anchor + step) % count, (anchor + step - 1) % count);
                 if seams[r][c].is_some() {
                     continue;
@@ -3257,6 +3261,7 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<(bool, Vec<V>)
                 let mut nearest: Vec<V> = Vec::new();
                 let mut close = false;
                 for q in starts {
+                    catallax_numbers::tick();
                     let foot = f.surface.foot(q, None);
                     if foot.border {
                         continue;
@@ -3287,12 +3292,14 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<(bool, Vec<V>)
                     }
                 }
                 for c in nearest {
+                    catallax_numbers::tick();
                     let Some(n) = unit(f.surface.foot(c, None).normal) else {
                         continue;
                     };
                     let x = super::geom::square_to(n);
                     let y = cross(n, x);
                     for (k, r) in RINGS.into_iter().enumerate() {
+                        catallax_numbers::tick();
                         for third in 0..3 {
                             let angle = 0.3
                                 + 0.9 * k as f64

@@ -277,6 +277,7 @@ impl Fit<'_> {
             let mut values = controls.clone();
             for level in (1..4).rev() {
                 for j in 0..level {
+                    catallax_numbers::tick();
                     for k in 0..2 {
                         values[j][k] = &(&values[j][k] * &(&Rational::one() - &share))
                             + &(&values[j + 1][k] * &share);

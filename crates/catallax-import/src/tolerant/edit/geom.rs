@@ -474,6 +474,7 @@ pub(crate) fn summed<const N: usize>(
         for part in 0..parts {
             let middle = pair[0] + (f64::from(part) + 0.5) * wide;
             for (x, weight) in GAUSS {
+                catallax_numbers::tick();
                 for side in [-1.0, 1.0] {
                     let value = of(middle + 0.5 * wide * side * x);
                     for k in 0..N {

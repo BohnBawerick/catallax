@@ -397,6 +397,7 @@ fn stops(e: &Edge, faces: &[&Face]) -> Vec<f64> {
             let uv = foot(t, before.map(|b| b.1));
             if let Some((from, was)) = before {
                 for &(i, line) in &lines {
+                    catallax_numbers::tick();
                     if (was[i] - line) * (uv[i] - line) >= 0.0 {
                         continue;
                     }
@@ -2495,6 +2496,7 @@ impl Build<'_> {
             for row in rows {
                 let mut on: Vec<Option<Past>> = Vec::new();
                 for u in &row {
+                    catallax_numbers::tick();
                     let Some(open) = in_open.get(&u.edge).copied() else {
                         on.push(None);
                         continue;

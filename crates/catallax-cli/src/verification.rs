@@ -167,6 +167,7 @@ pub fn answer(request: &Request) -> std::io::Result<Value> {
     let started = Instant::now();
     // Intersection plans retain shared expression nodes in thread-local caches.
     // A fresh thread prevents previous requests from changing memoized work.
+    // No limits: the request begins on this thread.
     let response = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("catallax-request".into())

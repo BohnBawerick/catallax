@@ -157,6 +157,7 @@ pub(super) fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
             let mut rows = [[0.0; 3]; 3];
             let mut rhs = [0.0; 3];
             for hold in holds {
+                catallax_numbers::tick();
                 let (off, n) = hold.off(p);
                 for i in 0..3 {
                     rhs[i] -= n[i] * off;
@@ -2132,6 +2133,7 @@ impl Move<'_> {
             for u in solid.faces[*face].loops.iter().flatten() {
                 let e = &solid.edges[u.edge];
                 for t in e.curve.samples(e.range) {
+                    catallax_numbers::tick();
                     let p = e.curve.point(t);
                     for p in [p, add(p, *by)] {
                         let h = dot(sub(p, start), self.n);
@@ -2982,6 +2984,7 @@ impl Build<'_, '_> {
             for face in self.of.moves.keys() {
                 for u in solid.faces[*face].loops.iter().flatten() {
                     for p in &self.of.read.chords[u.edge].p {
+                        catallax_numbers::tick();
                         let l = frame.local(*p);
                         for i in 0..2 {
                             span[i] = [span[i][0].min(l[i]), span[i][1].max(l[i])];

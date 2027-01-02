@@ -959,6 +959,7 @@ fn laid_out(
                 frame.at(t(3), dec)?,
             ];
             for p in &sample_controls {
+                catallax_numbers::tick();
                 let fit = controls(frames.map(|f| f.apply(*p)));
                 for j in 1..8 {
                     let local = j as f64 / 8.0;

@@ -678,6 +678,7 @@ impl Chart {
                 // Two parameters between which the piece crosses the path.
                 let mut spans: Vec<([f64; 2], [[f64; 2]; 2], usize)> = Vec::new();
                 for k in runs.iter().flat_map(|[from, to]| *from..=*to) {
+                    catallax_numbers::tick();
                     let [x, h] = point(k);
                     // A path near an end, or near where a piece turns back,
                     // is told by too little.
@@ -741,6 +742,7 @@ impl Chart {
                     }
                 }
                 for ([mut low, mut high], [mut p, mut q], near) in spans {
+                    catallax_numbers::tick();
                     let mut reach = reach;
                     let down = q[1] < p[1];
                     let long = (q[0] - p[0]).hypot(q[1] - p[1]);
@@ -1409,6 +1411,7 @@ impl Chart {
                 let a = self.spot(mine[k].0, 2 * k);
                 for i in (0..2).filter(|i| self.periods[*i].is_none()) {
                     for end in (0..2).filter(|end| limits[i][*end].is_infinite()) {
+                        catallax_numbers::tick();
                         let mut b = a;
                         b[i] = far[i][end] + 0.05 * (far[i][end] - far[i][1 - end]);
                         let mut start = a;

@@ -356,6 +356,7 @@ fn shared_rows(atlases: &[Vec<RationalAtlas>]) -> BTreeMap<RowKey, Vec<catallax_
     for (loop_index, components) in atlases.iter().enumerate() {
         for atlas in components {
             for chart in atlas.charts() {
+                catallax_numbers::tick();
                 let patch = chart.patch();
                 let bounds = patch.domain();
                 for (axis, side) in [(1, 0), (1, 1), (0, 0), (0, 1)] {

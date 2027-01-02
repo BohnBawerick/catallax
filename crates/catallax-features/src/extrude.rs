@@ -309,6 +309,7 @@ pub(crate) fn extrude_vector(
             let mut start_path = Vec::new();
             let mut end_path = Vec::new();
             for (i, s) in segments.iter().enumerate() {
+                catallax_numbers::tick();
                 let span = checked_spans
                     .as_ref()
                     .and_then(|spans| spans[index][i].as_ref());

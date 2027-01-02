@@ -10,7 +10,7 @@
 use crate::weigh::{Measured, WITHIN, Weight, weigh_body};
 use crate::{Accuracy, Enclosure, InertiaTensor, MassProperties, VolumeAreaCentroid};
 use catallax_numbers::{Answer, BoundKind, Decider, Mark, MarkLog, Rational, Refusal};
-use catallax_shapes::Surface;
+use catallax_shapes::{SplineSupport, Surface};
 use catallax_topology::{BodyId, BodyKind, Model};
 
 /// The mark of a weight that is measured and not proved.
@@ -22,15 +22,30 @@ pub(crate) struct Fitted<'a> {
     accuracy: &'a Accuracy,
 }
 
-/// Whether a solid stores a tolerance, or has a face that is known by its parameters
-/// alone, which no proved integral reads.
-fn serves(model: &Model, body: BodyId) -> bool {
-    model.body(body).kind == BodyKind::Solid
-        && (model.largest_tolerance(body).is_some()
-            || model.faces_of_body(body).into_iter().any(|face| {
-                let surface = model.face(face).surface;
-                matches!(model.geom().surface(surface), Surface::Charted(_))
-            }))
+/// Whether a solid stores a tolerance, or has a face that no proved integral reads: one
+/// that is known by its parameters alone, or a part of a surface of several charts. A loft
+/// as it was built keeps its charts as faces of their own, and those are read. A cut
+/// through it does not keep them.
+fn serves(model: &Model, body: BodyId, dec: &mut Decider) -> Result<bool, Refusal> {
+    if model.body(body).kind != BodyKind::Solid {
+        return Ok(false);
+    }
+    if model.largest_tolerance(body).is_some() {
+        return Ok(true);
+    }
+    for face in model.faces_of_body(body) {
+        match model.geom().surface(model.face(face).surface) {
+            Surface::Charted(_) => return Ok(true),
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas))
+                if model.chart_expansion(body).is_none()
+                    && !crate::rational_patch::atlas_is_whole_face(model, face, atlas, dec)? =>
+            {
+                return Ok(true);
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// Weighs a solid within a tolerance. Nothing for any other body.
@@ -40,7 +55,7 @@ pub(crate) fn of<'a>(
     accuracy: &'a Accuracy,
     dec: &mut Decider,
 ) -> Result<Option<Fitted<'a>>, Refusal> {
-    if !serves(model, body) {
+    if !serves(model, body, dec)? {
         return Ok(None);
     }
     accuracy.validate();

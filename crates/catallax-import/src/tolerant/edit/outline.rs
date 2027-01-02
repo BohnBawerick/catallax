@@ -736,6 +736,24 @@ impl Plan {
     }
 }
 
+/// Whether a line goes through a place that two boundaries touch at. Cut open there,
+/// they may come out as one that passes the corner twice.
+fn through_touch(solid: &Solid, paths: &[(usize, Flat)], found: &[Crossing]) -> bool {
+    found.iter().any(|c| {
+        let on = || solid.edges[c.edge].curve.point(c.t);
+        let p = c.corner.map_or_else(on, |v| solid.vertices[v].p);
+        let rows = paths.iter().filter(|(row, path)| {
+            path.samples.iter().any(|s| {
+                let edge = &solid.edges[solid.faces_use(*row, s.at).edge];
+                edge.ends
+                    .iter()
+                    .any(|v| dist(solid.vertices[*v].p, p) <= 1e-6)
+            })
+        });
+        rows.count() > 1
+    })
+}
+
 /// The crossings of the boundaries of a face with the line where parameter
 /// "way" is "value". "None" where a boundary runs along the line or only
 /// touches it, which another line avoids.
@@ -891,27 +909,7 @@ fn crossings(
             one.push(c);
         }
     }
-    // Nor does a line go through a place where three boundaries touch: cut open there,
-    // two of them would be one that passes the corner twice.
-    let place = |c: &Crossing| {
-        let on = || solid.edges[c.edge].curve.point(c.t);
-        c.corner.map_or_else(on, |v| solid.vertices[v].p)
-    };
-    // One corner may be where they touch, so the boundaries at a place are counted.
-    let at = |p: V| {
-        let rows = paths.iter().filter(|(row, path)| {
-            path.samples.iter().any(|s| {
-                let edge = &solid.edges[solid.faces_use(*row, s.at).edge];
-                edge.ends
-                    .iter()
-                    .any(|v| dist(solid.vertices[*v].p, p) <= 1e-6)
-            })
-        });
-        rows.count()
-    };
-    // Two that touch are walked past one another; of three, two come out joined.
-    let touch = one.iter().any(|c| at(place(c)) > 2);
-    (!touch).then_some(one)
+    Some(one)
 }
 
 impl Solid {
@@ -1695,6 +1693,7 @@ fn plans(
     solid: &Solid,
     way: usize,
     tips: bool,
+    apart: bool,
     passed: &mut Vec<(usize, f64, V)>,
     dec: &mut Decider,
 ) -> Result<Vec<Plan>, Refusal> {
@@ -1773,10 +1772,11 @@ fn plans(
         // the boundary comes near the pole, and OpenCASCADE read a dome with
         // such a piece as another shape.
         let polar = shape.poles.iter().any(|(_, fixed, _)| *fixed == 1 - way);
-        let mut chosen = own;
+        let mut chosen = own.filter(|(_, found)| !apart || !through_touch(solid, &paths, found));
         let drawn = chosen.is_some();
         for value in values.iter().copied().filter(|_| !drawn) {
-            let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
+            let found = crossings(solid, &surface, &paths, &shape, way, value);
+            let Some(found) = found.filter(|f| !apart || !through_touch(solid, &paths, f)) else {
                 continue;
             };
             let clean = found.iter().all(|c| c.corner.is_none());
@@ -2698,6 +2698,7 @@ fn mend(solid: &mut Solid, corner: usize) {
 pub(super) fn close(
     solid: &mut Solid,
     tips: bool,
+    apart: bool,
     dec: &mut Decider,
 ) -> Result<Vec<usize>, Refusal> {
     // A ball's seam is taken away first: its face is written with its poles
@@ -2705,11 +2706,11 @@ pub(super) fn close(
     rejoin(solid, false)?;
     for way in 0..2 {
         let mut passed = Vec::new();
-        let mut plans = self::plans(solid, way, tips, &mut passed, dec)?;
+        let mut plans = self::plans(solid, way, tips, apart, &mut passed, dec)?;
         if !passed.is_empty() {
             corners_at(solid, &passed);
             passed.clear();
-            plans = self::plans(solid, way, tips, &mut passed, dec)?;
+            plans = self::plans(solid, way, tips, apart, &mut passed, dec)?;
         }
         if let Some((.., pole)) = passed.first() {
             return Err(untraced(

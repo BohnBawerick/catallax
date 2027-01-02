@@ -1331,6 +1331,26 @@ fn off_the_corner(face: &mut Face) {
     });
 }
 
+/// Whether a boundary of a face passes one place twice, away from its seams.
+fn pinched(solid: &Solid) -> bool {
+    solid.faces.iter().any(|face| {
+        let uses = face.loops.iter().flatten();
+        let seam = |edge: usize| uses.clone().filter(|u| u.edge == edge).count() > 1;
+        face.loops.iter().any(|row| {
+            let mut seen: Vec<V> = Vec::new();
+            row.iter().enumerate().any(|(k, u)| {
+                if seam(u.edge) || seam(row[(k + row.len() - 1) % row.len()].edge) {
+                    return false;
+                }
+                let p = solid.vertices[solid.run(*u)[0]].p;
+                let again = seen.iter().any(|q| dist(*q, p) <= JOIN);
+                seen.push(p);
+                again
+            })
+        })
+    })
+}
+
 pub(crate) fn ready(
     solid: &Solid,
     tips: bool,
@@ -1363,7 +1383,19 @@ pub(crate) fn ready(
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
     let faces = solid.faces.len();
-    let sources = super::outline::close(&mut solid, tips, dec)?;
+    let mut closed = solid.clone();
+    let mut sources = super::outline::close(&mut closed, tips, false, dec)?;
+    // A line through a place where boundaries touch may leave one that passes the
+    // corner twice. The face is then cut open along another, where there is one.
+    if pinched(&closed) {
+        let mut other = solid.clone();
+        if let Ok(found) = super::outline::close(&mut other, tips, true, dec)
+            && !pinched(&other)
+        {
+            (closed, sources) = (other, found);
+        }
+    }
+    let mut solid = closed;
     if sources.len() > faces {
         // Parts of a face that touch at a corner are faces of their own now,
         // and where nothing else joins them round the corner they are two

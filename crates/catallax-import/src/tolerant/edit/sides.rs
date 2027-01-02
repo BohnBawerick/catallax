@@ -71,6 +71,8 @@ pub(crate) struct Unsure {
     /// Whether the faces bound a solid, or more than one, and only the marks do not say
     /// which. Else no choice of sides makes one of them.
     pub only_marks: bool,
+    /// Whether the faces lie on each other, so that there is nothing between them.
+    pub thin: bool,
 }
 
 /// What the loops alone say of a face.
@@ -312,6 +314,7 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
             face,
             why: why.to_owned(),
             only_marks: false,
+            thin: false,
         }),
         straight: false,
     };
@@ -418,7 +421,16 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
         let (root, against) = joined.root(face);
         let Some(shell) = known.get(&root) else {
             if closes {
-                return Ok(unsure(face, "no line goes through its shell cleanly"));
+                let shell = (0..count).filter(|other| joined.root(*other).0 == root);
+                let Some(apart) = thickness(&read, face, &shell.collect::<Vec<_>>()) else {
+                    return Ok(unsure(face, "no line goes through its shell cleanly"));
+                };
+                let why = format!("it lies on the faces beside it, {apart:.1e} mm off at most");
+                let mut sides = unsure(face, &why);
+                if let Some(own) = &mut sides.unsure {
+                    own.thin = true;
+                }
+                return Ok(sides);
             }
             turns.push(Turn {
                 normal: false,
@@ -447,6 +459,38 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
         turns,
         ..Sides::default()
     })
+}
+
+/// How far the faces of a shell are off each other, where each of them lies on another one
+/// and the shell has no thickness that anybody could make. `None` for any other shell.
+fn thickness(read: &Read<'_>, first: usize, shell: &[usize]) -> Option<f64> {
+    /// A hundredth of a millimetre.
+    const NOTHING: f64 = 1e-2;
+    let mut most = 0.0f64;
+    for face in std::iter::once(&first).chain(shell) {
+        let points = read.first_in(*face, POINTS);
+        if points.is_empty() {
+            return None;
+        }
+        for p in points {
+            let others = shell.iter().filter(|other| *other != face);
+            let near = others.filter_map(|other| {
+                let off = read.solid.faces[*other].surface.foot(p, None).signed.abs();
+                let on_it = off <= NOTHING && read.beside(*other, p, 2.0 * NOTHING) == Place::In;
+                on_it.then_some(off)
+            });
+            most = most.max(near.reduce(f64::min)?);
+        }
+    }
+    Some(most)
+}
+
+/// Turns the faces of a solid and their loops as it was found that they have to be.
+pub(super) fn put_right(solid: &mut Solid, turns: &[Turn]) {
+    for (face, turn) in turns.iter().enumerate() {
+        solid.faces[face].same ^= turn.normal;
+        turned(solid, face, turn.loops.iter().copied());
+    }
 }
 
 /// The answer for a solid whose marks are all right, which most are: every loop goes round

@@ -1436,20 +1436,20 @@ fn body_of(
         let at = |face: usize| names[&own[face]];
         let look = |dec: &mut Decider| {
             let sides = sides::settle(&solid, dec)?;
-            let wrong = sides.turns.iter().position(|turn| !turn.is_none());
-            Ok(match (sides.unsure, wrong) {
-                (Some(own), _) => Some(format!("face {}: {}", at(own.face), own.why)),
-                (None, Some(face)) => Some(format!("face {}: {}", at(face), super::opened::TURNED)),
-                (None, None) => None,
-            })
+            let named = |own: sides::Unsure| {
+                crate::geometry_source::UnsureSide::named(at(own.face).into(), own).told()
+            };
+            Ok((sides.unsure.map(named), sides.turns))
         };
-        solid.unsure = opened.unsure_as_sewn(index, look, dec)?;
+        let (unsure, turns) = opened.sides_as_sewn(index, look, dec)?;
+        sides::put_right(&mut solid, &turns);
+        solid.unsure = unsure;
     }
     Ok((solid, sources))
 }
 
 fn why(side: &crate::geometry_source::UnsureSide) -> String {
-    format!("face {}: {}", side.face, side.reason)
+    side.told()
 }
 
 /// Face colours and layers by face name, and body names by position, for

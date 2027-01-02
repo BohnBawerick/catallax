@@ -39,13 +39,40 @@ pub struct UnsureSide {
     /// another one. Whatever is found wrong with the solid as it is marked comes of the
     /// marks then. Else no choice of sides makes a solid of the faces.
     pub only_marks: bool,
+    /// What a person can do about it.
+    pub advice: String,
 }
 
+/// What can be done where only the marks of a file leave a side open.
+const MARKS_ADVICE: &str =
+    "Only the file could say which solid is meant. Export it again from the program that made it";
+
 impl UnsureSide {
+    /// What is the matter with the body and what can be done, for a person.
+    pub(crate) fn told(&self) -> String {
+        format!("face {}: {}. {}", self.face, self.reason, self.advice)
+    }
+
     /// The same of the face of a body that it was found of.
     pub(crate) fn of(body: &tolerant::draft::Draft, own: edit::sides::Unsure) -> Self {
+        Self::named(face_name(body, own.face), own)
+    }
+
+    /// The same of a face with this name.
+    pub(crate) fn named(face: String, own: edit::sides::Unsure) -> Self {
         Self {
-            face: face_name(body, own.face),
+            face,
+            advice: match (own.only_marks, own.thin) {
+                (true, _) => MARKS_ADVICE,
+                (_, true) => {
+                    "It encloses nothing. Leave the body out, or draw it again with a thickness"
+                }
+                _ => {
+                    "No choice of sides makes a solid of its faces, so it is shown as surfaces. \
+                     Mend it in the program that made it, or export it from there again"
+                }
+            }
+            .into(),
             reason: own.why,
             only_marks: own.only_marks,
         }
@@ -54,7 +81,7 @@ impl UnsureSide {
     /// Why there is no exact form of the solid.
     pub(crate) fn refusal(&self) -> ImportRefusal {
         ImportRefusal::NotSolid {
-            detail: format!("face {}: {}", self.face, self.reason),
+            detail: self.told(),
             refusal: None,
         }
     }
@@ -133,11 +160,15 @@ impl Marks {
 /// A body with what its faces say of their marks, where they can say anything.
 type Looked = (tolerant::draft::Draft, Option<edit::sides::Sides>);
 
-/// The work that looking at the solids of one file may take: a fortieth of what a request
-/// has by default. It is a number and no share of what is left, so that reading a file
-/// costs the same whatever the request has. What does not fit is looked at when the body
-/// is weighed.
+/// The work that looking at the solids of a file of no great size may take: a fortieth of
+/// what a request has by default. It hangs on the file and never on what is left, so that
+/// reading a file costs the same whatever the request has. What does not fit is looked at
+/// when the body is weighed or edited.
 pub(crate) const WORK: u64 = n::DEFAULT_WORK / 40;
+/// What a file of many faces may take for each of them, which is twice what a face takes,
+/// and for all of them.
+const FACE_WORK: u64 = 1_000;
+const MOST_WORK: u64 = n::DEFAULT_WORK / 8;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -211,7 +242,10 @@ impl ParsedStep {
     /// The file with the marks of every solid put right. `false` beside it where a solid
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {
-        self.look(None, WORK, dec)
+        let faces = self.graph.values();
+        let faces = faces.filter(|entity| entity.type_name() == "ADVANCED_FACE");
+        let work = FACE_WORK.saturating_mul(faces.count() as u64);
+        self.look(None, work.clamp(WORK, MOST_WORK), dec)
     }
 
     /// The file with the marks of one body, or of every body, put right whatever work it
@@ -349,6 +383,7 @@ impl ParsedStep {
                             reason: "its marks cannot be put right for every body that has it"
                                 .into(),
                             only_marks: true,
+                            advice: MARKS_ADVICE.into(),
                         },
                     );
                 }

@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use super::edit::sides::Turn;
 use super::filled::{Asked, Filled};
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::reading::{self, FileSource, Found, Part, Reading, Stage};
@@ -35,7 +36,6 @@ use crate::{ImportRefusal, StepFile};
 
 mod proof;
 mod selected_step;
-pub(super) use proof::TURNED;
 use proof::{Exact, Proof, Proofs, Unproved};
 pub use selected_step::{SelectedStepBody, SelectedStepFile};
 
@@ -226,12 +226,15 @@ struct Homes {
     near: Mutex<BTreeMap<usize, Arc<OpenedStep>>>,
 }
 
+/// Why the sides of a body's faces are not sure, and what has to be turned on each face.
+type LateSides = (Option<String>, Vec<Turn>);
+
 /// What was worked out of one body, each with the work that it took. Whoever asks again
 /// is charged the same, so that no answer hangs on what was asked before.
 #[derive(Clone, Debug, Default)]
 struct Told {
-    /// Why it is not sure on which side of a face its material is, if it is not.
-    unsure: Option<(u64, Option<String>)>,
+    /// Which side of its faces is material, where only a later question found out.
+    sides: Option<(u64, LateSides)>,
     /// What it weighs with the names of its faces, for one accuracy.
     weight: Option<(u64, f64, Arc<Weighed>)>,
     /// Whether the copies of its edges on its faces were made, paid for and let go.
@@ -446,24 +449,25 @@ impl OpenedStep {
         let id = entity_of(self.source().bodies.get(index)?)?;
         self.parsed_source().unsure_side(id)
     }
-    /// Why it is not sure on which side of a face the material of a body is, for one that
-    /// nothing had looked at ([`Self::sides_unread`]). `look` is asked once.
-    pub(super) fn unsure_as_sewn(
+    /// Why it is not sure on which side of a face the material of a body is, if it is not,
+    /// and else what has to be turned on each face, for a body that nothing had looked at
+    /// ([`Self::sides_unread`]). `look` is asked once.
+    pub(super) fn sides_as_sewn(
         &self,
         index: usize,
-        look: impl FnOnce(&mut Decider) -> Result<Option<String>, Refusal>,
+        look: impl FnOnce(&mut Decider) -> Result<LateSides, Refusal>,
         dec: &mut Decider,
-    ) -> Result<Option<String>, Refusal> {
-        let known = self.told(index, |told| told.unsure.clone());
-        if let Some((work, unsure)) = known {
+    ) -> Result<LateSides, Refusal> {
+        let known = self.told(index, |told| told.sides.clone());
+        if let Some((work, sides)) = known {
             dec.charge_work(work)?;
-            return Ok(unsure);
+            return Ok(sides);
         }
         let before = current_operation_work().used;
-        let unsure = look(dec)?;
+        let sides = look(dec)?;
         let work = current_operation_work().used.saturating_sub(before);
-        self.told(index, |told| told.unsure = Some((work, unsure.clone())));
-        Ok(unsure)
+        self.told(index, |told| told.sides = Some((work, sides.clone())));
+        Ok(sides)
     }
     /// What a body weighs, worked out once for the accuracy last asked for.
     pub(super) fn weighed(
@@ -646,6 +650,10 @@ impl OpenedStep {
         let stated = self.file.stated();
         let asked = Asked {
             stated: stated.as_ref(),
+            solid: body
+                .found
+                .as_ref()
+                .map(|own| self.file.encloses(index, own)),
             ..OPENED
         };
         let made = if body.found.is_some() {
@@ -883,6 +891,11 @@ fn write_solids(
         if current_operation_work().exhausted || dec.check_deadline().is_err() {
             return;
         }
+        // What closes is a solid, whatever the file calls it.
+        let asked = Asked {
+            solid: Some(file.encloses(part.index, &part.found)),
+            ..asked
+        };
         if let Ok(solid) = file.fill_laid(&part.draft, asked, dec) {
             outcome.solid = OnceLock::from(Arc::new(solid));
         }
@@ -1116,12 +1129,18 @@ mod tests {
             let mut opened = open_prepared(&step, file, 0, dec).unwrap();
             let answer = opened.prove(0, dec);
             assert!(!opened.bodies()[0].proof_left());
-            (answer, opened.bodies()[0].tier())
+            // A weight puts the marks right itself.
+            let (weight, _) = crate::tolerant::edit::weigh_opened(&opened, 0, 1e-9, dec).unwrap();
+            (answer, opened.bodies()[0].tier(), weight.volume.value)
         };
-        let (answer, tier) = proved(text);
+        let (answer, tier, volume) = proved(text);
         assert!(answer.is_ok(), "{answer:?}");
         assert_eq!(tier, Tier::ValidSolid);
-        let (answer, tier) = proved(&wrong);
+        let (answer, tier, same) = proved(&wrong);
+        assert!(
+            volume > 0.0 && (same - volume).abs() < 1e-9 * volume,
+            "{same} {volume}"
+        );
         assert_ne!(tier, Tier::ValidSolid);
         assert!(
             matches!(&answer, Err(Error::Source(ImportRefusal::NotSolid { detail, .. }))

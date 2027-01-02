@@ -1345,11 +1345,27 @@ pub fn scoped_in_order<T: Send, B>(
     dec: &mut Decider,
     mut consume: impl FnMut(usize, T, &mut Decider) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
+    scoped_offered(count, evaluate, dec, |index, offered, dec| {
+        let value = offered(dec);
+        consume(index, value, dec)
+    })
+}
+
+/// [`scoped_in_order`] for items worked out before it is known that they are
+/// wanted as they stand. `consume` is handed a way to have the item's value.
+/// Calling it adopts the recorded work, or evaluates the item. Leaving it
+/// alone charges nothing, so `consume` may work the item out from what has
+/// since changed.
+pub fn scoped_offered<T: Send, B>(
+    count: usize,
+    evaluate: impl Fn(usize, &mut Decider) -> T + Sync,
+    dec: &mut Decider,
+    mut consume: impl FnMut(usize, &mut dyn FnMut(&mut Decider) -> T, &mut Decider) -> ControlFlow<B>,
+) -> ControlFlow<B> {
     let helpers = if count > 1 { Helpers::new(dec) } else { None };
     let Some(helpers) = helpers else {
         for index in 0..count {
-            let value = evaluate(index, dec);
-            consume(index, value, dec)?;
+            consume(index, &mut |dec| evaluate(index, dec), dec)?;
         }
         return ControlFlow::Continue(());
     };
@@ -1394,8 +1410,11 @@ pub fn scoped_in_order<T: Send, B>(
             }
         }
         for index in 0..count {
-            let value = board.take(index, wait, dec, &evaluate);
-            consume(index, value, dec)?;
+            consume(
+                index,
+                &mut |dec| board.take(index, wait, dec, &evaluate),
+                dec,
+            )?;
         }
         ControlFlow::Continue(())
     })

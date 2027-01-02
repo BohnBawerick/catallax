@@ -6,4 +6,4 @@ Change: a step that edits a body and that the exact construction refuses is buil
 
 Why: the same shape was refused when it was made in the program and built when it was opened from a file: a draft after a round, a round beside a drilled hole, a curvature round that runs on round a tangent rim.
 
-Migration: code that expects a refusal from a part made in the program for one of these now gets a body. A round exactly at a proven limit may now build within a tolerance. A radius wider than a face is `fillet.radius-too-large` with the overflow as its cause.
+Migration: code that expects a refusal from a part made in the program for one of these now gets a body. A round exactly at a proven limit may now build within a tolerance. A radius wider than a face stays `fillet.unsupported-overflow`, with what the construction within a tolerance found as its cause.

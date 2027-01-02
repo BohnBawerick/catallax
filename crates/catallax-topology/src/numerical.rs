@@ -28,7 +28,7 @@ pub use joined::joined_by_edges;
 pub use sewing::sewn;
 /// Spline faces moved along their normals, one at a time or as a whole skin.
 pub mod surface;
-/// Tolerance rules T0 to T7 (decision Q7, section 4.3).
+/// Tolerance rules T0 to T8 (decision Q7, section 4.3, and the rule along a curve).
 pub mod tolerance;
 
 #[cfg(test)]

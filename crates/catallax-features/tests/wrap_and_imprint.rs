@@ -261,6 +261,32 @@ fn a_path_over_an_edge_typed_a_little_beside_it_imprints() {
     near("over an edge", built(&[path, mark]), plate);
 }
 
+/// A path typed to four places that ends a hundredth of a millimetre off a face
+/// which slants away from the one it runs on is farther than that from the edge
+/// between the two, measured along the path, and ends on that edge all the same
+/// (rule T8).
+#[test]
+fn a_path_that_ends_a_hair_off_a_slanted_face_reaches_the_edge_before_it() {
+    let [top, north] = [face([0.0, 0.0, 1.0]), face([0.0, 1.0, 0.0])];
+    // A bevel that takes 3 off the top and the square root of 3 off the side.
+    // Its face slants 30 degrees from the top and meets it at y = 5.
+    let bevel = json!({"id": "bevel", "op": "chamfer", "body": "part", "distance": "3",
+        "other_distance": "1.7320508075688772", "edges": [{"between": [top, north]}]});
+    let left = 6.0 * (320.0 - 9.0 * PI) - 0.5 * 3.0 * 3.0_f64.sqrt() * 20.0;
+    let path = |to: &str| {
+        json!({"id": "line", "op": "path", "start": ["6", "-9", "6"],
+            "segments": [{"kind": "line", "id": "across", "to": ["6", to, "6"]}]})
+    };
+    let mark = json!({"id": "mark", "op": "imprint", "target": "bevel", "path": "line"});
+    // 0.0198 short of the edge along the top is 0.0099 off the slanted face.
+    let steps = [bevel.clone(), path("4.9802"), mark.clone()];
+    near("a hair off the slanted face", built(&steps), left);
+    // 0.03 short of it is 0.015 off that face, and no longer on it: the path
+    // stops inside the top.
+    let why = built(&[bevel, path("4.97"), mark]).unwrap_err();
+    assert!(why.contains("boolean.imprint-open-end"), "{why}");
+}
+
 const ROD: &[u8] =
     include_bytes!("../../catallax-app/tests/fixtures/counterbored-rod-as-splines.step");
 

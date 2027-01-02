@@ -1,5 +1,6 @@
 //! Tolerance rules T0 to T7 of roadmap item 3.0A (decision Q7, section 4.3
-//! of the Checkpoint 2 decisions).
+//! of the Checkpoint 2 decisions), and rule T8, which the editing engine added
+//! on 2 January 2027.
 //!
 //! The rules that are in force. The decisions also asked for warnings at 1 km, at
 //! d/5 and at ten times an input's tolerance; nothing read them, and they are gone.
@@ -14,6 +15,7 @@
 //! | T5 | Pair rule: for two entities that share no topology, error if t_a + t_b > d/2 |
 //! | T6 | Short edges and slivers are invalid only through T5 |
 //! | T7 | After each operation: refit the 2D copy, measure again, lower where possible. |
+//! | T8 | Along a curve: a distance t across is `2t / (a + sqrt(a² + 2κt))` along, a the sine of the crossing and κ how fast the two bend from each other. Two places on one curve nearer than that are one place. An edge that an operation makes and that is no longer than that length at its two ends together is no edge. The rule binds what an operation makes, not what a file brought |
 //!
 //! "The cap that applies is always the smaller of the class cap and the
 //! local term." The class cap is the body's limit,
@@ -293,6 +295,41 @@ pub fn too_close(t_a: f64, t_b: f64, distance_mm: f64, rounding_mm: f64) -> bool
     sum > 0.0 && sum > (distance_mm - rounding_mm) / PAIR_ERROR_DIVISOR
 }
 
+// ---------------------------------------------------------------------- T8
+
+/// Rule T8, along a curve: the length over which a distance across cannot be
+/// told. Two things come within `across_mm` of each other at a place. Along
+/// one of them, by arc length `s` from the place, their gap grows as
+/// `sine * s + (bend / 2) * s * s`: `sine` is the sine of the angle at which
+/// they cross and `bend_per_mm` how fast they bend from each other. The gap
+/// is known to `across_mm` only, so the two are one over the length at which
+/// that growth reaches it:
+///
+/// ```text
+/// along = 2 t / (a + sqrt(a * a + 2 k t))
+/// ```
+///
+/// With no bend this is `t / a`, the rule for a crossing at an angle. With no
+/// angle it is `sqrt(2 t / k)`, the rule for a touch. With neither the two
+/// cannot be told apart anywhere and the length is infinite.
+///
+/// The signs of `sine` and `bend_per_mm` do not count: both are taken to
+/// push the same way, which gives the shortest length.
+pub fn along_mm(across_mm: f64, sine: f64, bend_per_mm: f64) -> f64 {
+    if across_mm <= 0.0 {
+        return 0.0;
+    }
+    let (a, k) = (sine.abs(), bend_per_mm.abs());
+    2.0 * across_mm / (a + (a * a + 2.0 * k * across_mm).sqrt())
+}
+
+/// Rule T8 for an edge that an operation makes: whether it is no edge. Its two
+/// ends cannot be told apart where it is no longer than the lengths of
+/// [`along_mm`] at its two ends together.
+pub fn no_edge(length_mm: f64, ends_mm: [f64; 2]) -> bool {
+    length_mm <= ends_mm[0] + ends_mm[1]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +399,42 @@ mod tests {
         assert!(!too_close(0.25, 0.5, 1.52, 0.01));
         // Two exact entities have no tolerance to compare.
         assert!(!too_close(0.0, 0.0, 0.001, 0.01));
+    }
+
+    #[test]
+    fn t8_lengths_along() {
+        let near = |found: f64, expected: f64| (found - expected).abs() <= 1e-12 * expected;
+        // A crossing at an angle: t / a.
+        assert_eq!(along_mm(2e-6, 1.0, 0.0), 2e-6);
+        assert_eq!(along_mm(2e-6, 0.5, 0.0), 4e-6);
+        // A touch: sqrt(2 t / k). A curve fitted to 2e-6 mm beside a radius of 4 mm.
+        assert!(near(
+            along_mm(2e-6, 0.0, 0.25),
+            (2.0 * 2e-6 / 0.25_f64).sqrt()
+        ));
+        assert!(near(along_mm(2e-6, 0.0, 0.25), 4e-3));
+        // Two rods of radius 5 that touch, known to 5e-8 mm.
+        assert!(near(along_mm(5e-8, 0.0, 0.4), 5e-4));
+        // Between the two: a = 1e-3 and k = 0.25 give 4e-6 / ((1 + sqrt 2) 1e-3).
+        assert!(near(
+            along_mm(2e-6, 1e-3, 0.25),
+            4e-6 / ((1.0 + 2.0_f64.sqrt()) * 1e-3)
+        ));
+        // The length solves a s + (k / 2) s s = t.
+        for (t, a, k) in [(2e-6, 0.3, 0.25), (1e-7, 1e-4, 2.0), (1e-9, 0.9, 1e-3)] {
+            let s = along_mm(t, a, k);
+            assert!(near(a * s + 0.5 * k * s * s, t));
+        }
+        // Signs do not count, a distance of nothing has no length, and two
+        // things that neither cross nor bend apart are one everywhere.
+        assert_eq!(along_mm(2e-6, -0.5, 0.0), 4e-6);
+        assert_eq!(along_mm(2e-6, 0.0, -0.25), along_mm(2e-6, 0.0, 0.25));
+        assert_eq!(along_mm(0.0, 0.0, 0.0), 0.0);
+        assert_eq!(along_mm(2e-6, 0.0, 0.0), f64::INFINITY);
+        // An edge of 5e-6 mm between two touches that each reach 2.83e-6 mm is none.
+        let reach = along_mm(1e-12, 0.0, 0.25);
+        assert!(near(reach, 8.0_f64.sqrt() * 1e-6));
+        assert!(no_edge(5e-6, [reach, reach]));
+        assert!(!no_edge(6e-6, [reach, reach]));
     }
 }

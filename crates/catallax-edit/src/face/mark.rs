@@ -5,11 +5,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::close::{FIT_STRAY, MARK_ACROSS, MARK_ON};
+use crate::close::{FIT_STRAY, LINE_ACROSS, MARK_ACROSS, MARK_ON};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::face::unroll::fitted;
 use crate::geom::{Curve, Patch, Spline, Surface, V, add, dist, mul, norm, sub, unit};
+use crate::meet::meeting::{along, crossing};
 use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 
 /// The sheet that stands on a solid along the curves of a wire that lies on it, and
@@ -120,19 +121,30 @@ pub fn marks(
             if let Some(f) = here {
                 // A path that stops beside the face's border crosses it: as
                 // typed, its end is a little short of the border or past it.
+                // How far, in parameters of the curve, it goes on to cross it.
                 let short = |t: f64| {
                     let p = curve.point(t);
-                    stops(p) && matches!(read.beside(f, p, MARK_ON), Place::On(_))
+                    if !stops(p) {
+                        return None;
+                    }
+                    let near = matches!(read.beside(f, p, MARK_ON), Place::On(_));
+                    let reach = if near {
+                        Some(MARK_ON)
+                    } else {
+                        reaches(read, f, &curve, t)
+                    };
+                    // Past the border by as much as a stretch that leaves its face.
+                    reach.map(|reach| past(t) * ((reach + 0.01) / 0.01))
                 };
-                let a = match entered {
-                    true => start - past(start),
-                    false if short(start) => start - 2.0 * past(start),
-                    false => start,
+                let a = match (entered, short(start)) {
+                    (true, _) => start - past(start),
+                    (false, Some(on)) => start - on,
+                    (false, None) => start,
                 };
-                let b = match next {
-                    Some(_) => end + past(end),
-                    None if short(end) => end + 2.0 * past(end),
-                    None => end,
+                let b = match (next, short(end)) {
+                    (Some(_), _) => end + past(end),
+                    (None, Some(on)) => end + on,
+                    (None, None) => end,
                 };
                 runs.push((f, a, b));
             }
@@ -169,6 +181,38 @@ pub fn marks(
         return Err(refuse("imprint.no-contact", "an empty path marks nothing"));
     }
     Ok((sheet, touched))
+}
+
+/// How far along a path its end at `t` on a face is from the face's border,
+/// where the end is typed onto the next face: within [`MARK_ON`] of that face's
+/// surface, so that by rule T8 the path and that face are one over the length
+/// their angle gives. A typed point a hundredth of a millimetre off a face that
+/// slants from the path at 30 degrees is two hundredths from the border along
+/// the path. `None` where no next face is that near, or the path runs along it
+/// more than across it.
+fn reaches(read: &Read<'_>, face: usize, curve: &Curve, t: f64) -> Option<f64> {
+    let p = curve.point(t);
+    let solid = read.solid;
+    let mut most: Option<f64> = None;
+    for u in solid.faces()[face].loops.iter().flatten() {
+        for (next, _) in &read.users[u.edge] {
+            if *next == face {
+                continue;
+            }
+            let surface = &solid.faces()[*next].surface;
+            if surface.foot(p, None).signed.abs() > MARK_ON {
+                continue;
+            }
+            let Some([sine, bend]) = crossing(curve, t, surface) else {
+                continue;
+            };
+            let reach = along(MARK_ON, sine, bend);
+            if sine >= LINE_ACROSS && read.nearest_on(u.edge, p).gap <= reach {
+                most = Some(most.map_or(reach, |most| most.max(reach)));
+            }
+        }
+    }
+    most
 }
 
 /// Adds the piece of sheet that stands on a face along a piece of a curve.

@@ -10,11 +10,10 @@
 
 use catallax_numbers::{Decider, Real, Refusal};
 use catallax_recipe::{ElementId, LoftSection, Operation, Recipe, StepId};
+use catallax_shapes::binary64::vector::{V, dot, sub};
 
 /// Samples per loop at which correspondence is compared.
 const SAMPLES: usize = 48;
-
-type V = [f64; 3];
 
 /// Proposed loft sections.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,14 +37,6 @@ struct LoopSamples {
     centre: V,
     radius: f64,
     normal: V,
-}
-
-fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-fn dot(a: V, b: V) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 fn mean(points: &[V]) -> V {

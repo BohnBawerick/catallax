@@ -32,6 +32,7 @@
 use crate::numerical_embedding::nurbs;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_recipe::{Axis, Number, Operation};
+use catallax_shapes::binary64::vector::{V, add, cross, distance, dot, scaled as scale, sub};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineSupport, Surface,
 };
@@ -51,7 +52,6 @@ pub(crate) use held::warped;
 pub(crate) use space::WarpBounds;
 
 const BITS: u32 = 128;
-type V = [f64; 3];
 
 fn refusal(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal::new(code, detail)
@@ -59,30 +59,6 @@ fn refusal(code: &'static str, detail: impl Into<String>) -> Refusal {
 
 fn bad(detail: impl Into<String>) -> Refusal {
     refusal("deform.definition", detail)
-}
-
-fn add(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn scale(a: V, s: f64) -> V {
-    a.map(|x| x * s)
-}
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn distance(a: V, b: V) -> f64 {
-    let d = sub(a, b);
-    dot(d, d).sqrt()
 }
 
 fn number(n: &Number) -> f64 {

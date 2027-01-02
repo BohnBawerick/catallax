@@ -1,5 +1,6 @@
 //! Section-law sweeps admitted and exported only as numerical B-reps.
 
+use catallax_shapes::binary64::vector::{V, add, cross, dot, scaled as mul, sub};
 use std::collections::BTreeMap;
 
 use crate::model_body::{self, Apart, HeldModel};
@@ -288,26 +289,6 @@ fn motion_endpoints(
         checked,
         maximum.as_ref().map(sample_error_bound).transpose()?,
     ))
-}
-type V = [f64; 3];
-fn add(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn mul(a: V, b: f64) -> V {
-    a.map(|x| x * b)
-}
-fn dot(a: V, b: V) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 fn unit(a: V) -> Result<V, Refusal> {
     let length = libm::sqrt(dot(a, a));

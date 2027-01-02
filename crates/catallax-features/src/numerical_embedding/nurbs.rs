@@ -3,6 +3,7 @@
 //! again at 128 bits.
 
 use catallax_numbers::{Decider, Refusal};
+pub(super) use catallax_shapes::binary64::vector::{distance, dot, sub};
 use catallax_shapes::binary64::{Axis, Knot, Net, blend};
 
 /// The first corner of `region` nearest to `target`, where one is within
@@ -64,19 +65,6 @@ pub(crate) fn invert(
 
 pub(super) fn lerp(range: [f64; 2], share: f64) -> f64 {
     range[0] + share * (range[1] - range[0])
-}
-
-pub(super) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(super) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let d = sub(a, b);
-    dot(d, d).sqrt()
 }
 
 /// Cubic not-a-knot interpolation at strictly increasing parameters

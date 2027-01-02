@@ -23,12 +23,14 @@
 
 use super::*;
 use catallax_recipe::{EdgeName, Origin, Role, StepId};
+pub(crate) use catallax_shapes::binary64::vector::V;
+use catallax_shapes::binary64::vector::{
+    add, cross, distance, dot, length as norm, scaled as mul, sub,
+};
 use catallax_shapes::{Circle, Cylinder, Line, PointDef, Torus, Vector3};
 use catallax_topology::{
     BodyId, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Shell, Shells, Vertex, VertexId,
 };
-
-pub(crate) type V = [f64; 3];
 
 /// A gap between two constructions of the same point, in millimetres.
 const SAME: f64 = 1e-9;
@@ -39,34 +41,9 @@ const MAX_SPANS: usize = 1024;
 /// millimetres: well inside what admission then measures against the faces.
 const FIT: f64 = 2e-10;
 
-fn add(a: V, b: V) -> V {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-fn sub(a: V, b: V) -> V {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn mul(a: V, s: f64) -> V {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: V) -> f64 {
-    dot(a, a).sqrt()
-}
 fn unit(a: V) -> Option<V> {
     let length = norm(a);
     (length.is_finite() && length > 1e-12).then(|| mul(a, 1.0 / length))
-}
-fn distance(a: V, b: V) -> f64 {
-    norm(sub(a, b))
 }
 /// Whether two constructions of a point agree. A coordinate that is not a
 /// number agrees with nothing.

@@ -19,6 +19,7 @@ use crate::profile::{Arc, Profile};
 use catallax_boolean::{BoolOp, boolean};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{Origin, OriginPattern, Role, StepId, Turn, WrapMode};
+use catallax_shapes::binary64::vector::{cross as cross3, dot as dot3};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Circle, Curve, Cylinder, Line, Plane, Point3, PointDef, RPoint3,
     RVector3, RationalPatch, SplineSupport, Surface,
@@ -49,18 +50,6 @@ fn round(x: f64) -> Result<Rational, Refusal> {
         return Err(refused("wrap.fit", "a wrapped control is out of range"));
     }
     Ok(Rational::from_ratio(scaled as i64, 4_294_967_296).expect("power of two"))
-}
-
-fn dot3(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross3(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn v3(v: &RVector3) -> V3 {

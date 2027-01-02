@@ -3,6 +3,7 @@
 
 use catallax_boolean::{BoolOp, boolean, face_contains, face_reach};
 use catallax_import::tolerant::edit::{EditSolid, HoleStart};
+use catallax_shapes::binary64::vector::{V, cross, dot, scaled as times, sub as less};
 use catallax_shapes::{Line, Plane};
 use catallax_topology::FaceId;
 
@@ -30,25 +31,8 @@ pub enum ToolStart {
     Behind(Plane),
 }
 
-type V = [f64; 3];
-
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn less(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn times(a: V, s: f64) -> V {
-    a.map(|x| x * s)
-}
 fn unit(a: V) -> V {
     times(a, 1.0 / dot(a, a).sqrt())
-}
-fn cross(a: V, b: V) -> V {
-    std::array::from_fn(|i| {
-        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-        a[j] * b[k] - a[k] * b[j]
-    })
 }
 fn point(p: &Point3) -> V {
     [&p.x, &p.y, &p.z].map(|x| x.approx().mid())

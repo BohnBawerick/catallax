@@ -14,6 +14,7 @@
 use crate::{Profile, profile::Arc};
 use catallax_numbers::{Decider, MarkLog, Rational, Refusal, Sign};
 use catallax_recipe::{Origin, Role, StepId, Turn};
+use catallax_shapes::binary64::vector::distance;
 use catallax_shapes::{
     BSplineSurface, Curve, Plane, Point3, PointDef, RPoint3, RVector3, RationalPatch,
     SplineBoundary, SplineSupport, Surface,
@@ -283,10 +284,6 @@ fn cell(t: f64, n: usize) -> (usize, f64) {
     let x = (t * n as f64).clamp(0.0, n as f64);
     let i = (x.floor() as usize).min(n - 1);
     (i, x - i as f64)
-}
-
-fn distance(a: V3, b: V3) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
 /// One wall's face map, its fitted net and the largest checked residual.

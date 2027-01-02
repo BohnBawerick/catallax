@@ -20,6 +20,7 @@
 use super::*;
 use catallax_recipe::{LoftShape, Operation, PathSegment, Recipe, Step, StepId};
 use catallax_shapes::RPoint3;
+use catallax_shapes::binary64::vector::length_libm as norm;
 
 /// The most spans one guided loft is fitted through: a resource bound.
 const MAX_SPANS: usize = 4096;
@@ -635,10 +636,6 @@ fn rpoint(p: &RecipePoint) -> RPoint3 {
         p.0[1].value().clone(),
         p.0[2].value().clone(),
     )
-}
-
-fn norm(v: V) -> f64 {
-    libm::sqrt(dot(v, v))
 }
 
 /// The guided curve of one span: the four columns of its cubic net at the

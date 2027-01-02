@@ -16,6 +16,7 @@
 use super::*;
 use crate::{extrude::face_on, fillet::UNSUPPORTED_SPLINE};
 use catallax_numbers::GEOMETRIC_GAP_UNPROVEN;
+use catallax_shapes::binary64::vector::{cross, dot};
 use catallax_shapes::{
     BSplineCurve, IntersectionCurve, Meet, MeetOf, Position, RailBorder, RationalPatch,
     SPLINE_FILLET_RAIL_DOMAIN, SplineFillet, SplineFilletDefinition, SurfaceId,
@@ -136,18 +137,6 @@ impl Side {
         };
         Ok([partial[self.along()], into, outward])
     }
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Whether a face is its whole patch: one loop of its four complete border

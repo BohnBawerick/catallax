@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::close::{CHART_CLEAR, CHART_FLAT, CHART_LAST};
+use crate::close::{CHART_CLEAR, CHART_FLAT, CHART_LAST, POLE};
 use crate::geom::{Curve, Surface, Uv, V, dist, norm, on_axis};
 use crate::outline::Shape;
 use crate::solid::Face;

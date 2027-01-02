@@ -7,7 +7,7 @@
 //! out to be one are joined: the earlier one stands for both. This file holds
 //! that rule once.
 
-use super::boolean::JOIN;
+use crate::close::JOIN;
 use crate::geom::{V, dist};
 use crate::solid::Vertex;
 

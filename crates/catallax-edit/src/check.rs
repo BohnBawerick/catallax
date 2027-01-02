@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 
 use catallax_numbers::{Decider, Refusal};
 
-use crate::cut::boolean::{JOIN, Kind};
+use crate::close::JOIN;
+use crate::cut::boolean::Kind;
 use crate::geom::{V, along, mid};
 use crate::solid::{Pass, Place, Read, depth, rays, refuse};
 

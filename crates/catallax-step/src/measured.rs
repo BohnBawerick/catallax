@@ -63,6 +63,48 @@ pub struct MeasuredStepReport {
     pub heights: BTreeMap<FaceId, Rational>,
 }
 
+/// A file of [`write_measured_step`] with every point in space moved by `by`, in
+/// millimetres. Nothing else in it depends on where the body stands: directions, lengths and
+/// the numbers in the surfaces' parameters are those of the body.
+pub fn move_measured_step(file: &[u8], by: [f64; 3]) -> Vec<u8> {
+    // An entity is a line, and a name in quotes spells a quote twice.
+    const POINT: &str = "=CARTESIAN_POINT('',(";
+    let lines = || file.split_inclusive(|byte| *byte == b'\n');
+    let text = || lines().filter_map(|line| std::str::from_utf8(line).ok());
+    // The frame of the representation is not a place of the body: other programs move all
+    // that is in the representation by it.
+    let frame = text()
+        .filter_map(|line| line.split_once("SHAPE_REPRESENTATION("))
+        .find_map(|(_, rest)| rest.rsplit_once(",(")?.1.split([',', ')']).next())
+        .and_then(|placement| {
+            let start = format!("{placement}=AXIS2_PLACEMENT_3D('',");
+            text().find_map(|line| line.strip_prefix(&start)?.split(',').next())
+        });
+    let mut out = Vec::with_capacity(file.len() + file.len() / 8);
+    for line in lines() {
+        let moved = std::str::from_utf8(line).ok().and_then(|line| {
+            let (id, rest) = line.split_once(POINT)?;
+            let (numbers, end) = rest.split_once(')')?;
+            let digits = id.strip_prefix('#')?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) || frame == Some(id) {
+                return None;
+            }
+            let numbers: Vec<f64> = numbers
+                .split(',')
+                .map(|x| x.parse().ok())
+                .collect::<Option<_>>()?;
+            let [x, y, z]: [f64; 3] = numbers.try_into().ok()?;
+            let all = [x + by[0], y + by[1], z + by[2]].map(number);
+            Some(format!("{id}{POINT}{}){end}", all.join(",")))
+        });
+        match moved {
+            Some(moved) => out.extend_from_slice(moved.as_bytes()),
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
+}
+
 /// Writes one body.
 pub fn write_measured_step(
     model: &Model,

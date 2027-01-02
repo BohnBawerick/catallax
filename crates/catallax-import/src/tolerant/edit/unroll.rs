@@ -15,9 +15,9 @@ use catallax_recipe::{Origin, OriginPattern};
 use super::geom::{
     Curve, Frame, Node, Patch, Spline, Surface, V, add, cross, dist, dot, mul, norm, sub, unit,
 };
+use super::level;
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 use super::strip::FIT;
-use super::{EditSolid, level};
 
 /// A piece of a sketch's outline, from its first point at 0 to its last at 1,
 /// with the names of the wall it makes.
@@ -173,52 +173,7 @@ pub(super) fn fitted(at: &dyn Fn(f64) -> [f64; 6], dec: &mut Decider) -> Result<
     }
 }
 
-impl EditSolid {
-    /// The pad that a sketch makes on the one cylinder or cone face that a
-    /// pattern names, from `from` to `to` off the face, away from the material.
-    /// `None` where the face is neither.
-    pub fn wrapped_pad(
-        &self,
-        pattern: &OriginPattern,
-        sketch: &Sketch<'_>,
-        [from, to]: [f64; 2],
-        dec: &mut Decider,
-    ) -> Result<Option<Self>, Refusal> {
-        let mut given = self.solid.clone();
-        level::joined(&mut given);
-        let mut named = given.faces().iter().enumerate().filter(|(_, face)| {
-            let origins = face.origins.iter();
-            origins.into_iter().any(|origin| pattern.matches(origin))
-        });
-        let (Some((index, face)), None) = (named.next(), named.next()) else {
-            return Err(refuse(
-                "wrap.face",
-                "the wrap's face pattern must match exactly one face of the body",
-            ));
-        };
-        let read = Read::new(&given, dec)?;
-        let (frame, radius, slope) = match &*face.surface {
-            Surface::Cylinder { f, r } => (*f, *r, 0.0),
-            Surface::Cone { f, r, slope } => (*f, *r, *slope),
-            _ => return Ok(None),
-        };
-        let solid = pad(
-            &read,
-            index,
-            (frame, radius, slope),
-            sketch,
-            [from, to],
-            dec,
-        )?;
-        Ok(Some(Self {
-            solid,
-            kept: None,
-            copies: None,
-        }))
-    }
-}
-
-fn pad(
+pub(super) fn pad(
     read: &Read<'_>,
     index: usize,
     (frame, radius, slope): (Frame, f64, f64),

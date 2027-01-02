@@ -16,7 +16,6 @@ use catallax_recipe::Origin;
 
 use std::sync::Arc;
 
-use super::EditSolid;
 use super::boolean::{self, Kind};
 use super::drill::{self, DrillBand};
 use super::geom::{
@@ -547,7 +546,7 @@ fn in_front(
 
 /// The space above a placement point and in front of a leaning plane, as wide
 /// and as high as asked. A drill without it starts on the plane.
-fn front(p: V, w: V, (point, normal): Side, wide: f64, high: f64) -> Option<Solid> {
+pub(super) fn front(p: V, w: V, (point, normal): Side, wide: f64, high: f64) -> Option<Solid> {
     let up = mul(unit(w)?, -1.0);
     let lean = unit(along(normal, up, -dot(normal, up)))?;
     let third = cross(lean, up);
@@ -636,43 +635,4 @@ pub(super) fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
         flat(ends[0][i], cross(along, way), row)?;
     }
     Some(out)
-}
-
-impl EditSolid {
-    /// How far the tool of a hole may go above its placement point: `radius`
-    /// is that of its mouth.
-    pub fn hole_start(
-        &self,
-        point: [f64; 3],
-        direction: [f64; 3],
-        radius: f64,
-        dec: &mut Decider,
-    ) -> Result<HoleStart, Refusal> {
-        find(&self.solid, point, direction, radius, dec)
-    }
-
-    /// A drill without what lies in front of a leaning start plane above its
-    /// placement point. The faces it starts with carry `start`.
-    pub fn drill_behind(
-        &self,
-        point: [f64; 3],
-        direction: [f64; 3],
-        plane: [[f64; 3]; 2],
-        [wide, high]: [f64; 2],
-        start: &[Origin],
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let [on, normal] = plane;
-        let Some(mut front) = front(point, direction, (on, normal), wide, high) else {
-            return Ok(self.clone());
-        };
-        for face in front.faces_mut() {
-            face.origins = start.to_vec();
-        }
-        Ok(Self {
-            solid: boolean::boolean(&self.solid, &front, Kind::Subtract, dec)?,
-            kept: None,
-            copies: None,
-        })
-    }
 }

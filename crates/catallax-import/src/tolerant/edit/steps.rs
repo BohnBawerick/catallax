@@ -2,17 +2,19 @@
 //! out of its handle, runs the operation, and gives a handle back.
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::{FaceRef, Origin};
+use catallax_recipe::{FaceRef, Origin, OriginPattern};
 use catallax_topology::{BodyId, Model};
 
 use std::sync::Arc;
 
-use super::boolean::{Kind, halves};
-use super::geom::Bounds;
-use super::level::chosen;
+use super::boolean::{self, Kind, halves};
+use super::geom::{Bounds, Surface};
+use super::level::{self, chosen};
 use super::mark::marks;
 use super::solid::{Read, Solid, refuse};
 use super::split::half_space;
+use super::start::{HoleStart, find, front};
+use super::unroll::{Sketch, pad};
 use super::{EditSolid, gate, taken};
 
 /// Faces that need not close, to part a solid with. Their normals point to its
@@ -126,6 +128,90 @@ impl EditSolid {
             copies: None,
         };
         self.imprint_only(&tool, &touched, dec)
+    }
+}
+
+impl EditSolid {
+    /// How far the tool of a hole may go above its placement point: `radius`
+    /// is that of its mouth.
+    pub fn hole_start(
+        &self,
+        point: [f64; 3],
+        direction: [f64; 3],
+        radius: f64,
+        dec: &mut Decider,
+    ) -> Result<HoleStart, Refusal> {
+        find(&self.solid, point, direction, radius, dec)
+    }
+
+    /// A drill without what lies in front of a leaning start plane above its
+    /// placement point. The faces it starts with carry `start`.
+    pub fn drill_behind(
+        &self,
+        point: [f64; 3],
+        direction: [f64; 3],
+        plane: [[f64; 3]; 2],
+        [wide, high]: [f64; 2],
+        start: &[Origin],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let [on, normal] = plane;
+        let Some(mut front) = front(point, direction, (on, normal), wide, high) else {
+            return Ok(self.clone());
+        };
+        for face in front.faces_mut() {
+            face.origins = start.to_vec();
+        }
+        Ok(Self {
+            solid: boolean::boolean(&self.solid, &front, Kind::Subtract, dec)?,
+            kept: None,
+            copies: None,
+        })
+    }
+}
+
+impl EditSolid {
+    /// The pad that a sketch makes on the one cylinder or cone face that a
+    /// pattern names, from `from` to `to` off the face, away from the material.
+    /// `None` where the face is neither.
+    pub fn wrapped_pad(
+        &self,
+        pattern: &OriginPattern,
+        sketch: &Sketch<'_>,
+        [from, to]: [f64; 2],
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, Refusal> {
+        let mut given = self.solid.clone();
+        level::joined(&mut given);
+        let mut named = given.faces().iter().enumerate().filter(|(_, face)| {
+            let origins = face.origins.iter();
+            origins.into_iter().any(|origin| pattern.matches(origin))
+        });
+        let (Some((index, face)), None) = (named.next(), named.next()) else {
+            return Err(refuse(
+                "wrap.face",
+                "the wrap's face pattern must match exactly one face of the body",
+            ));
+        };
+        let read = Read::new(&given, dec)?;
+        let (frame, radius, slope) = match &*face.surface {
+            Surface::Cylinder { f, r } => (*f, *r, 0.0),
+            Surface::Cone { f, r, slope } => (*f, *r, *slope),
+            _ => return Ok(None),
+        };
+        let solid = pad(
+            &read,
+            index,
+            (frame, radius, slope),
+            sketch,
+            [from, to],
+            dec,
+        )?;
+        Ok(Some(Self {
+            solid,
+            kept: None,
+            copies: None,
+        }))
     }
 }
 

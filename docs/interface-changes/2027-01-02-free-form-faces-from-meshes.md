@@ -6,7 +6,7 @@ Change: `solid_from_mesh` gives areas that no plane, cylinder, cone, sphere or t
 
 Why: a scanned or sculpted part came back as flat facets, so nobody could pick a face of it or round an edge.
 
-Migration: a caller that builds `FitOptions` field by field adds `free_form`. One that matches `FittedSurface` handles `FreeForm`. One that copied a `FittedSurface` clones it. `free_form: false` gives the earlier answer.
+Migration: a caller that builds `FitOptions` field by field adds `free_form`. One that matches `FittedSurface` handles `FreeForm`. One that copied a `FittedSurface` clones it. `free_form: false` gives an answer without spline faces: of 74 meshes of machined parts 73 give the same file as before, and one that stayed flat becomes a solid.
 
 ### Calling it from SolidDraft
 

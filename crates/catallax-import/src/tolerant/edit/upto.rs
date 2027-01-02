@@ -22,16 +22,12 @@
 //! wall that is part of none of them (`features.unsupported-curved-limit`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::{FaceRef, Origin, Role};
+use catallax_recipe::Origin;
 
-use super::EditSolid;
 use super::boolean::{JOIN, Kind, Stay, arrange, boolean};
-use super::gate;
 use super::geom::{Frame, V, along, cross, dot, mul, sub, unit};
-use super::level::chosen;
 use super::roots;
 use super::solid::{Place, Read, Solid, refuse};
 use super::split::half_space;
@@ -54,18 +50,18 @@ fn missed(p: V) -> Refusal {
 }
 
 /// The lines of a sweep and the faces that end them.
-struct Lines<'a> {
-    body: &'a Read<'a>,
-    faces: Vec<usize>,
+pub(super) struct Lines<'a> {
+    pub(super) body: &'a Read<'a>,
+    pub(super) faces: Vec<usize>,
     /// The sweep as long as it was given.
-    sweep: &'a Read<'a>,
+    pub(super) sweep: &'a Read<'a>,
     /// Its faces in the plane of the profile.
-    starts: Vec<usize>,
+    pub(super) starts: Vec<usize>,
     /// A point and the normal of that plane.
-    plane: (V, V),
-    way: V,
+    pub(super) plane: (V, V),
+    pub(super) way: V,
     /// The widest gap at a border of the chosen faces.
-    loose: f64,
+    pub(super) loose: f64,
 }
 
 impl Lines<'_> {
@@ -201,12 +197,12 @@ fn folded(p: V) -> Refusal {
 }
 
 /// The sweep up to faces in one plane.
-fn flat(
+pub(super) fn flat(
     lines: &Lines<'_>,
     (point, normal): (V, V),
     end: &[Origin],
     dec: &mut Decider,
-) -> Result<EditSolid, Refusal> {
+) -> Result<(Solid, Solid), Refusal> {
     let lean = dot(normal, lines.way);
     if lean.abs() < 1e-9 {
         return Err(refuse(
@@ -266,17 +262,16 @@ fn flat(
             return Err(missed(p));
         }
     }
-    let (_, kept) = gate::judge(&[sweep, &block], Kind::Intersect, Some(&solid), dec)?;
     drop(read);
-    Ok(EditSolid {
-        solid,
-        kept: kept.map(Arc::new),
-        copies: None,
-    })
+    Ok((solid, block))
 }
 
 /// The sweep up to faces that are not in one plane.
-fn curved(lines: &Lines<'_>, end: &[Origin], dec: &mut Decider) -> Result<EditSolid, Refusal> {
+pub(super) fn curved(
+    lines: &Lines<'_>,
+    end: &[Origin],
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
     lines.all_end(dec)?;
     let sweep = lines.sweep.solid;
     let own = sweep.faces().len();
@@ -377,14 +372,7 @@ fn curved(lines: &Lines<'_>, end: &[Origin], dec: &mut Decider) -> Result<EditSo
         let Some(made) = made else {
             return Err(refuse(MISSED, "nothing lies before the chosen face"));
         };
-        let solid = made.solid;
-        let (_, kept, back) = gate::judge_read(&[sweep], Kind::Unite, Some(&solid), dec)?;
-        defined(lines, back.as_ref().unwrap_or(&solid), dec)?;
-        return Ok(EditSolid {
-            solid,
-            kept: kept.map(Arc::new),
-            copies: None,
-        });
+        return Ok(made.solid);
     }
     Err(refuse(
         FOLDED,
@@ -395,7 +383,7 @@ fn curved(lines: &Lines<'_>, end: &[Origin], dec: &mut Decider) -> Result<EditSo
 /// Holds a body to the definition of the sweep: a little to either side of each
 /// of its faces, a place is in it where it is in the sweep as it was given and
 /// its line has not come to a chosen face.
-fn defined(lines: &Lines<'_>, made: &Solid, dec: &mut Decider) -> Result<(), Refusal> {
+pub(super) fn defined(lines: &Lines<'_>, made: &Solid, dec: &mut Decider) -> Result<(), Refusal> {
     let read = Read::new(made, dec)?;
     let inside = |read: &Read<'_>, p: V, dec: &mut Decider| match read.contains(p, dec) {
         Ok(inside) => Ok(Some(inside)),
@@ -460,7 +448,7 @@ fn defined(lines: &Lines<'_>, made: &Solid, dec: &mut Decider) -> Result<(), Ref
 }
 
 /// The plane that some faces share.
-fn one_plane(body: &Read<'_>, faces: &[usize]) -> Option<(V, V)> {
+pub(super) fn one_plane(body: &Read<'_>, faces: &[usize]) -> Option<(V, V)> {
     let first = body.solid.faces()[*faces.first()?].surface.plane_frame()?;
     let near = |face: &usize| {
         let f = &body.solid.faces()[*face];
@@ -479,61 +467,4 @@ fn one_plane(body: &Read<'_>, faces: &[usize]) -> Option<(V, V)> {
         })
     };
     faces[1..].iter().all(near).then_some((first.o, first.z))
-}
-
-impl EditSolid {
-    /// A profile swept until it comes to the faces of this body that `limit`
-    /// names. `sweep` is the profile swept along `way` past all of the body, and
-    /// its faces in the plane of the profile have the role `start`. The faces
-    /// that end the result carry `end`.
-    pub fn sweep_up_to(
-        &self,
-        limit: &FaceRef,
-        sweep: &Self,
-        way: [f64; 3],
-        end: &[Origin],
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let body = Read::new(&self.solid, dec)?;
-        let faces: Vec<usize> = chosen(&body, std::slice::from_ref(limit))?
-            .into_iter()
-            .collect();
-        let whole = Read::new(&sweep.solid, dec)?;
-        let starts: Vec<usize> = (0..sweep.solid.faces().len())
-            .filter(|face| {
-                let mut own = sweep.solid.faces()[*face].origins.iter();
-                own.any(|own| own.role == Role::Start)
-            })
-            .collect();
-        let start = starts
-            .first()
-            .and_then(|face| sweep.solid.faces()[*face].surface.plane_frame());
-        let (Some(start), Some(way)) = (start, unit(way)) else {
-            return Err(refuse(
-                "extrude.zero-direction",
-                "a sweep needs a flat profile and a direction",
-            ));
-        };
-        let loose = faces
-            .iter()
-            .flat_map(|face| self.solid.faces()[*face].loops.iter().flatten())
-            .map(|u| self.solid.edges()[u.edge].tol)
-            .fold(0.0, f64::max);
-        let lines = Lines {
-            body: &body,
-            plane: (start.o, start.z),
-            faces,
-            sweep: &whole,
-            starts,
-            way,
-            loose,
-        };
-        let made = match one_plane(&body, &lines.faces) {
-            Some(plane) => flat(&lines, plane, end, dec),
-            None => curved(&lines, end, dec),
-        };
-        body.charge(dec)?;
-        whole.charge(dec)?;
-        made
-    }
 }

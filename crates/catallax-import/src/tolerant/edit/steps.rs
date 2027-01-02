@@ -2,19 +2,20 @@
 //! out of its handle, runs the operation, and gives a handle back.
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::{FaceRef, Origin, OriginPattern};
+use catallax_recipe::{FaceRef, Origin, OriginPattern, Role};
 use catallax_topology::{BodyId, Model};
 
 use std::sync::Arc;
 
 use super::boolean::{self, Kind, halves};
-use super::geom::{Bounds, Surface};
+use super::geom::{Bounds, Surface, unit};
 use super::level::{self, chosen};
 use super::mark::marks;
 use super::solid::{Read, Solid, refuse};
 use super::split::half_space;
 use super::start::{HoleStart, find, front};
 use super::unroll::{Sketch, pad};
+use super::upto::{Lines, curved, defined, flat, one_plane};
 use super::{EditSolid, gate, taken};
 
 /// Faces that need not close, to part a solid with. Their normals point to its
@@ -212,6 +213,80 @@ impl EditSolid {
             kept: None,
             copies: None,
         }))
+    }
+}
+
+impl EditSolid {
+    /// A profile swept until it comes to the faces of this body that `limit`
+    /// names. `sweep` is the profile swept along `way` past all of the body, and
+    /// its faces in the plane of the profile have the role `start`. The faces
+    /// that end the result carry `end`.
+    pub fn sweep_up_to(
+        &self,
+        limit: &FaceRef,
+        sweep: &Self,
+        way: [f64; 3],
+        end: &[Origin],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let body = Read::new(&self.solid, dec)?;
+        let faces: Vec<usize> = chosen(&body, std::slice::from_ref(limit))?
+            .into_iter()
+            .collect();
+        let whole = Read::new(&sweep.solid, dec)?;
+        let starts: Vec<usize> = (0..sweep.solid.faces().len())
+            .filter(|face| {
+                let mut own = sweep.solid.faces()[*face].origins.iter();
+                own.any(|own| own.role == Role::Start)
+            })
+            .collect();
+        let start = starts
+            .first()
+            .and_then(|face| sweep.solid.faces()[*face].surface.plane_frame());
+        let (Some(start), Some(way)) = (start, unit(way)) else {
+            return Err(refuse(
+                "extrude.zero-direction",
+                "a sweep needs a flat profile and a direction",
+            ));
+        };
+        let loose = faces
+            .iter()
+            .flat_map(|face| self.solid.faces()[*face].loops.iter().flatten())
+            .map(|u| self.solid.edges()[u.edge].tol)
+            .fold(0.0, f64::max);
+        let lines = Lines {
+            body: &body,
+            plane: (start.o, start.z),
+            faces,
+            sweep: &whole,
+            starts,
+            way,
+            loose,
+        };
+        let made = match one_plane(&body, &lines.faces) {
+            Some(plane) => flat(&lines, plane, end, dec).and_then(|(solid, block)| {
+                let sweep = lines.sweep.solid;
+                let (_, kept) = gate::judge(&[sweep, &block], Kind::Intersect, Some(&solid), dec)?;
+                Ok(Self {
+                    solid,
+                    kept: kept.map(Arc::new),
+                    copies: None,
+                })
+            }),
+            None => curved(&lines, end, dec).and_then(|solid| {
+                let sweep = lines.sweep.solid;
+                let (_, kept, back) = gate::judge_read(&[sweep], Kind::Unite, Some(&solid), dec)?;
+                defined(&lines, back.as_ref().unwrap_or(&solid), dec)?;
+                Ok(Self {
+                    solid,
+                    kept: kept.map(Arc::new),
+                    copies: None,
+                })
+            }),
+        };
+        body.charge(dec)?;
+        whole.charge(dec)?;
+        made
     }
 }
 

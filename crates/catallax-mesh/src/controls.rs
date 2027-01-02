@@ -4,12 +4,10 @@ use crate::{
     chart::{self, BITS, Chart, Uv},
     failure,
 };
+use catallax_numbers::vector::dot;
 use catallax_numbers::{Ball, Decider, Interval, Rational, Refusal};
 use catallax_shapes::{Surface, Vector3};
 
-fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
 fn unit(v: &Vector3, dec: &Decider) -> Result<[Ball; 3], Refusal> {
     let norm = v.norm_squared().sqrt();
     let values = [&v.x, &v.y, &v.z].map(|x| dec.enclose_at(&(x / &norm), BITS));

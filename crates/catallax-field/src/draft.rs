@@ -13,7 +13,7 @@ use catallax_features::draft::{
 };
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{FaceRef, Origin, StepId};
-use catallax_shapes::binary64::vector::sub;
+use catallax_shapes::binary64::vector::{dot, sub};
 use catallax_shapes::{Cone, Cylinder, Isometry, Plane, Point3, RPoint3, Surface, Vector3};
 use std::collections::BTreeSet;
 

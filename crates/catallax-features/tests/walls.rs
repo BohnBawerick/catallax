@@ -15,7 +15,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_incremental_outcome,
     evaluate_outcome_with_opened,
 };
-use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::edit::{EditSolid, weigh_opened};
 use catallax_import::tolerant::opened::open_step;
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{FaceRef, Recipe, Role, StepId};
@@ -320,6 +320,69 @@ fn the_mouse_and_the_bottle_have_their_worked_volumes() {
     .unwrap();
     let holds = (714_355.36 - volume(&bottle)) / 1000.0;
     assert!((holds / 648.6 - 1.0).abs() < 5e-4, "bottle: {holds} ml");
+}
+
+/// A form box of 36 by 18 by 48 with one side pulled out by 6.
+fn pulled_box() -> Value {
+    let size = [36.0, 18.0, 48.0];
+    let corner =
+        |k: usize| -> P { std::array::from_fn(|i| if k >> i & 1 == 1 { size[i] } else { 0.0 }) };
+    let mut points: Vec<P> = (0..8).map(corner).collect();
+    let mut faces: Vec<[usize; 4]> = vec![
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let (side, first) = (faces[5], points.len());
+    points.extend(side.map(|i| [points[i][0] + 6.0, points[i][1], points[i][2]]));
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        faces.push([side[i], side[j], first + j, first + i]);
+    }
+    faces[5] = [first, first + 1, first + 2, first + 3];
+    let (p, f) = (points.len() as u64, faces.len() as u64);
+    let points: Vec<[String; 3]> = points.iter().map(|q| q.map(|x| x.to_string())).collect();
+    json!({"id": "form", "op": "form", "cage": {"form": 1, "points": points,
+        "point_ids": (1..=p).collect::<Vec<_>>(), "faces": faces,
+        "face_ids": (p + 1..=p + f).collect::<Vec<_>>(), "next_id": p + f + 1}})
+}
+
+/// The side of a form cuts the rounded strip along an edge and the ball of
+/// the corner beside it in two curves that touch where strip and ball join,
+/// and an edge of the opening ends 6e-5 mm from there. The wall is built, by
+/// two measures that share nothing: the faces weighed, and the faces drawn.
+/// A wall's volume over its thickness falls evenly as the wall grows (the
+/// formula of Steiner for a shape moved inward), so a face lost or turned at
+/// one thickness shows.
+#[test]
+fn a_form_is_hollowed_where_two_cuts_touch_beside_a_short_edge() {
+    let walls = [0.4, 0.5, 0.6];
+    let per = walls.map(|wall: f64| {
+        let done = built(&[
+            pulled_box(),
+            shell("form", &wall.to_string(), &[[18.0, 9.0, 0.0]]),
+        ])
+        .unwrap_or_else(|refusal| panic!("a wall of {wall}: {refusal:?}"));
+        let opened = done.opened().unwrap();
+        let dec = &mut Decider::default();
+        let weighed: f64 = (0..opened.bodies().len())
+            .map(|i| weigh_opened(opened, i, 1e-9, dec).unwrap().0.volume.value)
+            .sum();
+        // The drawing keeps within 0.002 of every face, the outer and the inner.
+        let drawn = volume(&done);
+        let may = 0.002 * 2.0 * weighed / wall;
+        assert!(
+            (drawn - weighed).abs() < may,
+            "a wall of {wall}: {drawn} drawn, {weighed} weighed"
+        );
+        weighed / wall
+    });
+    assert!(per[0] > per[1] && per[1] > per[2], "{per:?}");
+    let uneven = (per[0] - per[1]) - (per[1] - per[2]);
+    assert!(uneven.abs() < 0.02 * (per[0] - per[2]), "{per:?}");
 }
 
 /// A wall that has no room is refused with the place and the largest that has:

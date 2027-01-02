@@ -496,6 +496,7 @@
   "catallax-features variable_fillets::a_linear_law_on_a_circular_edge_follows_its_contact_sections": 114.5,
   "catallax-features variable_fillets::linear_sections_match_independent_volume_centroid_and_inertia": 2.8,
   "catallax-features vertex_corners::partial_four_face_corner_keeps_a_sphere_a_cliff_and_both_lower_strips": 4.3,
+  "catallax-features walls::a_form_is_hollowed_where_two_cuts_touch_beside_a_short_edge": 31.0,
   "catallax-features walls::a_wall_is_what_lies_within_its_thickness": 2.2,
   "catallax-features walls::a_wall_too_thick_names_the_place_and_the_largest": 3.0,
   "catallax-features walls::an_imported_part_is_hollowed_and_goes_on": 2.2,

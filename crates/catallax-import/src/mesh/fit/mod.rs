@@ -35,7 +35,7 @@ use crate::tolerant::edit::weigh_opened;
 use crate::tolerant::opened::OpenedStep;
 use free::Free;
 pub use patch::FreeFormSurface;
-use pieces::Areas;
+use pieces::{Areas, Turns};
 use segment::{Limits, Region, Shape};
 pub use surface::FittedSurface;
 
@@ -641,6 +641,7 @@ struct Draft<'a> {
     shape: &'a Shape<'a>,
     /// The mesh as it came.
     raw: &'a Shape<'a>,
+    turns: Turns,
     regions: Vec<Region>,
     unfitted: Vec<Unfitted>,
     limits: Limits,
@@ -658,7 +659,7 @@ impl Draft<'_> {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         dec.charge_work(self.shape.normals.len() as u64)?;
-        let areas = Areas::new(self.shape, triangles.iter().copied(), self.limits.whole);
+        let mut areas = Areas::new(self.shape, &self.turns, triangles.iter().copied());
         for members in areas.whole() {
             self.areas += 1;
             dec.charge_work(4 * members.len() as u64 + 64)?;
@@ -666,12 +667,12 @@ impl Draft<'_> {
                 self.regions.push(region);
                 continue;
             }
-            let pieces = areas.cut(&members, 1, dec)?;
+            let pieces = areas.cut(&members, dec)?;
             if pieces.is_empty() {
                 self.flatten(&members, reason.into(), dec)?;
                 continue;
             }
-            self.soften(&areas, pieces, 0, reason, dec)?;
+            self.soften(&mut areas, pieces, 0, reason, dec)?;
         }
         Ok(())
     }
@@ -680,7 +681,7 @@ impl Draft<'_> {
     /// unevenly for one face.
     fn soften(
         &mut self,
-        areas: &Areas,
+        areas: &mut Areas,
         pieces: Vec<pieces::Piece>,
         halved: u32,
         reason: &str,
@@ -702,7 +703,7 @@ impl Draft<'_> {
                 Err(off) => off,
             };
             let halves = if halved < MAX_HALVED && piece.triangles.len() >= 32 {
-                areas.cut(&piece.triangles, 2, dec)?
+                areas.halve(&piece.triangles, dec)?
             } else {
                 Vec::new()
             };
@@ -848,18 +849,18 @@ impl Draft<'_> {
             let halves = match &region.soft {
                 Some(soft) if soft.halved < MAX_HALVED && region.triangles.len() >= 32 => {
                     let own = region.triangles.iter().copied();
-                    let areas = Areas::new(self.shape, own, self.limits.whole);
-                    let halves = areas.cut(&region.triangles, 2, dec)?;
+                    let mut areas = Areas::new(self.shape, &self.turns, own);
+                    let halves = areas.halve(&region.triangles, dec)?;
                     (halves.len() > 1).then_some((areas, halves, soft.area, soft.halved + 1))
                 }
                 _ => None,
             };
-            let Some((areas, halves, area, halved)) = halves else {
+            let Some((mut areas, halves, area, halved)) = halves else {
                 self.flatten(&region.triangles, reason, dec)?;
                 continue;
             };
             let at = std::mem::replace(&mut self.areas, area);
-            self.soften(&areas, halves, halved, &reason, dec)?;
+            self.soften(&mut areas, halves, halved, &reason, dec)?;
             self.areas = at;
         }
         self.regions.sort_by_key(|r| r.triangles[0]);
@@ -1003,8 +1004,8 @@ fn assemble(
         for &t in &free.triangles {
             inside[t as usize] = true;
         }
-        let sharp = pieces::sharp_edges(shape, &pieces::steady(shape, limits.whole));
-        shape.calmed(&inside, &sharp, CALMED * limits.whole)
+        let turns = Turns::new(shape, limits.whole);
+        shape.calmed(&inside, &turns.sharp, CALMED * limits.whole)
     });
     // Less than a tenth of the tolerance is not worth what taking it out costs.
     let calmed = calmed.filter(|(_, noise)| *noise > 0.1 * limits.whole);
@@ -1013,6 +1014,7 @@ fn assemble(
     let mut draft = Draft {
         shape,
         raw,
+        turns: Turns::new(shape, limits.whole),
         regions,
         unfitted,
         limits,

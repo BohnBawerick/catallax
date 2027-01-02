@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use catallax_numbers::{Decider, Refusal};
 
 use super::linalg::{V, add, cross, dot, eigen, mul, norm, perpendicular, solve, sub};
-use super::pieces::Areas;
+use super::pieces::{Areas, Turns};
 use super::segment::{self, Limits, Region, Shape};
 use super::surface::FittedSurface;
 use super::{faceted_areas, flat};
@@ -395,6 +395,7 @@ pub(super) fn areas(
         }
     }
     let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut turns = None;
     for &start in chains.keys() {
         if gone.contains(&start) || !seen.insert(start) {
             continue;
@@ -418,10 +419,11 @@ pub(super) fn areas(
             .flat_map(|&r| regions[r].triangles.iter().copied())
             .collect();
         dec.charge_work(shape.normals.len() as u64)?;
-        let areas = Areas::new(shape, triangles.into_iter(), limits.whole);
+        let turns = turns.get_or_insert_with(|| Turns::new(shape, limits.whole));
+        let areas = Areas::new(shape, turns, triangles.into_iter());
         let mut count = 0;
         for members in areas.whole() {
-            let pieces = areas.cut(&members, 1, dec)?.len();
+            let pieces = areas.cut(&members, dec)?.len();
             count += if pieces == 0 { chain.len() } else { pieces };
         }
         if chain.len() >= FOR_ONE * count {

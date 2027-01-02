@@ -540,7 +540,9 @@ pub(super) fn seam(
             .collect();
         points[0] = first;
         points[count] = last;
-        let (spline, at) = Spline::through(&points)?;
+        let Some((spline, at)) = Spline::through(&points) else {
+            break;
+        };
         let whole = at[count];
         let along = |share: f64| {
             let p = spline.at(whole * share);
@@ -580,42 +582,41 @@ pub(super) fn seam(
         }
         count *= 2;
         if count > 400 {
-            // The faces cross nowhere near, or all too flatly. Both are fitted again
-            // through the edge, so the mesh's own line serves.
-            return rough.or_else(|| {
-                if hard.len() == 2 {
-                    return None;
-                }
-                let own = calmed(chain, 1.5 * edge);
-                let lay = |p: V| if hard.is_empty() { p } else { onto(&hard, p) };
-                let mut count = ((length(&own) / (2.0 * edge)).ceil() as usize).clamp(3, 200);
-                let (spline, at) = loop {
-                    let mut points: Vec<V> = even(&own, count).into_iter().map(lay).collect();
-                    points[0] = first;
-                    points[count] = last;
-                    let (spline, at) = Spline::through(&points)?;
-                    let off = |w: &[f64]| {
-                        let p = spline.at((w[0] + w[1]) / 2.0);
-                        hard.iter().map(|s| s.distance(p).abs()).fold(0.0, f64::max)
-                    };
-                    if at.windows(2).map(off).fold(0.0, f64::max) <= slack {
-                        break (spline, at);
-                    }
-                    count *= 2;
-                    if count > 400 {
-                        return None;
-                    }
-                };
-                let fine = ((5.0 * at[count] / edge).ceil() as usize).clamp(8, 5_000);
-                let mut points: Vec<V> = (0..=fine)
-                    .map(|i| lay(spline.at(at[count] * i as f64 / fine as f64)))
-                    .collect();
-                points[0] = first;
-                points[fine] = last;
-                Some(Seam { spline, points })
-            });
+            break;
         }
     }
+    if rough.is_some() || hard.len() == 2 {
+        return rough;
+    }
+    // The faces cross nowhere near, or all too flatly. Both are fitted again through the
+    // edge, so the mesh's own line serves.
+    let own = calmed(chain, 1.5 * edge);
+    let lay = |p: V| if hard.is_empty() { p } else { onto(&hard, p) };
+    let mut count = ((length(&own) / (2.0 * edge)).ceil() as usize).clamp(3, 200);
+    let (spline, at) = loop {
+        let mut points: Vec<V> = even(&own, count).into_iter().map(lay).collect();
+        points[0] = first;
+        points[count] = last;
+        let (spline, at) = Spline::through(&points)?;
+        let off = |w: &[f64]| {
+            let p = spline.at((w[0] + w[1]) / 2.0);
+            hard.iter().map(|s| s.distance(p).abs()).fold(0.0, f64::max)
+        };
+        if at.windows(2).map(off).fold(0.0, f64::max) <= slack {
+            break (spline, at);
+        }
+        count *= 2;
+        if count > 400 {
+            return None;
+        }
+    };
+    let fine = ((5.0 * at[count] / edge).ceil() as usize).clamp(8, 5_000);
+    let mut points: Vec<V> = (0..=fine)
+        .map(|i| lay(spline.at(at[count] * i as f64 / fine as f64)))
+        .collect();
+    points[0] = first;
+    points[fine] = last;
+    Some(Seam { spline, points })
 }
 
 /// An edge as the face beside it has to hold it.

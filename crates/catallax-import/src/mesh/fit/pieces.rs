@@ -26,6 +26,24 @@ const MAX_PIECES: usize = 400;
 const NONE: u32 = u32::MAX;
 const OUT: u32 = u32::MAX - 1;
 
+/// How a mesh turns from triangle to triangle.
+#[derive(Clone)]
+pub(super) struct Turns {
+    /// Normals, with those of slivers taken from their neighbours.
+    steady: Vec<V>,
+    /// Whether the mesh turns sharply across each side of a triangle.
+    pub sharp: Vec<[bool; 3]>,
+}
+
+impl Turns {
+    /// `within` is the tolerance the mesh is fitted at.
+    pub fn new(shape: &Shape, within: f64) -> Self {
+        let steady = steady(shape, within);
+        let sharp = sharp_edges(shape, &steady);
+        Self { steady, sharp }
+    }
+}
+
 /// The area's triangles, with what the cutting needs of them.
 pub(super) struct Areas<'a, 'm> {
     shape: &'a Shape<'m>,
@@ -40,15 +58,13 @@ pub(super) struct Areas<'a, 'm> {
 }
 
 impl<'a, 'm> Areas<'a, 'm> {
-    /// `within` is the tolerance the mesh is fitted at.
-    pub fn new(shape: &'a Shape<'m>, triangles: impl Iterator<Item = u32>, within: f64) -> Self {
+    pub fn new(shape: &'a Shape<'m>, turns: &Turns, triangles: impl Iterator<Item = u32>) -> Self {
         let n = shape.normals.len();
         let mut inside = vec![false; n];
         for t in triangles {
             inside[t as usize] = true;
         }
-        let steady = steady(shape, within);
-        let mut sharp = sharp_edges(shape, &steady);
+        let Turns { steady, mut sharp } = turns.clone();
         join_crumbs(shape, &inside, &mut sharp);
         let mut calm = steady.clone();
         for _ in 0..3 {
@@ -111,33 +127,66 @@ impl<'a, 'm> Areas<'a, 'm> {
         out
     }
 
-    /// Cuts one smooth area into at least this many pieces.
-    pub fn cut(
-        &self,
-        members: &[u32],
-        least: usize,
-        dec: &mut Decider,
-    ) -> Result<Vec<Piece>, Refusal> {
-        let mut seeds = vec![self.middle(members, self.facing(members))];
-        if least > 1 {
-            // Two halves of a piece that one face cannot follow lie side by side.
-            seeds = self.far_apart(members);
+    /// Cuts a piece that one face cannot follow into two that lie side by side.
+    pub fn halve(&mut self, members: &[u32], dec: &mut Decider) -> Result<Vec<Piece>, Refusal> {
+        dec.charge_work(4 * members.len() as u64)?;
+        let mut halves = self.halves(members);
+        if halves.len() < 2 {
+            // Sharp edges part a few triangles from the rest. The piece hangs together as
+            // it is, so they count for nothing here.
+            let held: Vec<[bool; 3]> = members
+                .iter()
+                .map(|&t| std::mem::take(&mut self.sharp[t as usize]))
+                .collect();
+            halves = self.halves(members);
+            for (&t, sharp) in members.iter().zip(held) {
+                self.sharp[t as usize] = sharp;
+            }
         }
+        // What lay over one plane as a whole does so in parts.
+        let n = self.facing(members);
+        let piece = |mut triangles: Vec<u32>| {
+            self.piece(&triangles).unwrap_or_else(|_| {
+                triangles.sort_unstable();
+                Piece {
+                    frame: self.frame(&triangles, n),
+                    triangles,
+                }
+            })
+        };
+        Ok(halves.into_iter().map(piece).collect())
+    }
+
+    fn halves(&self, members: &[u32]) -> Vec<Vec<u32>> {
+        let mut seeds = self.far_apart(members);
+        let mut parts = Vec::new();
+        for _ in 0..8 {
+            parts = self.grow(members, &seeds, true);
+            let moved: Vec<u32> = parts.iter().map(|p| self.centre(p)).collect();
+            if moved == seeds {
+                break;
+            }
+            seeds = moved;
+        }
+        // All of it has to be in one of them.
+        if parts.iter().map(Vec::len).sum::<usize>() < members.len() {
+            return Vec::new();
+        }
+        self.smoothed(parts)
+    }
+
+    /// Cuts one smooth area into as few pieces as unroll.
+    pub fn cut(&self, members: &[u32], dec: &mut Decider) -> Result<Vec<Piece>, Refusal> {
+        let mut seeds = vec![self.middle(members, self.facing(members))];
         let mut best = Vec::new();
         for round in 0..64 {
             dec.charge_work(members.len() as u64)?;
             let mut parts = Vec::new();
             for turn in 0..8 {
-                parts = self.grow(members, &seeds, least > 1);
+                parts = self.grow(members, &seeds, false);
                 let moved: Vec<u32> = parts
                     .iter()
-                    .map(|p| {
-                        if least > 1 {
-                            self.centre(p)
-                        } else {
-                            self.middle(p, self.facing(p))
-                        }
-                    })
+                    .map(|p| self.middle(p, self.facing(p)))
                     .collect();
                 if moved == seeds || turn == 7 {
                     break;
@@ -606,27 +655,25 @@ pub(super) struct Piece {
 
 /// The triangles' normals, with those of slivers taken from their neighbours: a
 /// height that is small against the tolerance says nothing of the way a thin
-/// triangle faces. One that faces as a neighbour does says enough.
-pub(super) fn steady(shape: &Shape, within: f64) -> Vec<V> {
-    let longest = |t: u32| {
-        let p = shape.corners(t);
-        let sides = [0, 1, 2].map(|i| norm(sub(p[(i + 1) % 3], p[i])));
-        let slot = (0..3).max_by(|&i, &j| sides[i].total_cmp(&sides[j]));
-        let slot = slot.expect("a triangle has three sides");
-        (slot, sides[slot])
-    };
+/// triangle faces.
+fn steady(shape: &Shape, within: f64) -> Vec<V> {
     let sliver: Vec<Option<u32>> = (0..shape.normals.len() as u32)
         .map(|t| {
-            let (slot, long) = longest(t);
+            let p = shape.corners(t);
+            let sides = [0, 1, 2].map(|i| norm(sub(p[(i + 1) % 3], p[i])));
+            let mut slots = [0, 1, 2];
+            slots.sort_by(|&i, &j| sides[j].total_cmp(&sides[i]));
+            let long = sides[slots[0]];
             let high = 2.0 * shape.areas[t as usize] / long;
-            let sliver = high < 2.0 * within && high < 0.2 * long;
+            if high >= 2.0 * within || high >= 0.2 * long {
+                return None;
+            }
+            let [a, b] = [slots[0], slots[1]].map(|slot| shape.mesh.twin(t, slot));
+            // One that is not all too thin lies along a sharp edge, and not across it.
             let own = shape.normals[t as usize];
-            let alike = |slot: usize| {
-                let u = shape.mesh.twin(t, slot);
-                dot(own, shape.normals[u as usize]) > 0.99
-            };
-            let sure = high > 0.1 * within && (0..3).any(alike);
-            (sliver && !sure).then(|| shape.mesh.twin(t, slot))
+            let sharp = |u: u32| dot(own, shape.normals[u as usize]) < shape.turn_cos;
+            let over = high > 0.1 * within && sharp(a) && !sharp(b);
+            Some(if over { b } else { a })
         })
         .collect();
     let mut out = shape.normals.clone();
@@ -694,7 +741,7 @@ fn join_crumbs(shape: &Shape, inside: &[bool], sharp: &mut [[bool; 3]]) {
 
 /// The sides of triangles where the mesh turns sharply: more than one curved
 /// face may, or much more than all about it, in a line of some length.
-pub(super) fn sharp_edges(shape: &Shape, normals: &[V]) -> Vec<[bool; 3]> {
+fn sharp_edges(shape: &Shape, normals: &[V]) -> Vec<[bool; 3]> {
     let n = normals.len();
     let turn = |t: u32, slot: usize| {
         let u = shape.mesh.twin(t, slot);
@@ -780,7 +827,8 @@ pub(super) fn sharp_edges(shape: &Shape, normals: &[V]) -> Vec<[bool; 3]> {
                     let long = norm(sub(p[(slot + 1) % 3], p[slot]));
                     let u = shape.mesh.twin(t, slot);
                     let area = shape.areas[t as usize].max(shape.areas[u as usize]);
-                    (long * long / (2.0 * area)).max(1.0)
+                    let times = long * long / (2.0 * area);
+                    if times > 4.0 { times } else { 1.0 }
                 })
                 .sum();
             if count < 12.0 {

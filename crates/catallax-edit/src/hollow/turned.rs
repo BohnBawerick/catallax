@@ -495,6 +495,7 @@ fn meets_itself(
 ) -> Vec<[f64; 2]> {
     /// Pairs of bits to look at before what is left counts as a meeting.
     const MOST: usize = 40_000;
+    /// The most bits.
     const BITS: usize = 4_000;
     let Curve::Spline(spline) = curve else {
         return Vec::new();

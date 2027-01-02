@@ -14,8 +14,9 @@ use catallax_topology::{
 };
 
 use super::geom::{Curve, Frame, Patch, Spline, Surface, Uv, V, dist};
+use super::lumps::lumps;
 use super::solid::{Solid, refuse};
-use super::write::{Trace, lumps};
+use super::write::Trace;
 use crate::Vec3;
 use crate::recognize::placement_reference;
 

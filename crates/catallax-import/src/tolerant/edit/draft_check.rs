@@ -24,10 +24,10 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::{Kind, boolean};
 use super::geom::{Surface, V, along, cross, dist, dot, mul, norm, sub, unit};
+use super::lumps::outer_loop;
 use super::solid::{Place, Read, Solid};
 use super::split::half_space;
 use super::wedge::mark;
-use super::write::outer_loop;
 
 /// How far beside a face its two sides are asked, in mm.
 const BESIDE: f64 = 1e-3;

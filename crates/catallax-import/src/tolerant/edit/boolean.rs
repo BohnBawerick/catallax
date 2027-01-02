@@ -1410,8 +1410,8 @@ pub(crate) fn boolean_by(
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let (targets, tools) = (
-        super::write::parts(target, dec)?,
-        super::write::parts(tool, dec)?,
+        super::lumps::parts(target, dec)?,
+        super::lumps::parts(tool, dec)?,
     );
     let mut out: Vec<Solid> = Vec::new();
     // Where the two may touch: a few points for each contact.
@@ -1432,7 +1432,7 @@ pub(crate) fn boolean_by(
                             Outcome::Apart => next.push(lump),
                             Outcome::Empty => {}
                             Outcome::Joined(solid) => {
-                                next.extend(super::write::parts(&solid, dec)?)
+                                next.extend(super::lumps::parts(&solid, dec)?)
                             }
                         }
                     }
@@ -1479,7 +1479,7 @@ pub(crate) fn imprinted(
     let mut all = Solid::default();
     let mut near: Vec<Vec<V>> = target.touches.iter().map(|p| vec![*p]).collect();
     let mut any = false;
-    for lump in super::write::parts(target, dec)? {
+    for lump in super::lumps::parts(target, dec)? {
         let made = as_loose(
             [&lump, tool],
             |_| true,

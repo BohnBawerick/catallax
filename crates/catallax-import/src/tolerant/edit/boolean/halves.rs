@@ -79,7 +79,7 @@ pub(in crate::tolerant::edit) fn halves(
 ) -> Result<[Solid; 2], Refusal> {
     let mut near: Vec<Vec<V>> = body.touches.iter().map(|p| vec![*p]).collect();
     let mut out = [Solid::default(), Solid::default()];
-    for lump in super::super::write::parts(body, dec)? {
+    for lump in super::super::lumps::parts(body, dec)? {
         let own = halves_of_lump(&lump, sheet, &mut near, dec)?;
         for (all, own) in out.iter_mut().zip(own) {
             if !own.faces().is_empty() {

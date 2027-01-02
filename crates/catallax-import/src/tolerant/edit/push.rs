@@ -1827,7 +1827,7 @@ impl Move<'_> {
             return own.clone();
         }
         if own.surface.plane_frame().is_some() {
-            let outer = super::write::outer_loop(solid, face);
+            let outer = super::lumps::outer_loop(solid, face);
             return whole(outer.map_or_else(Vec::new, |k| vec![own.loops[k].clone()]));
         }
         // In the parameters a border that goes round the surface does not come
@@ -2920,7 +2920,7 @@ impl Build<'_, '_> {
             .filter(|rim| rim.beside == Beside::Cut)
             .map(|rim| rim.edge)
             .collect();
-        let outer = super::write::outer_loop(solid, face);
+        let outer = super::lumps::outer_loop(solid, face);
         // None for an edge that has shrunk away or is one with the edge before.
         let new = |build: &Self, u: &Use| {
             let (edge, run) = build.edges.get(&u.edge)?;
@@ -3231,7 +3231,7 @@ fn tried(
     solid.compact();
     let after = Read::new(&solid, dec)?;
     let shells = solid.shells();
-    if shells.len() > 1 && super::write::lumps(&solid, &shells, dec)?.len() > 1 {
+    if shells.len() > 1 && super::lumps::lumps(&solid, &shells, dec)?.len() > 1 {
         return Err(stop("the body would come apart"));
     }
     let mut new: BTreeSet<usize> = (0..solid.faces().len())
@@ -3408,7 +3408,7 @@ fn lump_of(
     dec: &mut Decider,
 ) -> Result<(Solid, usize, Vec<Solid>), Refusal> {
     let shells = source.shells();
-    let lumps = super::write::lumps(source, &shells, dec)?;
+    let lumps = super::lumps::lumps(source, &shells, dec)?;
     let mut own = None;
     let mut rest = Vec::new();
     for (outer, voids) in lumps {

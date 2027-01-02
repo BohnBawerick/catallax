@@ -1662,7 +1662,7 @@ fn corner_line(
     };
     // How near a corner, in mm, the line and the two edges end. The gate holds the paths of a
     // boundary to this where they meet.
-    let meet = STATED_CORNER / super::close::corner_share(super::write::is_round(surface));
+    let meet = STATED_CORNER / super::close::corner_share(super::lumps::is_round(surface));
     let mut values: Vec<f64> = Vec::new();
     let next = |row: &'_ [Use], k: usize| row[(k + 1) % row.len()];
     let rows = solid.faces()[face].loops.iter();
@@ -1761,7 +1761,7 @@ fn plans(
         if !tips && reaches_tip(solid, face) {
             continue;
         }
-        let surface = Arc::new(super::write::surface_of(solid, face));
+        let surface = Arc::new(super::lumps::surface_of(solid, face));
         let shape = Shape::of(&surface);
         let Some(turn) = shape.periods[way] else {
             continue;
@@ -2504,7 +2504,7 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
             continue;
         }
         dec.charge_work(8 + 4 * uses.len() as u64)?;
-        let surface = super::write::surface_of(solid, face);
+        let surface = super::lumps::surface_of(solid, face);
         let shape = Shape::of(&surface);
         let same = solid.faces()[face].same;
         if met_again {

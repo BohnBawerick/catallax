@@ -873,7 +873,7 @@ pub(crate) fn blend(
         ));
     }
     let shells = source.shells();
-    let lumps = super::write::lumps(source, &shells, dec)?;
+    let lumps = super::lumps::lumps(source, &shells, dec)?;
     let (corner, laws) = match extra {
         Extra::Plain => (None, Vec::new()),
         Extra::Corner(corner) => (Some(corner), Vec::new()),

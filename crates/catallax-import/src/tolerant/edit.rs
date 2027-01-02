@@ -46,6 +46,7 @@ mod halve;
 mod iges;
 mod level;
 mod lists;
+mod lumps;
 mod mark;
 mod model;
 mod outline;

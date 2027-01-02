@@ -2866,7 +2866,7 @@ fn once_round(
 /// The lumps of a body, each by itself with the number of each of its faces in it.
 fn lumps(solid: &Solid, dec: &mut Decider) -> Result<Vec<(Solid, Vec<usize>)>, Refusal> {
     let shells = solid.shells();
-    let all = super::write::lumps(solid, &shells, dec)?;
+    let all = super::lumps::lumps(solid, &shells, dec)?;
     let lump = |(outer, voids): (usize, Vec<usize>)| {
         let faces: Vec<usize> = std::iter::once(outer)
             .chain(voids)
@@ -3018,7 +3018,7 @@ fn without_past(
         let rows = &solid.faces()[face].loops;
         let mouths = rows.iter().filter(|row| mouth(row)).count();
         if mouths > 0 && mouths < rows.len() {
-            let outer = super::write::outer_loop(&solid, face);
+            let outer = super::lumps::outer_loop(&solid, face);
             if outer.is_none_or(|outer| mouth(&rows[outer])) {
                 return Err(met(&solid));
             }
@@ -3191,7 +3191,7 @@ fn tips(solid: &Solid, new: &BTreeMap<usize, Side>) -> ([BTreeSet<usize>; 2], So
             };
             if solid.faces()[end].loops.len() == 1 {
                 gone.insert(end);
-            } else if super::write::outer_loop(solid, end) == Some(own) {
+            } else if super::lumps::outer_loop(solid, end) == Some(own) {
                 continue;
             } else {
                 out.faces_mut()[end].loops[own].clear();

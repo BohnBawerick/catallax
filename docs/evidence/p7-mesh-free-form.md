@@ -86,7 +86,7 @@ Sources: the asteroids are from [NASA 3D Resources](https://github.com/nasa/NASA
 
 ## Limits
 
-- A small bump on a part of simple faces can stay flat. Four of eleven did: one was drawn too coarsely for half of the tolerance, one had too few triangles, and on two a smooth face would have taken less than 1 mm² from the simple ones.
+- A small bump on a part of simple faces can stay flat. Four of eleven did: on one, drawn at 0.02 mm, the smooth faces did not come to fit together, one had too few triangles, and on two a smooth face would have taken less than 1 mm² from the simple ones.
 - A mesh whose skin is rough at the size of its own triangles stays flat, unless the tolerance is well above that roughness. Golevka, 1996 HW1 and Spot stayed flat at 2 mm.
 - The tolerance has to be above half the chord error of the mesh, and comes out with few faces only well above it. A turned part drawn at 0.05 mm stayed flat at 0.05 mm and became nine faces at 0.1 mm.
 - What stays flat beside a smooth face keeps the mesh's own straight edges. Many such spots can still add up to more than the 2,000 faces a fitted solid may have, and then all of it stays flat.

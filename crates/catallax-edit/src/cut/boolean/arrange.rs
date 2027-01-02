@@ -540,10 +540,14 @@ pub(crate) fn arrange(
                         on = Some((as_now, on_curve(&net, shares)));
                     }
                     let known = &on.as_ref().expect("just read").1;
-                    // A corner stands for a place only as far as the curve
-                    // keeps within what the sheets are known to: deeper, it
-                    // goes through the face and comes back at a corner more.
-                    if grazes(&e.curve, t, known, &surface, least, dec)? {
+                    // A touch is found only as near as a touch is wide, so a
+                    // corner within that of it is its corner. Where the
+                    // curve goes through the face, a corner stands for the
+                    // place only as far as the curve keeps within what the
+                    // sheets are known to: deeper, it has gone through the
+                    // face before and this is a corner more.
+                    let within = if hit.through { least } else { CONTACT };
+                    if grazes(&e.curve, t, known, &surface, within, dec)? {
                         continue;
                     }
                 }

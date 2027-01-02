@@ -47,8 +47,8 @@ mod wire;
 
 pub use certified_spline::{CertifiedSplineStepOptions, write_spline_prism_step};
 pub use measured::{
-    MOVED, MeasuredStepOptions, MeasuredStepReport, RECORD, STAMP, moved_note, takes_first,
-    write_measured_step,
+    MOVED, MeasuredStepOptions, MeasuredStepReport, RECORD, STAMP, move_measured_step, moved_note,
+    takes_first, write_measured_step,
 };
 pub use seams::seam_start;
 pub use spline_surfaces::{SplineSurfaceStepReport, write_spline_surfaces_step};

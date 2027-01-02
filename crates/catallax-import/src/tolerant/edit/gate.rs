@@ -2858,6 +2858,8 @@ fn meet_again(
     // Whether they have been off each other past the corner, and on which
     // hand of the second the first was then.
     let mut parted: Option<bool> = None;
+    // Whether they have lain on each other anywhere past the corner.
+    let mut lain = false;
     while s <= 0.5 {
         let uv = a(s);
         let (t, gap) = nearest(uv, guess);
@@ -2873,6 +2875,7 @@ fn meet_again(
             let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= ON;
             let on = gap.abs() <= ON && (near(STEP) || near(1.0 / STEP));
             let left = gap > 0.0;
+            lain |= gap.abs() <= ON;
             // Together again: on each other after they have parted, or on
             // the other hand of each other.
             let again = match parted {
@@ -2882,9 +2885,10 @@ fn meet_again(
             if again {
                 let straight =
                     bow(space(a(0.5 * s)), p) <= STRAIGHT && bow(space(b(0.5 * t)), q) <= STRAIGHT;
-                // A crossing at one place is what that reader repairs before it
-                // checks. A stretch of one curve on the other is kept refused.
-                if (on && closed_form) || (!straight && (on || !repaired(s, t))) {
+                // A crossing of two curves that have kept off each other is what that
+                // reader repairs before it checks. Curves that have lain on each other
+                // on the way are kept refused: measured, its check does not take them.
+                if (on && closed_form) || (!straight && (lain || !repaired(s, t))) {
                     return (true, Some(p));
                 }
             }

@@ -235,6 +235,7 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
     let mut schema_error = None;
     let mut names = Names::default();
     for statement in Statements(&text) {
+        catallax_numbers::tick();
         let statement = statement?;
         let statement = statement.trim();
         if statement.is_empty() {

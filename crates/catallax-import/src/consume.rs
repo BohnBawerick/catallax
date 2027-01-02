@@ -10,7 +10,13 @@ use crate::{ImportRefusal, build_file, read_iges, read_step};
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digit = |half: u8| char::from(b"0123456789abcdef"[usize::from(half)]);
     let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    let mut digest = Sha256::new();
+    // A file can have hundreds of megabytes.
+    for part in bytes.chunks(1 << 16) {
+        catallax_numbers::tick();
+        digest.update(part);
+    }
+    for byte in digest.finalize() {
         hex.push(digit(byte >> 4));
         hex.push(digit(byte & 15));
     }

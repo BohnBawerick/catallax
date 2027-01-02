@@ -294,6 +294,30 @@ multiplicities, per-decision cold work and deadline checks. The request retains
 the certificate data, not only a marker waiving another arithmetic reservation.
 Failed or partial isolation is not recorded.
 
+#### How a request ends before it is done
+
+A charge refuses once the allowance is spent. Binary64 loops charge nothing by themselves, and
+neither does exact arithmetic outside a decision. So both also count **steps**: a loop calls
+`tick`, and the number types count the price of each operation. Steps are in no charge and in
+no report, and they change no answer. Every sixteenth tick, and each 4,096 units of exact
+arithmetic, look whether the request is over:
+
+| What | Refusal |
+| --- | --- |
+| its deadline has passed (`guard_until`, which a recipe step gets from its decider) | `numbers.deadline` |
+| its caller's flag is set (`stoppable`) | `numbers.cancelled` |
+| it has gone more steps than a request may: 400 for each unit of its allowance, and not fewer than with an allowance of 100,000,000 | `numbers.operation-budget` |
+
+A request that is over unwinds to the guard at its edge, and nothing that was half made is
+read. Nothing is printed. The same way out catches a failed check. If the guard around it is
+over too, it goes on to that one, so no other construction is tried. `first_way` runs a
+construction that has another one after it on a quarter of the steps that are left. Helper
+threads have the limits of the request that started them (`Limits`). Where a panic aborts, as
+on the usual WebAssembly targets, a tick spends the allowance instead.
+
+`tools/checks/test_loops_can_stop.py` fails for a loop in the construction crates that calls
+neither `tick` nor a charge and does not say why it needs none.
+
 On complete rational-search branches, a small integer quadratic may obtain its
 Descartes variations directly from the three exact transformed coefficients.
 Integer admission proves all intermediates fit the native signed arithmetic;
@@ -362,6 +386,8 @@ A mark is the record of one "not exact" answer, carried on results.
 | `numbers.zero-polynomial` | `real_roots` of the zero polynomial |
 | `numbers.root-not-certified` | `certify_root` could prove neither one root nor no root |
 | `numbers.deadline` | The operation's wall-clock deadline passed |
+| `numbers.cancelled` | The caller's flag was set ([`stoppable`](#how-a-request-ends-before-it-is-done)) |
+| `numbers.operation-budget` | The request's allowance is spent, or it has gone more steps than it may |
 | `numbers.geometric-gap-unproven` | Missing or invalid geometric evidence, units, binding, scope or dependencies; a geometric consumer also uses it for an unproved conversion or theorem |
 | `numbers.geometric-gap-exceeded` | The available certified geometric upper bound is greater than or equal to the strict recorded modelling cap; this does not prove the true gap exceeds the cap |
 

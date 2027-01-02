@@ -295,3 +295,158 @@ fn enter<T>(
         _ => Err(Box::new(Stopped(scope.over().unwrap_or(Why::Deadline)))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Decider, Rational, current_operation_work, guard, guard_until, scoped_in_order,
+        scoped_tasks, with_operation_budget,
+    };
+    use std::{ops::ControlFlow, time::Duration};
+
+    /// A loop whose author asked for nothing but the tick.
+    fn endless() {
+        loop {
+            tick();
+        }
+    }
+
+    fn soon() -> Option<Instant> {
+        Some(Instant::now() + Duration::from_millis(20))
+    }
+
+    /// Runs something that never ends, and sees it refused with this code in good time.
+    fn ends(code: &str, run: impl FnOnce() -> Result<(), Refusal>) {
+        let began = Instant::now();
+        assert_eq!(run().unwrap_err().code, code);
+        assert!(began.elapsed() < Duration::from_secs(1), "{code}");
+    }
+
+    fn cancelled_soon() -> Option<Arc<AtomicBool>> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let set = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            set.store(true, Ordering::Relaxed);
+        });
+        Some(flag)
+    }
+
+    #[test]
+    fn a_loop_ends_at_the_deadline_and_when_it_is_cancelled() {
+        ends("numbers.deadline", || guard_until(soon(), endless));
+        ends(CANCELLED, || stoppable(None, cancelled_soon(), endless));
+        // The deadline of a step is the decider's, and the flag is its caller's.
+        ends(CANCELLED, || {
+            stoppable(None, cancelled_soon(), || guard_until(None, endless))?
+        });
+        assert_eq!(guard(|| 7).unwrap(), 7);
+    }
+
+    #[test]
+    fn exact_arithmetic_that_charges_nothing_ends_too() {
+        ends("numbers.deadline", || {
+            guard_until(soon(), || {
+                crate::uncounted_memo(|| {
+                    let mut x = Rational::from_f64_exact(1.25).unwrap();
+                    loop {
+                        x = &(&x * &x) / &x;
+                    }
+                })
+            })
+        });
+    }
+
+    #[test]
+    fn nobody_goes_on_with_another_way_once_the_request_is_over() {
+        let mut went_on = false;
+        ends("numbers.deadline", || {
+            guard_until(soon(), || {
+                let _ = guard(endless);
+                went_on = true;
+            })
+        });
+        assert!(!went_on);
+        // A step with a deadline of its own ends alone.
+        let inner = guard(|| guard_until(soon(), endless).unwrap_err().code);
+        assert_eq!(inner.unwrap(), "numbers.deadline");
+    }
+
+    #[test]
+    fn a_request_ends_after_its_steps() {
+        let (code, work) = with_operation_budget(10, || {
+            crate::operation::step(crate::operation::steps_left() - 10_000);
+            guard(endless).unwrap_err().code
+        });
+        assert_eq!(code, "numbers.operation-budget");
+        assert!(work.exhausted);
+        assert_eq!(work.used, 0, "a tick charges nothing");
+    }
+
+    #[test]
+    fn a_first_way_leaves_steps_for_the_next() {
+        let (_, work) = with_operation_budget(10, || {
+            let left = crate::operation::steps_left();
+            crate::operation::step(left - 1_000_000);
+            let first = crate::refund_on_refusal(|| first_way(endless));
+            assert_eq!(first.unwrap_err().code, "numbers.operation-budget");
+            assert!(crate::operation::steps_left() > 700_000);
+            assert!(!current_operation_work().exhausted);
+            // Outside a guard nobody catches a tick, so none unwinds.
+            assert_eq!(guard(|| first_way(|| 5).unwrap()).unwrap(), 5);
+        });
+        assert!(!work.exhausted);
+    }
+
+    #[test]
+    fn a_first_way_hides_neither_a_fault_nor_the_end_of_the_request() {
+        let fault = guard(|| first_way(|| panic!("a check")).is_ok());
+        assert_eq!(fault.unwrap_err().code, crate::INTERNAL_FAULT);
+        ends("numbers.deadline", || {
+            guard_until(soon(), || {
+                let _ = first_way(endless);
+            })
+        });
+    }
+
+    #[test]
+    fn helper_threads_end_with_their_request() {
+        let item = |index: usize, _: &mut Decider| {
+            if index == 1 {
+                endless();
+            }
+            index
+        };
+        ends(CANCELLED, || {
+            stoppable(None, cancelled_soon(), || {
+                let dec = &mut Decider::default();
+                let _ = scoped_tasks(3, item, dec, |_, _, _| Ok::<_, Refusal>(()));
+            })
+        });
+        ends(CANCELLED, || {
+            stoppable(None, cancelled_soon(), || {
+                let dec = &mut Decider::default();
+                let _ = scoped_in_order(3, item, dec, |_, _, _| ControlFlow::<()>::Continue(()));
+            })
+        });
+    }
+
+    #[test]
+    fn a_value_with_loops_of_its_own_is_dropped_on_the_way_out() {
+        struct Many;
+        impl Drop for Many {
+            fn drop(&mut self) {
+                for _ in 0..1000 {
+                    tick();
+                }
+            }
+        }
+        ends("numbers.deadline", || {
+            guard_until(soon(), || {
+                let _many = Many;
+                endless();
+            })
+        });
+    }
+}

@@ -167,9 +167,12 @@ type Looked = (tolerant::draft::Draft, Option<edit::sides::Sides>);
 pub(crate) const WORK: u64 = n::DEFAULT_WORK / 40;
 /// What a file of many faces may take for each of them, and for all of them.
 const FACE_WORK: u64 = 2_000;
-const MOST_WORK: u64 = n::DEFAULT_WORK / 10;
+const MOST_WORK: u64 = n::DEFAULT_WORK / 12;
 /// What a face of a large body takes: a body that would run out is not begun.
 const FACE_TAKES: u64 = 500;
+/// A face has at least so many entities with its edges, so that a file of few entities needs
+/// no counting.
+const FACE_ENTITIES: u64 = 20;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -227,6 +230,12 @@ impl ParsedStep {
         self.source.marks.straight.contains(&solid)
     }
 
+    /// Whether looking at a body takes more than this work, as far as its faces tell.
+    fn takes_more(&self, body: EntityId, work: u64) -> bool {
+        self.graph.len() as u64 / FACE_ENTITIES * FACE_TAKES > work
+            && self.faces_of(body).saturating_mul(FACE_TAKES) > work
+    }
+
     /// How many faces a body has.
     fn faces_of(&self, body: EntityId) -> u64 {
         fn references(value: &crate::part21::Param, out: &mut Vec<EntityId>) {
@@ -272,9 +281,12 @@ impl ParsedStep {
     /// The file with the marks of every solid put right. `false` beside it where a solid
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {
-        let faces = self.graph.values();
-        let faces = faces.filter(|entity| entity.type_name() == "ADVANCED_FACE");
-        let work = FACE_WORK.saturating_mul(faces.count() as u64);
+        let mut work = WORK;
+        if self.graph.len() as u64 / FACE_ENTITIES * FACE_TAKES > WORK {
+            let faces = self.graph.values();
+            let faces = faces.filter(|entity| entity.type_name() == "ADVANCED_FACE");
+            work = FACE_WORK.saturating_mul(faces.count() as u64);
+        }
         self.look(None, work.clamp(WORK, MOST_WORK), dec)
     }
 
@@ -329,8 +341,7 @@ impl ParsedStep {
                     bodies.partition(|(id, _)| only.is_none_or(|own| own == *id));
                 // One that is too large to be looked at is not begun.
                 let own = asked.first();
-                let own =
-                    own.filter(|(id, _)| self.faces_of(*id).saturating_mul(FACE_TAKES) <= work);
+                let own = own.filter(|(id, _)| !self.takes_more(*id, work));
                 let own = own.map(|body| self.sides_at_home(*body, &scale, far.as_ref(), dec));
                 (scale, far, asked, others, own)
             }))
@@ -355,7 +366,7 @@ impl ParsedStep {
             // One that is too much stops the looking, so that it is paid for once.
             let spent = current_operation_work().used.saturating_sub(start);
             let left = work.saturating_sub(spent);
-            if first.is_none() && !stopped && self.faces_of(id).saturating_mul(FACE_TAKES) > left {
+            if first.is_none() && !stopped && self.takes_more(id, left) {
                 marks.unread.insert(id);
                 continue;
             }

@@ -43,6 +43,9 @@ const FIT_WORK: u64 = 200_000_000;
 /// The most the first of two ways may spend before the other is tried. Nineteen fits
 /// in twenty take an eighth of this. If the other fails too, the first goes on.
 const WORK_OF_FIRST: u64 = 10_000_000;
+/// The most spent on one more way once all have failed: a fit whose rings are read
+/// from exact unit references. A ring whose checks take more than this stays as it was.
+const UNIT_SEAM_WORK: u64 = 1_000_000;
 
 /// Why something does not build, boxed to keep results small.
 #[derive(Debug)]
@@ -386,6 +389,35 @@ fn build_placed(
                         return Err(CutShort(true));
                     }
                     turns.push_back((by_fit, FIT_WORK));
+                }
+            }
+        }
+    }
+    // No point of a ring is found from a fitted reference that has no length in
+    // fractions, so the checks against such a face give up. Nothing that built
+    // above is touched by this.
+    if let Some(way) = fit.flatten()
+        && let Some(faces) = fit::with_unit_seams(&way.solid.faces)
+    {
+        let way = Way {
+            solid: Solid { faces, ..way.solid },
+            moved: way.moved,
+        };
+        let original = model.clone();
+        match build_way(model, &way, UNIT_SEAM_WORK, step, deadline, marks) {
+            Ok(body) => {
+                return Ok(BuiltBody {
+                    body,
+                    faces: way.moved.is_some().then_some(way.solid.faces),
+                    moved: way.moved.unwrap_or_default(),
+                });
+            }
+            Err(refusal) => {
+                *model = original;
+                let within = catallax_numbers::operation_work_left()
+                    .is_none_or(|left| UNIT_SEAM_WORK < left);
+                if capped(&refusal) && !within {
+                    return Err(CutShort(true));
                 }
             }
         }

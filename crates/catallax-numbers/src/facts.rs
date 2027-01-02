@@ -136,8 +136,57 @@ impl<K: Copy + Ord + Codec> Codec for FactBook<K> {
 struct Component {
     parent: usize,
     size: usize,
-    outgoing: OrdSet<usize>,
-    incoming: OrdSet<usize>,
+    outgoing: Links,
+    incoming: Links,
+}
+
+// The classes a class is tied to, held only once there is one: an empty
+// `OrdSet` already owns a node of 64 places, and most classes are tied to
+// nothing. Two of them on each of a mesh's subjects were a third of its model.
+#[derive(Clone, Debug, Default)]
+struct Links(Option<OrdSet<usize>>);
+
+impl Links {
+    fn insert(&mut self, class: usize) {
+        self.0.get_or_insert_with(OrdSet::new).insert(class);
+    }
+    fn remove(&mut self, class: usize) {
+        if let Some(set) = &mut self.0 {
+            set.remove(&class);
+        }
+    }
+    fn contains(&self, class: usize) -> bool {
+        self.0.as_ref().is_some_and(|set| set.contains(&class))
+    }
+    fn is_empty(&self) -> bool {
+        self.0.as_ref().is_none_or(OrdSet::is_empty)
+    }
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().flat_map(|set| set.iter().copied())
+    }
+}
+
+impl PartialEq for Links {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+// Written as the set it stands for.
+impl Codec for Links {
+    fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
+        match &self.0 {
+            Some(set) => set.write(writer),
+            None => OrdSet::<usize>::new().write(writer),
+        }
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let set = OrdSet::<usize>::read(reader)?;
+        Ok(Self((!set.is_empty()).then_some(set)))
+    }
+    fn register(registry: &mut Registry) {
+        registry.add::<OrdSet<usize>>();
+    }
 }
 
 impl<K: Copy + Ord> Default for FactBook<K> {
@@ -306,7 +355,7 @@ impl<K: Copy + Ord> FactBook<K> {
         #[cfg(feature = "work-span")]
         self.span_links(a, false);
         self.note(|| FactRead::Outgoing(a));
-        if self.components[a].outgoing.contains(&b) {
+        if self.components[a].outgoing.contains(b) {
             return true;
         }
         if self.components[a].outgoing.is_empty() {
@@ -318,7 +367,7 @@ impl<K: Copy + Ord> FactBook<K> {
             #[cfg(feature = "work-span")]
             self.span_links(key, false);
             self.note(|| FactRead::Outgoing(key));
-            for &next in &self.components[key].outgoing {
+            for next in self.components[key].outgoing.iter() {
                 if next == b {
                     return true;
                 }
@@ -365,8 +414,8 @@ impl<K: Copy + Ord> FactBook<K> {
         self.components.push_back(Component {
             parent: node,
             size: 1,
-            outgoing: OrdSet::new(),
-            incoming: OrdSet::new(),
+            outgoing: Links::default(),
+            incoming: Links::default(),
         });
         self.classes.insert((kind, key), node);
         #[cfg(feature = "work-span")]
@@ -405,24 +454,24 @@ impl<K: Copy + Ord> FactBook<K> {
         // An incidence within a merged class remains a real directed self edge.
         let outgoing = std::mem::take(&mut self.components[b].outgoing);
         let incoming = std::mem::take(&mut self.components[b].incoming);
-        for next in outgoing {
+        for next in outgoing.iter() {
             let next = self.root(next);
             #[cfg(feature = "work-span")]
             self.span_set_links(next, true);
-            self.components[next].incoming.remove(&b);
+            self.components[next].incoming.remove(b);
             self.components[next].incoming.insert(a);
             self.components[a].outgoing.insert(next);
         }
-        for previous in incoming {
+        for previous in incoming.iter() {
             let previous = self.root(previous);
             #[cfg(feature = "work-span")]
             self.span_set_links(previous, false);
-            self.components[previous].outgoing.remove(&b);
+            self.components[previous].outgoing.remove(b);
             self.components[previous].outgoing.insert(a);
             self.components[a].incoming.insert(previous);
         }
-        self.components[a].outgoing.remove(&b);
-        self.components[a].incoming.remove(&b);
+        self.components[a].outgoing.remove(b);
+        self.components[a].incoming.remove(b);
     }
 
     /// Facts that name `key` as `a`, `b` or `at`, in recording order.

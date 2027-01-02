@@ -166,6 +166,32 @@ impl Exporter<'_> {
         }
     }
 
+    /// The controls and weights of a spline surface as it was given, each within a ball.
+    fn enclosed_net(
+        &mut self,
+        spline: &catallax_shapes::BSplineSurface,
+    ) -> Result<Vec<([Ball; 3], Ball)>, Refusal> {
+        let bits = self.dec.policy().max_precision_bits.min(192);
+        if bits == 0 {
+            return Err(number::budget(
+                "a spline surface has no control enclosure precision",
+            ));
+        }
+        let controls = spline.controls().iter().zip(spline.weights());
+        controls
+            .map(|(point, weight)| {
+                Ok((
+                    [
+                        self.dec.enclose_at(&point.x, bits)?,
+                        self.dec.enclose_at(&point.y, bits)?,
+                        self.dec.enclose_at(&point.z, bits)?,
+                    ],
+                    self.dec.enclose_at(weight, bits)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    }
+
     pub(super) fn written_envelope(&mut self, id: SurfaceId) -> Result<Rc<Written>, Refusal> {
         if let Some(written) = self.envelopes.get(&id) {
             return Ok(written.clone());
@@ -219,29 +245,14 @@ impl Exporter<'_> {
             {
                 atlas.piecewise_carrier(self.dec)?.ok_or_else(unsupported)?
             }
+            Surface::Charted(catallax_shapes::ChartedSurface::Spline(spline)) => {
+                let spline = spline.as_ref().clone();
+                let controls = self.enclosed_net(&spline)?;
+                (spline, controls)
+            }
             Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if atlas.covers_source() => {
                 let source = atlas.source().clone();
-                let bits = self.dec.policy().max_precision_bits.min(192);
-                if bits == 0 {
-                    return Err(number::budget(
-                        "a spline surface has no control enclosure precision",
-                    ));
-                }
-                let controls = source
-                    .controls()
-                    .iter()
-                    .zip(source.weights())
-                    .map(|(point, weight)| {
-                        Ok((
-                            [
-                                self.dec.enclose_at(&point.x, bits)?,
-                                self.dec.enclose_at(&point.y, bits)?,
-                                self.dec.enclose_at(&point.z, bits)?,
-                            ],
-                            self.dec.enclose_at(weight, bits)?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, catallax_numbers::Refusal>>()?;
+                let controls = self.enclosed_net(&source)?;
                 (source, controls)
             }
             Surface::BSpline(SplineSupport::SplineFillet(fillet)) => (

@@ -814,8 +814,17 @@ impl<'a> Exporter<'a> {
             } else {
                 (to, from)
             };
+            // A corner of a body with tolerances may lie off its curve by its own, or by
+            // the edge's.
+            let corners = [source.start, source.end].into_iter().flatten();
+            let corners = corners.filter_map(|v| self.model.vertex(v).tolerance.as_ref());
+            let within = corners
+                .chain(source.tolerance.as_ref())
+                .map(|t| t.mm())
+                .max();
             let trace = crate::observe("step.trace", &id.index(), self.dec, |dec| {
-                catallax_intersect::trace(self.model.geom(), source.curve, from, to, dec)
+                let geom = self.model.geom();
+                catallax_intersect::trace_within(geom, source.curve, from, to, within, dec)
             })?
             .value;
             let (fit, spans) = if capture || pipe_section {
@@ -1461,7 +1470,10 @@ impl<'a> Exporter<'a> {
             self.wall(id)?;
             return Ok(());
         }
-        if matches!(surface, Surface::BSpline(_)) {
+        if matches!(
+            surface,
+            Surface::BSpline(_) | Surface::Charted(catallax_shapes::ChartedSurface::Spline(_))
+        ) {
             self.written_envelope(id)?;
             return Ok(());
         }

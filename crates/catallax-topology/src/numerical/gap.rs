@@ -1088,8 +1088,8 @@ fn conic_maximum(search: &mut Search<'_>, dec: &mut Decider) -> Result<Sample, R
             2 => (negated(&cosine), negated(&sine)),
             _ => (negated(&sine), cosine),
         };
-        let (p, q, m) = (dot(offset, b), dot(offset, a), dot(a, b));
-        let k = dot(b, b) - dot(a, a);
+        let (p, q, m) = (dot(&offset, &b), dot(&offset, &a), dot(&a, &b));
+        let k = dot(&b, &b) - dot(&a, &a);
         let power = [
             p + m,
             2.0 * (k - q),

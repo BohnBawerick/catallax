@@ -733,7 +733,7 @@ fn zones(solid: &Solid, corners: Corners) -> Vec<Vertex> {
     for (i, v) in out.iter_mut().enumerate().filter(|(_, v)| v.tol > JOIN) {
         let surfaces = faces[i].iter().map(|face| &*solid.faces[*face].surface);
         // Not half way to the next corner: that one is another place.
-        if let Some(p) = common_point(surfaces.collect(), v.p)
+        if let Some(p) = common_point(surfaces.collect(), v.p, corners == Corners::Smooth)
             && dist(p, v.p) < 0.5 * beside[i]
             && (corners == Corners::Met || dist(p, v.p) <= v.tol + widest)
         {
@@ -743,18 +743,32 @@ fn zones(solid: &Solid, corners: Corners) -> Vec<Vertex> {
     out
 }
 
+/// Surfaces that meet at less than this angle, as a sine, run on into each other.
+const RUNS_ON: f64 = 0.02;
+
 /// The point nearest another at which surfaces meet: Gauss-Newton steps on
 /// their distances, each the shortest that does. `None` where they come to no
 /// common point.
-fn common_point(surfaces: Vec<&Surface>, start: V) -> Option<V> {
+///
+/// With `smooth`, surfaces that run on into each other fix only the height over
+/// them. Where two of them cross is an accident of their last digits, and may be
+/// millimetres away.
+fn common_point(surfaces: Vec<&Surface>, start: V, smooth: bool) -> Option<V> {
     let mut p = start;
     for _ in 0..20 {
         let mut rows = [[0.0; 3]; 3];
         let mut rhs = [0.0; 3];
+        let mut apart: Vec<V> = Vec::new();
         for surface in &surfaces {
             let foot = surface.foot(p, None);
             if foot.border {
                 return None;
+            }
+            let own = apart.iter().fold(foot.normal, |rest, n| {
+                super::geom::along(rest, *n, -dot(foot.normal, *n))
+            });
+            if norm(own) > RUNS_ON {
+                apart.extend(super::geom::unit(own));
             }
             for i in 0..3 {
                 rhs[i] -= foot.normal[i] * foot.signed;
@@ -766,6 +780,10 @@ fn common_point(surfaces: Vec<&Surface>, start: V) -> Option<V> {
         // Along what the surfaces share there is nothing to say.
         for (i, row) in rows.iter_mut().enumerate() {
             row[i] += 1e-9;
+            for (j, x) in row.iter_mut().enumerate().filter(|_| smooth) {
+                let shared = f64::from(i == j) - apart.iter().map(|n| n[i] * n[j]).sum::<f64>();
+                *x += shared;
+            }
         }
         let step = solve(rows, rhs)?;
         p = super::geom::add(p, step);
@@ -1338,15 +1356,21 @@ pub(crate) enum Corners {
     Met,
     /// No farther than one corner may stand for, on faces that touch.
     Held,
+    /// The same, and nowhere for the sake of faces that run on into each other.
+    Smooth,
 }
 
 /// Whether [`Corners::Held`] leaves a corner of either body narrower than
 /// [`Corners::Met`] does, so that the Boolean by the one is another than by the
 /// other.
 pub(crate) fn corners_differ(solids: [&Solid; 2]) -> bool {
+    narrower(solids, Corners::Held)
+}
+
+fn narrower(solids: [&Solid; 2], corners: Corners) -> bool {
     solids.into_iter().any(|solid| {
         let met = zones(solid, Corners::Met);
-        let held = zones(solid, Corners::Held);
+        let held = zones(solid, corners);
         met.iter().zip(&held).any(|(met, held)| met.tol > held.tol)
     })
 }
@@ -2563,25 +2587,54 @@ pub(super) struct Stand {
 /// floor where the next face leaves it on the far side from the wedge is never
 /// crossed. What stands beyond a boundary of such borders stays, and is
 /// returned. Such a border in a boundary of other borders too refuses.
+///
+/// Corners of faces that run on into each other meet anywhere along them. Where that
+/// refuses the sheet or leaves a far looser body than there was, it is put in once
+/// more with the corners held back.
 pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glued, Refusal> {
-    as_loose(
-        [body, &sheet.solid],
-        |made| matches!(made, Glued::Done(..)),
-        &mut Vec::new(),
-        dec,
-        |loose, _, dec| glue_with(body, sheet, loose, dec),
-    )
+    let done = |made: &Glued| matches!(made, Glued::Done(..));
+    let mut by = |corners| {
+        as_loose(
+            [body, &sheet.solid],
+            done,
+            &mut Vec::new(),
+            dec,
+            |loose, _, dec| glue_with(body, sheet, (loose, corners), dec),
+        )
+    };
+    let met = by(Corners::Met);
+    let width = |made: &Result<Glued, Refusal>| match made {
+        Ok(Glued::Done(solid, ..)) => solid.tolerance(),
+        _ => f64::INFINITY,
+    };
+    let again = match &met {
+        Ok(made) => done(made) && width(&met) > loosest(body.tolerance()),
+        Err(refusal) => refusal.undecided().is_none(),
+    };
+    if again && narrower([body, &sheet.solid], Corners::Smooth) {
+        let held = by(Corners::Smooth);
+        if width(&held) < width(&met) {
+            return held;
+        }
+    }
+    met
+}
+
+/// How loose a body of this tolerance may be once a sheet is in it. Strips of one run may miss each
+/// other by a joint, and a loose part stays as loose as it was. A wider gap is a
+/// mistake.
+pub(super) fn loosest(tolerance: f64) -> f64 {
+    4.0 * tolerance + 1.1 * super::sheet::JOINT
 }
 
 fn glue_with(
     body: &Solid,
     sheet: &Sheet,
-    loose: bool,
+    how: (bool, Corners),
     dec: &mut Decider,
 ) -> Result<Glued, Refusal> {
     let mut near = Vec::new();
     let none: (&[Contact], &[OwnContact]) = (&[], &[]);
-    let how = (loose, Corners::Met);
     let cuts = cuts(body, &sheet.solid, Some(sheet), none, how, &mut near, dec)?;
     let Some(mut cuts) = cuts else {
         return Ok(Glued::Lost);
@@ -3989,6 +4042,7 @@ mod zone_tests {
         let together = common_point(
             solid.faces.iter().map(|f| &*f.surface).collect(),
             solid.vertices[0].p,
+            false,
         );
         assert!(
             together.is_some_and(|p| (p[0] - 0.1826).abs() < 1e-3),
@@ -3996,5 +4050,24 @@ mod zone_tests {
         );
         assert!(zones(&solid, Corners::Held)[0].tol < 0.012);
         assert!(zones(&solid, Corners::Met)[0].tol > 0.1);
+    }
+
+    #[test]
+    fn faces_that_run_on_into_each_other_leave_a_corner_where_it_is() {
+        let plane = |o: V, z: V| Surface::Plane(Frame::new(o, z, None).expect("a direction"));
+        let side = plane([0.0; 3], [0.0, 1.0, 0.0]);
+        let low = plane([0.0; 3], [0.0, 0.0, 1.0]);
+        // A millionth of a millimetre higher, and so flat to the first that the two
+        // cross a thousand times as far away.
+        let high = plane([0.0, 0.0, 1e-6], [-1e-3, 0.0, 1.0]);
+        let corner = |third: &Surface, smooth| {
+            let start = [0.0, 1e-3, 1e-3];
+            common_point(vec![&side, &low, third], start, smooth).expect("a corner")
+        };
+        assert!(norm(corner(&high, true)) < 1e-5);
+        assert!((corner(&high, false)[0] + 1e-3).abs() < 1e-5);
+        // Faces that cross at an angle still fix it.
+        let steep = plane([0.2, 0.0, 0.0], [1.0, 0.0, 1.0]);
+        assert!((corner(&steep, true)[0] - 0.2).abs() < 1e-5);
     }
 }

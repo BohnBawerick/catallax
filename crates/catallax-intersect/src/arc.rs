@@ -131,7 +131,7 @@ fn nearest_within(
         let slope: f64 = (0..3).map(|i| d[i] * jet.d[0][i]).sum();
         let size: f64 = (0..3).map(|i| jet.d[0][i] * jet.d[0][i]).sum();
         let next = (best - slope / size).clamp(low, high);
-        if !(size > 0.0) || gap(next) >= gap(best) {
+        if size <= 0.0 || size.is_nan() || gap(next) >= gap(best) {
             break;
         }
         best = next;

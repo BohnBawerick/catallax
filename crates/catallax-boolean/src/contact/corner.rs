@@ -6,19 +6,7 @@
 //! They only choose the points: whether a cone exists at all is proven by the
 //! margin its best direction has, and a doubtful margin is reported.
 
-pub(super) type V = [f64; 3];
-
-pub(super) fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(super) fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
+pub(super) use catallax_shapes::binary64::vector::{V, cross, dot};
 
 pub(super) fn plus(a: V, b: V, share: f64) -> V {
     [0, 1, 2].map(|i| b[i].mul_add(share, a[i]))

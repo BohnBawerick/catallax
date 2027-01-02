@@ -1,14 +1,9 @@
 //! How far a face reaches in a direction, for asking what lies in front of a
 //! place without a Boolean.
 
+use catallax_shapes::binary64::vector::{V, divided_by_length as unit, dot};
 use catallax_shapes::{Curve, Surface};
 use catallax_topology::{EdgeId, FaceId, Loop, Model};
-
-type V = [f64; 3];
-
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 
 /// The farthest a face of a model reaches along a unit direction, measured
 /// from a point: no less than it does, to rounding, and infinite where no
@@ -32,11 +27,6 @@ fn point(p: &catallax_shapes::Point3) -> V {
 
 fn vector(v: &catallax_shapes::Vector3) -> V {
     [v.x.approx().mid(), v.y.approx().mid(), v.z.approx().mid()]
-}
-
-fn unit(v: V) -> V {
-    let length = dot(v, v).sqrt();
-    v.map(|x| x / length)
 }
 
 fn boxed(bounds: Option<[catallax_numbers::Interval; 3]>, from: V, way: V) -> f64 {

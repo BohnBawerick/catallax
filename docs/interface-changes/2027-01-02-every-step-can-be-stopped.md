@@ -9,6 +9,8 @@ New in `catallax_numbers`:
   from another thread when the user cancels. The call returns within a few milliseconds with
   `Err` and the code `numbers.cancelled`, and its thread is free. What the request was building
   is dropped, and the next one starts as if it had not been.
+- An application that already cancels by letting a captured `OperationTask` of the request fail
+  changes nothing. Every loop hears that now, where only charges did.
 - `guard_until(deadline, run)` is `guard` with a deadline.
 - `tick()` is for a loop of your own in a closure that you hand to the kernel.
 

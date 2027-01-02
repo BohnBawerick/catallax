@@ -969,9 +969,14 @@ pub(super) fn build(
             } else {
                 // Constructing the part merges a sub-tolerance gap between
                 // the operands once, here, rather than leaving a sliver.
-                catallax_boolean::boolean_merging_gaps(model, a.body, b.body, op, dec)
+                let body = catallax_boolean::boolean_merging_gaps(model, a.body, b.body, op, dec)
                     .map_err(|e| e.refusal)?
-                    .body
+                    .body;
+                if op == BoolOp::Unite && model.counts(body).lumps > 1 {
+                    mark_hair_gap(model, [a.body, b.body], body, dec)
+                } else {
+                    body
+                }
             };
             BodyValue { body, radius }
         }
@@ -1957,6 +1962,54 @@ pub(crate) fn support_planes(
             Ok(plane.clone())
         })
         .collect()
+}
+
+/// The mark of a union that left two bodies apart by less than the modelling
+/// tolerance.
+const HAIR_GAP: &str = "boolean.hair-gap";
+
+/// Says so on a union in pieces whose two operands are proven apart, and by no
+/// more than the modelling tolerance: nothing in the answer shows it, for its
+/// volume and faces are those of two bodies anywhere. Operands that touch are
+/// not apart, and the answer stays exact either way.
+fn mark_hair_gap(
+    model: &mut Model,
+    [a, b]: [BodyId; 2],
+    body: BodyId,
+    dec: &mut Decider,
+) -> BodyId {
+    let setting = catallax_numbers::ModellingTolerance::default();
+    let tolerance = setting.millimetres();
+    let thousandth = Rational::from_ratio(1, 1000).expect("a thousandth");
+    let accuracy = catallax_measure::Accuracy {
+        absolute: tolerance * &thousandth,
+        relative: thousandth,
+    };
+    // Two operands of one piece each that come out as two pieces do not cross,
+    // which is all that the gap between their boundaries needs. It finds what
+    // the proof from nothing cannot, such as a rod in a bore. A pair of faces
+    // that the measurement does not cover proves nothing.
+    let single = |id| model.counts(id).lumps == 1;
+    let gap = if single(a) && single(b) && model.counts(body).lumps == 2 {
+        catallax_measure::solid_gap(model, a, b, &accuracy, dec).map(|answer| Some(answer.value))
+    } else {
+        catallax_measure::clear_gap(model, a, b, &accuracy, dec).map(|answer| answer.value)
+    };
+    let Ok(Some(gap)) = gap else { return body };
+    if gap.lo <= Rational::zero() || gap.hi >= *tolerance {
+        return body;
+    }
+    let mut marked = model.body(body).clone();
+    marked.marks.push(catallax_numbers::Mark::new(
+        HAIR_GAP,
+        catallax_numbers::BoundKind::Distance,
+        gap.hi.clone(),
+        format!(
+            "two bodies are apart by no more than {:.3e} mm, under the {tolerance} mm modelling tolerance; they were not joined",
+            gap.hi.to_f64_nearest()
+        ),
+    ));
+    model.add_body(marked)
 }
 
 #[cfg(test)]

@@ -712,3 +712,86 @@ fn a_linear_law_on_a_circular_edge_follows_its_contact_sections() {
     kinds.sort_unstable();
     assert_eq!(kinds, [0, 1, 2, 3]);
 }
+
+/// The volume of the body that a recipe builds within a tolerance.
+fn within_volume(steps: &[serde_json::Value]) -> f64 {
+    let last = steps.last().unwrap()["id"].clone();
+    let text =
+        json!({"format":catallax_recipe::FORMAT_V6,"name":"two walls","steps":steps,"result":last});
+    let recipe = Recipe::parse(&text.to_string()).unwrap();
+    let built = catallax_features::evaluate_outcome_with_opened(
+        &recipe,
+        None,
+        &Default::default(),
+        &Default::default(),
+        &mut decider(),
+    );
+    let EvaluationOutcome::Model(made) = built.unwrap();
+    let dec = &mut decider();
+    match made.opened() {
+        Some(part) => {
+            catallax_import::tolerant::edit::weigh_opened(part, 0, 1e-9, dec)
+                .unwrap()
+                .0
+                .volume
+                .value
+        }
+        None => {
+            catallax_measure::weigh::weigh_body(
+                made.model().unwrap(),
+                made.body().unwrap(),
+                1e-9,
+                dec,
+            )
+            .unwrap()
+            .volume
+            .value
+        }
+    }
+}
+
+// The top edge of a boss runs into a wall of two leaning faces that meet at its end,
+// so a strip of a changing radius has a curve with each, over a part of its width.
+#[test]
+fn a_changing_round_ends_on_a_wall_of_two_faces() {
+    let pose = |low: [&str; 3]| json!({"rotation":["1","0","0","0"],"translation":low});
+    let block = |id: &str, size: [&str; 3], low: [&str; 3]| json!({"id":id,"op":"block","size":size,"pose":pose(low)});
+    let plan = |id: &str, left: &str, right: &str| {
+        json!({"id":id,"op":"sketch","plane":pose(["0","0","5"]),"loops":[[
+            {"kind":"line","id":"a","to":["12",right]},{"kind":"line","id":"b","to":["12","25"]},
+            {"kind":"line","id":"c","to":["0","25"]},{"kind":"line","id":"d","to":["0",left]}]]})
+    };
+    let lean = |id: &str, profile: &str, by: &str| json!({"id":id,"op":"extrude","profile":profile,"distance":"11","direction":["0",by,"1"]});
+    let join = |id: &str, a: &str, b: &str| json!({"id":id,"op":"boolean","kind":"union","target":a,"tool":b});
+    let mut steps = vec![
+        block("base", ["12", "25", "5"], ["0", "0", "0"]),
+        block("boss", ["8", "19", "5"], ["2", "0", "5"]),
+        plan("p", "37/2", "173/10"),
+        lean("w", "p", "1/10"),
+        plan("q", "35/2", "187/10"),
+        lean("v", "q", "-1/10"),
+        join("u1", "base", "boss"),
+        join("u2", "u1", "w"),
+        join("u3", "u2", "v"),
+    ];
+    let sharp = within_volume(&steps);
+    let top = json!({"step":"boss","role":"end"});
+    let side = |name: &str| json!({"step":"boss","role":{"side":{"segment":name}}});
+    // The section of the strip is the square less its quarter disk, over 18 mm of
+    // edge: (1 - pi/4) * 18 * (1 + 2 + 4) / 3. The leaning walls take a little less.
+    let integral = (1.0 - std::f64::consts::FRAC_PI_4) * 42.0;
+    for (start, end) in [("1", "2"), ("2", "1")] {
+        steps.push(
+            json!({"id":"x","op":"fillet_variable","body":"u3","edges":[{
+            "edge":{"between":[top,side("x_max")]},
+            "from":{"faces":[top,side("x_max"),side("y_min")]},
+            "radius":{"kind":"linear","start":start,"end":end}}]}),
+        );
+        let removed = sharp - within_volume(&steps);
+        assert!(
+            removed > integral - 0.08 && removed < integral + 0.005,
+            "{start} to {end}: {removed} against {integral}"
+        );
+        steps.pop();
+    }
+}

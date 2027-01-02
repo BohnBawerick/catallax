@@ -224,6 +224,41 @@ fn a_path_imprints_the_top_of_an_opened_plate() {
         then.extend(corner_off("mark"));
         near("then", built(&then), plate - 24.0);
     }
+    // A path read off a part to four places is a little off a slanted face.
+    let path = json!({"id": "line", "op": "path", "start": ["6", "-9", "6.00004"],
+        "segments": [{"kind": "line", "id": "across", "to": ["6", "9", "6.00004"]}]});
+    let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+    near("off the face", built(&[path, mark]), plate);
+    // And its ends a little short of the border that they are meant to lie on.
+    let path = json!({"id": "line", "op": "path", "start": ["6", "-7.9995", "6"],
+        "segments": [{"kind": "line", "id": "across", "to": ["6", "7.999", "6"]}]});
+    let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+    near(
+        "short of the border",
+        built(&[path.clone(), mark.clone()]),
+        plate,
+    );
+    let mut then = vec![path, mark];
+    then.extend(corner_off("mark"));
+    near("then", built(&then), plate - 24.0);
+}
+
+/// A path that turns over a sharp edge onto a second face, its corners typed a little
+/// short of the edge, turns on the edge.
+#[test]
+fn a_path_over_an_edge_typed_a_little_beside_it_imprints() {
+    let plate = 6.0 * (320.0 - 9.0 * PI);
+    let line = |id: &str, to: [&str; 3]| json!({"kind": "line", "id": id, "to": to});
+    let path = json!({"id": "line", "op": "path", "start": ["6", "-4", "6"], "segments": [
+        line("a", ["9.9997", "-4", "5.9999"]),
+        line("b", ["9.9999", "-4", "3"]),
+        line("c", ["9.9999", "4", "3"]),
+        line("d", ["9.9997", "4", "5.9999"]),
+        line("e", ["6", "4", "6"]),
+        line("f", ["6", "-4", "6"]),
+    ]});
+    let mark = json!({"id": "mark", "op": "imprint", "target": "part", "path": "line"});
+    near("over an edge", built(&[path, mark]), plate);
 }
 
 const ROD: &[u8] =

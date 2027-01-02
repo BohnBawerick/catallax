@@ -51,6 +51,12 @@ impl Written {
     }
 }
 
+/// The farthest that the end of a spline is moved onto its corner, in mm.
+const WRITTEN_TO: f64 = 1e-7;
+
+/// The sine of the angle within which the end of a spline touches an edge at its corner.
+const TOUCHING: f64 = 1e-6;
+
 /// The arc of a turned face's profile as it is written: on the turn of its
 /// curve that starts from zero, where the curve closes and the arc is less
 /// than the whole of it. A reader that takes an arc to have two ends takes no
@@ -1328,6 +1334,26 @@ fn off_the_corner(face: &mut Face) {
     });
 }
 
+/// Whether a boundary of a face passes one place twice, away from its seams.
+fn pinched(solid: &Solid) -> bool {
+    solid.faces.iter().any(|face| {
+        let uses = face.loops.iter().flatten();
+        let seam = |edge: usize| uses.clone().filter(|u| u.edge == edge).count() > 1;
+        face.loops.iter().any(|row| {
+            let mut seen: Vec<V> = Vec::new();
+            row.iter().enumerate().any(|(k, u)| {
+                if seam(u.edge) || seam(row[(k + row.len() - 1) % row.len()].edge) {
+                    return false;
+                }
+                let p = solid.vertices[solid.run(*u)[0]].p;
+                let again = seen.iter().any(|q| dist(*q, p) <= JOIN);
+                seen.push(p);
+                again
+            })
+        })
+    })
+}
+
 pub(crate) fn ready(
     solid: &Solid,
     tips: bool,
@@ -1360,7 +1386,19 @@ pub(crate) fn ready(
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
     let faces = solid.faces.len();
-    let sources = super::outline::close(&mut solid, tips, dec)?;
+    let mut closed = solid.clone();
+    let mut sources = super::outline::close(&mut closed, tips, false, dec)?;
+    // A line through a place where boundaries touch may leave one that passes the
+    // corner twice. The face is then cut open along another, where there is one.
+    if pinched(&closed) {
+        let mut other = solid.clone();
+        if let Ok(found) = super::outline::close(&mut other, tips, true, dec)
+            && !pinched(&other)
+        {
+            (closed, sources) = (other, found);
+        }
+    }
+    let mut solid = closed;
     if sources.len() > faces {
         // Parts of a face that touch at a corner are faces of their own now,
         // and where nothing else joins them round the corner they are two
@@ -1990,6 +2028,41 @@ fn longest_first(solid: &Solid) -> Solid {
 
 /// A solid that is ready with its surfaces and curves as they are written, its boundaries
 /// in the order they are listed in, and the paths of their uses.
+fn ended_on(s: &Spline<3>, ends: [V; 2], along: [&[V]; 2]) -> Option<Spline<3>> {
+    let [low, high] = s.domain();
+    let n = s.controls.len();
+    let mut controls = s.controls.clone();
+    let mut moved = false;
+    for (end, t, k, next, along) in [
+        (ends[0], low, 0, 1, along[0]),
+        (ends[1], high, n - 1, n.saturating_sub(2), along[1]),
+    ] {
+        let by = super::geom::sub(end, s.at(t).0);
+        let far = super::geom::norm(by);
+        // No more than a file is written to, and none where the spline is there.
+        let out = super::geom::sub(s.controls[next], s.controls[k]);
+        let touches = || {
+            let square = |way: &V| super::geom::norm(super::geom::cross(out, *way));
+            along
+                .iter()
+                .any(|way| square(way) <= TOUCHING * super::geom::norm(out))
+        };
+        if n >= 4 && far > 0.0 && far <= WRITTEN_TO && touches() {
+            // The end control alone: the rest of the spline stays as clear of the edges
+            // beside it as it was fitted.
+            controls[k] = super::geom::add(controls[k], by);
+            moved = true;
+        }
+    }
+    moved.then(|| Spline {
+        degree: s.degree,
+        knots: s.knots.clone(),
+        controls,
+        weights: s.weights.clone(),
+        kept: Default::default(),
+    })
+}
+
 fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     for i in 0..solid.faces.len() {
         solid.faces[i].surface = std::sync::Arc::new(surface_written(&solid, i));
@@ -2004,6 +2077,28 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
             if from > low + near || to < high - near {
                 let own = s.stretch([from.max(low), to.min(high)]);
                 e.curve = std::sync::Arc::new(Curve::Spline(own));
+            }
+        }
+    }
+    super::outline::tucked(&mut solid);
+    // A spline ends on its corners. One that stops a rounding past an edge that it only
+    // touches there crosses that edge again a little way along, and a reader cuts both
+    // at the two places, into slivers that no boundary has.
+    // The ways of the lines and conics at each corner.
+    let mut ways = vec![Vec::new(); solid.vertices.len()];
+    for e in &solid.edges {
+        if !matches!(*e.curve, Curve::Spline(_)) {
+            for (v, t) in e.ends.into_iter().zip(e.range) {
+                ways[v].extend(e.curve.tangent(t));
+            }
+        }
+    }
+    for e in &mut solid.edges {
+        if let Curve::Spline(s) = &*e.curve {
+            let ends = e.ends.map(|v| solid.vertices[v].p);
+            let along = e.ends.map(|v| ways[v].as_slice());
+            if let Some(moved) = ended_on(s, ends, along) {
+                e.curve = std::sync::Arc::new(Curve::Spline(moved));
             }
         }
     }

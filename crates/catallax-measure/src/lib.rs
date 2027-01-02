@@ -707,6 +707,10 @@ pub fn swept_volume_area_centroid(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<VolumeAreaCentroid> {
+    require_solid(model, body)?;
+    if let Some(fitted) = fitted::of(model, body, accuracy, dec)? {
+        return fitted.base();
+    }
     let mut traces = engine::TraceCache::grouped();
     traces.fitted_patches = true;
     base_properties(model, body, accuracy, &mut traces, dec)

@@ -3700,9 +3700,10 @@ pub(super) fn through(
 }
 
 /// Cuts a boundary that comes back to a corner into boundaries that touch
-/// there, as OpenCASCADE's `BOPAlgo_WireSplitter` does. A boundary with a seam
-/// goes along it both ways and is one, and so is one that goes along the two
-/// edges of a line where the face touches another.
+/// there, as OpenCASCADE's `BOPAlgo_WireSplitter` does. A seam is travelled
+/// both ways, and so are the two edges of a line where the face touches
+/// another: a boundary is not cut at a corner that it passes along either, nor
+/// so that a part of the line goes with each side of the cut.
 fn simple_loops(row: &[Dart], pieces: &[Piece]) -> Vec<Vec<Dart>> {
     // A face that another touches along its seam has the seam as two edges,
     // one for the material on either side ([`Solid::part_edges`]). The two run
@@ -3716,17 +3717,28 @@ fn simple_loops(row: &[Dart], pieces: &[Piece]) -> Vec<Vec<Dart>> {
                 .is_some_and(|same| same == (other.forward != d.forward))
         })
     };
-    if row.iter().any(seam) {
-        return vec![row.to_vec()];
-    }
+    let along: Vec<bool> = row.iter().map(seam).collect();
     let mut out = Vec::new();
-    let mut path: Vec<Dart> = Vec::new();
-    for d in row {
-        path.push(*d);
+    // Places in the row of the boundary that is still open.
+    let mut path: Vec<usize> = Vec::new();
+    for (i, d) in row.iter().enumerate() {
+        path.push(i);
         let end = ends(pieces, *d)[1];
-        if let Some(start) = path.iter().position(|d| ends(pieces, *d)[0] == end) {
-            out.push(path.split_off(start));
+        let Some(start) = path.iter().rposition(|k| ends(pieces, row[*k])[0] == end) else {
+            continue;
+        };
+        // The darts that pass the corner beside the part that would go.
+        let before = match start.checked_sub(1) {
+            Some(k) => path[k],
+            None => (path[0] + row.len() - 1) % row.len(),
+        };
+        let after = (i + 1) % row.len();
+        if !along[before] && !along[after] && path[start..].iter().all(|k| !along[*k]) {
+            out.push(path.split_off(start).iter().map(|k| row[*k]).collect());
         }
+    }
+    if !path.is_empty() {
+        out.push(path.iter().map(|k| row[*k]).collect());
     }
     out
 }

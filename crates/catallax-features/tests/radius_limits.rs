@@ -3,7 +3,7 @@
 //! bound never gets that code.
 
 use catallax_features::{
-    BuildError, evaluate,
+    BuildError, ImportFiles, OpenedFiles, evaluate, evaluate_outcome_with_opened,
     fillet::{RADIUS_TOO_LARGE, radius_limit},
 };
 use catallax_numbers::{BudgetPolicy, Decider, Rational};
@@ -442,4 +442,136 @@ fn generator_bounds_name_both_supports_and_keep_equality_strict() {
         assert!(refusal.detail.contains(r#""step":"block""#), "{refusal:?}");
         assert!(refusal.detail.contains("maximum unknown"), "{refusal:?}");
     }
+}
+
+// Each edge alone takes a radius past the one where the two rounds meet, and built
+// within a tolerance the two would cross in a crease.
+#[test]
+fn rounds_that_would_cross_are_refused_and_rounds_that_just_meet_are_built() {
+    let [profile, block] = block("b", ["0", "40", "0", "30"], "20", LEVEL, ["0", "0", "0"]);
+    let side = |segment: &str| role("b", json!({"side":{"segment":segment}}));
+    let rounds = |radius: &str| {
+        let text = json!({"format":catallax_recipe::FORMAT,"name":"two","result":"x","steps":[
+            profile, block,
+            {"id":"x","op":"fillet","body":"b","radius":radius,"edges":[
+                {"between":[side("w"),side("s")]},{"between":[side("e"),side("s")]}]}]});
+        let recipe = Recipe::parse(&text.to_string()).unwrap();
+        evaluate_outcome_with_opened(
+            &recipe,
+            None,
+            &Default::default(),
+            &Default::default(),
+            &mut decider(),
+        )
+    };
+    assert!(rounds("20").is_ok());
+    let Err(BuildError::Geometry { refusal, .. }) = rounds("21") else {
+        panic!("the rounds cross");
+    };
+    assert_eq!(refusal.code, RADIUS_TOO_LARGE);
+    assert!(
+        refusal
+            .detail
+            .contains("they meet at a radius of exactly 20 mm"),
+        "{}",
+        refusal.detail
+    );
+}
+
+// An application reads the code and the text of a refusal for size to say which
+// face is in the way and what size fits. Each way of building keeps them.
+#[test]
+fn a_size_with_no_room_keeps_the_code_and_the_text_that_say_why() {
+    let [profile, block] = block("b", ["0", "40", "0", "10"], "10", LEVEL, ["0", "0", "0"]);
+    let side = |segment: &str| role("b", json!({"side":{"segment":segment}}));
+    let refused = |steps: &[Value], files: &ImportFiles, opened: &OpenedFiles| {
+        let result = steps.last().unwrap()["id"].clone();
+        let text =
+            json!({"format":"catallax-recipe/6","name":"full","result":result,"steps":steps});
+        let recipe = Recipe::parse(&text.to_string()).unwrap();
+        match evaluate_outcome_with_opened(&recipe, None, files, opened, &mut Decider::default()) {
+            Err(BuildError::Geometry { refusal, .. }) => refusal,
+            other => panic!("not refused: {}", other.is_ok()),
+        }
+    };
+    let chamfer = |body: &str, edge: Value| json!({"id":"x","op":"chamfer","body":body,"distance":"12","edges":[edge]});
+    // Twelve millimetres on faces ten wide.
+    let upright = json!({"between":[side("s"), side("e")]});
+
+    // Made: the exact construction says there is no room, and so does the one
+    // within a tolerance.
+    let made = [profile.clone(), block.clone(), chamfer("b", upright)];
+    let exact = refused(&made, &Default::default(), &Default::default());
+    assert_eq!(exact.code, "chamfer.unsupported-overflow");
+    assert_eq!(
+        exact.detail,
+        "the affected region may reach a non-end support; neighbour continuation needs proof"
+    );
+    assert_eq!(exact.causes()[0].code, "chamfer.tolerant-clearance");
+
+    // Opened from a file of the same block.
+    let dec = &mut Decider::default();
+    let bytes = evaluate(
+        &Recipe::parse(
+            &json!({"format":catallax_recipe::FORMAT,"name":"b","result":"b","steps":[profile, block]})
+                .to_string(),
+        )
+        .unwrap(),
+        dec,
+    )
+    .map(|built| {
+        let mut out = Vec::new();
+        catallax_step::write_step(&built.model, &[built.result], &Default::default(), dec, &mut out)
+            .unwrap();
+        out
+    })
+    .unwrap();
+    let sha = catallax_import::sha256_hex(&bytes);
+    let step = catallax_recipe::StepId::new("b").unwrap();
+    let part =
+        catallax_import::tolerant::opened::open_step(&bytes, &sha, &step, Default::default(), dec)
+            .unwrap();
+    let solid =
+        catallax_import::tolerant::edit::EditSolid::of_opened(&part, &step, None, dec).unwrap();
+    let facing = |out: [f64; 3]| {
+        solid
+            .origins()
+            .flatten()
+            .find(|origin| {
+                let named = serde_json::to_value(origin).unwrap();
+                let pattern = serde_json::from_value(named).unwrap();
+                (solid.flat_face(&pattern).unwrap())
+                    .is_some_and(|(_, n)| (0..3).all(|k| (n[k] - out[k]).abs() < 1e-6))
+            })
+            .map(|origin| serde_json::to_value(origin).unwrap())
+            .unwrap()
+    };
+    let edge = json!({"between":[facing([0.0, -1.0, 0.0]), facing([1.0, 0.0, 0.0])]});
+    let import = json!({"id":"b","op":"import_step","file":{"name":"b.step","sha256":sha},
+        "pose":{"rotation":LEVEL,"translation":["0","0","0"]}});
+    let files = ImportFiles::from([(sha.clone(), &bytes[..])]);
+    let opened = OpenedFiles::from([(sha.clone(), std::sync::Arc::new(part))]);
+    let on_file = refused(&[import, chamfer("b", edge)], &files, &opened);
+    assert_eq!((on_file.code, &on_file.detail), (exact.code, &exact.detail));
+
+    // A twisted copy is a fitted body, which only the construction within a
+    // tolerance reads.
+    let twist = json!({"id":"t","op":"twist","body":"b","angle":"1","length":"40",
+        "axis":{"point":["0","0","0"],"direction":["1","0","0"]}});
+    let fitted = [
+        profile.clone(),
+        block.clone(),
+        twist,
+        json!({"id":"x","op":"fillet","body":"t","radius":"12",
+            "edges":[{"between":[role("b", json!("end")), side("e")]}]}),
+    ];
+    let within = refused(&fitted, &Default::default(), &Default::default());
+    assert_eq!(within.code, RADIUS_TOO_LARGE);
+    assert!(
+        within
+            .detail
+            .starts_with("the strip is wider than a face beside its edge near"),
+        "{}",
+        within.detail
+    );
 }

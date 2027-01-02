@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
+use super::close::ONE_POINT;
 use super::geom::{Curve, Surface, dist, norm};
 use super::roots::bisect;
 use super::solid::{Edge, Solid, Use, Vertex};
-use crate::geometry_source::rules;
 
 /// Moves the borders of closed patches off their faces. A file may let a face
 /// run across them, but a path on a patch stops at its borders.
@@ -251,7 +251,7 @@ fn end_at(edge: &mut Edge, end: usize, t: f64) {
     };
     let [low, high] = curve.domain();
     let turn = high - low;
-    if !same(low, high) || (long - turn).abs() > rules::ONE_POINT * turn {
+    if !same(low, high) || (long - turn).abs() > ONE_POINT * turn {
         return;
     }
     let start = low + (t - low).rem_euclid(turn);

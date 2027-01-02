@@ -57,3 +57,8 @@ pub(super) fn corner_share(round: bool) -> f64 {
 /// hundred metres to a hundred-billionth of a millimetre and three hundred kilometres only
 /// to a ten-millionth, which is as large as the tolerances some files state.
 pub(crate) const FAR_MM: f64 = 1e5;
+
+/// A run of a trimmed curve this short, as a share of the whole turn, is the
+/// whole turn: its two ends name one point, and a file's last digits do not
+/// say which side of it they are on.
+pub(crate) const ONE_POINT: f64 = 1e-9;

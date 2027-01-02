@@ -28,6 +28,7 @@
 use super::*;
 use crate::Vec3;
 use crate::exact::{cross, dot};
+pub(crate) use crate::tolerant::edit::close::ONE_POINT;
 use catallax_numbers::Rational;
 
 /// How many forms one may hold inside each other.
@@ -306,11 +307,6 @@ pub(crate) fn written_unit(curve: &Curve) -> Rational {
         _ => Rational::one(),
     }
 }
-
-/// A run of a trimmed curve this short, as a share of the whole turn, is the
-/// whole turn: its two ends name one point, and a file's last digits do not
-/// say which side of it they are on.
-pub(crate) const ONE_POINT: f64 = 1e-9;
 
 /// How many turns to add to the higher end of a run on a closed curve, so that
 /// it goes the way `forward` says, by more than `least` of a turn and by no

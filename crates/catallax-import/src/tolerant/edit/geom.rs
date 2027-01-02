@@ -535,7 +535,7 @@ impl Curve {
     }
     /// What one of its parameters is in those that the reader of a written file counts:
     /// that takes a parabola by its height over the axis
-    /// ([`crate::geometry_source::rules::written_unit`]).
+    /// (`written_unit`).
     pub fn read_unit(&self) -> f64 {
         match self {
             Self::Parabola { focal, .. } => 2.0 * focal,

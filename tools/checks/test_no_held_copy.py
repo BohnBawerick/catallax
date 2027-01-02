@@ -1,6 +1,6 @@
 """Between the steps of a recipe a body is a catallax_topology::Model. The copy that an edit
 works on lives no longer than the step that reads it from the Model: no type of the engine
-outside tolerant/edit has a field of one, and what is held between steps has none inside."""
+outside tolerant/edit and catallax-edit has a field of one, and what is held between steps has none inside."""
 
 import pathlib
 import re
@@ -8,6 +8,8 @@ import unittest
 
 CRATES = pathlib.Path(__file__).resolve().parents[2] / "crates"
 EDIT = "catallax-import/src/tolerant/edit"
+# The working solid's own crate.
+ENGINE = "catallax-edit/src/"
 # A struct or an enum with all of its fields, or a type alias with what it names.
 TYPE = re.compile(
     r"\b(?:struct|enum|union)\s+\w+[^;{(=]*(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\([^;]*\))"
@@ -33,7 +35,7 @@ class NoHeldCopy(unittest.TestCase):
         found = []
         for path in sorted(CRATES.glob("*/src/**/*.rs")):
             place = path.relative_to(CRATES).as_posix()
-            if not place.startswith(EDIT):
+            if not place.startswith((EDIT, ENGINE)):
                 found += [f"{place}: {own.splitlines()[0]}" for own in holders(path.read_text())]
         self.assertEqual(found, [], "hold a catallax_import::tolerant::edit::StoredSolid")
 

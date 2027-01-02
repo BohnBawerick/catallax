@@ -48,7 +48,7 @@ GOING = {
     "catallax-import/src/numerical/analytic/constructed.rs": "SewnSurfaceBody",
     "catallax-import/src/recognize.rs": "Solid",
     "catallax-import/src/tolerant/edit.rs": "EditSolid",
-    "catallax-import/src/tolerant/edit/lists.rs": "Solid",
+    "catallax-edit/src/lists.rs": "Solid",
 }
 
 # What the rule below also finds and is no second solid, each with why it stays.

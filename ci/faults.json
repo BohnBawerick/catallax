@@ -424,7 +424,7 @@
    "shows": "The mirror image of an opened part is inside out and its file does not read elsewhere",
    "changes": [
     {
-     "file": "crates/catallax-import/src/tolerant/edit/solid.rs",
+     "file": "crates/catallax-edit/src/solid.rs",
      "find": "                    same: f.same == image,\n                    loops: f\n",
      "put": "                    same: (f.same == image) != (mirrors && FAULT),\n                    loops: f\n"
     }

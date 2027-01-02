@@ -46,7 +46,7 @@ STAYS = {
         "the blend's own Bernstein basis",
         "basis row",
     ),
-    "catallax-import/src/tolerant/edit/bound.rs": (
+    "catallax-edit/src/meet/bound.rs": (
         "bounds of a distance",
         "beside_feet from_patch",
     ),
@@ -61,7 +61,7 @@ STAYS = {
     ),
     "catallax-features/src/offset_path.rs": ("exact spans of a path", "offset_path"),
     "catallax-features/src/deform/source.rs": ("exact jets of a deformed curve", "de_boor"),
-    "catallax-import/src/tolerant/edit/geom.rs": (
+    "catallax-edit/src/geom.rs": (
         "boxes, and a patch carried on past its border",
         "carried cells rolled smooth_way",
     ),
@@ -74,17 +74,17 @@ STAYS = {
     "catallax-features/src/general_sweep/guided_loft.rs": ("a guide's span", "bezier"),
     "catallax-features/src/tapered_fit.rs": ("the cells of a tapered wall", "bernstein"),
     "catallax-features/src/wrap.rs": ("least squares on one span", "bernstein"),
-    "catallax-import/src/tolerant/edit/series.rs": ("powers of a series", "bernstein"),
+    "catallax-edit/src/series.rs": ("powers of a series", "bernstein"),
     "catallax-shapes/src/curve_offset.rs": ("exact spans of an offset", "bernstein"),
     "catallax-shapes/src/spline_fillet/cut_curve.rs": ("where to cut, then proved", "bernstein"),
     # Halves an edge to where its own foot crosses a knot line of a face.
-    "catallax-import/src/tolerant/edit/level.rs": ("the knot lines an edge crosses", "stops"),
+    "catallax-edit/src/hollow/level.rs": ("the knot lines an edge crosses", "stops"),
     # Steps from a known start on exact or enclosed points.
     "catallax-features/src/fillet_native.rs": ("where two contacts meet", "junction"),
     "catallax-shapes/src/spline_fillet/numerical.rs": ("steps on a rolling centre", "foot_gap"),
     # Steps from a known start on points of the one evaluator.
-    "catallax-import/src/tolerant/edit/boolean.rs": ("where three surfaces meet", "meet"),
-    "catallax-import/src/tolerant/edit/sheet.rs": ("where two strips meet", "meet"),
+    "catallax-edit/src/cut/boolean.rs": ("where three surfaces meet", "meet"),
+    "catallax-edit/src/round/sheet.rs": ("where two strips meet", "meet"),
     "catallax-import/src/tolerant/edit/write.rs": ("an edge's copy", "trace"),
     # Beside a pole a step round it moves the point by next to nothing, and the
     # shared search keeps the angle it was given. These steps are measured by the

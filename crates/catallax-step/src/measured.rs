@@ -47,6 +47,9 @@ pub struct MeasuredStepOptions<'a> {
     pub rounding: f64,
     /// How far healing moved a corner, or zero.
     pub moved: f64,
+    /// Added to every point in space as it is written, in millimetres. A body far from the
+    /// origin is given in numbers counted from here, which binary64 holds closely.
+    pub origin: [f64; 3],
 }
 
 /// Where a body's faces and edges are in its file.
@@ -80,6 +83,7 @@ pub fn write_measured_step(
         shared: BTreeMap::new(),
         flat: None,
         heights: BTreeMap::new(),
+        origin: options.origin,
     };
     let (items, representation, places) = writer.body(body, options.solid_name)?;
     let (mut graph, heights) = (writer.graph, writer.heights);
@@ -178,6 +182,7 @@ struct Writer<'a> {
     /// What the curves in a surface's parameters are in.
     flat: Option<Id>,
     heights: BTreeMap<FaceId, Rational>,
+    origin: [f64; 3],
 }
 
 fn unwritten(what: impl Into<String>) -> Refusal {
@@ -274,8 +279,17 @@ impl Writer<'_> {
         Ok([self.near(&d.x)?, self.near(&d.y)?, self.near(&d.z)?])
     }
 
+    /// A point in space, counted from the origin of the file, or one of two numbers in a
+    /// surface's parameters.
     fn point(&mut self, p: &[f64]) -> Id {
-        self.graph.add("CARTESIAN_POINT", vec![text("''"), list(p)])
+        let numbers = match *p {
+            [x, y, z] => {
+                let [a, b, c] = self.origin;
+                list(&[x + a, y + b, z + c])
+            }
+            _ => list(p),
+        };
+        self.graph.add("CARTESIAN_POINT", vec![text("''"), numbers])
     }
     /// A point of a spline, written once: neighbours have the points of the side
     /// between them in common, and a file is read back by its length.

@@ -119,6 +119,7 @@ fn enclosed_by(
         return Ok(rational(&q, digits));
     }
     let mut zero_asked = false;
+    let mut halfway_asked = false;
     loop {
         let mut number = rounded(&b.lo(), &b.hi(), digits);
         // Perfect-square expressions may still have a nonzero binary radius.
@@ -143,6 +144,28 @@ fn enclosed_by(
         let settled = number.error.is_zero() || same_text(&b, digits, &number.text);
         if settled && let Ok(number) = certified(number, digits) {
             return Ok(number);
+        }
+        // A value halfway between two decimals rounds to one from below and to
+        // the other from above, and no narrowing parts them. Where it is proved
+        // to be the halfway number, it is written as that rational is.
+        let narrow = Rational::new(
+            Integer::one(),
+            Integer::from_i64(10).pow(digits.max(1).saturating_add(6)),
+        )
+        .unwrap();
+        if !settled && !halfway_asked && b.rad() <= b.mid().abs() * narrow {
+            halfway_asked = true;
+            let [low, high] = [b.lo(), b.hi()].map(|end| rational(&end, digits).value);
+            let halfway = (&low + &high).mul_pow2(-1);
+            if low != high && b.contains(&halfway) {
+                match equal(&halfway, &b, dec) {
+                    Outcome::ProvenCoincident(_) => {
+                        return certified(rational(&halfway, digits), digits);
+                    }
+                    Outcome::Refused(refusal) => return Err(refusal),
+                    _ => {}
+                }
+            }
         }
         // No relative request narrows onto an exact zero: each one asks for
         // more digits than the last, and its midpoint can stay positive at

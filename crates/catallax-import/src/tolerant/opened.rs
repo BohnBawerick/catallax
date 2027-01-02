@@ -17,8 +17,8 @@
 //! user asks for the exact body.
 
 use catallax_numbers::{
-    Decider, Rational, Refusal, current_operation_work, operation_budget_active, optional_work,
-    optional_work_leaving, uncharged_memo,
+    Decider, Rational, Refusal, beside_the_allowance, current_operation_work,
+    operation_budget_active, optional_work, optional_work_leaving,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -259,7 +259,8 @@ impl OpenedStep {
         let Some(outcome) = self.bodies.get(index) else {
             return Err(super::invalid("the file has no such body"));
         };
-        match outcome.proof() {
+        // A refusal that opening the file came to stands, and is not asked for again.
+        let told = match outcome.proof() {
             Proof::Exact(_) => {
                 self.asked.insert(index);
                 return Ok(());
@@ -267,13 +268,13 @@ impl OpenedStep {
             Proof::Not(Unproved {
                 error: Some(refusal),
                 left: false,
-            }) => return Err(refusal.clone()),
-            Proof::Not(_) => {}
-        }
+            }) => Some(refusal.clone()),
+            Proof::Not(_) => None,
+        };
         self.told = Arc::default();
         guarded(|| {
             let _verdicts = self.known();
-            let (proof, answer) = match self.proofs.one(index, dec) {
+            let (proof, answer) = match self.proofs.one(index, told, dec) {
                 Ok(exact) => {
                     self.asked.insert(index);
                     (Proof::Exact(Arc::new(exact)), Ok(()))
@@ -409,7 +410,7 @@ impl OpenedStep {
         if let Some(near) = near(&self.homes) {
             return Ok(Some((taken, near)));
         }
-        let moved = uncharged_memo(|| {
+        let moved = beside_the_allowance(|| {
             let moved = parsed.body_brought(body, off, holders, scale, dec)?;
             let options = self.file.declared.options.clone();
             let file = reading::prepare_parsed(moved, options, &Pose::identity(), dec)?;
@@ -706,10 +707,10 @@ impl OpenedStep {
     }
 
     /// The copies of a body's edges on its faces, uncharged where they were laid and
-    /// paid for before.
+    /// paid for before. A cancel still stops them.
     fn follow_paid(&self, index: usize, dec: &mut Decider) -> Result<Filled, Error> {
         if self.told(index, |told| told.followed) {
-            uncharged_memo(|| self.follow(index, dec))
+            beside_the_allowance(|| self.follow(index, dec))
         } else {
             self.follow(index, dec)
         }
@@ -806,10 +807,10 @@ pub fn open_step_placed(
         };
         // A file this large costs more to open than a request may spend on all it does,
         // and what opening takes is bounded by the file itself. It is opened beside the
-        // allowance, which the steps on its bodies then have whole. The deadline still
-        // stops it.
+        // allowance, which the steps on its bodies then have whole. The deadline and a
+        // cancel still stop it.
         if bytes.len() > LARGE_FILE {
-            uncharged_memo(open)
+            beside_the_allowance(open)
         } else {
             open()
         }

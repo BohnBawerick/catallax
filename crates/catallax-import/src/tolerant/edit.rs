@@ -216,6 +216,32 @@ impl EditSolid {
         })
     }
 
+    /// Whether each place is on the face it is held to, to within `within`. `places`
+    /// names faces as their file does, and each of them must be found.
+    pub(crate) fn holds_faces(
+        &self,
+        places: &BTreeMap<String, Vec<[f64; 3]>>,
+        within: f64,
+    ) -> bool {
+        let mut found = BTreeSet::new();
+        for face in &self.solid.faces {
+            for origin in &face.origins {
+                let Role::Imported { key } = &origin.role else {
+                    continue;
+                };
+                let Some(places) = places.get(key) else {
+                    continue;
+                };
+                let off = |p: &[f64; 3]| face.surface.foot(*p, None).signed.abs() > within;
+                if places.iter().any(off) {
+                    return false;
+                }
+                found.insert(key);
+            }
+        }
+        found.len() == places.len()
+    }
+
     /// Reads an exact body of a model, with its faces' origins.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(Self {

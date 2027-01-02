@@ -1095,6 +1095,11 @@ fn first_meeting(
 /// Relabels a refusal from building strips when a contact of one of them
 /// lies wholly outside its face, so the ball cannot touch that face at all,
 /// and names two edges whose rounds meet first.
+/// The cause of a refusal whose radius is past the one where the rounds of two
+/// edges meet, so that each would cut into the other. No other construction
+/// makes good such a step.
+pub(crate) const ROUNDS_CROSS: &str = "fillet.rounds-cross";
+
 pub(crate) fn width(
     model: &mut Model,
     uses: &Uses,
@@ -1137,7 +1142,23 @@ pub(crate) fn width(
         }
         Ok(found.map(|(limit, face)| (limit, face, cylinder_rail_misses)))
     })();
+    let mut crossed = false;
+    let mark = |crossed: bool, refusal: Refusal| {
+        if crossed {
+            let told = "the rounds of two edges cross";
+            refusal.with_cause(Refusal::new(ROUNDS_CROSS, told))
+        } else {
+            refusal
+        }
+    };
     if let Ok(Some((limit, pair))) = first_meeting(model, strips, dec) {
+        let radius = strips.first().map(|(_, _, definition)| {
+            let asked = definition.requested_radius.as_ref();
+            asked.unwrap_or(&definition.radius)
+        });
+        // Rounds that only just meet are built.
+        crossed = radius
+            .is_some_and(|radius| matches!(sign(&(radius - &limit), dec), Ok(Sign::Positive)));
         let edges = pair.map(|index| match &strips[index].2.origin.role {
             catallax_recipe::Role::Blend { edge } => {
                 serde_json::to_string(edge).expect("an edge name serializes")
@@ -1168,10 +1189,10 @@ pub(crate) fn width(
             }
         };
         if let Some(refusal) = sooner {
-            return refusal;
+            return mark(crossed, refusal);
         }
     }
-    match proof {
+    let told = match proof {
         Ok(Some((limit, face, cylinder_rail_misses))) => {
             let reason = format!(
                 "{NO_CONTACT}; contact leaves face {}; proof: the whole contact lies outside the closed trim bound",
@@ -1185,5 +1206,6 @@ pub(crate) fn width(
             }
         }
         _ => refusal,
-    }
+    };
+    mark(crossed, told)
 }

@@ -171,7 +171,7 @@ fn made(
     let late = why
         .undecided()
         .is_some_and(|cause| cause.code == "numbers.deadline");
-    if !goes_on || late || own_fault(&why) {
+    if !goes_on || late || own_fault(&why) || rounds_cross(&why) {
         return Err(why);
     }
     let context = modes.numerical.as_deref_mut().expect("a step that goes on");
@@ -183,6 +183,12 @@ fn made(
         Ok(false) => Err(why),
         Err(within) => Err(neither(why, tolerant::from_edit(within, step))),
     }
+}
+
+/// Whether the exact builders found that the rounds of two edges cross.
+fn rounds_cross(refusal: &Refusal) -> bool {
+    refusal.code == crate::fillet_build::fillet_limit::ROUNDS_CROSS
+        || refusal.causes().iter().any(rounds_cross)
 }
 
 /// Builds a step that reads a body with tolerances, or a part of a file that

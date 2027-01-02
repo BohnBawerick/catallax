@@ -443,3 +443,37 @@ fn generator_bounds_name_both_supports_and_keep_equality_strict() {
         assert!(refusal.detail.contains("maximum unknown"), "{refusal:?}");
     }
 }
+
+// Each edge alone takes a radius past the one where the two rounds meet, and built
+// within a tolerance the two would cross in a crease.
+#[test]
+fn rounds_that_would_cross_are_refused_and_rounds_that_just_meet_are_built() {
+    let [profile, block] = block("b", ["0", "40", "0", "30"], "20", LEVEL, ["0", "0", "0"]);
+    let side = |segment: &str| role("b", json!({"side":{"segment":segment}}));
+    let rounds = |radius: &str| {
+        let text = json!({"format":catallax_recipe::FORMAT,"name":"two","result":"x","steps":[
+            profile, block,
+            {"id":"x","op":"fillet","body":"b","radius":radius,"edges":[
+                {"between":[side("w"),side("s")]},{"between":[side("e"),side("s")]}]}]});
+        let recipe = Recipe::parse(&text.to_string()).unwrap();
+        catallax_features::evaluate_outcome_with_opened(
+            &recipe,
+            None,
+            &Default::default(),
+            &Default::default(),
+            &mut decider(),
+        )
+    };
+    assert!(rounds("20").is_ok());
+    let Err(BuildError::Geometry { refusal, .. }) = rounds("21") else {
+        panic!("the rounds cross");
+    };
+    assert_eq!(refusal.code, RADIUS_TOO_LARGE);
+    assert!(
+        refusal
+            .detail
+            .contains("they meet at a radius of exactly 20 mm"),
+        "{}",
+        refusal.detail
+    );
+}

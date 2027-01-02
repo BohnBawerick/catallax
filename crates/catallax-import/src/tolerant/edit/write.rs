@@ -2035,6 +2035,7 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
             }
         }
     }
+    super::outline::tucked(&mut solid);
     // A spline ends on its corners. One that stops a rounding past an edge that it only
     // touches there crosses that edge again a little way along, and a reader cuts both
     // at the two places, into slivers that no boundary has.

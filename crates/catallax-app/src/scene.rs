@@ -33,7 +33,9 @@ pub use catallax_import::brep_array::{
     BrepArray, BrepSolid, CurveKind, Frames, SplineCurves, SplineSurfaces, SurfaceKind,
 };
 use catallax_import::mesh::ClosedMesh;
-pub use catallax_import::mesh::fit::{FitOptions, FittedFace, FittedSurface, Unfitted};
+pub use catallax_import::mesh::fit::{
+    FitOptions, FittedFace, FittedSurface, FreeFormSurface, Unfitted,
+};
 use catallax_import::mesh::fit::{FittedSolid, fit_solid};
 use catallax_import::mesh::skin::Skin;
 use catallax_import::tolerant::opened::OpenedStep;
@@ -119,15 +121,19 @@ impl MeshSolid {
     }
 }
 
-/// Runs one request under the caller's deadline and work allowance.
-fn bounded<T>(dec: &mut Decider, run: impl FnOnce(&mut Decider) -> T) -> T {
+/// What fitting may spend on each triangle, beside the allowance of any build.
+const WORK_OF_TRIANGLE: u64 = 1_000;
+
+/// Runs one request under the caller's deadline, and `work` unless the caller holds
+/// an allowance.
+fn bounded<T>(work: u64, dec: &mut Decider, run: impl FnOnce(&mut Decider) -> T) -> T {
     let deadline = dec.deadline();
     let run = || catallax_import::with_deadline(deadline, || run(dec));
     if operation_budget_active() {
         run()
     } else {
         // Each step says itself what it does when the allowance ends.
-        with_operation_budget(crate::TARGET_BUILD_WORK, run).0
+        with_operation_budget(work, run).0
     }
 }
 
@@ -205,8 +211,9 @@ fn plane_of(mesh: &ClosedMesh, triangle: u32) -> FittedSurface {
 /// Turns a closed mesh into a checked solid.
 ///
 /// With `fit`, planes, cylinders, cones, spheres and tori replace the
-/// triangles they hold within its tolerance. An area none of them fits keeps
-/// its flat facets and is listed in [`MeshSolid::unfitted`]. When no curved
+/// triangles they hold within its tolerance, and spline faces the smooth areas
+/// that none of them fits. An area that neither follows keeps its flat facets and
+/// is listed in [`MeshSolid::unfitted`]. When no curved
 /// face fits, too many faces would remain, or the deadline or work allowance
 /// ends first, the whole mesh stays flat and the list says why. Without `fit`
 /// it always stays flat. A face that would pass through another one goes back
@@ -281,7 +288,9 @@ pub fn solid_from_mesh(
         let flat = closed.planar_faces(&[], dec)?;
         let mut unfitted = Vec::new();
         if let Some(options) = fit {
-            match bounded(dec, |dec| fitted(&closed, options, dec)) {
+            let work =
+                crate::TARGET_BUILD_WORK + WORK_OF_TRIANGLE * closed.triangles().len() as u64;
+            match bounded(work, dec, |dec| fitted(&closed, options, dec)) {
                 Ok(solid) => {
                     return Ok(MeshSolid {
                         file: solid.step,
@@ -381,7 +390,7 @@ pub fn solids_from_brep_array(
     dec: &mut Decider,
 ) -> Result<Vec<Result<BrepSolid, Refusal>>, Refusal> {
     crate::measured(|| {
-        bounded(dec, |dec| {
+        bounded(crate::TARGET_BUILD_WORK, dec, |dec| {
             catallax_import::brep_array::solids(array, millimetres_per_unit, dec)?
                 .into_iter()
                 .map(|solid| match solid {

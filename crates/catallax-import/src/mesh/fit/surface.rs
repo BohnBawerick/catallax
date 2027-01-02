@@ -1,10 +1,13 @@
 //! The fitted surface families: signed distance, normals and least-squares fits.
 
+use std::sync::Arc;
+
 use super::linalg::{V, add, cross, dot, eigen, mul, norm, perpendicular, solve, sub, unit};
+use super::patch::FreeFormSurface;
 
 /// A surface fitted to part of a mesh. Lengths are in millimetres, directions
 /// are unit vectors and angles are in radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FittedSurface {
     /// A plane through `origin`.
     Plane {
@@ -49,9 +52,11 @@ pub enum FittedSurface {
         /// The tube's radius.
         minor: f64,
     },
+    /// A spline face, where the mesh bends freely.
+    FreeForm(Arc<FreeFormSurface>),
 }
 
-use FittedSurface::{Cone, Cylinder, Plane, Sphere, Torus};
+use FittedSurface::{Cone, Cylinder, FreeForm, Plane, Sphere, Torus};
 
 /// Axial height, distance from the axis and the unit radial direction.
 pub(super) fn cylindrical(p: V, origin: V, axis: V) -> (f64, f64, V) {
@@ -76,12 +81,14 @@ impl FittedSurface {
             Cone { .. } => "cone",
             Sphere { .. } => "sphere",
             Torus { .. } => "torus",
+            FreeForm(_) => "spline",
         }
     }
 
     /// Signed distance from the surface, positive away from its axis or centre.
     pub fn distance(&self, p: [f64; 3]) -> f64 {
         match *self {
+            FreeForm(ref s) => s.distance(p),
             Plane { origin, normal } => dot(sub(p, origin), normal),
             Cylinder {
                 origin,
@@ -112,6 +119,7 @@ impl FittedSurface {
     /// The unit gradient of [`Self::distance`].
     pub(super) fn gradient(&self, p: V) -> V {
         match *self {
+            FreeForm(ref s) => s.normal(p),
             Plane { normal, .. } => normal,
             Cylinder { origin, axis, .. } => cylindrical(p, origin, axis).2,
             Cone {
@@ -144,7 +152,7 @@ impl FittedSurface {
             Cylinder { origin, axis, .. } => Some((origin, axis)),
             Cone { apex, axis, .. } => Some((apex, axis)),
             Torus { center, axis, .. } => Some((center, axis)),
-            Plane { .. } | Sphere { .. } => None,
+            Plane { .. } | Sphere { .. } | FreeForm(_) => None,
         }
     }
 
@@ -155,6 +163,7 @@ impl FittedSurface {
             Cylinder { radius, .. } | Sphere { radius, .. } => size(radius),
             Cone { half_angle, .. } => (0.002..1.55).contains(&half_angle),
             Torus { major, minor, .. } => size(major) && size(minor) && minor < major,
+            FreeForm(_) => true,
         }
     }
 
@@ -208,6 +217,7 @@ impl FittedSurface {
     /// Derivatives of the distance at `p` by the parameters [`Self::moved`] takes.
     fn row(&self, p: V) -> Vec<f64> {
         match *self {
+            FreeForm(_) => Vec::new(),
             Plane { origin, normal } => {
                 let (e, f) = frame(normal);
                 let d = sub(p, origin);
@@ -257,6 +267,7 @@ impl FittedSurface {
         let shift = |o: V, e: V, f: V| add(o, add(mul(e, s[0]), mul(f, s[1])));
         let tilt = |a: V, e: V, f: V, i: usize| unit(add(a, add(mul(e, s[i]), mul(f, s[i + 1]))));
         Some(match *self {
+            FreeForm(_) => return None,
             Plane { origin, normal } => {
                 let (e, f) = frame(normal);
                 Plane {
@@ -532,7 +543,7 @@ mod tests {
                     Torus { major, minor, .. } => {
                         (major + minor * libm::cos(v), minor * libm::sin(v))
                     }
-                    Plane { .. } => unreachable!(),
+                    Plane { .. } | FreeForm(_) => unreachable!(),
                 };
                 add(center, add(mul(radial, rho), mul(axis, h)))
             };

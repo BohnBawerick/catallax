@@ -115,6 +115,12 @@ pub(crate) const CONTACT: f64 = 2.0 * JOIN;
 /// Kind: a share of a size.
 pub(crate) const CORNER_LEAN: f64 = 0.5;
 
+/// Surfaces that meet at less than this angle, as a sine, run on into each other
+/// where the corners of a body are put at the point their faces meet in.
+///
+/// Kind: a share of a size.
+pub(crate) const CORNER_RUNS_ON: f64 = 0.02;
+
 /// How far a fitted curve may be off its two faces.
 ///
 /// How far a fitted curve or surface may stray, in millimetres.

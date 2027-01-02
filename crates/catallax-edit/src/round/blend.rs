@@ -14,7 +14,7 @@ use crate::close::{ON_WALL, ROUND_JOINT, RUN_BEND};
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeRef, EdgeSelection, FilletFit, OriginPattern, StepId, VertexName};
 
-use crate::cut::boolean::{Glued, Kind, Stand, boolean, glue, touching};
+use crate::cut::boolean::{Glued, Kind, Stand, boolean, glue, loosest, touching};
 use crate::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
 use crate::meet::apart::{Border, meeting};
 use crate::round::roll::pieces;
@@ -1162,10 +1162,8 @@ fn replace(
             near.extend(touch);
         }
         carried.extend(supports.carried());
-        // Strips of one run may miss each other by a joint, and a loose part
-        // stays as loose as it was. A wider gap is a mistake here.
         let widest = lump.tolerance();
-        if widest > 4.0 * loose + 1.1 * ROUND_JOINT {
+        if widest > loosest(loose) {
             return Err(kind.end(format!(
                 "an edge of the result leaves its face by {widest:.1e} mm"
             )));

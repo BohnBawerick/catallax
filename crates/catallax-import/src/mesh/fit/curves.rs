@@ -99,6 +99,39 @@ impl Curve {
         }
     }
 
+    /// Points along a circle or an ellipse from one point of it to the next, the way it
+    /// runs. They can go round its tip where the nearest points of a chord do not.
+    pub fn arc(&self, from: V, to: V) -> Vec<V> {
+        const PARTS: usize = 32;
+        let (center, axis, x, a, b) = match *self {
+            Circle {
+                center,
+                axis,
+                x,
+                radius,
+            } => (center, axis, x, radius, radius),
+            Ellipse {
+                center,
+                axis,
+                x,
+                major,
+                minor,
+            } => (center, axis, x, major, minor),
+            Line { .. } | Traced => return Vec::new(),
+        };
+        let y = cross(axis, x);
+        let start = self.angle(from);
+        let whole = 2.0 * std::f64::consts::PI;
+        let turn = (self.angle(to) - start).rem_euclid(whole);
+        (1..PARTS)
+            .map(|k| {
+                let t = start + turn * k as f64 / PARTS as f64;
+                let along = add(mul(x, a * libm::cos(t)), mul(y, b * libm::sin(t)));
+                add(center, along)
+            })
+            .collect()
+    }
+
     /// The same curve run the other way.
     pub fn reversed(self) -> Self {
         match self {
@@ -309,7 +342,7 @@ fn candidates(a: &FittedSurface, b: &FittedSurface, near: f64) -> Vec<Curve> {
                 .collect();
         }
     }
-    match (*a, *b) {
+    match (a.clone(), b.clone()) {
         (
             Plane {
                 origin: o,
@@ -682,13 +715,19 @@ impl Spline {
         all
     }
 
-    fn at(&self, u: f64) -> V {
+    pub fn at(&self, u: f64) -> V {
         blend(&self.full_knots(), &self.poles, u).expect("knots in order for the poles")
+    }
+
+    /// The point at a share of its parameters, from 0 to 1.
+    pub fn part(&self, share: f64) -> V {
+        let (a, b) = (self.knots[0], self.knots[self.knots.len() - 1]);
+        self.at(a + (b - a) * share)
     }
 
     /// The cubic through `points` by chord length, with knots that skip the
     /// second and last-but-one points.
-    fn through(points: &[V]) -> Option<(Self, Vec<f64>)> {
+    pub fn through(points: &[V]) -> Option<(Self, Vec<f64>)> {
         let mut at = vec![0.0];
         for w in points.windows(2) {
             at.push(at[at.len() - 1] + norm(sub(w[1], w[0])));
@@ -757,5 +796,32 @@ pub(super) fn trace(
             return Some(spline);
         }
         parts *= 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plane almost along a cylinder cuts it in a long thin ellipse. From a point short of
+    /// its tip to one just past it the edge runs round the tip, which no nearest point of
+    /// the chord shows.
+    #[test]
+    fn an_arc_goes_round_the_tip_of_a_thin_ellipse() {
+        let ellipse = Ellipse {
+            center: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            x: [1.0, 0.0, 0.0],
+            major: 100.0,
+            minor: 1.0,
+        };
+        let at = |t: f64| [100.0 * libm::cos(t), libm::sin(t), 0.0];
+        let (from, to) = (at(-0.5), at(0.06));
+        let far = ellipse.arc(from, to);
+        let most = far.iter().map(|p| p[0]).fold(0.0, f64::max);
+        assert!(most > to[0] + 0.17, "{most}");
+        let chord = (0..=8).map(|k| add(from, mul(sub(to, from), f64::from(k) / 8.0)));
+        let most = chord.filter_map(|p| ellipse.nearest(p)).map(|p| p[0]);
+        assert!(most.fold(0.0, f64::max) < to[0] + 0.05);
     }
 }

@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Refusal};
 
+use super::apart::{apart, nearest};
+use super::flat;
 use super::linalg::{V, add, dot, mul, norm, sub};
 use super::segment::{Limits, Region, Shape, facing};
 use super::solid::{Solid, regions_of};
-use super::{deviation, flat};
 use crate::mesh::bvh::Bvh;
-use crate::mesh::{fast_box_distance, fast_triangle_distance_sq, outward_box};
+use crate::mesh::{fast_triangle_distance_sq, outward_box};
 
 /// What [`check`] found.
 pub(super) struct Found {
@@ -140,7 +141,7 @@ pub(super) fn check(
     dec: &mut Decider,
 ) -> Result<Found, Refusal> {
     dec.charge_work(shape.normals.len() as u64)?;
-    let mut deviations: Vec<f64> = regions.iter().map(|r| deviation(shape, r)).collect();
+    let mut deviations: Vec<f64> = regions.iter().map(|r| apart(shape, tree, r)).collect();
     // How far a region's edges leave the mesh, where that is too far.
     let mut left: BTreeMap<usize, f64> = BTreeMap::new();
     let area = |r: usize| -> f64 {
@@ -157,20 +158,10 @@ pub(super) fn check(
         let sides = rim.sides.map(|r| r as usize);
         let known = deviations[sides[0]].min(deviations[sides[1]]);
         // The point of the mesh's edge is on the mesh, so it bounds the distance.
-        if norm(sub(rim.now, rim.was)) <= known {
+        if !rim.moved && norm(sub(rim.now, rim.was)) <= known {
             continue;
         }
-        let mut square = f64::INFINITY;
-        tree.nearest(
-            |b| fast_box_distance(b, &rim.now),
-            |t| {
-                let [a, b, c] = shape.corners(t);
-                let d = fast_triangle_distance_sq(rim.now, a, b, c);
-                square = square.min(d);
-                Some(d)
-            },
-        );
-        let off = square.sqrt();
+        let (off, _) = nearest(shape, tree, rim.now, None);
         for r in sides {
             deviations[r] = deviations[r].max(off);
         }
@@ -179,6 +170,20 @@ pub(super) fn check(
                 .into_iter()
                 .filter(|&r| !flat(&regions[r]))
                 .min_by(|&a, &b| area(a).total_cmp(&area(b)))
+        {
+            let most = left.entry(r).or_insert(off);
+            *most = most.max(off);
+        }
+    }
+    for (sides, p) in solid.along(shape) {
+        dec.charge_work(1)?;
+        let sides = sides.map(|r| r as usize);
+        let (off, _) = nearest(shape, tree, p, None);
+        for r in sides {
+            deviations[r] = deviations[r].max(off);
+        }
+        if off > limits.whole
+            && let Some(r) = sides.into_iter().find(|&r| !flat(&regions[r]))
         {
             let most = left.entry(r).or_insert(off);
             *most = most.max(off);
@@ -281,6 +286,9 @@ pub(super) struct Rim {
     pub was: V,
     /// The point on the solid's edge beside it.
     pub now: V,
+    /// The edge runs along the mesh, not beside the mesh's own edges, so how far
+    /// it is from the mesh has to be measured.
+    pub moved: bool,
 }
 
 /// Points along the segment from `a` to `b`, without its ends.

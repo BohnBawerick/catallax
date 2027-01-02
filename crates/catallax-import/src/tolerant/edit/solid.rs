@@ -13,7 +13,26 @@ use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
 pub(crate) use super::lists::Solid;
-use crate::tolerant::gaps::Gap;
+
+/// A gap and where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gap {
+    /// The distance, with what binary64 loses in it.
+    pub gap_mm: f64,
+    /// A point of the body where it is that wide.
+    pub at_mm: [f64; 3],
+}
+
+impl Gap {
+    /// The wider of two, and of two alike the first.
+    pub(crate) fn wider(self, other: Self) -> Self {
+        if other.gap_mm > self.gap_mm {
+            other
+        } else {
+            self
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Vertex {

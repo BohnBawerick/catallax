@@ -60,7 +60,7 @@ mod section;
 mod series;
 mod sheet;
 pub(crate) mod sides;
-mod solid;
+pub(super) mod solid;
 mod split;
 mod start;
 mod strip;

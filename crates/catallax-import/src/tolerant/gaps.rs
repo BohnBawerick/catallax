@@ -3,25 +3,7 @@
 //! The reader of a file and the check of a written result measure every edge
 //! against its faces. This keeps what they found and measures nothing.
 
-/// A gap and where it is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gap {
-    /// The distance, with what binary64 loses in it.
-    pub gap_mm: f64,
-    /// A point of the body where it is that wide.
-    pub at_mm: [f64; 3],
-}
-
-impl Gap {
-    /// The wider of two, and of two alike the first.
-    pub(crate) fn wider(self, other: Self) -> Self {
-        if other.gap_mm > self.gap_mm {
-            other
-        } else {
-            self
-        }
-    }
-}
+pub use super::edit::solid::Gap;
 
 /// The widest gap between an edge and one of its faces.
 #[derive(Clone, Debug, PartialEq)]

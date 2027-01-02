@@ -430,3 +430,40 @@ fn a_rod_cut_just_under_a_top_runs_into_the_corner_of_a_rim() {
         assert!((found - expected).abs() < 0.01, "{kind}: {found}");
     }
 }
+
+/// Both long top edges of a turned wall rounded with half its width meet along its top.
+/// Rounded numbers put the meeting radius a hair under that, and the rounds do not cross.
+#[test]
+fn a_full_round_on_a_turned_wall_builds() {
+    let (sin, cos) = (std::f64::consts::PI / 6.0).sin_cos();
+    let rows = [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]];
+    let wall = edits::alone(&[edits::block("b", ["0", "0", "0"], ["40", "10", "20"])])
+        .placed(rows, [0.0; 3], &Clone::clone)
+        .publish(&mut Decider::default())
+        .unwrap()
+        .bytes;
+    let wall = part("turned wall", wall);
+    let dec = &mut Decider::default();
+    let step = StepId::new("part").unwrap();
+    let solid = EditSolid::of_opened(&wall.opened, &step, None, dec).unwrap();
+    let names: Vec<Value> = solid
+        .origins()
+        .flatten()
+        .map(|origin| serde_json::to_value(origin).unwrap())
+        .collect();
+    let face = |way: [f64; 3]| {
+        let looks = |name: &&Value| {
+            let pattern = serde_json::from_value((*name).clone()).unwrap();
+            let found = solid.flat_face(&pattern).unwrap();
+            found.is_some_and(|(_, out)| (0..3).all(|k| (out[k] - way[k]).abs() < 1e-3))
+        };
+        names.iter().find(looks).unwrap().clone()
+    };
+    let top = face([0.0, 0.0, 1.0]);
+    let edges =
+        [[sin, -cos, 0.0], [-sin, cos, 0.0]].map(|way| json!({"between": [face(way), top]}));
+    let round = json!({"id": "x", "op": "fillet", "body": "part", "radius": "5", "edges": edges});
+    let found = volume(&wall, &[round]).unwrap();
+    let expected = 40.0 * (200.0 - 50.0 * (1.0 - std::f64::consts::PI / 4.0));
+    assert!((found - expected).abs() < 1e-3, "{found}");
+}

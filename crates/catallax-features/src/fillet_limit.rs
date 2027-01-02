@@ -1156,9 +1156,14 @@ pub(crate) fn width(
             let asked = definition.requested_radius.as_ref();
             asked.unwrap_or(&definition.radius)
         });
-        // Rounds that only just meet are built.
+        // Rounds that only just meet are built. A turned part's rounded numbers
+        // put the meeting radius a few 1e-12 mm under half a typed width.
         crossed = radius
-            .is_some_and(|radius| matches!(sign(&(radius - &limit), dec), Ok(Sign::Positive)));
+            .zip(Rational::from_ratio(1, 10_000_000))
+            .is_some_and(|(radius, slack)| {
+                let past = &(radius - &limit) - &Real::from(slack);
+                matches!(sign(&past, dec), Ok(Sign::Positive))
+            });
         let edges = pair.map(|index| match &strips[index].2.origin.role {
             catallax_recipe::Role::Blend { edge } => {
                 serde_json::to_string(edge).expect("an edge name serializes")

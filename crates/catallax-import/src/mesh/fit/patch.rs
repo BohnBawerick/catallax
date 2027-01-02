@@ -225,7 +225,6 @@ impl FreeFormSurface {
         let mut last = f64::INFINITY;
         let mut kept: Option<(f64, Self)> = None;
         let mut nearest: Option<(f64, Self)> = None;
-        let mut seen: Option<Self> = None; // TRACE
         // How dear the bending is, and how fine a span may be, in the mesh's edges.
         // Where the mesh is rough or its triangles are uneven, both give way.
         let (mut calm, mut least) = (CALM, FINEST);
@@ -279,9 +278,6 @@ impl FreeFormSurface {
                 kept = Some((usual, surface.clone()));
             }
             last = worst;
-            if std::env::var_os("FIT_TRACE").is_some() {
-                seen = Some(surface.clone());
-            } // TRACE
             if !close && worst <= nearest.as_ref().map_or(goal.enough, |n| n.0) {
                 nearest = Some((worst, surface.clone()));
             }
@@ -308,35 +304,6 @@ impl FreeFormSurface {
             }
             knots = finer;
         }
-        if kept.is_none() && nearest.is_none() {
-            super::trace(|| {
-                let Some(s) = &seen else {
-                    return "fit none".into();
-                };
-                let far = |p: V| s.miss(p);
-                let m = judged
-                    .iter()
-                    .filter(|s| !s.beyond)
-                    .max_by(|a, b| far(a.at).total_cmp(&far(b.at)));
-                let t = ties.iter().max_by(|a, b| far(a.at).total_cmp(&far(b.at)));
-                format!(
-                    "fit cells {:?} size {:?} edge {:.3} ties {} samples {} calm {calm} least {least} sample {:?} tie {:?} start {:?} uneven {:?} span {:?}",
-                    s.spans(),
-                    s.heights.cells().size(),
-                    goal.edge,
-                    ties.len(),
-                    judged.len(),
-                    m.map(|m| (far(m.at), m.at, frame.world(m.at))),
-                    t.map(|t| (far(t.at), t.at)),
-                    start.map(|s| s.0.spans()),
-                    m.map(|m| s.heights.uneven(s.heights.cells().cell([m.at[0], m.at[1]]))),
-                    m.map(|m| s
-                        .heights
-                        .cells()
-                        .sides(s.heights.cells().cell([m.at[0], m.at[1]])))
-                )
-            });
-        } // TRACE
         Ok(kept.or(nearest).map(|k| k.1).ok_or(last))
     }
 

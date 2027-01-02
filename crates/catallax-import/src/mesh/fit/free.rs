@@ -430,28 +430,6 @@ pub(super) fn areas(
             gone.extend(chain);
         }
     }
-    super::trace(|| {
-        format!(
-            "areas all {all} vertex {} gone {} kept {} chains {} stay {:?}",
-            limits.vertex,
-            gone.len(),
-            kept.len(),
-            chains.len(),
-            regions
-                .iter()
-                .enumerate()
-                .filter(|(r, _)| !gone.contains(r))
-                .take(14)
-                .map(|(r, g)| format!(
-                    "{} {} {:.2} {}",
-                    g.surface.kind(),
-                    g.triangles.len(),
-                    meeting.size(r),
-                    meeting.beside(r).shallow
-                ))
-                .collect::<Vec<_>>()
-        )
-    }); // TRACE
     // A handful of triangles says too little of what lies between their corners.
     let triangles: Vec<u32> = gone
         .iter()

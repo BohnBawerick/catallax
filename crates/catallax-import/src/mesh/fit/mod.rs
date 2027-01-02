@@ -119,11 +119,6 @@ pub struct FittedSolid {
     pub deviation_mm: f64,
 }
 
-pub(super) fn trace(s: impl FnOnce() -> String) {
-    if std::env::var_os("FIT_TRACE").is_some() {
-        eprintln!("TRACE {}", s());
-    }
-} // TRACE
 fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal::new(code, detail)
 }
@@ -369,17 +364,6 @@ pub fn fit_solid(
             segment::segment(&shape, limits, noisy, passes, dec)?
         };
         let free = free::areas(&shape, &regions, limits, true, dec)?;
-        trace(|| {
-            format!(
-                "share {:.4} first {:.4}",
-                free.triangles
-                    .iter()
-                    .map(|&t| shape.areas[t as usize])
-                    .sum::<f64>()
-                    / whole,
-                first.size / whole
-            )
-        }); // TRACE
         if !free.triangles.is_empty() {
             match placed(&shape, regions, Some(free), (limits, noisy), dec)? {
                 Ok(solid) if plain.as_ref().is_none_or(|p| simple(&solid) >= simple(p)) => {
@@ -453,16 +437,7 @@ fn placed(
 ) -> Result<Result<FittedSolid, Unfit>, Refusal> {
     let Some((pose, rows)) = own_frame(shape, &regions, limits) else {
         let free = free.unwrap_or_default();
-        let out = assemble(shape, regions, free, Pose::identity(), limits, dec)?;
-        trace(|| {
-            format!(
-                "placed: {:?}",
-                out.as_ref()
-                    .map(|s| s.faces.len())
-                    .map_err(|e| e.refusal.detail.clone())
-            )
-        }); // TRACE
-        return Ok(out);
+        return assemble(shape, regions, free, Pose::identity(), limits, dec);
     };
     let turned = shape.turned(rows);
     let passes = segment::PASSES[usize::from(noisy && free.as_ref().is_some_and(|f| f.all))];
@@ -471,16 +446,7 @@ fn placed(
         Some(before) => free::areas(&turned, &regions, limits, before.all, dec)?,
         None => Free::default(),
     };
-    let out = assemble(&turned, regions, free, pose, limits, dec)?;
-    trace(|| {
-        format!(
-            "placed: {:?}",
-            out.as_ref()
-                .map(|s| s.faces.len())
-                .map_err(|e| e.refusal.detail.clone())
-        )
-    }); // TRACE
-    Ok(out)
+    assemble(&turned, regions, free, pose, limits, dec)
 }
 
 /// The turn that squares the part to its two main directions, unless it is
@@ -771,45 +737,6 @@ impl Draft<'_> {
             };
             if halves.len() < 2 {
                 let why = format!("{reason}, and a free-form face stays {off:.3} mm off");
-                if std::env::var_os("FIT_TRACE").is_some()
-                    && let Ok(region) =
-                        seams::soften(self.shape, areas, &piece, self.limits.whole, of, dec)?
-                {
-                    let w = *piece
-                        .triangles
-                        .iter()
-                        .max_by(|&&a, &&b| {
-                            self.raw
-                                .triangle_deviation(a, &region.surface)
-                                .total_cmp(&self.raw.triangle_deviation(b, &region.surface))
-                        })
-                        .unwrap();
-                    let c = self.raw.corners(w);
-                    eprintln!(
-                        "TRACE flat piece tris {} halved {halved} off {off:.3} worst {w} corners {:.3?} normal {:.3?} offs {:.4?} frame {:.3?} spans {:?} edge {:.3}",
-                        piece.triangles.len(),
-                        c,
-                        self.raw.normals[w as usize],
-                        c.map(|p| region.surface.distance(p)),
-                        piece.frame.axes[2],
-                        match &region.surface {
-                            FittedSurface::FreeForm(s) => s.spans(),
-                            _ => [0, 0],
-                        },
-                        region.soft.as_ref().unwrap().edge
-                    );
-                    eprintln!(
-                        "TRACE   lean {:?}",
-                        piece
-                            .triangles
-                            .iter()
-                            .map(|&t| (100.0
-                                * linalg::dot(self.raw.normals[t as usize], piece.frame.axes[2]))
-                                as i32)
-                            .take(40)
-                            .collect::<Vec<_>>()
-                    );
-                } // TRACE
                 self.flatten(&piece.triangles, why, dec)?;
                 continue;
             }
@@ -832,38 +759,9 @@ impl Draft<'_> {
         Ok(())
     }
 
-    fn say(&self, what: &str) {
-        let soft = self.regions.iter().filter(|r| r.soft.is_some()).count();
-        let facet = self.regions.iter().filter(|r| r.facet).count();
-        let mut k: BTreeMap<&str, usize> = BTreeMap::new();
-        for r in &self.regions {
-            if !r.facet {
-                *k.entry(r.surface.kind()).or_default() += 1;
-            }
-        }
-        trace(|| {
-            format!(
-                "{what}: soft {soft} facets {facet} {k:?} unfitted {}",
-                self.unfitted.len()
-            )
-        });
-    } // TRACE
     /// Takes the surfaces of these regions away. A free-form face is cut in two
     /// first, and stays flat where that does not help.
     fn give_up(&mut self, lost: BTreeMap<usize, String>, dec: &mut Decider) -> Result<(), Refusal> {
-        self.say("before");
-        for (r, why) in &lost {
-            let g = &self.regions[*r];
-            trace(|| {
-                format!(
-                    "  lost {} {} tris {} halved {:?}: {why}",
-                    g.surface.kind(),
-                    if g.facet { "facet" } else { "" },
-                    g.triangles.len(),
-                    g.soft.as_ref().map(|s| s.halved)
-                )
-            });
-        } // TRACE
         let chance: BTreeSet<usize> = lost
             .keys()
             .copied()

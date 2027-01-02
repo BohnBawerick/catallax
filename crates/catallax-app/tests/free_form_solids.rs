@@ -338,3 +338,218 @@ fn a_round_runs_along_a_rim_over_smooth_edges() {
         "{whole} and {rounded}"
     );
 }
+
+/// A mesh as another program wrote it: a binary STL file.
+fn from_stl(bytes: &[u8]) -> Mesh {
+    let number = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap());
+    let corner = |k: u32| {
+        let at = 84 + 50 * (k / 3) as usize + 12 * (1 + k % 3) as usize;
+        [0, 4, 8].map(|i| f64::from(number(at + i)))
+    };
+    let points = (0..3 * count).map(corner).collect();
+    let triangles = (0..count).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]);
+    (points, triangles.collect())
+}
+
+fn cubic_mm_of(solid: &MeshSolid) -> f64 {
+    let opened = opened(solid);
+    let weigh = |i| weigh_opened(&opened, i, WITHIN, &mut Decider::default()).unwrap();
+    (0..opened.bodies().len())
+        .map(|i| weigh(i).0.volume.value)
+        .sum()
+}
+
+fn kinds(solid: &MeshSolid, kind: &str) -> usize {
+    let of = |f: &&FittedFace| !f.facet && f.surface.kind() == kind;
+    solid.faces.iter().filter(of).count()
+}
+
+/// Turned and extruded parts that OpenCASCADE 8.0.1 drew at 0.03 to 0.06 mm. Any two rings
+/// of a turned part lie on a cone, and any few strips of an extruded one on a cylinder.
+#[test]
+fn meshes_of_another_program_become_smooth_solids() {
+    let cases: [(&str, &[u8], f64, usize); 4] = [
+        (
+            "vase",
+            include_bytes!("fixtures/meshes/orvase.stl"),
+            90_217.936,
+            2,
+        ),
+        (
+            "extrusion",
+            include_bytes!("fixtures/meshes/orprism.stl"),
+            27_834.448,
+            2,
+        ),
+        (
+            "knob",
+            include_bytes!("fixtures/meshes/orknob.stl"),
+            10_163.446,
+            1,
+        ),
+        (
+            "lens",
+            include_bytes!("fixtures/meshes/orlens.stl"),
+            14_177.648,
+            1,
+        ),
+    ];
+    for (name, bytes, truth, flat) in cases {
+        let mesh = from_stl(bytes);
+        let options = FitOptions {
+            tolerance_mm: 0.1,
+            ..options()
+        };
+        let solid = fitted(&mesh, options, &mut Decider::default()).unwrap();
+        all_fitted(&solid);
+        assert!(solid.faces.len() <= 12, "{name}: {}", solid.faces.len());
+        assert_eq!(kinds(&solid, "plane"), flat, "{name}");
+        near(cubic_mm_of(&solid), truth, 1e-3);
+        if name == "knob" {
+            // A hole beside the axis runs through the neck and the foot.
+            let mut first = serde_json::to_value(solid.import("part")).unwrap();
+            first["id"] = "part".into();
+            let bore = json!({"id": "bore", "op": "hole", "target": "part", "diameter": "5",
+                "depth": "through", "tip": "flat", "at": [{"id": "h",
+                "point": ["3", "2", "33"], "direction": ["0", "0", "-1"]}]});
+            let files = ImportFiles::from([(solid.sha256.clone(), solid.file.as_slice())]);
+            let kept = OpenedFiles::from([(solid.sha256.clone(), Arc::new(opened(&solid)))]);
+            let made = cubic_mm(&evaluated(&[first, bore], &files, &kept));
+            near(made, 9_540.788, 1e-3);
+        }
+    }
+}
+
+/// A cone of 0.3 degrees is nearly a cylinder, and one cone all the same.
+#[test]
+fn a_shallow_cone_is_one_cone() {
+    let mesh = from_stl(include_bytes!("fixtures/meshes/orcone.stl"));
+    let options = FitOptions {
+        tolerance_mm: 0.1,
+        ..options()
+    };
+    let solid = fitted(&mesh, options, &mut Decider::default()).unwrap();
+    all_fitted(&solid);
+    assert_eq!([kinds(&solid, "cone"), solid.faces.len()], [1, 3]);
+    near(cubic_mm_of(&solid), 1_121_132.371, 1e-5);
+}
+
+/// A plate of 60 by 40 mm with this top, drawn with squares of 1 mm.
+fn plate(top: impl Fn(f64, f64) -> f64) -> Mesh {
+    const N: [u32; 2] = [60, 40];
+    let place = |i: u32, j: u32| [f64::from(i) - 30.0, f64::from(j) - 20.0];
+    let count = (N[0] + 1) * (N[1] + 1);
+    let on = |i: u32, j: u32| i * (N[1] + 1) + j;
+    let mut points = Vec::new();
+    for up in [false, true] {
+        for i in 0..=N[0] {
+            for j in 0..=N[1] {
+                let [x, y] = place(i, j);
+                points.push([x, y, if up { top(x, y) } else { 0.0 }]);
+            }
+        }
+    }
+    let mut triangles = Vec::new();
+    let mut square = |[a, b, c, d]: [u32; 4]| triangles.extend([[a, b, c], [a, c, d]]);
+    for i in 0..N[0] {
+        for j in 0..N[1] {
+            let own = [on(i, j), on(i + 1, j), on(i + 1, j + 1), on(i, j + 1)];
+            square(own.map(|v| v + count));
+            square([own[0], own[3], own[2], own[1]]);
+        }
+    }
+    let mut wall = |a: u32, b: u32| square([a, b, b + count, a + count]);
+    for i in 0..N[0] {
+        wall(on(i, 0), on(i + 1, 0));
+        wall(on(i + 1, N[1]), on(i, N[1]));
+    }
+    for j in 0..N[1] {
+        wall(on(0, j + 1), on(0, j));
+        wall(on(N[0], j), on(N[0], j + 1));
+    }
+    (points, triangles)
+}
+
+fn wave(x: f64, y: f64) -> f64 {
+    12.0 + 2.0 * (x / 9.0).sin() * (y / 11.0).cos()
+}
+
+/// The same mesh with each corner moved by up to `noise` along each axis.
+fn shaken((points, triangles): Mesh, noise: f64) -> Mesh {
+    let mut state = 1u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as f64 / (1u64 << 30) as f64 - 1.0
+    };
+    let moved = points.into_iter().map(|p| p.map(|x| x + noise * next()));
+    (moved.collect(), triangles)
+}
+
+fn fine(tolerance_mm: f64) -> FitOptions {
+    FitOptions {
+        tolerance_mm,
+        ..FitOptions::default()
+    }
+}
+
+/// The flat faces beside a wavy one are planes, with noise and without.
+#[test]
+fn flat_faces_of_a_noisy_part_are_planes() {
+    for noise in [0.0, 0.005] {
+        let mesh = shaken(plate(wave), noise);
+        let solid = fitted(&mesh, fine(0.05), &mut Decider::default()).unwrap();
+        all_fitted(&solid);
+        let found = ["plane", "spline"].map(|kind| kinds(&solid, kind));
+        assert_eq!(found, [5, 1], "with noise of {noise}");
+        assert_eq!(solid.faces.len(), 6);
+    }
+}
+
+/// A crease of 15 degrees parts two faces, and both end cleanly at it.
+#[test]
+fn a_faint_crease_in_a_wavy_face_stays_sharp() {
+    let roof = |x: f64, y: f64| wave(x, y) + 4.0 - 7.5f64.to_radians().tan() * x.abs();
+    let solid = fitted(&plate(roof), fine(0.05), &mut Decider::default()).unwrap();
+    all_fitted(&solid);
+    let found = ["plane", "spline"].map(|kind| kinds(&solid, kind));
+    assert_eq!(found, [5, 2]);
+}
+
+/// Where one spot of a part is crumpled, that spot alone stays flat.
+#[test]
+fn a_crumpled_spot_does_not_keep_the_rest_from_smooth_faces() {
+    let mut mesh = plate(wave);
+    for [x, y, z] in &mut mesh.0 {
+        let near = (*x - 7.0).hypot(*y - 3.0) < 3.5;
+        if near && *z > 0.0 {
+            *z += [-0.6, 0.0, 0.6][(*x + 2.0 * *y).rem_euclid(3.0) as usize];
+        }
+    }
+    let solid = fitted(&mesh, fine(0.05), &mut Decider::default()).unwrap();
+    assert_eq!(solid.kind, SolidFile::Step);
+    let facets = solid.faces.iter().filter(|f| f.facet).count();
+    assert!((1..500).contains(&facets), "{facets}");
+    assert!(kinds(&solid, "spline") > 0 && kinds(&solid, "plane") >= 5);
+    assert!(!solid.unfitted.is_empty());
+    faces(&solid, &mesh);
+    cubic_mm_of(&solid);
+}
+
+/// Two bodies in one mesh are two solids.
+#[test]
+fn two_bodies_of_one_mesh_are_both_fitted() {
+    let (mut points, mut triangles) = plate(wave);
+    let count = points.len() as u32;
+    let (more, others) = plate(|x, y| wave(y, x) - 2.0);
+    points.extend(more.into_iter().map(|[x, y, z]| [x, y + 60.0, z]));
+    triangles.extend(others.into_iter().map(|t| t.map(|v| v + count)));
+    let mesh = (points, triangles);
+    let solid = fitted(&mesh, fine(0.05), &mut Decider::default()).unwrap();
+    all_fitted(&solid);
+    let found = ["plane", "spline"].map(|kind| kinds(&solid, kind));
+    assert_eq!(found, [10, 2]);
+    assert_eq!(opened(&solid).bodies().len(), 2);
+}

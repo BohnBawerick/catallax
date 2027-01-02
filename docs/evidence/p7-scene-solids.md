@@ -37,5 +37,5 @@ The tests are in [`scene_solids.rs`](../../crates/catallax-app/tests/scene_solid
 - What no plane, cylinder, cone, sphere or torus fits becomes spline faces: [Free-form faces from meshes](p7-mesh-free-form.md). With `free_form` off it stays flat, and so does what no spline face follows.
 - A solid with a cavity, a traced edge or a spline face opens and measures but takes no recipe features, because the exact importer refuses both.
 - The deviation is measured at points, not proved over the whole surface. So are crossings, which can be missed where a face passes another by about 1/64 of its distance from the mesh.
-- Fitting and checking stop at 20 million work units and 400 more for each triangle. A dome of 216 triangles ends there after 4 s, and a block with 324 pyramids beside a rod too; both come back flat.
+- Fitting and checking stop at 20 million work units and 1,000 more for each triangle. A dome of 216 triangles ends there after 4 s, and a block with 324 pyramids beside a rod too; both come back flat.
 - The `BrepArray` cases are generated: a drum with a seam, a box with a spline face, and pairs of boxes and drums. No `BrepArray` written by another program was tested.

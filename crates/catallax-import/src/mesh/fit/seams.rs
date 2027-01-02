@@ -921,3 +921,70 @@ pub(super) fn tangled(surface: &FittedSurface, edges: &[&[V]], edge: f64) -> boo
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use catallax_numbers::Rational;
+
+    use super::super::patch::Frame;
+    use super::*;
+    use crate::mesh::ClosedMesh;
+
+    /// A wave that is nought at each of the few points that a long triangle used to be
+    /// measured at.
+    #[test]
+    fn a_ripple_between_the_ends_of_a_long_triangle_is_found() {
+        let mut text = String::new();
+        for z in [-10, 0] {
+            for [x, y] in [[0, 0], [80, 0], [80, 10], [0, 10]] {
+                text += &format!("v {x} {y} {z}\n");
+            }
+        }
+        for [a, b, c, d] in [
+            [5, 6, 7, 8],
+            [4, 3, 2, 1],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 4, 8, 7],
+            [4, 1, 5, 8],
+        ] {
+            text += &format!("f {a} {b} {c}\nf {a} {c} {d}\n");
+        }
+        let dec = &mut Decider::default();
+        let mesh = ClosedMesh::read(text.as_bytes(), &Rational::one(), dec).unwrap();
+        let shape = Shape::new(&mesh, 0.5).unwrap();
+        let frame = Frame {
+            origin: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let ripple = |x: f64| 0.1 * libm::sin(x * std::f64::consts::PI / 5.0);
+        let samples: Vec<Sample> = (0..=160)
+            .flat_map(|i| (0..=20).map(move |j| [f64::from(i) / 2.0, f64::from(j) / 2.0]))
+            .map(|[x, y]| Sample {
+                at: [x, y, ripple(x)],
+                weight: 1.0,
+                beyond: false,
+            })
+            .collect();
+        let goal = Goal {
+            near: 1e-3,
+            enough: 0.0,
+            tied: 1e-4,
+            edge: 0.5,
+            turn: 1e-3,
+            usual: f64::INFINITY,
+        };
+        let surface = FreeFormSurface::fit(frame, [&samples; 2], &[], None, goal, dec)
+            .unwrap()
+            .unwrap();
+        let top: Vec<u32> = (0..12)
+            .filter(|&t| shape.normals[t as usize][2] > 0.5)
+            .collect();
+        let most = off(&shape, &top, &surface);
+        assert!((0.09..0.105).contains(&most), "{most}");
+        let whole = FittedSurface::FreeForm(Arc::new(surface));
+        for t in top {
+            assert!(shape.triangle_deviation(t, &whole) < 0.01);
+        }
+    }
+}

@@ -3,9 +3,14 @@
 //! Angles are radians and lengths millimetres. A frame is right handed and
 //! orthonormal.
 
-use catallax_shapes::binary64::{
-    self, Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb, quotients,
+pub use catallax_shapes::binary64::vector::{
+    V, add, along, cross, distance as dist, dot, length as norm, scaled as mul, sub,
+    unit_above_tiny as unit,
 };
+use catallax_shapes::binary64::{
+    Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb, quotients,
+};
+pub use catallax_shapes::binary64::{Bounds, Frame, square_to};
 use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, Mutex};
 
@@ -13,207 +18,13 @@ use catallax_numbers::count_uncharged_work;
 
 pub use crate::profile::Profile;
 
-/// A point or a direction in space, as three coordinates.
-pub type V = [f64; 3];
 /// A place on a surface, as its two parameters.
 pub type Uv = [f64; 2];
 
-/// The sum of two vectors.
-pub fn add(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-/// The first vector less the second.
-pub fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-/// The vector scaled by a number.
-pub fn mul(a: V, s: f64) -> V {
-    a.map(|x| x * s)
-}
-/// The point `s` steps of `d` from `a`.
-pub fn along(a: V, d: V, s: f64) -> V {
-    std::array::from_fn(|i| a[i] + d[i] * s)
-}
-/// The dot product of two vectors.
-pub fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-/// The cross product of two vectors.
-pub fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-/// The length of a vector.
-pub fn norm(a: V) -> f64 {
-    dot(a, a).sqrt()
-}
-/// The distance between two points.
-pub fn dist(a: V, b: V) -> f64 {
-    norm(sub(a, b))
-}
-/// The vector at length one, where it has a length that can be divided by.
-pub fn unit(a: V) -> Option<V> {
-    let n = norm(a);
-    (n.is_finite() && n > 1e-300).then(|| mul(a, 1.0 / n))
-}
 /// The point halfway between two points.
 pub fn mid(a: V, b: V) -> V {
     std::array::from_fn(|i| 0.5 * (a[i] + b[i]))
 }
-/// A unit vector square to a unit vector.
-pub fn square_to(z: V) -> V {
-    let least = (0..3)
-        .min_by(|&a, &b| z[a].abs().total_cmp(&z[b].abs()))
-        .expect("three axes");
-    let mut e = [0.0; 3];
-    e[least] = 1.0;
-    unit(cross(z, e)).expect("a unit vector and an axis away from it")
-}
-
-/// An axis-aligned box.
-#[derive(Clone, Copy, Debug)]
-pub struct Bounds {
-    /// The corner with the least coordinates.
-    pub low: V,
-    /// The corner with the greatest coordinates.
-    pub high: V,
-}
-impl Bounds {
-    /// The box that holds nothing, from which boxes are grown.
-    pub const EMPTY: Self = Self {
-        low: [f64::INFINITY; 3],
-        high: [f64::NEG_INFINITY; 3],
-    };
-    /// Grows the box to hold a point.
-    pub fn take(&mut self, p: V) {
-        for i in 0..3 {
-            self.low[i] = self.low[i].min(p[i]);
-            self.high[i] = self.high[i].max(p[i]);
-        }
-    }
-    /// Grows the box to hold another box.
-    pub fn join(&mut self, other: &Self) {
-        if other.low[0] <= other.high[0] {
-            self.take(other.low);
-            self.take(other.high);
-        }
-    }
-    /// The box widened by a distance on every side.
-    pub fn grown(mut self, by: f64) -> Self {
-        for i in 0..3 {
-            self.low[i] -= by;
-            self.high[i] += by;
-        }
-        self
-    }
-    /// Whether two boxes have a point in common.
-    pub fn meets(&self, other: &Self) -> bool {
-        (0..3).all(|i| self.low[i] <= other.high[i] && other.low[i] <= self.high[i])
-    }
-    /// The part that two boxes have in common.
-    pub fn overlap(&self, other: &Self) -> Self {
-        Self {
-            low: std::array::from_fn(|i| self.low[i].max(other.low[i])),
-            high: std::array::from_fn(|i| self.high[i].min(other.high[i])),
-        }
-    }
-    /// The eight corners of the box.
-    pub fn corners(&self) -> [V; 8] {
-        std::array::from_fn(|i| {
-            std::array::from_fn(|k| {
-                if i >> k & 1 == 1 {
-                    self.high[k]
-                } else {
-                    self.low[k]
-                }
-            })
-        })
-    }
-    /// How far a point is from the box: nothing inside it.
-    pub fn away(&self, p: V) -> f64 {
-        norm(std::array::from_fn(|i| {
-            (self.low[i] - p[i]).max(p[i] - self.high[i]).max(0.0)
-        }))
-    }
-    /// Whether the point is inside the box or on it.
-    pub fn holds(&self, p: V) -> bool {
-        (0..3).all(|i| p[i] >= self.low[i] && p[i] <= self.high[i])
-    }
-    /// The length of the diagonal, and zero for an empty box.
-    pub fn size(&self) -> f64 {
-        if self.low[0] > self.high[0] {
-            0.0
-        } else {
-            dist(self.low, self.high)
-        }
-    }
-    /// The parameters of a line inside the box.
-    pub fn clip(&self, origin: V, dir: V) -> Option<[f64; 2]> {
-        let mut range = [f64::NEG_INFINITY, f64::INFINITY];
-        for i in 0..3 {
-            if dir[i].abs() < 1e-14 {
-                if origin[i] < self.low[i] || origin[i] > self.high[i] {
-                    return None;
-                }
-                continue;
-            }
-            let a = (self.low[i] - origin[i]) / dir[i];
-            let b = (self.high[i] - origin[i]) / dir[i];
-            range[0] = range[0].max(a.min(b));
-            range[1] = range[1].min(a.max(b));
-        }
-        (range[0] <= range[1]).then_some(range)
-    }
-}
-
-/// A placement in space: an origin and three unit axes square to each other.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Frame {
-    /// The origin.
-    pub o: V,
-    /// The first axis.
-    pub x: V,
-    /// The second axis.
-    pub y: V,
-    /// The third axis.
-    pub z: V,
-}
-impl Frame {
-    /// A frame from an origin, an axis and a direction near its x axis.
-    pub fn new(o: V, z: V, x: Option<V>) -> Option<Self> {
-        let z = unit(z)?;
-        let x = x
-            .and_then(|x| unit(along(x, z, -dot(x, z))))
-            .unwrap_or_else(|| square_to(z));
-        Some(Self {
-            o,
-            x,
-            y: cross(z, x),
-            z,
-        })
-    }
-    /// The coordinates of a point in the frame's axes, from its origin.
-    pub fn local(&self, p: V) -> V {
-        let d = sub(p, self.o);
-        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
-    }
-    /// The point in space that has these coordinates in the frame.
-    pub fn point(&self, l: V) -> V {
-        add(self.o, self.vector(l))
-    }
-    /// The vector in space that has these coordinates along the frame's axes.
-    pub fn vector(&self, l: V) -> V {
-        std::array::from_fn(|i| l[0] * self.x[i] + l[1] * self.y[i] + l[2] * self.z[i])
-    }
-    pub(crate) fn own(&self) -> binary64::Frame {
-        let Self { o, x, y, z } = *self;
-        binary64::Frame { o, x, y, z }
-    }
-}
-
 /// The length under which a move at `p` says nothing.
 pub(crate) fn grain(p: V) -> f64 {
     let far = p.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
@@ -684,7 +495,7 @@ impl Curve {
             }
             _ => {
                 let (f, conic) = self.conic()?;
-                conic.strand(&f.own(), range)
+                conic.strand(f, range)
             }
         }
     }
@@ -2073,7 +1884,7 @@ impl Surface {
             }
             _ => {
                 let (f, round) = self.round().expect("a surface with a formula");
-                let Jet { p, d: [du, dv], .. } = round.jet(&f.own(), uv);
+                let Jet { p, d: [du, dv], .. } = round.jet(f, uv);
                 (p, du, dv)
             }
         }
@@ -2113,18 +1924,18 @@ impl Surface {
             }
             _ => {
                 let (f, round) = self.round().expect("a surface with a formula");
-                round.jet(&f.own(), uv)
+                round.jet(f, uv)
             }
         }
     }
     /// The forms that other readers share: a surface with a formula and its frame.
-    pub fn formula(&self) -> Option<(binary64::Frame, Round)> {
-        self.round().map(|(f, round)| (f.own(), round))
+    pub fn formula(&self) -> Option<(Frame, Round)> {
+        self.round().map(|(f, round)| (*f, round))
     }
     /// The point at a pair of parameters.
     pub fn point(&self, uv: Uv) -> V {
         match (self, self.round()) {
-            (_, Some((f, round))) => round.point(&f.own(), uv).0,
+            (_, Some((f, round))) => round.point(f, uv).0,
             (Self::Patch(p), _) => p.net().point(uv),
             _ => self.at(uv).0,
         }
@@ -3477,13 +3288,6 @@ pub(crate) fn turned_from(patch: &Patch) -> Option<Surface> {
                 })
             })?
     })
-}
-
-impl Frame {
-    /// A vector's coordinates.
-    pub fn vector_local(&self, v: V) -> V {
-        [dot(v, self.x), dot(v, self.y), dot(v, self.z)]
-    }
 }
 
 /// Whether a turned curve is on its axis at a parameter.

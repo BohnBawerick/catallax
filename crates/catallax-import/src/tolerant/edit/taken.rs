@@ -61,11 +61,6 @@ fn position(p: &shapes::Point3, dec: &mut Decider) -> Result<V, Refusal> {
     Ok([read(&p.x)?, read(&p.y)?, read(&p.z)?])
 }
 
-fn framed(f: &binary64::Frame) -> Frame {
-    let binary64::Frame { o, x, y, z } = *f;
-    Frame { o, x, y, z }
-}
-
 /// A curve or a surface as an edit works with it.
 struct Taken<T> {
     shape: T,
@@ -86,7 +81,7 @@ fn curve_of(form: &CurveForm) -> Option<Taken<Curve>> {
     Some(own(match form {
         CurveForm::Line(o, d) => Curve::Line { o: *o, d: *d },
         CurveForm::Conic(f, conic) => {
-            let f = framed(f);
+            let f = *f;
             match *conic {
                 Conic::Ellipse([a, b]) => Curve::Ellipse { f, a, b },
                 Conic::Hyperbola([a, b]) => Curve::Hyperbola { f, a, b },
@@ -411,7 +406,7 @@ fn surface_of(
 ) -> Option<Taken<Surface>> {
     Some(own(match form {
         SurfaceForm::Round(f, round) => {
-            let f = framed(f);
+            let f = *f;
             match *round {
                 Round::Plane => Surface::Plane(f),
                 Round::Cylinder(r) => Surface::Cylinder { f, r },

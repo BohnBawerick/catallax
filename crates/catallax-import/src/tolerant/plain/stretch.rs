@@ -46,12 +46,7 @@ impl Run {
     fn parameter(&self, x: f64) -> f64 {
         let mut t = x;
         if let Some((conic, rate)) = self.conic {
-            let [low, high] = self.strand.domain();
-            let inner = self.strand.breaks();
-            let after = inner.partition_point(|knot| *knot <= x);
-            let from = if after == 0 { low } else { inner[after - 1] };
-            let to = inner.get(after).copied().unwrap_or(high);
-            t = conic.between([from, to], x) / rate;
+            t = conic.of_strand(&self.strand, x) / rate;
         }
         for (on, period) in &self.on {
             t = on.whole(on.on_run(t, *period));

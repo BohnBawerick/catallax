@@ -445,6 +445,20 @@ impl CurveForm {
         }))
     }
 
+    /// The way the curve goes at a parameter, as a unit vector. Ask this and not
+    /// [`Self::jet`] for a direction: where a spline slows to a stand its
+    /// derivative does not say where the curve goes ([`heading`]).
+    pub fn tangent(&self, t: f64) -> Option<V> {
+        let [_, d, bend] = self.jet(t);
+        match self {
+            Self::Spline(strand, turn) => {
+                let domain = strand.domain();
+                heading(d, bend, domain, first(t, domain, *turn), |t| self.point(t))
+            }
+            _ => unit_above_tiny(d),
+        }
+    }
+
     /// The point, and its first and second derivative. A spline is held to its
     /// ends, or goes on from the start where it closes. The second derivative of an offset is by a small step.
     pub fn jet(&self, t: f64) -> [V; 3] {
@@ -650,17 +664,32 @@ impl CurveForm {
 
 /// The curve's own parameter at one of its spline's.
 fn own_parameter(strand: &Strand, conic: Option<Conic>, x: f64) -> f64 {
-    let Some(conic) = conic else { return x };
-    let breaks = strand.breaks();
-    let after = breaks.partition_point(|knot| *knot <= x);
-    let [low, high] = strand.domain();
-    let from = if after == 0 { low } else { breaks[after - 1] };
-    let to = breaks.get(after).copied().unwrap_or(high);
-    if from < to {
-        conic.between([from, to], x)
-    } else {
-        x
+    conic.map_or(x, |conic| conic.of_strand(strand, x))
+}
+
+/// The way a spline goes at the parameter `t`, as a unit vector, from its first
+/// two derivatives there, `d` and `bend`. A spline may slow to a stand, at an
+/// end most of all, as one often does that a fit runs into a pole. What is left
+/// of its derivative beside that place says where the curve goes for a
+/// hundred-millionth of a millimetre and no farther, so there the way is the
+/// one from a little before to a little after. `point` gives the spline's
+/// point at a parameter between `low` and `high`, its ends.
+pub fn heading(
+    d: V,
+    bend: V,
+    [low, high]: [f64; 2],
+    t: f64,
+    point: impl Fn(f64) -> V,
+) -> Option<V> {
+    // At a distance s from a stand of any order the derivative is at most s
+    // times the next one.
+    if length(d) > 1e-5 * (high - low) * length(bend) {
+        return unit_above_tiny(d);
     }
+    let step = 1e-4 * (high - low);
+    let ends = [(t - step).max(low), (t + step).min(high)];
+    let [from, to] = ends.map(point);
+    unit_above_tiny(sub(to, from)).or_else(|| unit_above_tiny(d))
 }
 
 fn flat([p, d, e]: [V; 3]) -> Jet {

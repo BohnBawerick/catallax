@@ -1589,3 +1589,28 @@ fn steps_from_beside_a_pole_stay_on_their_turn() {
     // From closest to the pole steps can end elsewhere, and say so. The search looks then.
     assert!(found >= 32, "{found} of 64");
 }
+
+/// A spline that slows to a stand at its start: its first two controls are a
+/// billionth of a millimetre apart along y, and the curve then runs along x.
+#[test]
+fn the_tangent_of_a_spline_that_stands_still_is_the_way_it_goes() {
+    let controls = [
+        [0.0, 0.0, 0.0, 1.0],
+        [0.0, 1e-9, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 1.0],
+        [2.0, 0.0, 0.0, 1.0],
+    ];
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let curve = CurveForm::Spline(Strand::new(3, knots, controls.to_vec()).unwrap(), None);
+    // The derivative at the start is three times the first leg: along y.
+    let [_, d, _] = curve.jet(0.0);
+    assert!(d[0] == 0.0 && (d[1] - 3e-9).abs() < 1e-20);
+    // A ten-thousandth of the range on, the curve has gone 3e-8 along x and
+    // 3e-13 along y.
+    let way = curve.tangent(0.0).unwrap();
+    assert!(way[0] > 1.0 - 1e-9 && way[1].abs() < 2e-5, "{way:?}");
+    // Where the curve moves, the tangent is the derivative at length one.
+    let [_, d, _] = curve.jet(0.5);
+    let way = curve.tangent(0.5).unwrap();
+    assert!(length(sub(way, scaled(d, 1.0 / length(d)))) < 1e-15);
+}

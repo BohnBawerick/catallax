@@ -9,7 +9,7 @@ pub use catallax_shapes::binary64::vector::{
     unit_above_tiny as unit,
 };
 use catallax_shapes::binary64::{
-    Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb, quotients,
+    Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb, heading, quotients,
 };
 pub use catallax_shapes::binary64::{Bounds, Frame, square_to};
 use std::f64::consts::{PI, TAU};
@@ -498,13 +498,8 @@ impl Curve {
     }
     /// The curve's parameter at one of [`Self::strand`]'s.
     pub(crate) fn of_strand(&self, strand: &Strand, x: f64) -> f64 {
-        let Some((_, conic)) = self.conic() else {
-            return x;
-        };
-        let ([low, high], inner) = (strand.domain(), strand.breaks());
-        let after = inner.partition_point(|knot| *knot <= x);
-        let from = if after == 0 { low } else { inner[after - 1] };
-        conic.between([from, inner.get(after).copied().unwrap_or(high)], x)
+        self.conic()
+            .map_or(x, |(_, conic)| conic.of_strand(strand, x))
     }
     /// The point at a parameter.
     pub fn point(&self, t: f64) -> V {
@@ -516,25 +511,14 @@ impl Curve {
             _ => self.at(t).0,
         }
     }
-    /// The way the curve goes. A spline may slow to a stand, at an end most of
-    /// all, as one often does that a fit runs into a pole. What is left of its
-    /// derivative beside that place is rounding and points anywhere, so there it
-    /// is the way from a little before to a little after.
+    /// The way the curve goes. Where a spline slows to a stand it is the way
+    /// from a little before to a little after ([`heading`]).
     pub fn tangent(&self, t: f64) -> Option<V> {
         let Self::Spline(s) = self else {
             return unit(self.at(t).1);
         };
-        let [low, high] = s.domain();
         let [_, d, bend] = self.jet(t);
-        // At a distance s from a stand of any order the derivative is at most s
-        // times the next one.
-        if norm(d) > 1e-5 * (high - low) * norm(bend) {
-            return unit(d);
-        }
-        let step = 1e-4 * (high - low);
-        let ends = [(t - step).max(low), (t + step).min(high)];
-        let [from, to] = ends.map(|t| self.point(t));
-        unit(sub(to, from)).or_else(|| unit(d))
+        heading(d, bend, s.domain(), t, |t| self.point(t))
     }
     /// The turn after which the parameter comes back to its start, for an ellipse or a circle.
     pub fn period(&self) -> Option<f64> {

@@ -17,6 +17,18 @@
 - It decides nothing from points alone. A kind of meeting, a side or a "these keep apart" is decided with a bound over the whole part, or the operation refuses and says where.
 - It may propose for an exact body and never decide for it: an exact body's topology is proved by exact predicates.
 
+## Geometry in binary64: what is shared and what is the engine's own
+
+Points, slopes and nearest points come from one set of sums, in `catallax-shapes` (`binary64`): the vectors, the frame, the box, the round surfaces, the conics and their parameter on a spline, the spline nets with their nearest-point search, and the way a spline goes where it slows to a stand (`heading`). A measurement on 102 files (2 January 2027) found the two readings of every plain kind equal to the last digits.
+
+Three things are the engine's own, and stay:
+
+- **The feet of a point** (`Surface::foot`, `foot_after`, `foot_from`, `foot_on`, `Curve::project`). They call the shared searches and add what an edit needs to decide: the signed distance, the normal, whether the foot is held at a border, the turn of a closed parameter that a seed picks, a second search without the seed where the first lands far away. `SurfaceForm::nearest` answers another question: the nearest place inside a given rectangle, with a bound on what it may have missed, for a charge.
+- **The nearest point of a conic** is a closed form here (`Conic::foot`) and a search in `CurveForm::nearest`, which takes a range.
+- **Offset faces.** The engine holds a fitted patch, good to `FIT_STRAY`; the shared form evaluates the offset itself. The two differ by what the fit is off.
+
+`tools/checks/test_written_once.py` fails when a file writes a second copy of a shared vector helper or a named distance outside the table.
+
 ## Numbers
 
 Work is charged through the `Decider` it is given, so a step ends with the same answer on every machine and at any number of threads. Parallel loops put their results together in a fixed order.

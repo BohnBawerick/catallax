@@ -28,7 +28,8 @@ pub use basis::{Axis, Knot, Row, bezier, blend, blends, quotients, roundings};
 pub use bounds::Bounds;
 pub use conic::Conic;
 pub use form::{
-    CLOSES_MM, CurveFoot, CurveForm, Pole, SurfaceForm, SurfaceSide, next_pole, shrunk_normal,
+    CLOSES_MM, CurveFoot, CurveForm, Pole, SurfaceForm, SurfaceSide, heading, next_pole,
+    shrunk_normal,
 };
 pub use nearest::{Climb, Found, Law, Nearest, SetOff, climb, differenced};
 pub use net::{Net, Strand};

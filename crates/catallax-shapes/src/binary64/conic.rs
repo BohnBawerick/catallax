@@ -139,6 +139,21 @@ impl Conic {
         };
         s + half + turn
     }
+    /// The conic's own parameter at a parameter `x` of [`Self::strand`]: the
+    /// knots of the strand say which of its parts `x` is in. In a part of no
+    /// length it is `x` itself.
+    pub fn of_strand(&self, strand: &Strand, x: f64) -> f64 {
+        let breaks = strand.breaks();
+        let after = breaks.partition_point(|knot| *knot <= x);
+        let [low, high] = strand.domain();
+        let from = if after == 0 { low } else { breaks[after - 1] };
+        let to = breaks.get(after).copied().unwrap_or(high);
+        if from < to {
+            self.between([from, to], x)
+        } else {
+            x
+        }
+    }
     /// The parameter of the nearest point of the whole conic.
     pub fn foot(&self, [x, y]: [f64; 2]) -> f64 {
         match *self {

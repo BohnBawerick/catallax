@@ -49,7 +49,9 @@ fn a_hollow_that_is_stopped_returns_at_once() {
             dec.set_deadline(Some(started + after));
             let made = solid.shell(&[], 1.5, &step, &mut dec);
             let late = started.elapsed().saturating_sub(after);
-            let refused = made.err().expect("stopped or too thick");
+            let Err(refused) = made else {
+                panic!("a wall thicker than the plate holds");
+            };
             assert_eq!(refused.code, "numbers.deadline", "{}", refused.detail);
             assert!(
                 late < Duration::from_millis(500),

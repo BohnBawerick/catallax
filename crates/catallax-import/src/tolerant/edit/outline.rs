@@ -1092,8 +1092,8 @@ fn off_border(solid: &Solid, face: usize, mut surface: Surface) -> Surface {
         // What each edge covers of a turn: where it starts after the border, and how far
         // it goes on.
         let mut covered: Vec<[f64; 2]> = Vec::new();
-        for u in solid.faces[face].loops.iter().flatten() {
-            let e = &solid.edges[u.edge];
+        for u in solid.faces()[face].loops.iter().flatten() {
+            let e = &solid.edges()[u.edge];
             let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0;
             let mut places = (0..=48).map(|k| surface.foot(e.curve.point(at(k)), None).uv[way]);
             let Some(first) = places.next() else { continue };

@@ -17,7 +17,11 @@ fn union(mut steps: Vec<Value>, [target, tool]: [&str; 2]) -> (usize, Vec<String
     let recipe = Recipe::parse(&text.to_string()).unwrap();
     let built = evaluate(&recipe, &mut Decider::default()).unwrap();
     let body = built.model.body(built.result);
-    let marks = body.marks.iter().map(|mark| mark.code.to_string()).collect();
+    let marks = body
+        .marks
+        .iter()
+        .map(|mark| mark.code.to_string())
+        .collect();
     (built.model.counts(built.result).lumps, marks)
 }
 

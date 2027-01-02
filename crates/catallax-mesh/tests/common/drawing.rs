@@ -20,7 +20,7 @@ pub fn of_opened(
     Ok(preview_body(&solid.model, solid.body, options, dec)?.named(solid))
 }
 
-/// Opens a file with no work left for a proof, so that its bodies stay as they were read.
+/// Opens a file and proves nothing of it, so that its bodies stay as they were read.
 #[allow(dead_code)]
 pub fn unproved(source: &[u8]) -> OpenedStep {
     unproved_at(source, &Pose::identity())
@@ -30,13 +30,12 @@ pub fn unproved(source: &[u8]) -> OpenedStep {
 #[allow(dead_code)]
 pub fn unproved_at(source: &[u8], pose: &Pose) -> OpenedStep {
     let (digest, step) = (sha256_hex(source), StepId::new("part").unwrap());
-    let open = |allowance| {
-        let dec = &mut Decider::default();
-        let open = || open_step_placed(source, &digest, &step, Default::default(), pose, dec);
-        with_operation_budget(allowance, open).0.unwrap()
-    };
-    let whole = open(20_000_000);
-    open(whole.read_work_used() + whole.native_admission_work_used() + 50)
+    let dec = &mut Decider::default();
+    let open = || open_step_placed(source, &digest, &step, Default::default(), pose, dec);
+    with_operation_budget(20_000_000, open)
+        .0
+        .unwrap()
+        .unproved()
 }
 
 /// A body of a model, drawn with its handles spelled as names.

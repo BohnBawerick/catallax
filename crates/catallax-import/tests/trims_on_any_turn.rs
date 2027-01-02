@@ -224,12 +224,10 @@ fn open_within(source: &[u8], allowance: u64) -> (OpenedStep, OperationWork) {
     })
 }
 
-/// Opens the one solid of a part with no work left for a proof, so that it says how far
+/// Opens the one solid of a part and proves nothing of it, so that it says how far
 /// its edges are off.
 fn unproved(source: &[u8], what: &str) -> OpenedStep {
-    let whole = open(source, what);
-    let reading = whole.read_work_used() + whole.native_admission_work_used();
-    open_within(source, reading + 50).0
+    open(source, what).unproved()
 }
 
 /// Opens the one solid of a part.

@@ -12,7 +12,7 @@ use crate::geometry_source::{AngleUnit, ParsedStep};
 use crate::{ImportRefusal, StepFile};
 
 use super::draft::Draft;
-use super::filled::{Asked, Filled, fill, repaired};
+use super::filled::{Asked, Filled, fill, fill_on, repaired};
 use super::gaps::EdgeGap;
 use super::plain::{Held, PlainReader};
 use super::{Change, Declaration, DeclaredFile, Error, ToleranceOptions, repair};
@@ -145,6 +145,18 @@ impl FileSource {
     ) -> Result<Filled, Error> {
         let scale = &self.declared.mm_per_unit;
         fill(&self.parsed, scale, &self.angles, draft, asked, dec)
+    }
+
+    /// [`Self::fill`] with what was stored of the body when its sides were looked at.
+    pub(super) fn fill_laid(
+        &self,
+        draft: &Draft,
+        asked: Asked<'_>,
+        dec: &mut Decider,
+    ) -> Result<Filled, Error> {
+        let (parsed, scale) = (&self.parsed, &self.declared.mm_per_unit);
+        let laid = &mut parsed.laid().take(&draft.name);
+        fill_on(parsed, scale, &self.angles, draft, asked, laid, dec)
     }
 
     /// The faces of a body as it was read, with the file's own geometry.

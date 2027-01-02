@@ -172,7 +172,7 @@ fn run(
         "bodies":body_info,"work_used":work.used,"work_exhausted":work.exhausted,"work_limit":limit,
         "read_work_used":opened.read_work_used(),
         "native_admission_work_used":opened.native_admission_work_used(),
-        "checked_upgrade_work_used":opened.checked_upgrade_work_used(),
+        "write_work_used":opened.write_work_used(),
         "first_refusal":opened.first_refusal().map(error)});
     emit(&checkpoint);
     std::fs::write(out.join("opened.json"), serde_json::to_vec(&checkpoint)?)?;

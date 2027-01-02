@@ -4277,8 +4277,8 @@ mod corner_tests {
     fn curves_that_touch_at_a_corner_beside_a_short_piece_are_read_as_far_as_they_go() {
         use std::f64::consts::FRAC_PI_2;
         // How far round the circle the short piece goes, in radians.
-        let turn = 0.5 * 5.67e-5;
-        let beside = 5.0 + 2.0 * turn.sin();
+        let slip: f64 = 0.5 * 5.67e-5;
+        let beside = 5.0 + 2.0 * slip.sin();
         let points = [
             [0.0, 0.0, 0.0],
             [beside, 0.0, 0.0],
@@ -4289,8 +4289,8 @@ mod corner_tests {
             [0.0, 10.0, 0.0],
             [0.0, 7.0, 0.0],
             [5.0, 7.0, 0.0],
-            [beside, 5.0 + 2.0 * turn.cos(), 0.0],
-            [beside, 5.0 - 2.0 * turn.cos(), 0.0],
+            [beside, 5.0 + 2.0 * slip.cos(), 0.0],
+            [beside, 5.0 - 2.0 * slip.cos(), 0.0],
         ];
         let line = |a: usize, b: usize| {
             let long = dist(points[a], points[b]);
@@ -4358,9 +4358,9 @@ mod corner_tests {
             line(4, 9),
             line(9, 10),
             line(10, 1),
-            arc([FRAC_PI_2 - turn, FRAC_PI_2], [9, 8]),
-            arc([turn - FRAC_PI_2, FRAC_PI_2 - turn], [10, 9]),
-            fitted(arc([FRAC_PI_2, 3.0 * FRAC_PI_2 + turn], [8, 10])),
+            arc([FRAC_PI_2 - slip, FRAC_PI_2], [9, 8]),
+            arc([slip - FRAC_PI_2, FRAC_PI_2 - slip], [10, 9]),
+            fitted(arc([FRAC_PI_2, 3.0 * FRAC_PI_2 + slip], [8, 10])),
         ]);
         let vertices: Vec<Vertex> = points.map(|p| Vertex { p, tol: 1e-9 }).into();
         let edges = pieces[..boundary]

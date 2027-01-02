@@ -189,8 +189,7 @@ impl Exporter<'_> {
                     self.dec.enclose_at(weight, bits)?,
                 ))
             })
-            .collect::<Result<Vec<_>, catallax_numbers::Refusal>>()
-            .map_err(Refusal::from)
+            .collect::<Result<Vec<_>, _>>()
     }
 
     pub(super) fn written_envelope(&mut self, id: SurfaceId) -> Result<Rc<Written>, Refusal> {

@@ -631,21 +631,22 @@ pub(crate) fn arrange(
         // So a curve that two faces share is their edge again where it keeps
         // that near the edge, and not only where it keeps within the edge's
         // own tolerance.
+        // The faces here are sheets that share no edge, so whether the edge is
+        // one of the cut's two faces is asked of the place: it lies on the
+        // other face's surface as near as on its own.
         let aside = |cut: usize, piece: usize| {
-            let Some(edge) = parts.iter().position(|own| own.contains(&piece)) else {
+            let next = (0..inner.len()).find(|f| *f != face && inner[*f].contains(&cut));
+            let Some(next) = next else {
                 return 0.0;
             };
-            let next = net.read.users[edge].iter().find(|(user, _)| *user != face);
-            let Some(&(next, _)) = next else {
-                return 0.0;
-            };
-            if !inner[next].contains(&cut) {
+            let at = pieces[piece].middle();
+            let tol = pieces[piece].tol;
+            let feet = [face, next].map(|f| sheets.faces()[f].surface.foot(at, None));
+            if feet.iter().any(|foot| foot.signed.abs() > tol + 4.0 * JOIN) {
                 return 0.0;
             }
-            let at = pieces[piece].middle();
-            let [m, n] = [face, next].map(|f| sheets.faces()[f].surface.foot(at, None).normal);
+            let [m, n] = feet.map(|foot| foot.normal);
             let half = 0.5 * norm(sub(m, n)).min(norm(add(m, n)));
-            let tol = pieces[piece].tol;
             if half >= LINE_ACROSS {
                 crate::meet::meeting::along(tol, half, 0.0) - tol
             } else {

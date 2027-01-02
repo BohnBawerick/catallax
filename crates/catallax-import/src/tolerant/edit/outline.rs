@@ -2070,7 +2070,6 @@ fn walks(
     Ok(loops)
 }
 
-/// Cuts the faces open as planned.
 /// A stretch of a closed spline in the curve's own parameters: the places of a line round a
 /// face are counted from wherever the first crossing is, and a curve read past its
 /// parameters goes on straight. A stretch over the curve's start is taken from the curve
@@ -2094,6 +2093,7 @@ fn within_the_curve(line: &Arc<Curve>, range: [f64; 2]) -> (Arc<Curve>, [f64; 2]
     (Arc::new(Curve::Spline(own)), [begin, begin + (to - from)])
 }
 
+/// Cuts the faces open as planned.
 fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
     // Every edge is cut at its crossings first, so that no cut moves a place
     // another plan found.

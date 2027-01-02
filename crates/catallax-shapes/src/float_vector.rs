@@ -42,6 +42,30 @@ pub fn length(a: V) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// The length, with the square root of `libm`, which is the same code on every
+/// target.
+pub fn length_libm(a: V) -> f64 {
+    libm::sqrt(dot(a, a))
+}
+
+/// How far apart two points are.
+pub fn distance(a: V, b: V) -> f64 {
+    length(sub(a, b))
+}
+
+/// Like [`unit`], with a cut-off: `None` also where the length is 1e-300 or less.
+pub fn unit_above_tiny(a: V) -> Option<V> {
+    let long = length(a);
+    (long.is_finite() && long > 1e-300).then(|| scaled(a, 1.0 / long))
+}
+
+/// Each number over the length. Unlike [`unit`], this divides and tests nothing:
+/// a vector with no length comes back as NaN.
+pub fn divided_by_length(a: V) -> V {
+    let long = length(a);
+    a.map(|x| x / long)
+}
+
 /// The vector of length one the same way. `None` where it has no length.
 pub fn unit(a: V) -> Option<V> {
     let long = length(a);

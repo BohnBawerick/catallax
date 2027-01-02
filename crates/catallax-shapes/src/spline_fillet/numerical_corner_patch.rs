@@ -40,6 +40,7 @@
 //! and against half the class cap elsewhere.
 
 use super::*;
+use crate::float_vector::dot as dot3;
 use crate::{BSplineSurface, RationalAtlas};
 
 #[path = "numerical_corner_sections.rs"]
@@ -65,10 +66,6 @@ const MARGIN: f64 = 0.02;
 /// polynomials of each span short.
 const GRID_BITS: i64 = 40;
 const GRID_STEP: f64 = 1.0 / (1u64 << GRID_BITS) as f64;
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 
 /// The corner's definition in binary64.
 #[derive(Clone, Debug)]

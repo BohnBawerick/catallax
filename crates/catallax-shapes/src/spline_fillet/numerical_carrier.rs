@@ -6,6 +6,7 @@
 //! finite sample locations and retained separately from that atlas authority.
 
 use super::*;
+use crate::float_vector::dot;
 use crate::{BSplineSurface, RationalAtlas};
 
 /// Three homogeneous rows of a circular section and two parameter pairs.
@@ -105,10 +106,6 @@ fn packed(
         }
     }
     Ok(result)
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
 }
 
 /// A station's two contact points, the unit directions from the centre to

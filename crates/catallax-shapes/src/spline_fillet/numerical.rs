@@ -4,6 +4,7 @@
 //! tolerance describes those checks, not a complete branch or Hausdorff proof.
 
 use super::jets::{Jet, Meter, Support, ball};
+use crate::float_vector::length as norm;
 use crate::{BSplineCurve, Point3};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use std::collections::BTreeMap;
@@ -46,9 +47,6 @@ fn bad(detail: impl Into<String>) -> Refusal {
 }
 fn rational(value: f64) -> Result<Rational, Refusal> {
     Rational::from_f64_exact(value).ok_or_else(|| bad("non-finite spine coordinate"))
-}
-fn norm(value: [f64; 3]) -> f64 {
-    value.iter().map(|v| v * v).sum::<f64>().sqrt()
 }
 fn inverse<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
     for k in 0..N {

@@ -17,6 +17,7 @@
 //! one set of sums serve both.
 
 mod basis;
+mod bounds;
 mod conic;
 mod form;
 mod nearest;
@@ -24,17 +25,21 @@ mod net;
 mod round;
 
 pub use basis::{Axis, Knot, Row, bezier, blend, blends, quotients, roundings};
+pub use bounds::Bounds;
 pub use conic::Conic;
 pub use form::{
     CLOSES_MM, CurveFoot, CurveForm, Pole, SurfaceForm, SurfaceSide, next_pole, shrunk_normal,
 };
 pub use nearest::{Climb, Found, Law, Nearest, SetOff, climb, differenced};
 pub use net::{Net, Strand};
-pub use round::{Frame, Round, Tube};
+pub use round::{Frame, Round, Tube, square_to};
 
 /// Vectors of three binary64 numbers.
 pub mod vector {
-    pub use crate::float_vector::{V, add, along, cross, dot, length, scaled, sub, unit};
+    pub use crate::float_vector::{
+        V, add, along, cross, distance, divided_by_length, dot, length, length_libm, scaled, sub,
+        unit, unit_above_tiny,
+    };
 }
 use vector::V;
 

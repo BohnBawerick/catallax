@@ -1,3 +1,4 @@
+use crate::float_vector::dot;
 use std::{
     cell::{OnceCell, RefCell},
     ops::{Add, Div, Mul, Sub},
@@ -917,10 +918,6 @@ impl RationalSpan {
         }
         Ok(derivatives)
     }
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn basis<T>(degree: usize, at: f64, scalar: &impl Fn(f64) -> T) -> (Vec<T>, usize)

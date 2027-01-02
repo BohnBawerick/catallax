@@ -3,6 +3,16 @@
 use super::{Conic, Jet, UNIT_ROUNDOFF, Uv, vector::*};
 use std::f64::consts::{PI, TAU};
 
+/// A unit vector square to a unit vector.
+pub fn square_to(z: V) -> V {
+    let least = (0..3)
+        .min_by(|&a, &b| z[a].abs().total_cmp(&z[b].abs()))
+        .expect("three axes");
+    let mut e = [0.0; 3];
+    e[least] = 1.0;
+    unit_above_tiny(cross(z, e)).expect("a unit vector and an axis away from it")
+}
+
 /// A right-handed frame of unit vectors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
@@ -17,6 +27,23 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// A frame from an origin, an axis and a direction near its x axis.
+    pub fn new(o: V, z: V, x: Option<V>) -> Option<Self> {
+        let z = unit_above_tiny(z)?;
+        let x = x
+            .and_then(|x| unit_above_tiny(along(x, z, -dot(x, z))))
+            .unwrap_or_else(|| square_to(z));
+        Some(Self {
+            o,
+            x,
+            y: cross(z, x),
+            z,
+        })
+    }
+    /// A vector's coordinates.
+    pub fn vector_local(&self, v: V) -> V {
+        [dot(v, self.x), dot(v, self.y), dot(v, self.z)]
+    }
     /// A point's coordinates in the frame.
     pub fn local(&self, p: V) -> V {
         let d = sub(p, self.o);

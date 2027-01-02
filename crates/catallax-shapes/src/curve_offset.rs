@@ -26,6 +26,7 @@
 //! (`offset.direction-along-tangent`), or the offset passes the tightest bend
 //! (`offset.curve-folds`).
 
+use crate::float_vector::{cross as cross64, dot as dot64};
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 
 /// The direction along a tangent, or a vanishing tangent.
@@ -584,18 +585,6 @@ fn derivative64(h: &[[f64; 4]]) -> Vec<[f64; 4]> {
     h.windows(2)
         .map(|w| std::array::from_fn(|k| n * (w[1][k] - w[0][k])))
         .collect()
-}
-
-fn cross64(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn dot64(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn offset_at_approx(h: &[[f64; 4]], u: f64, d: &[f64; 3], s: f64) -> ([f64; 3], [f64; 3]) {

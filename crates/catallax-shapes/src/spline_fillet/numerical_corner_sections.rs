@@ -6,18 +6,11 @@ use super::{
     BSplineSurface, DEGREE, GRID_STEP, NumericalCornerPatch, NumericalFilletCorner, bad, dot3,
     solve,
 };
+use crate::float_vector::{V, cross};
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
 
-type V = [f64; 3];
 const N: usize = DEGREE + 1;
 const SAMPLES: usize = 128;
-
-fn cross(a: V, b: V) -> V {
-    std::array::from_fn(|i| {
-        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-        a[j] * b[k] - a[k] * b[j]
-    })
-}
 
 fn unit(v: V) -> Result<V, Refusal> {
     let length = dot3(v, v).sqrt();

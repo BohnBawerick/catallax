@@ -309,7 +309,7 @@ fn candidates(a: &FittedSurface, b: &FittedSurface, near: f64) -> Vec<Curve> {
                 .collect();
         }
     }
-    match (*a, *b) {
+    match (a.clone(), b.clone()) {
         (
             Plane {
                 origin: o,
@@ -682,13 +682,13 @@ impl Spline {
         all
     }
 
-    fn at(&self, u: f64) -> V {
+    pub fn at(&self, u: f64) -> V {
         blend(&self.full_knots(), &self.poles, u).expect("knots in order for the poles")
     }
 
     /// The cubic through `points` by chord length, with knots that skip the
     /// second and last-but-one points.
-    fn through(points: &[V]) -> Option<(Self, Vec<f64>)> {
+    pub fn through(points: &[V]) -> Option<(Self, Vec<f64>)> {
         let mut at = vec![0.0];
         for w in points.windows(2) {
             at.push(at[at.len() - 1] + norm(sub(w[1], w[0])));

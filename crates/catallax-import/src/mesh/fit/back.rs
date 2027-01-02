@@ -157,7 +157,7 @@ pub(super) fn check(
         let sides = rim.sides.map(|r| r as usize);
         let known = deviations[sides[0]].min(deviations[sides[1]]);
         // The point of the mesh's edge is on the mesh, so it bounds the distance.
-        if norm(sub(rim.now, rim.was)) <= known {
+        if !rim.moved && norm(sub(rim.now, rim.was)) <= known {
             continue;
         }
         let mut square = f64::INFINITY;
@@ -281,6 +281,9 @@ pub(super) struct Rim {
     pub was: V,
     /// The point on the solid's edge beside it.
     pub now: V,
+    /// The edge runs along the mesh, not beside the mesh's own edges, so how far
+    /// it is from the mesh has to be measured.
+    pub moved: bool,
 }
 
 /// Points along the segment from `a` to `b`, without its ends.

@@ -15,15 +15,15 @@ use catallax_numbers::{
     Decider, OperationAllowance, Rational, Refusal, cap_attempt, capped_attempt,
     current_operation_work, uncharged_memo,
 };
-use catallax_recipe::StepId;
+use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
 use std::sync::{Arc, OnceLock};
 
 use super::{AsRead, Tier, entity_of, guarded};
-use crate::geometry_source::{UnsureSide, face_name};
+use crate::geometry_source::{AngleUnit, ON_IT, UnsureSide, face_name};
 use crate::intersect::Proved;
-use crate::tolerant::reading::{FileSource, Part};
-use crate::tolerant::{Change, Error, edit};
+use crate::tolerant::reading::{self, FileSource, Part};
+use crate::tolerant::{Change, Error, edit, native};
 use crate::{ImportRefusal, StepFile};
 
 /// What a file may spend on making one body exact before anybody asks for that body alone
@@ -206,10 +206,92 @@ impl Proofs {
         }
     }
 
-    /// Builds one body exactly, however much work that takes.
-    pub fn one(&self, index: usize, dec: &mut Decider) -> Result<Exact, Unproved> {
-        let part = self.again(index, dec)?;
-        self.build(index, part.as_ref(), dec)
+    /// Builds one body exactly, however much work that takes. `told` is why it was
+    /// refused already, and that build is not made again.
+    ///
+    /// A file may store plain shapes as freeform ones, which an exact build does not
+    /// take. With each written plain the body is built once more.
+    pub fn one(
+        &self,
+        index: usize,
+        told: Option<Error>,
+        dec: &mut Decider,
+    ) -> Result<Exact, Unproved> {
+        let built = match told {
+            Some(refusal) => Err(Unproved {
+                error: Some(refusal),
+                left: false,
+            }),
+            None => match self.again(index, dec) {
+                Ok(part) => self.build(index, part.as_ref(), dec),
+                Err(error) => Err(error.into()),
+            },
+        };
+        match built {
+            Ok(exact) => Ok(exact),
+            Err(unproved) => match self.made_plain(index, unproved.error.as_ref(), dec)? {
+                Some(exact) => Ok(exact),
+                None => Err(unproved),
+            },
+        }
+    }
+
+    /// The body built exactly with its splines that are plain shapes written as
+    /// those, or `None` where it has none such or is not built so either. `refused`
+    /// is why the body as written was not built.
+    fn made_plain(
+        &self,
+        index: usize,
+        refused: Option<&Error>,
+        dec: &mut Decider,
+    ) -> Result<Option<Exact>, Error> {
+        let declared = &self.file.declared;
+        let Some(body) = declared.bodies.get(index).and_then(entity_of) else {
+            return Ok(None);
+        };
+        let radians = matches!(self.file.angles, AngleUnit::Radians);
+        // What is not read or not built so leaves the refusal the body has. A cancel
+        // or an empty allowance is the request's.
+        let built = (|| {
+            let plain =
+                self.file
+                    .parsed
+                    .with_plain_shapes(body, &declared.mm_per_unit, radians, dec)?;
+            let Some((plain, places)) = plain else {
+                return Ok(None);
+            };
+            // A face whose spline is not admitted, and that is no plain shape, is
+            // still there and is refused the same way after as much work again.
+            if let Some(Error::Source(ImportRefusal::Unsupported {
+                entity, type_name, ..
+            })) = refused
+                && type_name.starts_with("ADVANCED_FACE (spline support admission")
+                && !places.contains_key(entity.as_str())
+            {
+                return Ok(None);
+            }
+            let options = declared.options.clone();
+            let again = reading::prepare_parsed(plain, options, &Pose::identity(), dec)?;
+            // The plain file declares this body alone.
+            let part = (self.read[index].otherwise(&again.declared.bodies[0]))
+                .then(|| again.read_one(0, dec))
+                .transpose()?;
+            let exact = self
+                .build_of(&again, index, 0, part.as_ref(), dec)
+                .map_err(|unproved| unproved.error.unwrap_or_else(unbuilt))?;
+            // The build may move a surface to meet its neighbours, by more than a
+            // shape may be off its spline to be called that shape. So the finished
+            // body is held to the file's own faces.
+            let solid = edit::EditSolid::of_model(&exact.model, exact.body, dec)?;
+            Ok(solid.holds_faces(&places, ON_IT).then_some(exact))
+        })();
+        built.or_else(|error| {
+            if native::control(&error) {
+                Err(error)
+            } else {
+                Ok(None)
+            }
+        })
     }
 
     /// The reader's body, where it does not take the body as the file wrote it.
@@ -226,8 +308,20 @@ impl Proofs {
         changed: Option<&Part>,
         dec: &mut Decider,
     ) -> Result<Exact, Unproved> {
-        let (file, declared) = (&self.file, &self.file.declared);
-        let moved = (self.read[index].changes.iter()).filter_map(|change| match change {
+        self.build_of(&self.file, index, index, changed, dec)
+    }
+
+    /// Builds the body the reader has at `read`, as `file` declares it at `index`.
+    fn build_of(
+        &self,
+        file: &FileSource,
+        read: usize,
+        index: usize,
+        changed: Option<&Part>,
+        dec: &mut Decider,
+    ) -> Result<Exact, Unproved> {
+        let declared = &file.declared;
+        let moved = (self.read[read].changes.iter()).filter_map(|change| match change {
             Change::CornerPlaced {
                 distance_upper_mm, ..
             } => Rational::parse(distance_upper_mm).ok(),
@@ -281,6 +375,11 @@ impl Proofs {
             approximate,
         })
     }
+}
+
+/// What a build that failed with nothing to say is told as.
+fn unbuilt() -> Error {
+    Refusal::new("import.not-built", "the body does not build").into()
 }
 
 /// Runs the proof of one body for no more than a share of the file's.

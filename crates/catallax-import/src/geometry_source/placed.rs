@@ -193,18 +193,14 @@ impl ParsedStep {
         holders
     }
 
-    /// `body` alone, with all that says what it is, and `off` millimetres taken off every
-    /// place of it, exactly. It holds the entities that the body reaches, the
-    /// representations that hold it with no other item, and their units: as much as one
-    /// who reads this body reads, so that a file of many far bodies is read once for each.
-    pub(crate) fn body_brought(
+    /// The entities that a body reaches, the representations that hold it with no
+    /// other item, and their units.
+    pub(super) fn body_alone(
         &self,
         body: EntityId,
-        off: [i64; 3],
         holders: &Holders,
-        mm_per_unit: &Rational,
         dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Graph, Refusal> {
         let mut own = Graph::new();
         let mut left = vec![body];
         left.extend(holders.contexts.iter().copied());
@@ -229,8 +225,23 @@ impl ParsedStep {
                 slot.insert(entity.clone());
             }
         }
+        Ok(own)
+    }
+
+    /// `body` alone, with all that says what it is, and `off` millimetres taken off every
+    /// place of it, exactly. It holds the entities that the body reaches, the
+    /// representations that hold it with no other item, and their units: as much as one
+    /// who reads this body reads, so that a file of many far bodies is read once for each.
+    pub(crate) fn body_brought(
+        &self,
+        body: EntityId,
+        off: [i64; 3],
+        holders: &Holders,
+        mm_per_unit: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let own = Self {
-            graph: Arc::new(own),
+            graph: Arc::new(self.body_alone(body, holders, dec)?),
             source: Arc::clone(&self.source),
         };
         let motion = Motion {

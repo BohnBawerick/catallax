@@ -814,7 +814,14 @@ impl<'a> Exporter<'a> {
             } else {
                 (to, from)
             };
-            let within = source.tolerance.as_ref().map(|t| t.mm());
+            // A corner of a body with tolerances may lie off its curve by its own, or by
+            // the edge's.
+            let corners = [source.start, source.end].into_iter().flatten();
+            let corners = corners.filter_map(|v| self.model.vertex(v).tolerance.as_ref());
+            let within = corners
+                .chain(source.tolerance.as_ref())
+                .map(|t| t.mm())
+                .max();
             let trace = crate::observe("step.trace", &id.index(), self.dec, |dec| {
                 let geom = self.model.geom();
                 catallax_intersect::trace_within(geom, source.curve, from, to, within, dec)

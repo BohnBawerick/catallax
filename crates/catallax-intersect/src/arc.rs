@@ -93,7 +93,7 @@ fn nearest_within(
     within: &Rational,
     dec: &mut Decider,
 ) -> Result<Option<Real>, Refusal> {
-    let mut number = |x: &Real| -> Result<f64, Refusal> {
+    let number = |x: &Real| -> Result<f64, Refusal> {
         Ok(match x.as_rational() {
             Some(q) => q.to_f64_nearest(),
             None => dec.enclose_at(x, 64)?.mid().to_f64_nearest(),

@@ -2346,7 +2346,7 @@ fn check_written_line(start: &Point, end: &Point) -> Result<(), Refusal> {
             let d = &a.value - &b.value;
             sum + &d * &d
         });
-    let floor = Rational::from_ratio(1, 10_000_000).unwrap();
+    let floor = number::reader_floor();
     if length_sq <= &floor * &floor {
         return Err(Refusal::new(
             "step.sub-tolerance-edge",

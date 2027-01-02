@@ -53,7 +53,7 @@ fn short_turns(model: &Model, face: FaceId, digits: u32) -> Vec<(usize, usize)> 
     let Some(wires) = coedges(model, face) else {
         return Vec::new();
     };
-    let floor = Rational::from_ratio(1, 10_000_000).unwrap();
+    let floor = crate::number::reader_floor();
     let floor = &floor * &floor;
     let hundred = Rational::from_i64(100);
     let mut found = Vec::new();

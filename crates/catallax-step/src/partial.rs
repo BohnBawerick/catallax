@@ -402,8 +402,18 @@ fn prepare_charts(
     if selected.is_empty() {
         return Ok(None);
     }
-    let Some(mut prepared) =
-        prepare_regular(model, &bodies, selected, &apex_checked, geometry, dec)?
+    // What a reader resolves: its own floor, or the file's tolerance where
+    // that is wider.
+    let resolution = options.curve_tolerance.abs().max(number::reader_floor());
+    let Some(mut prepared) = prepare_regular(
+        model,
+        &bodies,
+        selected,
+        &apex_checked,
+        geometry,
+        &resolution,
+        dec,
+    )?
     else {
         return Ok(None);
     };
@@ -454,10 +464,6 @@ fn prepare_charts(
     // model-unit precision. Do not turn a rounded-away sliver into full
     // periodic coverage. Keep the legacy bytes rather than regularizing it.
     // Check every written edge: an uncharted sliver leaves the scene unresolved.
-    let resolution = options
-        .curve_tolerance
-        .abs()
-        .max(Rational::from_ratio(1, 10_000_000).unwrap());
     let mut edges = BTreeSet::new();
     for &body in &prepared.bodies {
         for face in prepared.model.faces_of_body(body) {
@@ -640,6 +646,7 @@ pub(crate) fn prepare_regular(
     faces: BTreeSet<FaceId>,
     apex_checked: &BTreeSet<FaceId>,
     mut geometry: trim::Geometry,
+    resolution: &Rational,
     dec: &mut Decider,
 ) -> Result<Option<Prepared>, Refusal> {
     assert!(!faces.is_empty(), "empty periodic preparation");
@@ -652,7 +659,7 @@ pub(crate) fn prepare_regular(
             touching.insert(face);
         }
         let mut meridian = crate::observe("step.chart-meridian", &face.index(), dec, |dec| {
-            chart::meridian(&mut geometry, model, face, coupled, dec)
+            chart::meridian(&mut geometry, model, face, coupled, resolution, dec)
         })?;
         if matches!(
             geometry.store.surface(model.face(face).surface),

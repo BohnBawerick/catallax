@@ -327,6 +327,12 @@ pub(crate) fn upper(value: &Real, dec: &Decider) -> Result<Rational, Refusal> {
     Ok(dec.enclose_at(value, 64)?.hi())
 }
 
+/// The distance under which a reader of a file takes two points for one. Two
+/// vertices no farther apart are not written as two.
+pub(crate) fn reader_floor() -> Rational {
+    Rational::from_ratio(1, 10_000_000).unwrap()
+}
+
 pub(crate) fn budget(detail: impl Into<String>) -> Refusal {
     Refusal::new("step.budget-exhausted", detail)
 }

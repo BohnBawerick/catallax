@@ -22,7 +22,7 @@ pub(super) fn find(
     options: &StepOptions,
     dec: &mut Decider,
 ) -> Result<Option<Short>, Refusal> {
-    let floor = Rational::from_ratio(1, 10_000_000).unwrap();
+    let floor = crate::number::reader_floor();
     let floor_sq = &floor * &floor;
     let mut seen = BTreeSet::new();
     for &face in &model.shell(shell).faces {

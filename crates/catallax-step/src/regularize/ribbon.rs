@@ -113,7 +113,7 @@ fn short_ended_wire(model: &Model, face: FaceId, digits: u32) -> Option<[Coedge;
         return None;
     };
     let wire: [Coedge; 4] = wire.clone().try_into().ok()?;
-    let floor = Rational::from_ratio(1, 10_000_000).unwrap();
+    let floor = crate::number::reader_floor();
     let floor = &floor * &floor;
     let lengths = wire
         .each_ref()

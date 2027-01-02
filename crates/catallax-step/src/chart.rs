@@ -172,14 +172,59 @@ fn rail_event(
 
 /// Generic events avoid interior tangencies. A shared spline endpoint is
 /// accepted only when its two one-sided incidences prove a transverse crossing.
+/// No two crossings of the cut lie within twice `resolution` of each other:
+/// see [`apart`].
 pub(crate) fn meridian(
     geometry: &mut Geometry,
     model: &Model,
     face: FaceId,
     interior_cut: bool,
+    resolution: &Rational,
     dec: &mut Decider,
 ) -> Result<Meridian, Refusal> {
-    meridian_with(geometry, model, face, interior_cut, true, dec)
+    meridian_with(
+        geometry,
+        model,
+        face,
+        interior_cut,
+        true,
+        Some(resolution),
+        dec,
+    )
+}
+
+/// Whether every two crossings that follow each other along a cut are farther
+/// apart than twice what a reader resolves. Two that are not would leave a
+/// piece of the seam, or a gap in it, that a reader takes for a point: the
+/// boundaries pass each other there too closely, as a hole does that ends a
+/// hair under a rim. Such a cut is not written, and a reader that lays its own
+/// seam lays it in that same place, where the file's surface begins, and reads
+/// the face wrongly. Another direction clears the place. Twice, so that the
+/// rounding of the two written vertices cannot bring them within the
+/// resolution again.
+fn apart(
+    geometry: &Geometry,
+    crossings: &[Crossing],
+    round: bool,
+    resolution: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let limit = Real::from(&(resolution * resolution) * &Rational::from_i64(4));
+    let count = crossings.len();
+    // The cut of a torus is a circle: its last crossing is followed by its first.
+    let pairs = if round && count > 2 {
+        count
+    } else {
+        count.saturating_sub(1)
+    };
+    for first in 0..pairs {
+        let [a, b] =
+            [first, (first + 1) % count].map(|i| geometry.store.position(crossings[i].point));
+        if trim::sign(&(&a.minus(&b).norm_squared() - &limit), dec)? != Sign::Positive {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// With `exterior` false, the first meridian that crosses the face is
@@ -190,6 +235,7 @@ fn meridian_with(
     face: FaceId,
     interior_cut: bool,
     exterior: bool,
+    resolution: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<Meridian, Refusal> {
     let mut major = None;
@@ -512,6 +558,9 @@ fn meridian_with(
                 break;
             }
         }
+        if regular && let Some(resolution) = resolution {
+            regular = apart(geometry, &crossings, torus, resolution, dec)?;
+        }
         if regular {
             if interior_cut && crossings.is_empty() {
                 continue;
@@ -589,7 +638,7 @@ pub(crate) fn torus_seam_outside(
         if whole_circles(geometry, model, face) {
             return Ok(false);
         }
-        probe = meridian_with(geometry, model, face, false, false, dec)?;
+        probe = meridian_with(geometry, model, face, false, false, None, dec)?;
         &probe
     } else {
         meridian

@@ -170,6 +170,23 @@ impl Knots {
             .collect()
     }
 
+    /// The derivative of a row of controls along this parameter: its own knots and
+    /// controls, in homogeneous coordinates.
+    fn derivative(&self, controls: &[[f64; 4]]) -> (Self, Vec<[f64; 4]>) {
+        let p = self.degree;
+        let steps = controls
+            .windows(2)
+            .enumerate()
+            .map(|(i, pair)| {
+                let wide = self.at[i + p + 1] - self.at[i + 1];
+                let over = if wide > 0.0 { p as f64 / wide } else { 0.0 };
+                std::array::from_fn(|k| over * (pair[1][k] - pair[0][k]))
+            })
+            .collect();
+        let at = self.at[1..self.at.len() - 1].to_vec();
+        (Self { degree: p - 1, at }, steps)
+    }
+
     /// The point of a row of controls at a parameter, by de Boor's steps.
     fn point(&self, controls: &[[f64; 4]], t: f64) -> [f64; 4] {
         let p = self.degree;
@@ -194,6 +211,43 @@ impl Knots {
 
 fn plain(h: [f64; 4]) -> V {
     [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+}
+
+/// Where a spline lies and how large it is: the middle of its control points and
+/// how far the farthest is from it. A fit is made about the one in units of the
+/// other, so that a part far from the origin, or very small or large, is fitted as
+/// well as one at it.
+struct Spread {
+    middle: V,
+    size: f64,
+}
+
+impl Spread {
+    /// Takes weighted controls about their middle, in units of their size.
+    fn take(controls: &mut [&mut [f64; 4]]) -> Option<Self> {
+        let count = controls.len() as f64;
+        let middle = scale(
+            controls.iter().fold([0.0; 3], |sum, h| add(sum, plain(**h))),
+            1.0 / count,
+        );
+        let size = (controls.iter())
+            .map(|h| norm(sub(plain(**h), middle)))
+            .fold(0.0, f64::max);
+        if !(size > 0.0) {
+            return None;
+        }
+        for h in controls {
+            let w = h[3];
+            for k in 0..3 {
+                h[k] = (h[k] - middle[k] * w) / size;
+            }
+        }
+        Some(Self { middle, size })
+    }
+
+    fn place(&self, p: V) -> V {
+        add(self.middle, scale(p, self.size))
+    }
 }
 
 /// What a surface is, by its samples.
@@ -226,6 +280,52 @@ enum Shape {
 }
 
 impl Shape {
+    /// The surface where the spline lies, from one fitted about its middle.
+    fn placed(self, spread: &Spread) -> Self {
+        let size = spread.size;
+        match self {
+            Self::Plane { origin, axis } => Self::Plane {
+                origin: spread.place(origin),
+                axis,
+            },
+            Self::Sphere { centre, radius } => Self::Sphere {
+                centre: spread.place(centre),
+                radius: radius * size,
+            },
+            Self::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => Self::Cylinder {
+                origin: spread.place(origin),
+                axis,
+                radius: radius * size,
+            },
+            Self::Cone {
+                origin,
+                axis,
+                radius,
+                angle,
+            } => Self::Cone {
+                origin: spread.place(origin),
+                axis,
+                radius: radius * size,
+                angle,
+            },
+            Self::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => Self::Torus {
+                centre: spread.place(centre),
+                axis,
+                major: major * size,
+                minor: minor * size,
+            },
+        }
+    }
+
     /// How far a place is from the surface, and the surface's outward way there.
     fn at(&self, p: V) -> (f64, Option<V>) {
         match *self {
@@ -271,6 +371,148 @@ impl Shape {
                 (norm(tube) - minor, unit(tube))
             }
         }
+    }
+
+    fn values(&self) -> [f64; 8] {
+        let mut out = [0.0; 8];
+        let mut put = |at: usize, x: &[f64]| out[at..at + x.len()].copy_from_slice(x);
+        match *self {
+            Self::Plane { origin, axis } => {
+                put(0, &origin);
+                put(3, &axis);
+            }
+            Self::Sphere { centre, radius } => {
+                put(0, &centre);
+                put(6, &[radius]);
+            }
+            Self::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => {
+                put(0, &origin);
+                put(3, &axis);
+                put(6, &[radius]);
+            }
+            Self::Cone {
+                origin,
+                axis,
+                radius,
+                angle,
+            } => {
+                put(0, &origin);
+                put(3, &axis);
+                put(6, &[radius, angle]);
+            }
+            Self::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => {
+                put(0, &centre);
+                put(3, &axis);
+                put(6, &[major, minor]);
+            }
+        }
+        out
+    }
+
+    /// The surface of the same kind with these values, its axis of length one.
+    fn with(&self, x: [f64; 8]) -> Option<Self> {
+        let origin = [x[0], x[1], x[2]];
+        let axis = [x[3], x[4], x[5]];
+        Some(match self {
+            Self::Plane { .. } => Self::Plane {
+                origin,
+                axis: unit(axis)?,
+            },
+            Self::Sphere { .. } => Self::Sphere {
+                centre: origin,
+                radius: x[6],
+            },
+            Self::Cylinder { .. } => Self::Cylinder {
+                origin,
+                axis: unit(axis)?,
+                radius: x[6],
+            },
+            Self::Cone { .. } => Self::Cone {
+                origin,
+                axis: unit(axis)?,
+                radius: x[6],
+                angle: x[7],
+            },
+            Self::Torus { .. } => Self::Torus {
+                centre: origin,
+                axis: unit(axis)?,
+                major: x[6],
+                minor: x[7],
+            },
+        })
+    }
+
+    /// The surface moved nearer to the places by Gauss and Newton's steps. A fit
+    /// from the normals alone loses figures on a short arc.
+    fn refined(self, places: &[(V, V)]) -> Self {
+        let far = |s: &Self| places.iter().map(|(p, _)| s.at(*p).0.abs()).fold(0.0, f64::max);
+        let mut best = self;
+        for _ in 0..4 {
+            let x = best.values();
+            let mut m = [[0.0; 8]; 8];
+            let mut b = [0.0; 8];
+            let step = 1e-6;
+            for (p, _) in places {
+                let r = best.at(*p).0;
+                let row: [f64; 8] = std::array::from_fn(|i| {
+                    let off = |by: f64| {
+                        let mut moved = x;
+                        moved[i] += by;
+                        best.with(moved).map_or(r, |s| s.at(*p).0)
+                    };
+                    (off(step) - off(-step)) / (2.0 * step)
+                });
+                for i in 0..8 {
+                    b[i] -= row[i] * r;
+                    for j in 0..8 {
+                        m[i][j] += row[i] * row[j];
+                    }
+                }
+            }
+            // A value that moves no place, as a point along an axis, stays.
+            let most = (0..8).map(|i| m[i][i]).fold(0.0, f64::max);
+            for (i, row) in m.iter_mut().enumerate() {
+                row[i] += 1e-8 * most + 1e-30;
+            }
+            let Some(by) = solve(m, b) else { break };
+            let moved = std::array::from_fn(|i| x[i] + by[i]);
+            match best.with(moved) {
+                Some(next) if far(&next) < far(&best) => best = next,
+                _ => break,
+            }
+        }
+        best
+    }
+
+    /// The surface with each of its values the shortest decimal that is within the
+    /// tolerance in the file's units, where every place is on that surface too. A
+    /// file writes a far coordinate with few figures after the point, and the exact
+    /// build holds some pairs of curve and surface to exact equality.
+    fn rounded(self, places: &[(V, V)], spread: &Spread, unit_mm: f64) -> Self {
+        let mut values = self.values();
+        for (i, value) in values.iter_mut().enumerate() {
+            let (per, near) = match i {
+                3..=5 => (1.0, ON_IT / spread.size / 4.0),
+                7 if matches!(self, Self::Cone { .. }) => (1.0, ON_IT / spread.size / 4.0),
+                _ => (unit_mm, SNAP),
+            };
+            *value = snapped(*value / per, near / per) * per;
+        }
+        let holds = |s: &Self| {
+            places
+                .iter()
+                .all(|(p, _)| s.at(spread.place(*p)).0.abs() <= ON_IT)
+        };
+        self.with(values).filter(holds).unwrap_or(self)
     }
 
     fn holds(&self, places: &[(V, V)], within: f64) -> bool {
@@ -462,6 +704,49 @@ fn number(x: f64) -> Param {
     Param::number(&format!("{short:?}"))
 }
 
+/// How far a rounded length may be from the fitted one, in millimetres. A short arc
+/// or a narrow band says little of its centre and radius, and the rounded shape is
+/// taken only where every sample is on it all the same.
+const SNAP: f64 = 100.0 * ON_IT;
+
+/// A circle's centre, axis and radius, each the shortest decimal near it in the
+/// file's units, where every sample is on that circle too.
+fn rounded_circle(
+    fitted: (V, V, f64),
+    places: &[V],
+    spread: &Spread,
+    unit_mm: f64,
+) -> (V, V, f64) {
+    let (centre, axis, radius) = fitted;
+    let length = |x: f64| snapped(x / unit_mm, SNAP / unit_mm) * unit_mm;
+    let centre = centre.map(length);
+    let Some(axis_near) = unit(axis.map(|x| snapped(x, ON_IT / spread.size / 4.0))) else {
+        return fitted;
+    };
+    let radius = length(radius);
+    let holds = places.iter().all(|p| {
+        let from = sub(spread.place(*p), centre);
+        dot(from, axis_near).abs() <= ON_IT
+            && (norm(sub(from, scale(axis_near, dot(from, axis_near)))) - radius).abs() <= ON_IT
+    });
+    if holds {
+        (centre, axis_near, radius)
+    } else {
+        fitted
+    }
+}
+
+/// The shortest decimal no farther than `near` from a fitted number.
+fn snapped(x: f64, near: f64) -> f64 {
+    (0..=12)
+        .map(|figures| {
+            let grid = libm::pow(10.0, f64::from(figures));
+            (x * grid).round() / grid
+        })
+        .find(|short| (short - x).abs() <= near)
+        .map_or(x, |short| if short == 0.0 { 0.0 } else { short })
+}
+
 fn entity(kind: &str, args: Vec<Param>) -> Entity {
     Entity {
         parts: vec![(Name::from(kind), args)],
@@ -518,13 +803,14 @@ impl ParsedStep {
             .collect()
     }
 
-    /// Samples of a spline surface: places and the way its parameters turn there.
+    /// Samples of a spline surface, about its middle in units of its size: places
+    /// and the way its parameters turn there.
     fn surface_samples(
         &self,
         s: &SplineSurface,
         unit_mm: f64,
         dec: &mut Decider,
-    ) -> Result<Option<Vec<(V, V)>>, ImportRefusal> {
+    ) -> Result<Option<(Vec<(V, V)>, Spread)>, ImportRefusal> {
         let (nu, nv) = (s.controls.len(), s.controls.first().map_or(0, Vec::len));
         let (Some(u), Some(v)) = (
             Knots::new(s.degree[0], &s.knots[0], nu),
@@ -537,26 +823,38 @@ impl ParsedStep {
             let weights = s.weights.as_ref().map(|w| w[i].as_slice());
             rows.push(self.weighted(row, weights, unit_mm, dec)?);
         }
+        let mut all: Vec<&mut [f64; 4]> = rows.iter_mut().flatten().collect();
+        let Some(spread) = Spread::take(&mut all) else {
+            return Ok(None);
+        };
         let (us, vs) = (u.samples(), v.samples());
         dec.charge_work((us.len() * vs.len() * nu) as u64)
             .map_err(|_| ImportRefusal::ResourceLimit)?;
-        let at = |a: f64, b: f64| {
-            let column: Vec<[f64; 4]> = rows.iter().map(|row| v.point(row, b)).collect();
-            plain(u.point(&column, a))
-        };
-        let wide = |k: &[f64]| (k[k.len() - 1] - k[0]) * 1e-6;
-        let (du, dv) = (wide(&u.at), wide(&v.at));
+        let across: Vec<_> = rows.iter().map(|row| v.derivative(row)).collect();
         let mut places = Vec::with_capacity(us.len() * vs.len());
-        for &a in &us {
-            for &b in &vs {
-                let along = sub(at(a + du, b), at(a - du, b));
-                let across = sub(at(a, b + dv), at(a, b - dv));
-                if let Some(normal) = unit(cross(along, across)) {
-                    places.push((at(a, b), normal));
+        for &b in &vs {
+            let column: Vec<[f64; 4]> = rows.iter().map(|row| v.point(row, b)).collect();
+            let crossing: Vec<[f64; 4]> = across.iter().map(|(k, row)| k.point(row, b)).collect();
+            let (along, steps) = u.derivative(&column);
+            for &a in &us {
+                let h = u.point(&column, a);
+                let place = plain(h);
+                // The derivative of the quotient.
+                let slope = |d: [f64; 4]| {
+                    let d = sub([d[0], d[1], d[2]], scale(place, d[3]));
+                    unit(scale(d, 1.0 / h[3]))
+                };
+                let (Some(x), Some(y)) =
+                    (slope(along.point(&steps, a)), slope(u.point(&crossing, a)))
+                else {
+                    continue;
+                };
+                if let Some(normal) = unit(cross(x, y)) {
+                    places.push((place, normal));
                 }
             }
         }
-        Ok((places.len() >= 9).then_some(places))
+        Ok((places.len() >= 9).then_some((places, spread)))
     }
 
     /// The plain surface a spline is, written into `out` in place of entity `id`, and
@@ -570,17 +868,22 @@ impl ParsedStep {
         out: &mut Rewrite,
         dec: &mut Decider,
     ) -> Result<Option<bool>, ImportRefusal> {
-        let Some(places) = self.surface_samples(s, unit_mm, dec)? else {
+        let Some((places, spread)) = self.surface_samples(s, unit_mm, dec)? else {
             return Ok(None);
         };
-        let Some(shape) = Shape::of(&places, ON_IT) else {
+        let within = ON_IT / spread.size;
+        let Some(shape) = Shape::of(&places, within) else {
             return Ok(None);
         };
+        let shape = shape.refined(&places);
+        if !shape.holds(&places, within) {
+            return Ok(None);
+        }
         let (p, n) = places[places.len() / 2];
         let Some(outward) = shape.at(p).1 else {
             return Ok(None);
         };
-        let written = match shape {
+        let written = match shape.placed(&spread).rounded(&places, &spread, unit_mm) {
             Shape::Plane { origin, axis } => {
                 let Some([x, _]) = frame(axis) else {
                     return Ok(None);
@@ -658,7 +961,20 @@ impl ParsedStep {
         let Some(knots) = Knots::new(s.degree, &s.knots, s.controls.len()) else {
             return Ok(false);
         };
-        let controls = self.weighted(&s.controls, s.weights.as_deref(), unit_mm, dec)?;
+        // A curve in the parameters of a surface is left: no edge keeps it.
+        let flat = |id: &u64| {
+            let point = self.graph.get(id).and_then(|e| e.part("CARTESIAN_POINT"));
+            matches!(point.and_then(|p| p.get(1)), Some(Param::List(xs)) if xs.len() < 3)
+        };
+        if s.controls.first().is_some_and(flat) {
+            return Ok(false);
+        }
+        let mut controls = self.weighted(&s.controls, s.weights.as_deref(), unit_mm, dec)?;
+        let mut all: Vec<&mut [f64; 4]> = controls.iter_mut().collect();
+        let Some(spread) = Spread::take(&mut all) else {
+            return Ok(false);
+        };
+        let within = ON_IT / spread.size;
         let places: Vec<V> = knots
             .samples()
             .into_iter()
@@ -678,7 +994,7 @@ impl ParsedStep {
         if let Some(way) = far.and_then(unit)
             && controls.iter().all(|c| {
                 let from = sub(plain(*c), start);
-                norm(sub(from, scale(way, dot(from, way)))) <= ON_IT
+                norm(sub(from, scale(way, dot(from, way)))) <= within
             })
         {
             let along = |p: V| dot(sub(p, start), way);
@@ -687,7 +1003,7 @@ impl ParsedStep {
             } else {
                 way
             };
-            let from = out.triple("CARTESIAN_POINT", start, unit_mm);
+            let from = out.triple("CARTESIAN_POINT", spread.place(start), unit_mm);
             let way = out.triple("DIRECTION", way, 1.0);
             let step = out.add("VECTOR", vec![label(), way, number(1.0)]);
             out.graph
@@ -724,8 +1040,8 @@ impl ParsedStep {
         let centre = add(middle, add(scale(x, centre[0]), scale(y, centre[1])));
         let on = |p: V| {
             let from = sub(p, centre);
-            dot(from, axis).abs() <= ON_IT
-                && (norm(sub(from, scale(axis, dot(from, axis)))) - radius).abs() <= ON_IT
+            dot(from, axis).abs() <= within
+                && (norm(sub(from, scale(axis, dot(from, axis)))) - radius).abs() <= within
         };
         if !places.iter().all(|p| on(*p)) {
             return Ok(false);
@@ -739,6 +1055,12 @@ impl ParsedStep {
         let Some(toward) = unit(sub(start, centre)) else {
             return Ok(false);
         };
+        let (centre, axis, radius) = rounded_circle(
+            (spread.place(centre), axis, radius * spread.size),
+            &places,
+            &spread,
+            unit_mm,
+        );
         let place = out.placement(centre, axis, toward, unit_mm);
         let args = vec![label(), place, number(radius / unit_mm)];
         out.graph.insert(id, entity("CIRCLE", args));

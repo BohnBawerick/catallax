@@ -410,3 +410,119 @@ fn a_file_too_long_for_a_request_opens_beside_its_allowance() {
     assert!(opened.bodies()[0].refusal().is_none());
     assert!(!opened.bodies()[0].is_loose());
 }
+
+/// A question about the first body of an opened file, and its answer in words.
+type Question = (&'static str, fn(&opened::OpenedStep) -> String);
+
+const QUESTIONS: [Question; 14] = [
+    ("tier", |file| format!("{:?}", file.bodies()[0].tier())),
+    ("approximate", |file| {
+        format!("{}", file.bodies()[0].approximate())
+    }),
+    ("proof left", |file| {
+        format!("{}", file.bodies()[0].proof_left())
+    }),
+    ("loose", |file| format!("{}", file.bodies()[0].is_loose())),
+    ("refusal", |file| {
+        format!("{:?}", file.bodies()[0].refusal())
+    }),
+    ("why not exact", |file| {
+        format!("{:?}", file.bodies()[0].checked_refusal())
+    }),
+    ("first refusal", |file| {
+        format!("{:?}", file.first_refusal())
+    }),
+    ("moved", |file| format!("{:?}", file.bodies()[0].moved())),
+    ("gaps", |file| format!("{:?}", file.gaps(0))),
+    ("exact", |file| {
+        let counts =
+            |(model, body): (&catallax_topology::Model, _)| format!("{:?}", model.counts(body));
+        file.exact(0).map_or_else(String::new, counts)
+    }),
+    ("the last body", |file| {
+        format!(
+            "{:?}",
+            file.exact(file.bodies().len() - 1).map(|(_, body)| body)
+        )
+    }),
+    ("solid", |file| {
+        let solid = file.solid(0, &mut Decider::default());
+        solid.map_or_else(
+            |error| format!("{error:?}"),
+            |solid| {
+                format!(
+                    "{:?} {:?}",
+                    solid.model.counts(solid.body),
+                    solid.model.largest_tolerance(solid.body)
+                )
+            },
+        )
+    }),
+    ("weight", |file| {
+        let weight = tolerant::edit::weigh_opened(file, 0, 1e-6, &mut Decider::default());
+        format!("{weight:?}")
+    }),
+    ("written", |file| {
+        let bytes =
+            write_opened(file, 0, &mut Decider::default()).map(|file| sha256_hex(&file.bytes));
+        format!("{bytes:?}")
+    }),
+];
+
+/// Whether a body is exact is worked out when it is first asked. Whatever is asked first,
+/// and whatever work is left then, every answer is the same.
+#[test]
+fn every_answer_is_the_same_whatever_is_asked_first() {
+    let block = |x: &str| {
+        let mut block = BoxFixture::new(["2", "3", "4"]);
+        block.origin = [r(x), r("0"), r("0")];
+        block
+    };
+    let mut sheet = block("10");
+    sheet.omit = Some(0);
+    let files = [
+        ("two blocks", boxes_step(&[block("0"), block("5")])),
+        ("a block and a sheet", boxes_step(&[block("0"), sheet])),
+        (
+            "a plate",
+            include_str!("fixtures/sides/plate-with-a-boss.step").into(),
+        ),
+        (
+            "a narrow ring",
+            include_str!("fixtures/sides/ring-with-a-narrow-neck.step").into(),
+        ),
+        (
+            "loose corners",
+            include_str!("fixtures/plate-loose-corners.step").into(),
+        ),
+        (
+            "a spline roof",
+            include_str!("fixtures/spline-roof.step").into(),
+        ),
+    ];
+    for (name, source) in files {
+        let answers = |first: usize, left: Option<u64>| -> Vec<String> {
+            let file = open(&source);
+            let (_, ask) = QUESTIONS[first];
+            // The first question is asked with little left, which may be too little for it.
+            if let Some(left) = left {
+                with_operation_budget(left, || ask(&file));
+            }
+            let mut all = vec![String::new(); QUESTIONS.len()];
+            for step in 0..QUESTIONS.len() {
+                let at = (first + step) % QUESTIONS.len();
+                all[at] = with_operation_budget(20_000_000, || QUESTIONS[at].1(&file)).0;
+            }
+            all
+        };
+        let expected = answers(0, None);
+        for (first, (question, _)) in QUESTIONS.iter().enumerate() {
+            for left in [None, Some(1), Some(50_000)] {
+                let found = answers(first, left);
+                for ((own, other), (about, _)) in found.iter().zip(&expected).zip(QUESTIONS) {
+                    assert_eq!(own, other, "{name}: {about} after {question} with {left:?}");
+                }
+            }
+        }
+    }
+}

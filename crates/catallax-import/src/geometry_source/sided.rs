@@ -10,7 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Rational, cap_attempt, capped_attempt, current_operation_work};
+use catallax_numbers::{
+    OperationAllowance, Rational, cap_attempt, capped_attempt, current_operation_work,
+    uncharged_memo,
+};
 use catallax_topology::numerical as n;
 
 use super::placed::{Holders, reaches_far, way_home};
@@ -287,7 +290,16 @@ impl ParsedStep {
             let faces = faces.filter(|entity| entity.type_name() == "ADVANCED_FACE");
             work = FACE_WORK.saturating_mul(faces.count() as u64);
         }
-        self.look(None, work.clamp(WORK, MOST_WORK), dec)
+        if work <= WORK {
+            return self.look(None, WORK, dec);
+        }
+        // Beside the request that opens the file, as a proof is. A step on a large part
+        // needs all that the request has, and the part may have no wrong mark at all.
+        uncharged_memo(|| {
+            OperationAllowance::aside(n::DEFAULT_WORK)
+                .run(|| self.look(None, work.min(MOST_WORK), dec))
+                .0
+        })
     }
 
     /// The file with the marks of one body, or of every body, put right whatever work it
@@ -542,6 +554,31 @@ impl ParsedStep {
 mod tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
+
+    /// A file of many faces has its marks looked at to the last body, and whoever opens it
+    /// has as much left for the next step as with a small file.
+    #[test]
+    fn a_large_file_is_looked_at_beside_the_allowance_of_the_request() {
+        use crate::fixtures::{BoxFixture, boxes_step, r};
+        let boxes: Vec<BoxFixture> = (0..300)
+            .map(|k| BoxFixture {
+                origin: [r(&(5 * k).to_string()), r("0"), r("0")],
+                ..BoxFixture::new(["2", "3", "4"])
+            })
+            .collect();
+        let text = boxes_step(&boxes);
+        let start = text.rfind("ADVANCED_FACE").unwrap();
+        let end = start + text[start..].find(';').unwrap() - 4;
+        let other = [".T.", ".F."][usize::from(&text[end..end + 3] == ".T.")];
+        let wrong = format!("{}{other}{}", &text[..end], &text[end + 3..]);
+        let parsed = ParsedStep::from_graph(crate::part21::parse(wrong.as_bytes()).unwrap());
+        let dec = &mut Decider::default();
+        let (looked, work) = with_operation_budget(n::DEFAULT_WORK, || parsed.sided(dec).unwrap());
+        assert!(looked.1, "nothing is unsure");
+        assert_eq!(looked.0.source.marks.turned.len(), 1);
+        assert!(looked.0.source.marks.unread.is_empty());
+        assert!(work.used <= WORK, "{} work units", work.used);
+    }
 
     /// A body that is too much to look at beside all else that opening does is said to be
     /// unread, and a reader that gives it out has it put right first.

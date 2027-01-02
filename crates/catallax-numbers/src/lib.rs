@@ -19,8 +19,8 @@ mod macros;
 mod ahead;
 pub use ahead::{
     AheadSite, Charges, Helpers, RunAhead, ValuesAhead, private_cache, record, run_ahead_adopted,
-    run_ahead_waits, scoped_in_order, scoped_tasks, scoped_try_collect, set_run_ahead_loops,
-    set_run_ahead_wait, set_threads, shared_caches, threads,
+    run_ahead_waits, scoped_in_order, scoped_offered, scoped_tasks, scoped_try_collect,
+    set_run_ahead_loops, set_run_ahead_wait, set_threads, shared_caches, threads,
 };
 mod algebraic;
 mod angle;
@@ -44,12 +44,12 @@ mod numerical;
 mod operation;
 mod outcome;
 pub use operation::{
-    ATTEMPT_CAP, OperationAllowance, OperationTask, OperationWork, RecordedWork, cap_attempt,
-    cap_attempt_when_reached, capped_attempt, capped_attempt_open, count_uncharged_work,
-    current_operation_work, enclosure_price_is_fixed, operation_budget_active, operation_work_left,
-    optional_work, optional_work_leaving, prefer_reduced_angle_series, refund_on_refusal,
-    reuse_operation_enclosures, shared_attempt, uncharged_memo, uncounted_memo,
-    with_operation_budget,
+    ATTEMPT_CAP, OperationAllowance, OperationTask, OperationWork, RecordedWork,
+    beside_the_allowance, cap_attempt, cap_attempt_when_reached, capped_attempt,
+    capped_attempt_open, count_uncharged_work, current_operation_work, enclosure_price_is_fixed,
+    operation_budget_active, operation_work_left, optional_work, optional_work_leaving,
+    prefer_reduced_angle_series, refund_on_refusal, reuse_operation_enclosures, shared_attempt,
+    uncharged_memo, uncounted_memo, with_operation_budget,
 };
 mod poly;
 #[cfg(feature = "work-profile")]

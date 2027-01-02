@@ -13,6 +13,8 @@ mod followers;
 mod mapping;
 mod parametric;
 mod placed;
+mod plain_shapes;
+pub(crate) use plain_shapes::ON_IT;
 pub(crate) mod rules;
 mod sided;
 mod tolerant_step;
@@ -26,7 +28,9 @@ pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
 pub(crate) use placed::{FAR_MM, Holders, reaches_far, way_home};
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use sided::{WORK, face_name};
-pub(crate) use tolerant_step::{Written, product_representations, step_reachable, write_instance};
+pub(crate) use tolerant_step::{
+    Written, product_representations, quoted, step_reachable, write_instance,
+};
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;

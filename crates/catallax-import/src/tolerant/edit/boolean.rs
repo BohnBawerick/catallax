@@ -1369,8 +1369,16 @@ fn regions(
 
 /// Points inside a region, those with the most room first.
 fn points_in(read: &Read<'_>, region: &Region) -> Vec<V> {
-    let Some(chart) = &region.chart else {
+    if region.chart.is_none() {
         return read.points_in(region.face);
+    }
+    chart_points(region)
+}
+
+/// [`points_in`] of a part of a face that was cut.
+fn chart_points(region: &Region) -> Vec<V> {
+    let Some(chart) = &region.chart else {
+        return Vec::new();
     };
     let sides: Vec<Side> = region.loops.iter().flatten().map(|d| d.side()).collect();
     chart.interiors(&sides)

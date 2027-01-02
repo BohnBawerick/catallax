@@ -53,6 +53,11 @@ fn moved_field(note: &str) -> Option<Rational> {
 /// The record's tolerance: every field of the string is one of the writer's
 /// two, each once, and each a number.
 fn record_field(record: &str) -> Option<Rational> {
+    record_fields(record).map(|[_, tolerance]| tolerance)
+}
+
+/// The record's two numbers: the rounding and the tolerance.
+fn record_fields(record: &str) -> Option<[Rational; 2]> {
     let mut fields = record.split(';');
     if fields.next()? != RECORD {
         return None;
@@ -69,8 +74,56 @@ fn record_field(record: &str) -> Option<Rational> {
             return None;
         }
     }
-    rounding?;
-    tolerance
+    Some([rounding?, tolerance?])
+}
+
+/// The notes of a file's header with what they record.
+pub(crate) struct Header {
+    notes: Vec<String>,
+    written: Option<WrittenTolerance>,
+    rounding: Option<Rational>,
+}
+
+impl Header {
+    pub fn of(bytes: &[u8]) -> Self {
+        let notes = crate::part21::header_description(bytes);
+        let rounding = notes.iter().find_map(|note| record_fields(note));
+        Self {
+            written: written_tolerance(bytes),
+            rounding: rounding.map(|[rounding, _]| rounding),
+            notes,
+        }
+    }
+
+    /// The notes of a file that has the bodies of all of these: the widest of what each
+    /// records, or what they say where none of them records anything.
+    pub fn joined(all: &[Self]) -> Vec<String> {
+        fn widest<'a>(found: impl Iterator<Item = Option<&'a Rational>>) -> Option<f64> {
+            found.flatten().max().map(Rational::to_f64_nearest)
+        }
+        let written = || all.iter().map(|own| own.written.as_ref());
+        let moved = widest(written().map(|own| own?.moved.as_ref()));
+        let mut notes = Vec::new();
+        if let Some(tolerance) = widest(written().map(|own| own?.tolerance.as_ref())) {
+            let rounding = widest(all.iter().map(|own| own.rounding.as_ref())).unwrap_or(0.0);
+            notes.extend([
+                format!(
+                    "{STAMP};source=part;source_tolerance_mm={tolerance:?};complete_body_bound=unestablished"
+                ),
+                format!(
+                    "{RECORD};rounding_error_mm={rounding:?};recorded_tolerance_mm={tolerance:?}"
+                ),
+            ]);
+        } else {
+            for note in all.iter().flat_map(|own| &own.notes) {
+                if !note.starts_with(MOVED) && !notes.contains(note) {
+                    notes.push(note.clone());
+                }
+            }
+        }
+        notes.extend(moved.map(catallax_step::moved_note));
+        notes
+    }
 }
 
 /// What a file's header records, in the file's length unit, or

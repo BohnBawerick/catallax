@@ -148,18 +148,16 @@ impl Declaration {
             dec,
         )?;
         let unread = unread.into_iter().map(|(face, refusal)| {
-            let kind = match refusal {
+            let why = match refusal {
                 ImportRefusal::Unsupported {
                     entity, type_name, ..
-                } => {
-                    format!("{entity} is {type_name}")
+                } => format!("its surface could not be read ({entity} is {type_name})"),
+                ImportRefusal::Malformed { detail } => {
+                    format!("what the file writes of it could not be read ({detail})")
                 }
-                refusal => format!("{refusal:?}"),
+                refusal => format!("its surface could not be read ({refusal:?})"),
             };
-            LeftOutFace {
-                face,
-                why: format!("its surface could not be read ({kind})"),
-            }
+            LeftOutFace { face, why }
         });
         Ok((Draft::decoded(definition, options, dec)?, unread.collect()))
     }

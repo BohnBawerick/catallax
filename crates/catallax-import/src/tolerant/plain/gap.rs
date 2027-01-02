@@ -99,6 +99,12 @@ impl PlainCurve {
             CurveForm::Pieces(parts) => {
                 let mut joints = Vec::new();
                 for (curve, on) in parts {
+                    // A segment wholly outside has no joint inside, and a
+                    // curve may have thousands.
+                    let [start, end] = on.whole;
+                    if start.max(end) <= low || start.min(end) >= high {
+                        continue;
+                    }
                     let [from, to] = on.span();
                     let mut inner: Vec<(f64, usize)> = curve
                         .joints(from, to)

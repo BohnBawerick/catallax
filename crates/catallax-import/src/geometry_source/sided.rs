@@ -10,7 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Rational, cap_attempt, capped_attempt, current_operation_work};
+use catallax_numbers::{
+    OperationAllowance, Rational, cap_attempt, capped_attempt, current_operation_work,
+    uncharged_memo,
+};
 use catallax_topology::numerical as n;
 
 use super::placed::{Holders, reaches_far, way_home};
@@ -39,13 +42,40 @@ pub struct UnsureSide {
     /// another one. Whatever is found wrong with the solid as it is marked comes of the
     /// marks then. Else no choice of sides makes a solid of the faces.
     pub only_marks: bool,
+    /// What a person can do about it.
+    pub advice: String,
 }
 
+/// What can be done where only the marks of a file leave a side open.
+const MARKS_ADVICE: &str =
+    "Only the file could say which solid is meant. Export it again from the program that made it";
+
 impl UnsureSide {
+    /// What is the matter with the body and what can be done, for a person.
+    pub(crate) fn told(&self) -> String {
+        format!("face {}: {}. {}", self.face, self.reason, self.advice)
+    }
+
     /// The same of the face of a body that it was found of.
     pub(crate) fn of(body: &tolerant::draft::Draft, own: edit::sides::Unsure) -> Self {
+        Self::named(face_name(body, own.face), own)
+    }
+
+    /// The same of a face with this name.
+    pub(crate) fn named(face: String, own: edit::sides::Unsure) -> Self {
         Self {
-            face: face_name(body, own.face),
+            face,
+            advice: match (own.only_marks, own.thin) {
+                (true, _) => MARKS_ADVICE,
+                (_, true) => {
+                    "It encloses nothing. Leave the body out, or draw it again with a thickness"
+                }
+                _ => {
+                    "No choice of sides makes a solid of its faces, so it is shown as surfaces. \
+                     Mend it in the program that made it, or export it from there again"
+                }
+            }
+            .into(),
             reason: own.why,
             only_marks: own.only_marks,
         }
@@ -54,7 +84,7 @@ impl UnsureSide {
     /// Why there is no exact form of the solid.
     pub(crate) fn refusal(&self) -> ImportRefusal {
         ImportRefusal::NotSolid {
-            detail: format!("face {}: {}", self.face, self.reason),
+            detail: self.told(),
             refusal: None,
         }
     }
@@ -133,11 +163,19 @@ impl Marks {
 /// A body with what its faces say of their marks, where they can say anything.
 type Looked = (tolerant::draft::Draft, Option<edit::sides::Sides>);
 
-/// The work that looking at the solids of one file may take: a fortieth of what a request
-/// has by default. It is a number and no share of what is left, so that reading a file
-/// costs the same whatever the request has. What does not fit is looked at when the body
-/// is weighed.
+/// The work that looking at the solids of a file of no great size may take: a fortieth of
+/// what a request has by default. It hangs on the file and never on what is left, so that
+/// reading a file costs the same whatever the request has. What does not fit is looked at
+/// when the body is weighed or edited.
 pub(crate) const WORK: u64 = n::DEFAULT_WORK / 40;
+/// What a file of many faces may take for each of them, and for all of them.
+const FACE_WORK: u64 = 2_000;
+const MOST_WORK: u64 = n::DEFAULT_WORK / 12;
+/// What a face of a large body takes: a body that would run out is not begun.
+const FACE_TAKES: u64 = 500;
+/// A face has at least so many entities with its edges, so that a file of few entities needs
+/// no counting.
+const FACE_ENTITIES: u64 = 20;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -195,6 +233,41 @@ impl ParsedStep {
         self.source.marks.straight.contains(&solid)
     }
 
+    /// Whether looking at a body takes more than this work, as far as its faces tell.
+    fn takes_more(&self, body: EntityId, work: u64) -> bool {
+        self.graph.len() as u64 / FACE_ENTITIES * FACE_TAKES > work
+            && self.faces_of(body).saturating_mul(FACE_TAKES) > work
+    }
+
+    /// How many faces a body has.
+    fn faces_of(&self, body: EntityId) -> u64 {
+        fn references(value: &crate::part21::Param, out: &mut Vec<EntityId>) {
+            match value {
+                crate::part21::Param::Ref(id) => out.push(*id),
+                value => {
+                    for value in value.inner().unwrap_or_default() {
+                        references(value, out);
+                    }
+                }
+            }
+        }
+        let (mut seen, mut left) = (BTreeSet::new(), vec![body]);
+        let mut faces = 0;
+        while let Some(id) = left.pop() {
+            let Some(entity) = self.graph.get(&id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            if entity.type_name().ends_with("_FACE") || entity.type_name() == "FACE_SURFACE" {
+                faces += 1;
+                continue;
+            }
+            for (_, values) in &entity.parts {
+                values.iter().for_each(|value| references(value, &mut left));
+            }
+        }
+        faces
+    }
+
     fn too_much(&self, solid: EntityId) -> bool {
         self.source.marks.none_read || self.source.marks.unread.contains(&solid)
     }
@@ -211,7 +284,22 @@ impl ParsedStep {
     /// The file with the marks of every solid put right. `false` beside it where a solid
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {
-        self.look(None, WORK, dec)
+        let mut work = WORK;
+        if self.graph.len() as u64 / FACE_ENTITIES * FACE_TAKES > WORK {
+            let faces = self.graph.values();
+            let faces = faces.filter(|entity| entity.type_name() == "ADVANCED_FACE");
+            work = FACE_WORK.saturating_mul(faces.count() as u64);
+        }
+        if work <= WORK {
+            return self.look(None, WORK, dec);
+        }
+        // Beside the request that opens the file, as a proof is. A step on a large part
+        // needs all that the request has, and the part may have no wrong mark at all.
+        uncharged_memo(|| {
+            OperationAllowance::aside(n::DEFAULT_WORK)
+                .run(|| self.look(None, work.min(MOST_WORK), dec))
+                .0
+        })
     }
 
     /// The file with the marks of one body, or of every body, put right whatever work it
@@ -263,7 +351,9 @@ impl ParsedStep {
                     .map(|model| (model.entity, model.kind == ModelDeclarationKind::Solid));
                 let (asked, others): (Vec<_>, Vec<_>) =
                     bodies.partition(|(id, _)| only.is_none_or(|own| own == *id));
+                // One that is too large to be looked at is not begun.
                 let own = asked.first();
+                let own = own.filter(|(id, _)| !self.takes_more(*id, work));
                 let own = own.map(|body| self.sides_at_home(*body, &scale, far.as_ref(), dec));
                 (scale, far, asked, others, own)
             }))
@@ -287,11 +377,16 @@ impl ParsedStep {
         for (id, solid) in asked {
             // One that is too much stops the looking, so that it is paid for once.
             let spent = current_operation_work().used.saturating_sub(start);
+            let left = work.saturating_sub(spent);
+            if first.is_none() && !stopped && self.takes_more(id, left) {
+                marks.unread.insert(id);
+                continue;
+            }
             let looked = (!stopped).then(|| {
                 first.take().map_or_else(
                     || {
                         capped_attempt(|| {
-                            cap_attempt(work.saturating_sub(spent));
+                            cap_attempt(left);
                             Ok(self.sides_at_home((id, solid), &scale, far.as_ref(), dec))
                         })
                     },
@@ -349,6 +444,7 @@ impl ParsedStep {
                             reason: "its marks cannot be put right for every body that has it"
                                 .into(),
                             only_marks: true,
+                            advice: MARKS_ADVICE.into(),
                         },
                     );
                 }
@@ -458,6 +554,31 @@ impl ParsedStep {
 mod tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
+
+    /// A file of many faces has its marks looked at to the last body, and whoever opens it
+    /// has as much left for the next step as with a small file.
+    #[test]
+    fn a_large_file_is_looked_at_beside_the_allowance_of_the_request() {
+        use crate::fixtures::{BoxFixture, boxes_step, r};
+        let boxes: Vec<BoxFixture> = (0..300)
+            .map(|k| BoxFixture {
+                origin: [r(&(5 * k).to_string()), r("0"), r("0")],
+                ..BoxFixture::new(["2", "3", "4"])
+            })
+            .collect();
+        let text = boxes_step(&boxes);
+        let start = text.rfind("ADVANCED_FACE").unwrap();
+        let end = start + text[start..].find(';').unwrap() - 4;
+        let other = [".T.", ".F."][usize::from(&text[end..end + 3] == ".T.")];
+        let wrong = format!("{}{other}{}", &text[..end], &text[end + 3..]);
+        let parsed = ParsedStep::from_graph(crate::part21::parse(wrong.as_bytes()).unwrap());
+        let dec = &mut Decider::default();
+        let (looked, work) = with_operation_budget(n::DEFAULT_WORK, || parsed.sided(dec).unwrap());
+        assert!(looked.1, "nothing is unsure");
+        assert_eq!(looked.0.source.marks.turned.len(), 1);
+        assert!(looked.0.source.marks.unread.is_empty());
+        assert!(work.used <= WORK, "{} work units", work.used);
+    }
 
     /// A body that is too much to look at beside all else that opening does is said to be
     /// unread, and a reader that gives it out has it put right first.

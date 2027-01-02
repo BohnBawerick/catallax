@@ -2,7 +2,7 @@
 
 use crate::gcd::{gcd, word};
 use crate::{Integer, ParseErrorKind, ParseNumberError, Sign};
-use num_bigint::BigInt;
+use num_bigint::{BigInt, BigUint};
 use num_integer::Integer as _;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::{cmp::Ordering, fmt, str::FromStr};
@@ -422,7 +422,14 @@ impl Rational {
         let places = twos.max(fives);
         let n =
             &self.n.0 * BigInt::from(2).pow(places - twos) * BigInt::from(5).pow(places - fives);
-        Some(format_plain(&n, -(i64::from(places))))
+        if n.is_zero() {
+            return Some("0".into());
+        }
+        Some(format_plain(
+            n.is_negative(),
+            n.abs().to_str_radix(10),
+            -(i64::from(places)),
+        ))
     }
     /// Tight directed decimal bounds with the requested significant digits.
     pub fn to_decimal_bounds(&self, significant_digits: u32) -> (String, String) {
@@ -430,29 +437,48 @@ impl Rational {
             return ("0".into(), "0".into());
         }
         let _whole = self.decimal_conversion();
-        let r = self.abs();
-        let mut e = r.n.0.to_str_radix(10).len() as i64 - r.d.0.to_str_radix(10).len() as i64;
+        // Plain integers: no common divisor is wanted, and no number is
+        // written in base ten only to count its digits.
+        let (n, d) = (self.n.0.magnitude(), self.d.0.magnitude());
         let ten = |k: i64| {
-            Self::from_integer(Integer::from_i64(10).pow(k.unsigned_abs().try_into().unwrap()))
+            BigUint::from(10u8).pow(u32::try_from(k.unsigned_abs()).expect("decimal exponent"))
         };
-        let power = if e >= 0 {
-            ten(e)
-        } else {
-            ten(e).recip().unwrap()
+        let reaches = |e: i64| {
+            if e >= 0 {
+                *n >= d * ten(e)
+            } else {
+                n * ten(e) >= *d
+            }
         };
-        if r < power {
+        // The power of ten at or below the value: near it from the lengths
+        // (log10 2 is 0.30103), then settled by comparing.
+        let mut e = ((n.bits() as i64 - d.bits() as i64) * 30103).div_euclid(100_000);
+        while !reaches(e) {
             e -= 1;
         }
+        while reaches(e + 1) {
+            e += 1;
+        }
         let step = e - i64::from(significant_digits.max(1)) + 1;
-        let scale = ten(step);
-        let scaled = if step >= 0 {
-            self / &scale
+        let (down, rest) = if step >= 0 {
+            n.div_rem(&(d * ten(step)))
         } else {
-            self * &scale
+            (n * ten(step)).div_rem(d)
+        };
+        let up = if rest.is_zero() {
+            down.clone()
+        } else {
+            &down + 1u8
+        };
+        let (down, up) = (BigInt::from(down), BigInt::from(up));
+        let (floor, ceil) = if self.n.0.is_negative() {
+            (-up, -down)
+        } else {
+            (down, up)
         };
         (
-            format_significant(&scaled.floor().0, step),
-            format_significant(&scaled.ceil().0, step),
+            format_significant(&floor, step),
+            format_significant(&ceil, step),
         )
     }
     // Counts the writing of this value in decimal as one operation. That
@@ -717,12 +743,9 @@ fn cancel(n: &BigInt, d: &BigInt) -> (BigInt, BigInt) {
         }
     }
 }
-fn format_plain(n: &BigInt, step: i64) -> String {
-    if n.is_zero() {
-        return "0".into();
-    }
-    let sign = if n.is_negative() { "-" } else { "" };
-    let mut digits = n.abs().to_str_radix(10);
+/// The text of `digits` times ten to `step`, below nothing where `negative`.
+fn format_plain(negative: bool, mut digits: String, step: i64) -> String {
+    let sign = if negative { "-" } else { "" };
     if step >= 0 {
         digits.push_str(&"0".repeat(step as usize));
     } else {
@@ -748,7 +771,7 @@ fn format_significant(n: &BigInt, step: i64) -> String {
     let mut digits = n.abs().to_str_radix(10);
     let e = digits.len() as i64 - 1 + step;
     if (-6..=20).contains(&e) {
-        return format_plain(n, step);
+        return format_plain(n.is_negative(), digits, step);
     }
     while digits.len() > 1 && digits.ends_with('0') {
         digits.pop();

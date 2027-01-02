@@ -684,12 +684,7 @@ impl OpenedStep {
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
-        let paid = self.told(index, |told| told.followed);
-        let made = if paid {
-            uncharged_memo(|| self.follow(index, dec))?
-        } else {
-            self.follow(index, dec)?
-        };
+        let made = self.follow_paid(index, dec)?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
@@ -705,9 +700,19 @@ impl OpenedStep {
         if let Some(solid) = self.bodies[index].followed.get() {
             return Ok(Arc::clone(solid));
         }
-        let made = self.follow(index, dec)?;
+        let made = self.follow_paid(index, dec)?;
         self.told(index, |told| told.followed = true);
         Ok(Arc::new(made))
+    }
+
+    /// The copies of a body's edges on its faces, uncharged where they were laid and
+    /// paid for before.
+    fn follow_paid(&self, index: usize, dec: &mut Decider) -> Result<Filled, Error> {
+        if self.told(index, |told| told.followed) {
+            uncharged_memo(|| self.follow(index, dec))
+        } else {
+            self.follow(index, dec)
+        }
     }
 
     fn follow(&self, index: usize, dec: &mut Decider) -> Result<Filled, Error> {

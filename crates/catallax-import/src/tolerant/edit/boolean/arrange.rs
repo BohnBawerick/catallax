@@ -461,6 +461,8 @@ pub(in crate::tolerant::edit) fn arrange(
             if apart(a, b) || !net.read.boxes[a].grown(JOIN).meets(&net.read.boxes[b]) {
                 continue;
             }
+            // What is read of a pair here is not charged, and a stop is asked for.
+            dec.charge_traversal(0)?;
             let common = net.read.boxes[a].overlap(&net.read.boxes[b]);
             let (s, t) = (&*sheets.faces[a].surface, &*sheets.faces[b].surface);
             // Two faces in one surface share no curve. Their boundaries, which
@@ -621,46 +623,47 @@ pub(in crate::tolerant::edit) fn arrange(
     // The faces of the solid, and what is left round it beside the outer faces.
     let (mut sources, mut rims) = (Vec::new(), Vec::new());
     // The parts of each face. A face that fails is refused at its turn below.
-    let cut_faces: Vec<_> = inner
-        .iter()
-        .enumerate()
-        .map(|(face, cuts)| {
-            let f = &sheets.faces[face];
-            let rows: Vec<Vec<Dart>> = f
-                .loops
-                .iter()
-                .map(|row| darts(row, &parts))
-                .filter(|row| !row.is_empty())
-                .collect();
-            // A piece of the face's own boundary cuts nothing.
-            let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
-            let cuts: Vec<usize> = cuts.difference(&own).copied().collect();
-            let found = regions(
-                &net.read,
-                0,
-                face,
-                &rows,
-                &cuts,
-                &pieces,
-                of_edges,
-                &net.vertices,
-                &f.points,
-                true,
-            );
-            (cuts, found)
-        })
-        .collect();
+    let mut cut_faces = Vec::with_capacity(inner.len());
+    for (face, cuts) in inner.iter().enumerate() {
+        dec.charge_traversal(0)?;
+        let f = &sheets.faces[face];
+        let rows: Vec<Vec<Dart>> = f
+            .loops
+            .iter()
+            .map(|row| darts(row, &parts))
+            .filter(|row| !row.is_empty())
+            .collect();
+        // A piece of the face's own boundary cuts nothing.
+        let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
+        let cuts: Vec<usize> = cuts.difference(&own).copied().collect();
+        let found = regions(
+            &net.read,
+            0,
+            face,
+            &rows,
+            &cuts,
+            &pieces,
+            of_edges,
+            &net.vertices,
+            &f.points,
+            true,
+        );
+        cut_faces.push((cuts, found));
+    }
     // Points inside each part that was cut are found on every core: this takes
-    // most of the stage, and charges nothing.
+    // most of the stage. It charges nothing, and each part asks for a stop.
     let charted: Vec<&Region> = cut_faces
         .iter()
         .flat_map(|(_, found)| found.iter().flatten())
         .filter(|region| region.chart.is_some())
         .collect();
     let mut found_inside = Vec::with_capacity(charted.len());
-    let search = |i: usize, _: &mut Decider| chart_points(charted[i]);
+    let search = |i: usize, dec: &mut Decider| {
+        dec.charge_traversal(0)?;
+        Ok::<_, Refusal>(chart_points(charted[i]))
+    };
     each(charted.len(), search, dec, |_, found, dec| {
-        found_inside.push(found(dec));
+        found_inside.push(found(dec)?);
         Ok(())
     })?;
     let mut found_inside = found_inside.into_iter();

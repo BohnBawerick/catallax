@@ -755,9 +755,11 @@ impl SolutionArray {
         for parameter in 0..2 {
             let mut ii = 0;
             while ii < self.items.len() {
+                catallax_numbers::tick();
                 let value = self.items[ii].start.parameters[parameter];
                 let mut jj = ii + 1;
                 while jj < self.items.len() {
+                    catallax_numbers::tick();
                     if value == self.items[jj].start.parameters[parameter] {
                         self.items.remove(jj);
                     }
@@ -786,6 +788,7 @@ impl SolutionArray {
         let mut insertion_index = self.items.len();
         let mut ii = 0;
         while ii < self.items.len() && !found_place {
+            catallax_numbers::tick();
             let old = self.items[ii];
             if old.is_equal(objects, &new) {
                 if new.start.value.abs() < old.start.value.abs() {

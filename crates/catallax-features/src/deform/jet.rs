@@ -270,6 +270,7 @@ impl Jet {
                 }
                 for r in 0..=u - p {
                     for s in 0..=v - q {
+                        catallax_numbers::tick();
                         let y = other.c[r][s];
                         if is_zero(&y) {
                             continue;

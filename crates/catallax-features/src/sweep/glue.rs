@@ -75,6 +75,7 @@ fn sqrt_upper(square: &Rational) -> Rational {
         .filter(|r| r.sign() == Sign::Positive)
         .unwrap_or_else(Rational::one);
     while &(&root * &root) < square {
+        catallax_numbers::tick();
         root = &root * &Rational::from_i64(2);
     }
     root
@@ -97,6 +98,7 @@ fn profile_hull(profile: &Profile) -> Vec<RPoint3> {
                 }
             }
             for control in segment.bezier.iter().flatten() {
+                catallax_numbers::tick();
                 points.push(profile.world(control, &zero()));
             }
         }

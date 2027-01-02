@@ -102,6 +102,7 @@ impl Scene {
         let mut owners = BTreeSet::new();
         let mut pending = vec![self.root];
         while let Some(node) = pending.pop() {
+            catallax_numbers::tick();
             if owners.insert(node)
                 && let Node::Boolean { a, b, .. } = &self.nodes[node]
             {
@@ -837,6 +838,7 @@ fn clip3(
         let mut previous = None;
         let mut current = start;
         loop {
+            catallax_numbers::tick();
             let next = adjacent[&current]
                 .iter()
                 .copied()
@@ -870,6 +872,7 @@ fn clip3(
 }
 fn root(parents: &mut [usize], mut i: usize) -> usize {
     while parents[i] != i {
+        catallax_numbers::tick();
         parents[i] = parents[parents[i]];
         i = parents[i];
     }
@@ -948,6 +951,7 @@ impl Scene {
                 let mut negative = false;
                 let mut positive = false;
                 for id in cell.faces.iter().flat_map(|f| &f.vertices) {
+                    catallax_numbers::tick();
                     negative |= signs[*id] == Sign::Negative;
                     positive |= signs[*id] == Sign::Positive;
                 }
@@ -1071,6 +1075,7 @@ impl Scene {
         for groups in edge_groups.values() {
             for a in groups {
                 for b in groups {
+                    catallax_numbers::tick();
                     if a != b {
                         touching[*a].insert(*b);
                     }
@@ -1199,6 +1204,7 @@ impl Boundary {
                         candidate = Some(&v.square() / &norm);
                     }
                     for j in 0..patch.vertices.len() {
+                        catallax_numbers::tick();
                         let a = &self.points[patch.vertices[j]];
                         let b = &self.points[patch.vertices[(j + 1) % patch.vertices.len()]];
                         let edge = b.minus(a);

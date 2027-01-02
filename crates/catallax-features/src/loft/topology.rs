@@ -201,6 +201,7 @@ pub(crate) fn assemble(
                 ];
                 let mut path = Vec::new();
                 for (side, key, ends, direction) in descriptions {
+                    catallax_numbers::tick();
                     // A cap row of an algebraic loft is its section's own
                     // chart: the common carrier's row is the same curve with
                     // the other sections' weights multiplied in.
@@ -454,6 +455,7 @@ fn record_embedded_rows(model: &mut Model, body: BodyId) {
         for lp in &model.face(face).loops {
             if let catallax_topology::Loop::Coedges(coedges) = model.loop_(*lp) {
                 for coedge in coedges {
+                    catallax_numbers::tick();
                     let edge = model.edge(model.coedge(*coedge).edge);
                     rows.push(edge.curve);
                     corners.extend(

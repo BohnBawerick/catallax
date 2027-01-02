@@ -200,6 +200,7 @@ impl Series {
                 let sums = &mut out.terms[start(k + l)..start(k + l + 1)];
                 for (i, x) in a.iter().enumerate() {
                     for (sum, y) in sums[i..].iter_mut().zip(b) {
+                        catallax_numbers::tick();
                         *sum += x * y;
                     }
                 }
@@ -345,6 +346,7 @@ impl Net {
             for (control, b) in row.iter().zip(&turn[1]) {
                 for (sum, y) in powers.iter_mut().zip(b) {
                     for (s, c) in sum.iter_mut().zip(control) {
+                        catallax_numbers::tick();
                         *s += y * c;
                     }
                 }
@@ -352,6 +354,7 @@ impl Net {
             for (sums, x) in out.iter_mut().zip(a) {
                 for (sum, power) in sums.iter_mut().zip(&powers) {
                     for (s, c) in sum.iter_mut().zip(power) {
+                        catallax_numbers::tick();
                         *s += x * c;
                     }
                 }
@@ -398,6 +401,7 @@ impl Net {
                 // Along the first variable at one power of the second.
                 let (mut sum, mut steep) = (none, none);
                 for i in 0..rows {
+                    catallax_numbers::tick();
                     let c = self.0[i][j][x];
                     if c == 0.0 {
                         continue;
@@ -440,6 +444,7 @@ impl Net {
                     part(0, 2, j * j.saturating_sub(1)),
                 ];
                 for (sum, share) in out.iter_mut().zip(shares) {
+                    catallax_numbers::tick();
                     sum[0] += share * long;
                     sum[1] += share * c[3].abs();
                 }

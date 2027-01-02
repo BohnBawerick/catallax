@@ -112,6 +112,7 @@ impl Wall<'_> {
         let mut all = next(self.face);
         let mut open: Vec<usize> = all.iter().copied().collect();
         while let Some(face) = open.pop() {
+            catallax_numbers::tick();
             if passed(face) {
                 for other in next(face) {
                     if all.insert(other) {
@@ -446,6 +447,7 @@ fn seen(
         let mut ends: Vec<V> = Vec::new();
         for u in own.loops.iter().flatten() {
             for pair in read.chords[u.edge].p.windows(2) {
+                catallax_numbers::tick();
                 let [a, b] = [pair[0], pair[1]].map(|p| dot(sub(p, x), normal));
                 if (a > 0.0) != (b > 0.0) {
                     ends.push(along(pair[0], sub(pair[1], pair[0]), a / (a - b)));

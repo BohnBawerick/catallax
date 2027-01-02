@@ -241,6 +241,7 @@ pub(super) fn build(
     }
     let mut pairs = Vec::with_capacity(halves.len() / 2);
     while let Some(first) = halves.pop() {
+        catallax_numbers::tick();
         let faces = BTreeSet::from(first.faces);
         let Some(at) = halves
             .iter()
@@ -282,6 +283,7 @@ pub(super) fn build(
             };
             let mut paths = Vec::with_capacity(2);
             for (i, face) in half.faces.iter().enumerate() {
+                catallax_numbers::tick();
                 // The band lies across each rail from where the consumed face
                 // would lie, so it runs the rail the other way round.
                 let along = half

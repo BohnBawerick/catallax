@@ -54,6 +54,7 @@ pub(super) fn product(a: &[Real], b: &[Real]) -> Vec<Real> {
 
 pub(super) fn elevate<const N: usize>(mut net: Vec<[Real; N]>, degree: usize) -> Vec<[Real; N]> {
     while net.len() <= degree {
+        catallax_numbers::tick();
         let n = net.len();
         let mut next = Vec::with_capacity(n + 1);
         next.push(net[0].clone());
@@ -128,6 +129,7 @@ pub(super) fn rational_interval(inputs: &mut [Vec<H>], dec: &mut Decider) -> Res
             let factor = power / &input[0][3];
             let mut exact = Vec::with_capacity(4);
             for x in control {
+                catallax_numbers::tick();
                 let Some(value) = dec.rational_value(&(x * &factor))? else {
                     return Ok(());
                 };
@@ -527,6 +529,7 @@ pub(super) fn surface(
         if !previous.is_empty() {
             for (section, old) in sections.iter().zip(&previous) {
                 for (a, b) in section[0].iter().zip(old) {
+                    catallax_numbers::tick();
                     if sign(&(a - b), dec)? != Sign::Zero {
                         return Err(unproven(
                             "adjacent exact loft charts have no proved common boundary",
@@ -544,6 +547,7 @@ pub(super) fn surface(
                 .collect();
             for (band, controls) in stations(&values, shape).into_iter().enumerate() {
                 for xyz in controls.into_iter().skip(usize::from(band != 0)) {
+                    catallax_numbers::tick();
                     net.push([
                         xyz[0].clone(),
                         xyz[1].clone(),

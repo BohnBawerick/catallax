@@ -204,6 +204,7 @@ impl<'a> Work<'a> {
 
     fn stand(&self, mut v: usize) -> usize {
         while self.stands[v] != v {
+            catallax_numbers::tick();
             v = self.stands[v];
         }
         v
@@ -289,6 +290,7 @@ impl<'a> Work<'a> {
                 dec.charge_work(2)?;
                 if side == 1 {
                     for w in self.vertices_of(0) {
+                        catallax_numbers::tick();
                         let q = self.vertices[w];
                         if dist(q.p, p) <= JOIN + own + q.tol {
                             self.join(w, v);
@@ -297,6 +299,7 @@ impl<'a> Work<'a> {
                     }
                 }
                 for edge in 0..self.reads[other].solid.edges.len() {
+                    catallax_numbers::tick();
                     let reach = JOIN + own + self.edge_tol(other, edge);
                     if !self.reads[other].chords[edge].bounds.grown(reach).holds(p) {
                         continue;
@@ -324,6 +327,7 @@ impl<'a> Work<'a> {
                     }
                 }
                 for face in 0..self.reads[other].solid.faces.len() {
+                    catallax_numbers::tick();
                     let reach = JOIN + own;
                     if !self.reads[other].boxes[face].grown(reach).holds(p) {
                         continue;
@@ -355,6 +359,7 @@ impl<'a> Work<'a> {
                 let mut found: Vec<[f64; 2]> = Vec::new();
                 for i in 0..ca.p.len() - 1 {
                     for j in 0..cb.p.len() - 1 {
+                        catallax_numbers::tick();
                         let (gap, s, t) = chord_gap([ca.p[i], ca.p[i + 1]], [cb.p[j], cb.p[j + 1]]);
                         if gap > slack {
                             continue;
@@ -405,6 +410,7 @@ impl<'a> Work<'a> {
                     new
                 });
                 for [s, t] in found {
+                    catallax_numbers::tick();
                     let p = self.reads[0].solid.edges[a].curve.point(s);
                     let q = self.reads[1].solid.edges[b].curve.point(t);
                     let v = self.vertex_at(super::geom::mid(p, q), 0.5 * dist(p, q));
@@ -512,6 +518,7 @@ impl<'a> Work<'a> {
                         if lying(&e.curve, hit.over, surface, reach) {
                             self.lies[side][edge].push((face, hit.over));
                             for t in hit.over {
+                                catallax_numbers::tick();
                                 let end = roots::Hit {
                                     t,
                                     through: true,
@@ -651,6 +658,7 @@ impl<'a> Work<'a> {
                 for [from, to] in [[(0, a), (1, b)], [(1, b), (0, a)]] {
                     let [low, high] = self.reads[to.0].solid.edges[to.1].range;
                     for (t, v) in self.paves[from.0][from.1].clone() {
+                        catallax_numbers::tick();
                         if t > low && t < high {
                             self.pave(to.0, to.1, t, v);
                         }
@@ -759,6 +767,7 @@ fn common_point(surfaces: Vec<&Surface>, start: V) -> Option<V> {
             for i in 0..3 {
                 rhs[i] -= foot.normal[i] * foot.signed;
                 for (j, x) in rows[i].iter_mut().enumerate() {
+                    catallax_numbers::tick();
                     *x += foot.normal[i] * foot.normal[j];
                 }
             }
@@ -1083,6 +1092,7 @@ fn regions(
         .flat_map(|d| pieces[d.piece].ends)
         .collect();
     loop {
+        catallax_numbers::tick();
         let mut met: BTreeMap<usize, usize> = BTreeMap::new();
         for end in inner.iter().flat_map(|piece| pieces[*piece].ends) {
             *met.entry(end).or_default() += 1;
@@ -1244,6 +1254,7 @@ fn regions(
                 };
                 let mut best: Option<(f64, Dart)> = None;
                 for (d, w) in out.iter().zip(&ways) {
+                    catallax_numbers::tick();
                     // Clockwise from the way back.
                     let mut angle = -turn(n, back, *w);
                     if *d == twin || one_line(*d, twin) && angle.abs() <= 1e-3 {
@@ -1267,6 +1278,7 @@ fn regions(
             let mut row = Vec::new();
             let mut at = *d;
             loop {
+                catallax_numbers::tick();
                 if cycle_of.insert(at, cycles.len()).is_some() {
                     let p = vertices[ends(pieces, at)[0]].p;
                     return Err(refuse(
@@ -1417,6 +1429,7 @@ pub(crate) fn boolean_by(
                 for tool in &tools {
                     let mut next = Vec::new();
                     for lump in rest {
+                        catallax_numbers::tick();
                         match pair(&lump, tool, kind, corners, &mut near, dec)? {
                             Outcome::Apart => next.push(lump),
                             Outcome::Empty => {}
@@ -1579,6 +1592,7 @@ fn unite(
             let [a, b] = link.map(|i| own.contains(&i));
             (a != b).then(|| (*link, link[usize::from(a)]))
         }) {
+            catallax_numbers::tick();
             done[next] = true;
             own.push(next);
             whole = Some(match whole {
@@ -1879,6 +1893,7 @@ fn cuts<'a>(
             let touch: Vec<V> = touch.into_iter().filter(on_both).collect();
             if sheet.is_none() {
                 for p in &touch {
+                    catallax_numbers::tick();
                     let known = contacts.iter().filter(|(faces, _)| *faces == [a, b]);
                     if known
                         .into_iter()
@@ -1897,6 +1912,7 @@ fn cuts<'a>(
             }
             let corners: Vec<V> = corners.into_iter().filter(on_both).collect();
             for p in corners {
+                catallax_numbers::tick();
                 // The surfaces keep within a touch of each other round such a
                 // point, and a corner already found there is the same one. A
                 // straight line that both contain is no touch: they go through
@@ -1936,6 +1952,7 @@ fn cuts<'a>(
             // A curve is compared with the edges of its two faces before any
             // edge is cut, and where it crosses one at no corner, that is one.
             for curve in &curves {
+                catallax_numbers::tick();
                 stake(&mut work, &mut on, [a, b], curve, &mut both, dec)?;
             }
             found.extend(
@@ -1994,6 +2011,7 @@ fn cuts<'a>(
         for edge in 0..parts[side].len() {
             for &(face, [from, to]) in &work.lies[side][edge] {
                 for &piece in &parts[side][edge] {
+                    catallax_numbers::tick();
                     let [a, b] = work.pieces[piece].range;
                     if shared.contains(&piece) || !(from..=to).contains(&(0.5 * (a + b))) {
                         continue;
@@ -2251,6 +2269,7 @@ fn own_contacts(side: usize, solid: &Solid, dec: &mut Decider) -> Result<Vec<Own
             .collect();
         for (i, a) in here.iter().enumerate() {
             for b in &here[i + 1..] {
+                catallax_numbers::tick();
                 let level = norm(cross(read.normal(*a, *p), read.normal(*b, *p))) < 1e-3;
                 let known = out.iter().any(|(_, faces, curve)| {
                     *faces == [*a, *b] && dist(curve.near(*p), *p) <= CONTACT
@@ -2831,6 +2850,7 @@ fn fitted(
     let mut floor = vec![false; old.len()];
     let mut next = stack.clone();
     while let Some(i) = next.pop() {
+        catallax_numbers::tick();
         if std::mem::replace(&mut floor[i], true) {
             continue;
         }
@@ -2847,6 +2867,7 @@ fn fitted(
             && rise(i, d).is_some_and(|(j, rise, level)| !floor[j] && !level && rise * wedge < 0.0)
     };
     while let Some(i) = stack.pop() {
+        catallax_numbers::tick();
         if std::mem::replace(&mut gone[i], true) {
             continue;
         }
@@ -2868,10 +2889,12 @@ fn fitted(
             };
             let mut sheets = vec![next];
             while let Some(r) = sheets.pop() {
+                catallax_numbers::tick();
                 if std::mem::replace(&mut placed[r], true) {
                     continue;
                 }
                 for d in new[r].loops.iter().flatten() {
+                    catallax_numbers::tick();
                     let own = of_new.get(&back(*d)).filter(|r| used[**r]);
                     if let Some(own) = own {
                         sheets.push(*own);
@@ -2921,6 +2944,7 @@ fn fitted(
             }
             let face = &body.faces[old[i].face];
             for row in simple_loops(row, &cuts.work.pieces) {
+                catallax_numbers::tick();
                 let piece = &cuts.work.pieces[row[0].piece];
                 feet.push(Stand {
                     surface: Arc::clone(&face.surface),
@@ -3294,6 +3318,7 @@ fn add_curve(
                     (closed && n > 1).then_some(0)
                 };
                 for (other, corner) in [(before, stops[k].1), (after, stops[k + 1].1)] {
+                    catallax_numbers::tick();
                     if let (Some(other), Some(v)) = (other, corner)
                         && let Some(there) = told[other][side]
                         && goes(work, side, v)
@@ -3473,6 +3498,7 @@ fn meetings(
         let slack = reach + 2.0 * (own.sag + chords.sag);
         for i in 0..chords.p.len() - 1 {
             for j in 0..own.p.len() - 1 {
+                catallax_numbers::tick();
                 let (gap, s, t) =
                     chord_gap([chords.p[i], chords.p[i + 1]], [own.p[j], own.p[j + 1]]);
                 if gap > slack {
@@ -3606,6 +3632,7 @@ pub(super) fn through(
             }
             dec.charge_work(1)?;
             for hit in roots::crossings(&e.curve, e.range, surfaces[other], reach, dec)? {
+                catallax_numbers::tick();
                 let p = e.curve.point(hit.t);
                 if place.holds(p)
                     && read.beside(faces[other], p, CONTACT) == Place::In
@@ -3808,6 +3835,7 @@ fn classify(
     let mut group: Vec<usize> = (0..all.len()).collect();
     fn root(group: &mut [usize], mut i: usize) -> usize {
         while group[i] != i {
+            catallax_numbers::tick();
             group[i] = group[group[i]];
             i = group[i];
         }
@@ -3901,6 +3929,7 @@ fn classify(
     // curve the faces share they go through each other, so the part is on
     // the other side of the other body from the part beside it there.
     while !unplaced.is_empty() {
+        catallax_numbers::tick();
         let mut placed: Option<(usize, Class)> = None;
         'search: for i in 0..all.len() {
             if classes[i].is_some() {
@@ -3908,6 +3937,7 @@ fn classify(
             }
             let region = &all[i];
             for d in region.loops.iter().flatten() {
+                catallax_numbers::tick();
                 if d.piece < work.of_edges || work.touching.contains(&d.piece) {
                     continue;
                 }

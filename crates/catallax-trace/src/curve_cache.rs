@@ -115,6 +115,7 @@ fn span_and_multiplicity_left(curve: &BSplineCurve, u: f64) -> Result<(usize, us
     let mut k = span as isize;
     let mut multiplicity = 0;
     while k >= 0 && u == knots[k as usize] {
+        catallax_numbers::tick();
         multiplicity += 1;
         k -= 1;
     }
@@ -208,6 +209,7 @@ fn bezier_segments(curve: &BSplineCurve) -> Result<Vec<BSplineCurve>, Fault> {
     let mut uqs: Vec<Vec<f64>> = vec![vec![0.0; 2 * p + 2]; spans];
     let (mut is, mut ie) = (p, p + 1);
     while ie < m && up[ie - 1] == up[ie] {
+        catallax_numbers::tick();
         is += 1;
         ie += 1;
     }
@@ -219,6 +221,7 @@ fn bezier_segments(curve: &BSplineCurve) -> Result<Vec<BSplineCurve>, Fault> {
     let mut alphas = vec![0.0; p];
     let mut betas = vec![0.0; p];
     while ie < m {
+        catallax_numbers::tick();
         if first {
             first = false;
         } else {
@@ -229,6 +232,7 @@ fn bezier_segments(curve: &BSplineCurve) -> Result<Vec<BSplineCurve>, Fault> {
         }
         let i0 = ie;
         while ie < m && up[ie] == up[ie + 1] {
+            catallax_numbers::tick();
             ie += 1;
         }
         let multiplicity = ie - i0 + 1;
@@ -243,6 +247,7 @@ fn bezier_segments(curve: &BSplineCurve) -> Result<Vec<BSplineCurve>, Fault> {
                 let s = multiplicity + i;
                 let save = r as usize - i;
                 for j in (s..=p).rev() {
+                    catallax_numbers::tick();
                     qws[iq][j] = combine(alphas[j - s], qws[iq][j], betas[j - s], qws[iq][j - 1]);
                 }
                 if ie < m && iq + 1 < spans {
@@ -304,6 +309,7 @@ fn compute_constants(
     }
     let mut try_index = size - 2;
     while line_vector.length_squared() < EFF_ZERO * EFF_ZERO {
+        catallax_numbers::tick();
         if try_index == 0 {
             out.null_curve = true;
             return Ok(out);
@@ -580,6 +586,7 @@ impl CurveCache {
             stack.push(low);
             let mut first_in_segment = true;
             while let Some(piece) = stack.pop() {
+                catallax_numbers::tick();
                 let piece_interval = piece.natural_interval();
                 let measures =
                     compute_constants(&piece, curve, piece_interval, settings, approx_tolerance)?;
@@ -664,6 +671,7 @@ impl CurveCache {
             NodeData::None => spans[0],
         };
         while current.len() > 1 {
+            catallax_numbers::tick();
             let mut next = Vec::new();
             for &[a, b] in current.as_chunks::<2>().0 {
                 let bbox = trees

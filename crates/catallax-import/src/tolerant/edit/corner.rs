@@ -28,6 +28,7 @@ fn beta(l: f64, s: f64) -> [f64; 2] {
     let controls = [0.0, l, 2.0 * l, 1.0, 1.0, 1.0];
     let at = |mut row: Vec<f64>| {
         while row.len() > 1 {
+            catallax_numbers::tick();
             row = row.windows(2).map(|w| w[0] + (w[1] - w[0]) * s).collect();
         }
         row[0]
@@ -144,6 +145,7 @@ fn solve(matrix: &mut [f64], rhs: &mut [f64]) -> Option<()> {
         for i in j + 1..n {
             let mut value = matrix[i * n + j];
             for k in 0..j {
+                catallax_numbers::tick();
                 value -= matrix[i * n + k] * matrix[j * n + k];
             }
             matrix[i * n + j] = value / pivot;
@@ -237,6 +239,7 @@ pub(super) fn square(centre: V, axes: [V; 3], radius: f64, fullness: f64) -> Opt
             for (p, value) in &row {
                 rhs[*p] += square * value * h;
                 for (q, other) in &row {
+                    catallax_numbers::tick();
                     matrix[p * size + q] += square * value * other;
                 }
             }
@@ -252,6 +255,7 @@ pub(super) fn square(centre: V, axes: [V; 3], radius: f64, fullness: f64) -> Opt
                     let row = [0, 1, 2].map(|k| (i + k * di) * side + j + k * dj);
                     for (p, a) in row.iter().zip([1.0, -2.0, 1.0]) {
                         for (q, b) in row.iter().zip([1.0, -2.0, 1.0]) {
+                            catallax_numbers::tick();
                             matrix[p * size + q] += EASE * a * b;
                         }
                     }

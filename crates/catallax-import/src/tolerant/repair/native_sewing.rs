@@ -290,6 +290,7 @@ fn all_there_is(
 fn merge_shells(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
     fn root(parents: &[usize], mut value: usize) -> usize {
         while parents[value] != value {
+            catallax_numbers::tick();
             value = parents[value];
         }
         value

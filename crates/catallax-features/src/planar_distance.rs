@@ -70,6 +70,7 @@ impl ConvexCell {
                         ];
                         let mut rhs = [Real::zero(), Real::zero(), Real::zero(), Real::zero()];
                         for (row, picked) in chosen.iter().enumerate() {
+                            catallax_numbers::tick();
                             let (normal, reach, height) = &rows[*picked];
                             matrix[row] = [
                                 normal[0].clone(),
@@ -93,6 +94,7 @@ impl ConvexCell {
                         }
                         let mut inside = true;
                         for (normal, reach, height) in &rows {
+                            catallax_numbers::tick();
                             let sum = &(&normal[0] * &x) + &(&normal[1] * &y);
                             let point = &sum + &(&normal[2] * &z);
                             let slack = &(height - &point) - &(reach * &r);
@@ -149,6 +151,7 @@ impl ConvexCell {
                     &(-p.minus(&plane.origin).dot(&plane.normal) / plane.normal.norm_squared()),
                 ));
                 for (j, trim) in self.faces.iter().enumerate() {
+                    catallax_numbers::tick();
                     if !open[j] {
                         continue;
                     }
@@ -442,6 +445,7 @@ fn solve4(
     for col in 0..4 {
         let mut pivot = col;
         while pivot < 4 && sign(&a[pivot][col], dec)? == Sign::Zero {
+            catallax_numbers::tick();
             pivot += 1;
         }
         if pivot == 4 {
@@ -458,6 +462,7 @@ fn solve4(
             }
             let factor = &a[row][col] / &lead;
             for k in col..4 {
+                catallax_numbers::tick();
                 let change = &factor * &a[col][k];
                 a[row][k] = &a[row][k] - &change;
             }

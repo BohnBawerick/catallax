@@ -79,6 +79,7 @@ fn select(
                 let loops = boundary(model, *f)?;
                 let mut cycles = Vec::new();
                 for rims in loops {
+                    catallax_numbers::tick();
                     let first = skin.vertices.len();
                     skin.vertices.extend(rims.into_iter().map(|r| r.from));
                     cycles.push((first..skin.vertices.len()).collect());
@@ -172,6 +173,7 @@ fn rim_origins(
         };
         for a in source {
             for b in neighbour {
+                catallax_numbers::tick();
                 let edge = EdgeName::new(a.clone(), b.clone()).map_err(|e| bad(&e.to_string()))?;
                 names.push(Origin {
                     step: step.clone(),
@@ -212,6 +214,7 @@ fn coalesced(rims: Vec<Rim>, dec: &mut Decider) -> Result<Vec<Rim>, Refusal> {
         let mut across = Vec::new();
         let mut i = first;
         loop {
+            catallax_numbers::tick();
             across.extend(rims[i].across.iter().copied());
             if i == last {
                 break;
@@ -431,6 +434,7 @@ pub(crate) fn thicken(
         let mut path = Vec::new();
         let mut i = run.first;
         loop {
+            catallax_numbers::tick();
             path.push((ring.base_edges[i], Sense::Same));
             if i == run.last {
                 break;
@@ -440,6 +444,7 @@ pub(crate) fn thicken(
         path.push((ring.rise[end].expect("run end rises"), Sense::Same));
         let mut i = run.last;
         loop {
+            catallax_numbers::tick();
             path.push((ring.top_edges[i], Sense::Reversed));
             if i == run.first {
                 break;

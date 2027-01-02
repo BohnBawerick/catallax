@@ -356,6 +356,7 @@ pub(crate) fn construct_profile(
                     let from = model.geom().position(model.vertex(start).point);
                     let mut gaps = [Rational::zero(), Rational::zero()];
                     for (gap, end) in gaps.iter_mut().zip(&guide.ends) {
+                        catallax_numbers::tick();
                         let d = from.minus(end);
                         *gap = dec.enclose_budgeted_at(&d.dot(&d), 128)?.mid();
                     }
@@ -459,6 +460,7 @@ pub(crate) fn construct_profile(
             for boundary in &model.face(source.faces[0]).loops {
                 if let catallax_topology::Loop::Coedges(uses) = model.loop_(*boundary) {
                     for coedge in uses {
+                        catallax_numbers::tick();
                         let coedge = model.coedge(*coedge);
                         if coedge.edge == source.edge {
                             use_sense = Some(coedge.sense);

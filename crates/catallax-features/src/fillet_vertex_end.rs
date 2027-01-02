@@ -555,6 +555,7 @@ pub(super) fn build_pair(
             }
             let mut inside = true;
             for face in &all_faces {
+                catallax_numbers::tick();
                 let plane = plane(model, *face)?;
                 let outside = if model.face(*face).sense == Sense::Same {
                     Sign::Positive

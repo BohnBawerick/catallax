@@ -392,6 +392,7 @@ pub(super) fn fitted_ring(
             }
             let mut uvs = vec![face_use.ends[0].approx];
             for point in &points[1..points.len() - 1] {
+                catallax_numbers::tick();
                 let uv = face_use
                     .face
                     .invert(*point, uvs.last().copied(), tolerances, dec)?;
@@ -421,6 +422,7 @@ pub(super) fn fitted_ring(
                 let s = lerp([pair[0], pair[1]], share);
                 let point = nurbs::evaluate(&knots, &controls, s);
                 for (face, (face_use, uv_controls)) in uses.iter().zip(&uv_fits).enumerate() {
+                    catallax_numbers::tick();
                     let uv = nurbs::evaluate(&knots, uv_controls, s);
                     let gap = distance(face_use.face.point(uv, dec)?, point);
                     if gap > worst {
@@ -429,6 +431,7 @@ pub(super) fn fitted_ring(
                     }
                 }
                 for (origin, normal) in planes {
+                    catallax_numbers::tick();
                     worst = worst.max(dot(sub(point, *origin), *normal).abs());
                 }
             }

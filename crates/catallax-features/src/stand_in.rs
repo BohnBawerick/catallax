@@ -102,17 +102,20 @@ fn jacobi(m: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
             let c = 1.0 / (t * t + 1.0).sqrt();
             let s = t * c;
             for row in &mut a {
+                catallax_numbers::tick();
                 let (akp, akr) = (row[p], row[r]);
                 row[p] = c * akp - s * akr;
                 row[r] = s * akp + c * akr;
             }
             let (before, after) = a.split_at_mut(r);
             for (apk, ark) in before[p].iter_mut().zip(&mut after[0]) {
+                catallax_numbers::tick();
                 let (old_p, old_r) = (*apk, *ark);
                 *apk = c * old_p - s * old_r;
                 *ark = s * old_p + c * old_r;
             }
             for row in &mut v {
+                catallax_numbers::tick();
                 let (vkp, vkr) = (row[p], row[r]);
                 row[p] = c * vkp - s * vkr;
                 row[r] = s * vkp + c * vkr;

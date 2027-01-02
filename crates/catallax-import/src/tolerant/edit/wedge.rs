@@ -207,6 +207,7 @@ pub(super) fn differs(
             let all = points(from, f);
             dec.charge_work(4 * (1 + all.len() as u64))?;
             for x in all {
+                catallax_numbers::tick();
                 let out = from.normal(f, x);
                 let on = |g: usize| {
                     let face = &to.solid.faces[g];

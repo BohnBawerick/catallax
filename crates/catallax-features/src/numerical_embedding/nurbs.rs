@@ -152,6 +152,7 @@ fn interpolate_degree<const D: usize, const P: usize, const W: usize>(
         for i in k + 1..(k + P + 1).min(n) {
             let factor = band[i][k + P - i] / pivot;
             for j in k..(k + P + 1).min(n) {
+                catallax_numbers::tick();
                 band[i][j + P - i] -= factor * band[k][j + P - k];
             }
             for c in 0..D {
@@ -217,6 +218,7 @@ pub(super) fn interpolate_quartic<const D: usize>(
         for i in k + 1..3 {
             let factor = matrix[i][k] / pivot;
             for j in k..3 {
+                catallax_numbers::tick();
                 matrix[i][j] -= factor * matrix[k][j];
             }
             for axis in 0..D {
@@ -229,6 +231,7 @@ pub(super) fn interpolate_quartic<const D: usize>(
         for axis in 0..D {
             let mut value = rhs[k][axis];
             for j in k + 1..3 {
+                catallax_numbers::tick();
                 value -= matrix[k][j] * controls[j + 1][axis];
             }
             controls[k + 1][axis] = value / matrix[k][k];

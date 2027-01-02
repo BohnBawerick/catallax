@@ -1012,6 +1012,7 @@ fn laid_out(
             for (i, p) in coordinates.iter().enumerate() {
                 if linear {
                     for frame in [section.frames[0], section.frames[3]] {
+                        catallax_numbers::tick();
                         let row = affine_row(frame, &[rational(p[0])?, rational(p[1])?])?;
                         let [x, y, z] = row;
                         points.push(Point3::new(x.into(), y.into(), z.into()));
@@ -1019,6 +1020,7 @@ fn laid_out(
                     }
                 } else {
                     for p in exact_controls(section.frames, *p)? {
+                        catallax_numbers::tick();
                         points.push(p);
                         weights.push(chart.curve.weight(i).clone());
                     }
@@ -1236,6 +1238,7 @@ impl Assembly {
                 let mut at = finish(&first);
                 walk.push(first);
                 while !remaining.is_empty() {
+                    catallax_numbers::tick();
                     let next = remaining
                         .iter()
                         .position(|t| {

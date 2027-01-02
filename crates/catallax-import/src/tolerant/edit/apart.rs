@@ -681,6 +681,7 @@ impl Cut<'_> {
                 .map(|(t, _)| [t[0], t[1]])
                 .collect();
             while let Some([a, b]) = stack.pop() {
+                catallax_numbers::tick();
                 let all = pieces(&e.curve, [a, b])?.into_iter().flatten();
                 let held: Vec<V> = all.map(|c| [c[0], c[1], c[2]].map(|x| x / c[3])).collect();
                 let own = mul(add(e.curve.point(a), e.curve.point(b)), 0.5);

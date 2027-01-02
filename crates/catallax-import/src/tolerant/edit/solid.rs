@@ -968,6 +968,7 @@ impl Solid {
                     edge_map[u.edge] = edges.len();
                     let mut e = self.edges[u.edge].clone();
                     for end in &mut e.ends {
+                        catallax_numbers::tick();
                         if vertex_map[*end] == usize::MAX {
                             vertex_map[*end] = vertices.len();
                             vertices.push(self.vertices[*end]);
@@ -1023,6 +1024,7 @@ impl Solid {
             self.vertices[a].tol = self.vertices[a].tol.max(far + self.vertices[b].tol);
             for edge in &mut self.edges {
                 for end in &mut edge.ends {
+                    catallax_numbers::tick();
                     if *end == b {
                         *end = a;
                     }
@@ -1030,11 +1032,13 @@ impl Solid {
             }
             for face in &mut self.faces {
                 for p in &mut face.points {
+                    catallax_numbers::tick();
                     if *p == b {
                         *p = a;
                     }
                 }
                 for row in &mut face.loops {
+                    catallax_numbers::tick();
                     row.retain(|u| u.edge != i);
                 }
             }
@@ -1050,6 +1054,7 @@ impl Solid {
             for u in face.loops.iter().flatten() {
                 users[u.edge].push(i);
                 for v in self.edges[u.edge].ends {
+                    catallax_numbers::tick();
                     at[v].insert(u.edge);
                 }
             }
@@ -1110,6 +1115,7 @@ impl Solid {
             self.edges[first].tol = p.tol.max(q.tol);
             for face in &mut self.faces {
                 for row in &mut face.loops {
+                    catallax_numbers::tick();
                     if row.len() > 1 {
                         row.retain(|u| u.edge != second);
                     }
@@ -1129,6 +1135,7 @@ impl Solid {
         let mut group: Vec<usize> = (0..self.faces.len()).collect();
         fn root(group: &mut [usize], mut i: usize) -> usize {
             while group[i] != i {
+                catallax_numbers::tick();
                 group[i] = group[group[i]];
                 i = group[i];
             }
@@ -1170,6 +1177,7 @@ impl Solid {
         for (i, face) in self.faces.iter().enumerate() {
             for (j, row) in face.loops.iter().enumerate() {
                 for (k, u) in row.iter().enumerate() {
+                    catallax_numbers::tick();
                     users[u.edge].push((i, j, k));
                 }
             }
@@ -1251,6 +1259,7 @@ impl Solid {
         let mut group: Vec<usize> = (0..2 * self.edges.len()).collect();
         fn root(group: &mut [usize], mut i: usize) -> usize {
             while group[i] != i {
+                catallax_numbers::tick();
                 group[i] = group[group[i]];
                 i = group[i];
             }
@@ -1357,6 +1366,7 @@ impl Solid {
             for row in self.faces.iter_mut().flat_map(|f| &mut f.loops) {
                 let mut next = Vec::with_capacity(row.len() + 1);
                 for u in row.iter() {
+                    catallax_numbers::tick();
                     if u.edge != i {
                         next.push(*u);
                         continue;
@@ -1378,6 +1388,7 @@ impl Solid {
         for (i, face) in self.faces.iter().enumerate() {
             for row in &face.loops {
                 for (k, u) in row.iter().enumerate() {
+                    catallax_numbers::tick();
                     uses[u.edge][usize::from(u.forward)] += 1;
                     let next = row[(k + 1) % row.len()];
                     if self.run(*u)[1] != self.run(next)[0] {
@@ -1449,6 +1460,7 @@ impl Solid {
                 let mut seed = None;
                 let mut widest = (0.0, e.range[0]);
                 for &t in &stations {
+                    catallax_numbers::tick();
                     let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);

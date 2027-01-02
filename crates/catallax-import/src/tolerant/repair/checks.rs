@@ -311,6 +311,7 @@ pub(super) fn faces(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Res
                     .map(|u| body.vertices[endpoints(body, u)[0]].source.point.clone())
                     .collect();
                 for usage in &boundary.edges {
+                    catallax_numbers::tick();
                     line_on_plane(body, &body.edges[usage.edge], plane, dec)?;
                 }
                 let mut crossing = false;
@@ -346,6 +347,7 @@ pub(super) fn faces(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Res
                 }
                 let mut area = Rational::zero();
                 for i in 0..points.len() {
+                    catallax_numbers::tick();
                     let value = dot(
                         &cross(&points[i], &points[(i + 1) % points.len()], dec)?,
                         &plane.axis,
@@ -606,6 +608,7 @@ pub(super) fn shells(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Re
                 dec.charge_work(1)?;
                 component.push(face);
                 for &(other, different) in &adjacent[face] {
+                    catallax_numbers::tick();
                     let expected = flipped[face].expect("queued face") ^ different;
                     match flipped[other] {
                         Some(actual) => consistent &= actual == expected,
@@ -621,6 +624,7 @@ pub(super) fn shells(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Re
                 continue;
             }
             for index in component {
+                catallax_numbers::tick();
                 if flipped[index] == Some(true) {
                     reverse_face(body, s, index, "shell-consistent-edge-uses", plan, dec)?;
                 }
@@ -680,6 +684,7 @@ pub(super) fn solid(body: &mut Draft, plan: &mut Plan, dec: &mut Decider) -> Res
                     return Ok(());
                 }
                 for i in 1..points.len() - 1 {
+                    catallax_numbers::tick();
                     let part = dot(&points[0], &cross(&points[i], &points[i + 1], dec)?, dec)?;
                     volume = arithmetic(
                         &volume,

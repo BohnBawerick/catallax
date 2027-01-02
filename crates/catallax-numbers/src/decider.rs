@@ -26,7 +26,7 @@ pub(crate) fn test_clock_installed() -> bool {
 }
 
 // Only test builds replace the clock. Normal builds read Instant directly.
-fn deadline_passed(limit: Instant) -> bool {
+pub(crate) fn deadline_passed(limit: Instant) -> bool {
     #[cfg(any(test, feature = "test-deadline"))]
     if let Some(now) = test_deadline::now(limit) {
         return now >= limit;

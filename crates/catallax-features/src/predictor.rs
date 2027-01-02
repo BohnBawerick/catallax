@@ -429,6 +429,7 @@ pub fn of_fillet(model: &Model, edges: &[EdgeId], radius: &Real) -> Look {
         }
         for (index, a) in participants.iter().enumerate() {
             for b in &participants[index + 1..] {
+                catallax_numbers::tick();
                 if !look.step() {
                     return look.unfinished();
                 }

@@ -61,6 +61,7 @@ pub(crate) fn settle_corners(
         for boundary in &face.loops {
             let count = boundary.edges.len();
             for (at, own) in boundary.edges.iter().enumerate() {
+                catallax_numbers::tick();
                 let next = &boundary.edges[(at + 1) % count];
                 let corner = body.edges[own.edge].vertices[usize::from(own.forward)];
                 if own.edge == next.edge
@@ -86,6 +87,7 @@ pub(crate) fn settle_corners(
     // An edge that cannot be drawn to its new end keeps its corners. Then its neighbours are
     // asked again.
     let drawn = loop {
+        catallax_numbers::tick();
         let mut kept = Vec::new();
         let mut drawn = Vec::new();
         for (index, edge) in body.edges.iter().enumerate() {

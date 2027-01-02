@@ -86,9 +86,11 @@ fn weighted(point: Vector3, weight: f64) -> ControlPoint {
 fn conic_data(kind: CircleParameterization, start: f64, mut end: f64) -> (usize, f64) {
     const TOLERANCE: f64 = 1.0e-6;
     while end < start + TOLERANCE {
+        catallax_numbers::tick();
         end += 360.0;
     }
     while end - start > 360.0 - TOLERANCE {
+        catallax_numbers::tick();
         end -= 360.0;
     }
     if end - start < TOLERANCE {

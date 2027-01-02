@@ -209,6 +209,7 @@ pub(crate) fn group<T>(
     }
     let mut result = Vec::new();
     while !remaining.is_empty() {
+        catallax_numbers::tick();
         let start = remaining
             .iter()
             .find_map(|edge| {
@@ -225,6 +226,7 @@ pub(crate) fn group<T>(
             checks: Vec::new(),
         };
         loop {
+            catallax_numbers::tick();
             if !remaining.remove(&current.0) {
                 return Err(refused("a tangent chain revisits an already consumed edge"));
             }

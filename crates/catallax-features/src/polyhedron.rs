@@ -102,6 +102,7 @@ impl ConvexCell {
                     };
                     let mut inside = true;
                     for face in &faces {
+                        catallax_numbers::tick();
                         if sign(&p.minus(&face.plane.origin).dot(&face.plane.normal), dec)?
                             == Sign::Positive
                         {
@@ -114,6 +115,7 @@ impl ConvexCell {
                     }
                     let mut duplicate = false;
                     for q in &points {
+                        catallax_numbers::tick();
                         if same(&p, q, dec)? {
                             duplicate = true;
                             break;
@@ -132,6 +134,7 @@ impl ConvexCell {
                 for c in &points[1..] {
                     let cross = b.minus(a).cross(&c.minus(a));
                     for d in &points[1..] {
+                        catallax_numbers::tick();
                         if sign(&cross.dot(&d.minus(a)), dec)? != Sign::Zero {
                             full_dimension = true;
                             break 'dimension;
@@ -177,6 +180,7 @@ impl ConvexCell {
             for i in 1..ids.len() {
                 let mut j = i;
                 while j > 0 {
+                    catallax_numbers::tick();
                     let a = &points[ids[j - 1]];
                     let b = &points[ids[j]];
                     let ha = half(a, dec)?;

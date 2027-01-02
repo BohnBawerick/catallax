@@ -546,9 +546,11 @@ fn trace(
                 x = raw[i] + ((r.from[i] + r.way * w - raw[i]) / w).round() * w;
             } else {
                 while r.way * (x - r.from[i]) < -slack {
+                    catallax_numbers::tick();
                     x += r.way * w;
                 }
                 while r.way * (x - r.from[i]) >= w - slack {
+                    catallax_numbers::tick();
                     x -= r.way * w;
                 }
             }
@@ -633,6 +635,7 @@ fn trace(
     let mut path = vec![(ends[0], first)];
     let mut ahead: Vec<f64> = times.into_iter().skip(1).rev().collect();
     while let Some(t) = ahead.pop() {
+        catallax_numbers::tick();
         let (from, seed) = path[path.len() - 1];
         let uv = read(t, seed);
         let even = [0.27, 0.382].into_iter().all(|s| {
@@ -929,6 +932,7 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
                         Trace::Line { o, .. } => o[axis] -= turns * period,
                         Trace::Fit(s) => {
                             for p in &mut s.controls {
+                                catallax_numbers::tick();
                                 p[axis] -= turns * period;
                             }
                         }
@@ -961,6 +965,7 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
                         Trace::Line { o, .. } => o[1] -= turns * turn,
                         Trace::Fit(s) => {
                             for p in &mut s.controls {
+                                catallax_numbers::tick();
                                 p[1] -= turns * turn;
                             }
                         }
@@ -1023,6 +1028,7 @@ fn moving(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
     };
     let mut k = 1;
     while nodes.len() > 2 && k < nodes.len() {
+        catallax_numbers::tick();
         if !same(nodes[k - 1], nodes[k]) {
             k += 1;
         } else if k + 1 == nodes.len() {
@@ -1054,6 +1060,7 @@ fn unstill(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
     };
     let mut k = 1;
     while nodes.len() > 2 && k < nodes.len() {
+        catallax_numbers::tick();
         if !still(&nodes[k - 1], &nodes[k]) {
             k += 1;
         } else if k + 1 < nodes.len() {
@@ -1245,6 +1252,7 @@ pub(crate) fn lumps(
             }
             for &a in &shells[i] {
                 for &b in &shells[j] {
+                    catallax_numbers::tick();
                     if !read.boxes[a].meets(&read.boxes[b]) {
                         continue;
                     }
@@ -1408,6 +1416,7 @@ fn from_poles(solid: &mut Solid) {
             e.range = [-high, -low];
             e.ends.reverse();
             for u in &mut solid.faces[i].loops.iter_mut().flatten() {
+                catallax_numbers::tick();
                 if u.edge == edge {
                     u.forward = !u.forward;
                 }
@@ -1612,6 +1621,7 @@ pub(crate) fn paths(
                 let still = d[axis].abs() <= 0.0;
                 let least = if still { 1e-9 } else { 1e-14 };
                 for t in e.range {
+                    catallax_numbers::tick();
                     let at = o[axis] + d[axis] * t;
                     let whole = (at / turn).round() * turn;
                     if (at - whole).abs() <= least * turn {
@@ -1649,6 +1659,7 @@ pub(crate) fn paths(
                             Trace::Line { o, .. } => o[axis] += turns * turn,
                             Trace::Fit(s) => {
                                 for p in &mut s.controls {
+                                    catallax_numbers::tick();
                                     p[axis] += turns * turn;
                                 }
                             }
@@ -1798,6 +1809,7 @@ pub(crate) fn paths(
                 });
                 let range = solid.edges[u.edge].range;
                 for (edge, path) in traces.iter_mut().flatten() {
+                    catallax_numbers::tick();
                     if *edge == u.edge {
                         path.move_end(range, low, by, written);
                     }
@@ -2067,6 +2079,7 @@ fn known(model: &Model, drawn: &Drawn, added: &Added, report: &MeasuredStepRepor
                 continue;
             };
             for ((u, path), coedge) in row.iter().zip(&paths[k]).zip(coedges) {
+                catallax_numbers::tick();
                 let at = |t| {
                     let [u, v] = path.at(t);
                     [u, v - lower]

@@ -348,6 +348,7 @@ pub(crate) fn refine_parts(
     let mut k = b + degree + r;
     for j in (0..=r).rev() {
         while x[j as usize] <= knots[i as usize] && i > a {
+            catallax_numbers::tick();
             q[(k - degree - 1) as usize] = points[(i - degree - 1) as usize];
             uq[k as usize] = knots[i as usize];
             k -= 1;
@@ -383,6 +384,7 @@ pub(crate) fn span_and_multiplicity(knots: &[f64], degree: usize, u: f64) -> (i6
     let mut count = 0;
     let mut k = span;
     while k >= 0 {
+        catallax_numbers::tick();
         let equal = u == knots[k as usize];
         k -= 1;
         if !equal {

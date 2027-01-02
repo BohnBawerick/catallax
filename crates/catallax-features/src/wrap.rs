@@ -519,6 +519,7 @@ fn fit(
     };
     let mut n = 2usize;
     loop {
+        catallax_numbers::tick();
         let width = 1.0 / n as f64;
         let mut nodes = Vec::with_capacity(n + 1);
         for i in 0..=n {
@@ -558,6 +559,7 @@ fn fit(
                 let mut square = q(0);
                 let mut elevated = q(0);
                 for a in k.saturating_sub(3)..=k.min(3) {
+                    catallax_numbers::tick();
                     let b = k - a;
                     let c = ratio(
                         (binomial(3, a) * binomial(3, b)) as usize,
@@ -596,11 +598,13 @@ fn fit(
                 }
                 rhs[j] = w * weight_at(*u) - known;
                 for (c, k) in (2..=4).enumerate() {
+                    catallax_numbers::tick();
                     matrix[j][c] = bernstein(6, k, *u);
                 }
             }
             let solved = solve(matrix, rhs);
             for (c, value) in solved.iter().enumerate() {
+                catallax_numbers::tick();
                 hk[2 + c] = round(*value)?;
             }
             // The check: the fitted point against the true one.
@@ -619,6 +623,7 @@ fn fit(
             }
             let start = if i == 0 { 0 } else { 1 };
             for k in start..=6 {
+                catallax_numbers::tick();
                 weight.push(wk[k].clone());
                 cosine.push(&q(2) - &wk[k]);
                 sine.push(&q(2) * &ek[k]);
@@ -660,6 +665,7 @@ fn solve(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> [f64; 3] {
         for r in c + 1..3 {
             let m = a[r][c] / a[c][c];
             for k in c..3 {
+                catallax_numbers::tick();
                 a[r][k] -= m * a[c][k];
             }
             b[r] -= m * b[c];
@@ -734,6 +740,7 @@ pub(crate) fn cylinder(
     // has a proved one-to-one projection.
     let mut attempt = 0;
     let plan = loop {
+        catallax_numbers::tick();
         match plan(
             model, profile, body, face, mode, height, tolerance, attempt, dec,
         ) {
@@ -1023,6 +1030,7 @@ fn plan(
                     .ceil()
                     .max(if segment.full { 2.0 } else { 1.0 }) as usize;
             for p in 0..parts {
+                catallax_numbers::tick();
                 spans.push((
                     si,
                     p as f64 / parts as f64,
@@ -1045,6 +1053,7 @@ fn plan(
         // axis its height.
         for _ in 0..2 {
             for k in 0..n {
+                catallax_numbers::tick();
                 let next = (k + 1) % n;
                 match spans[k].3 {
                     Some(Kind::Axial) => corners[next].0 = corners[k].0.clone(),
@@ -1621,6 +1630,7 @@ fn assemble(
             };
             let mut path = Vec::new();
             for c in coedges {
+                catallax_numbers::tick();
                 let use_ = model.coedge(c).clone();
                 match split.iter().find(|(ring, _, _)| *ring == use_.edge) {
                     Some((_, [near, far], _)) => {
@@ -1650,6 +1660,7 @@ fn assemble(
         for shell in &model.lump(*lump).shells.clone() {
             let mut list = Vec::new();
             for f in &model.shell(*shell).faces.clone() {
+                catallax_numbers::tick();
                 if *f == face {
                     list.extend(faces.iter().copied());
                 } else {

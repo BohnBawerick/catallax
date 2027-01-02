@@ -193,6 +193,7 @@ pub(crate) fn build(
         let mut at = start;
         let mut path = Vec::with_capacity(next.len());
         loop {
+            catallax_numbers::tick();
             let Some((end, edge, sense)) = next.remove(&at) else {
                 return Err(bad("the spherical normal fan does not close"));
             };

@@ -13,6 +13,7 @@ fn split(controls: &[RPoint3], t: &Rational) -> [Vec<RPoint3>; 2] {
     let mut left = vec![row[0].clone()];
     let mut right = vec![row.last().unwrap().clone()];
     while row.len() > 1 {
+        catallax_numbers::tick();
         row = row
             .windows(2)
             .map(|p| p[0].plus(&p[1].minus(&p[0]).scaled(t)))
@@ -36,6 +37,7 @@ fn parameter(
         .map(|v| RealPoly::constant(1, (v - station).into()))
         .collect();
     while row.len() > 1 {
+        catallax_numbers::tick();
         row = row
             .windows(2)
             .map(|p| &p[0] * &one_minus + &p[1] * &t)

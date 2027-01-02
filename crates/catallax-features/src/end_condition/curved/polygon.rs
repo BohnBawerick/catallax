@@ -149,6 +149,7 @@ impl Polygon {
             let mut k = (corners[(j + n - 1) % n] + 1) % authored_n;
             let mut contributions = Vec::new();
             loop {
+                catallax_numbers::tick();
                 contributions.extend(names[k].iter().cloned());
                 if k == i {
                     break;

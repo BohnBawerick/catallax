@@ -505,11 +505,13 @@ fn in_front(
     }
     let mut next = 0;
     while let Some(&face) = known.get(next) {
+        catallax_numbers::tick();
         next += 1;
         for u in over.solid.faces[face].loops.iter().flatten() {
             let e = &over.solid.edges[u.edge];
             let q = e.curve.point(e.middle());
             for (other, _) in &over.users[u.edge] {
+                catallax_numbers::tick();
                 if known.contains(other) {
                     continue;
                 }

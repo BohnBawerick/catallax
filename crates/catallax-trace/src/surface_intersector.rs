@@ -360,6 +360,7 @@ impl Intersector<'_> {
                     plane1.tolerance + plane2.tolerance,
                 ) * (1.0 + largest);
                 for (sample1, sample2) in plane1.samples.iter().zip(&plane2.samples) {
+                    catallax_numbers::tick();
                     let distance2 = plane2.normal.dot(*sample1 - plane2.base);
                     let distance1 = plane1.normal.dot(*sample2 - plane1.base);
                     if distance2 <= tolerance_sum || distance1 <= tolerance_sum {

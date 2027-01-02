@@ -44,6 +44,7 @@ fn clear(
         let squared = t.square() * wall.plane.normal.norm_squared();
         for opening in holes.polygons {
             for point in opening.vertices() {
+                catallax_numbers::tick();
                 if !outside_margin(&(-value(&wall.plane, point)), &squared, dec)? {
                     return Ok(false);
                 }
@@ -54,6 +55,7 @@ fn clear(
         for original in &opening.faces {
             if sign(&original.plane.normal.cross(axis).norm_squared(), dec)? == Sign::Zero {
                 for cap in holes.caps {
+                    catallax_numbers::tick();
                     if sign(&value(&original.plane, &cell.faces[cap].plane.origin), dec)?
                         == Sign::Positive
                     {
@@ -66,6 +68,7 @@ fn clear(
             let mut separated = false;
             let radius = &bore.cylinder.radius_sq.sqrt() + t;
             for wall in &opening.faces {
+                catallax_numbers::tick();
                 if sign(&wall.plane.normal.dot(axis), dec)? != Sign::Zero {
                     continue;
                 }
@@ -93,6 +96,7 @@ fn clear(
                         &t.square() * &(&Real::from_i64(4) * &wall.plane.normal.norm_squared());
                     let mut all = true;
                     for point in b.vertices() {
+                        catallax_numbers::tick();
                         all &= outside_margin(&value(&wall.plane, point), &squared, dec)?;
                     }
                     if all {
@@ -167,6 +171,7 @@ fn cycle(model: &Model, uses: Vec<(EdgeId, Sense)>) -> Result<Vec<(EdgeId, Sense
     let mut at = start;
     let mut result = Vec::with_capacity(next.len());
     loop {
+        catallax_numbers::tick();
         let Some((edge, sense, end)) = next.remove(&at) else {
             return Err(bad("a cavity cap wire is open"));
         };
@@ -218,6 +223,7 @@ fn opening(
     for face in &walls {
         for wire in &model.face(*face).loops {
             for (edge, sense) in path(model, *wire) {
+                catallax_numbers::tick();
                 uses.entry(edge).or_default().push(sense);
             }
         }

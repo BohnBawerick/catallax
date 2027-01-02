@@ -113,6 +113,7 @@ impl Solver {
                 }
                 a[i * n + k] = factor;
                 for j in k + 1..n {
+                    catallax_numbers::tick();
                     a[i * n + j] -= factor * a[k * n + j];
                 }
             }
@@ -322,6 +323,7 @@ impl Layout {
             let inside = |a: usize, b: usize| self.at[a] / 2.0 + self.at[b] / 2.0;
             let mut start = 0;
             while start < last {
+                catallax_numbers::tick();
                 let end = (start + 1..=last)
                     .find(|node| self.joins[*node] == Join::Break)
                     .expect("the last node ends a run");
@@ -764,6 +766,7 @@ fn certify_surface(
         } else if depth < CELL_DEPTH {
             for u in halves(cell[0]) {
                 for v in halves(cell[1]) {
+                    catallax_numbers::tick();
                     stack.push(([u, v], depth + 1));
                 }
             }
@@ -881,6 +884,7 @@ pub(super) fn fit_surface(
                 rows = vec![Vec::with_capacity(lv.conditions.len()); fitted.len()];
             }
             for (i, control) in fitted.into_iter().enumerate() {
+                catallax_numbers::tick();
                 rows[i].push(control);
             }
         }
@@ -903,6 +907,7 @@ pub(super) fn fit_surface(
         let mut whole = 0.0_f64;
         for (uu, u_node) in &cu {
             for (vv, v_node) in &cv {
+                catallax_numbers::tick();
                 let uv = [*uu, *vv];
                 let error = distance(fitted.point(uv), warp.map(source.point(uv)));
                 whole = whole.max(error);
@@ -1111,6 +1116,7 @@ pub(super) fn bend_extent(
         let quarter = |stack: &mut Vec<([I; 2], usize)>| {
             for a in halves(cell[0]) {
                 for b in halves(cell[1]) {
+                    catallax_numbers::tick();
                     stack.push(([a, b], depth + 1));
                 }
             }

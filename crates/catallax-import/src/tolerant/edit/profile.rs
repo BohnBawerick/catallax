@@ -118,6 +118,7 @@ impl Profile {
         stack.reverse();
         let mut out = Vec::new();
         while let Some((span, depth)) = stack.pop() {
+            catallax_numbers::tick();
             let net = pieces(curve, span)?;
             if net.is_empty() || net.iter().flatten().any(|c| c[3] <= 0.0) {
                 return None;

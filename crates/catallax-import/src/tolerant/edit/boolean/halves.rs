@@ -172,6 +172,7 @@ fn halves_of_lump(
     let mut group: Vec<usize> = (0..old.len()).collect();
     fn root(group: &mut [usize], mut i: usize) -> usize {
         while group[i] != i {
+            catallax_numbers::tick();
             group[i] = group[group[i]];
             i = group[i];
         }

@@ -234,6 +234,7 @@ fn chain(model: &Model, body: BodyId) -> Result<Option<(Frame, Vec<Span>)>, Refu
     };
     let mut ordered = vec![spans.swap_remove(first)];
     while !spans.is_empty() {
+        catallax_numbers::tick();
         let end = ordered.last().expect("one span").end().clone();
         let Some(next) = spans.iter().position(|s| *s.start() == end) else {
             return Ok(None);

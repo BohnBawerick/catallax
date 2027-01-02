@@ -267,6 +267,7 @@ impl Joined {
     fn root(&self, mut face: usize) -> (usize, bool) {
         let mut other = false;
         while self.parent[face] != face {
+            catallax_numbers::tick();
             other ^= self.other[face];
             face = self.parent[face];
         }
@@ -805,6 +806,7 @@ impl Lines<'_> {
                             return Ok(false);
                         }
                         for face in faces {
+                            catallax_numbers::tick();
                             met[face] = true;
                         }
                         shells.extend(known.into_keys());
@@ -932,6 +934,7 @@ impl Lines<'_> {
 /// is left of.
 fn narrowed(tables: &mut [Table], known: &mut BTreeMap<usize, bool>) -> Option<usize> {
     loop {
+        catallax_numbers::tick();
         let before = known.len();
         for table in tables.iter_mut() {
             table.rows.retain(|row| {
@@ -942,6 +945,7 @@ fn narrowed(tables: &mut [Table], known: &mut BTreeMap<usize, bool>) -> Option<u
                 return Some(table.face);
             };
             for (key, value) in first {
+                catallax_numbers::tick();
                 if rest.iter().all(|row| row.get(key) == Some(value)) {
                     known.insert(*key, *value);
                 }

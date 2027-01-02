@@ -48,6 +48,65 @@ struct State {
     // counter is its own and is never reported.
     worker: bool,
     ticks: u32,
+    // Steps of loops in binary64, which charge nothing (`crate::tick`), and
+    // how many of them the request may go.
+    steps: u64,
+    most_steps: u64,
+}
+
+/// The steps that go with one unit of an allowance, and the allowance below
+/// which no request has fewer. They end a loop that would never end. No request
+/// that builds anything comes near them.
+const STEPS: u64 = 1_000_000;
+const USUAL: u64 = 20_000_000;
+
+fn most_steps(limit: u64) -> u64 {
+    limit.max(USUAL).saturating_mul(STEPS)
+}
+
+/// What becomes of a request after another step.
+pub(crate) enum Step {
+    Go,
+    Spent,
+    Abandoned,
+}
+
+/// Counts `steps` more on this thread. They are in no charge and in no report, so that a
+/// binary64 value that is kept costs the same whoever asks for it first.
+pub(crate) fn step(steps: u64) -> Step {
+    ACTIVE.with(|slot| {
+        let Ok(mut active) = slot.try_borrow_mut() else {
+            return Step::Go;
+        };
+        let Some(state) = active.as_mut() else {
+            return Step::Go;
+        };
+        state.steps = state.steps.saturating_add(steps);
+        if state.steps > state.most_steps {
+            state.exhausted = true;
+            return Step::Spent;
+        }
+        if state.worker && crate::ahead::worker_tick() {
+            state.exhausted = true;
+            return Step::Abandoned;
+        }
+        Step::Go
+    })
+}
+
+/// Spends the allowance, so that the next charge refuses.
+pub(crate) fn spend() {
+    ACTIVE.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            state.exhausted = true;
+        }
+    });
+}
+
+/// The steps that the request on this thread has gone in loops that charge nothing.
+#[doc(hidden)]
+pub fn current_operation_steps() -> u64 {
+    ACTIVE.with(|slot| slot.borrow().as_ref().map_or(0, |state| state.steps))
 }
 
 #[derive(Clone)]
@@ -814,6 +873,8 @@ fn budget_scope<T>(limit: u64, worker: bool, run: impl FnOnce() -> T) -> (T, Ope
         reuse_enclosures: false,
         worker,
         ticks: 0,
+        steps: 0,
+        most_steps: most_steps(limit),
     });
     ROOT_PROOFS.with(|proofs| proofs.borrow_mut().clear());
     ROOT_LIST_PROOFS.with(|proofs| proofs.borrow_mut().clear());
@@ -854,11 +915,12 @@ struct Unreserved {
     refunded: u64,
     // The item's wrapping count (`uncharged`), not its floored report.
     uncharged: u64,
+    steps: u64,
 }
 
 impl Drop for Unreserved {
     fn drop(&mut self) {
-        if self.refunded == 0 && self.uncharged == 0 {
+        if self.refunded == 0 && self.uncharged == 0 && self.steps == 0 {
             return;
         }
         // A record can be dropped while its thread unwinds or ends.
@@ -869,6 +931,7 @@ impl Drop for Unreserved {
             {
                 state.refunded = state.refunded.saturating_add(self.refunded);
                 state.uncharged = state.uncharged.wrapping_add(self.uncharged);
+                state.steps = state.steps.saturating_add(self.steps);
             }
         });
     }
@@ -896,6 +959,8 @@ impl OperationTask {
                         // in an attempt its request has open.
                         attempt: None,
                         soft: None,
+                        steps: 0,
+                        most_steps: state.most_steps.saturating_sub(state.steps),
                         ..state.clone()
                     }
                 })
@@ -932,6 +997,7 @@ impl OperationTask {
                     request: None,
                     refunded: 0,
                     uncharged: 0,
+                    steps: 0,
                 },
             };
         };
@@ -958,13 +1024,13 @@ impl OperationTask {
                 RESERVATIONS.with(|slot| *slot.borrow_mut() = self.0.take());
             }
         }
-        let ((value, reservations, uncharged), work) = OperationAllowance { limit: state.limit }
-            .run(|| {
+        let ((value, reservations, uncharged, steps), work) =
+            OperationAllowance { limit: state.limit }.run(|| {
                 install(state);
                 let _restore = Restore(RESERVATIONS.with(|slot| slot.replace(Some(Vec::new()))));
                 let value = run();
                 let reservations = RESERVATIONS.with(|slot| slot.take().unwrap());
-                (value, reservations, uncharged())
+                (value, reservations, uncharged(), current_operation_steps())
             });
         RecordedWork {
             value,
@@ -975,6 +1041,7 @@ impl OperationTask {
                 request: Some(request),
                 refunded: work.refunded,
                 uncharged,
+                steps,
             },
         }
     }
@@ -1262,14 +1329,17 @@ pub(crate) fn charge(units: u64) -> bool {
         }
     });
     resolve_pending_cap(units);
+    let over = crate::stop::over();
     #[cfg(feature = "work-span")]
     let mut advanced = false;
     let exhausted = ACTIVE.with(|slot| {
         let mut active = slot.borrow_mut();
         let Some(state) = active.as_mut() else {
-            return false;
+            return over;
         };
-        if state.aborted.load(AtomicOrdering::Acquire) {
+        if over {
+            state.exhausted = true;
+        } else if state.aborted.load(AtomicOrdering::Acquire) {
             state.used = state.limit;
             state.exhausted = true;
         } else if units > state.limit.saturating_sub(state.used) {
@@ -1495,6 +1565,8 @@ pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
         limit: u64,
         attempt: Option<u64>,
         soft: Option<u64>,
+        steps: u64,
+        most_steps: u64,
     }
     // What the fill found, put back when it leaves by any way.
     struct Found {
@@ -1518,6 +1590,8 @@ pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
                         state.limit = found.limit;
                         state.attempt = found.attempt;
                         state.soft = found.soft;
+                        state.steps = found.steps;
+                        state.most_steps = found.most_steps;
                     }
                 });
             }
@@ -1567,8 +1641,11 @@ pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
                     limit: state.limit,
                     attempt: state.attempt,
                     soft: state.soft,
+                    steps: state.steps,
+                    most_steps: state.most_steps,
                 };
                 state.exhausted = false;
+                state.most_steps = u64::MAX;
                 state.limit = u64::MAX;
                 state.attempt = None;
                 state.soft = None;
@@ -1602,6 +1679,15 @@ pub(crate) fn affordable(units: u64) -> bool {
 /// Whether this thread is a worker running a loop item ahead of the writer.
 pub(crate) fn worker() -> bool {
     ACTIVE.with(|slot| slot.borrow().as_ref().is_some_and(|state| state.worker))
+}
+
+/// The steps that the request may still go, for its workers.
+pub(crate) fn steps_left() -> u64 {
+    ACTIVE.with(|slot| {
+        slot.borrow().as_ref().map_or(u64::MAX, |state| {
+            state.most_steps.saturating_sub(state.steps)
+        })
+    })
 }
 
 /// The request's standing preferences, for its workers to copy.
@@ -1649,7 +1735,12 @@ impl Proofs {
 
 /// Gives a worker thread its own counter for one item, and proof caches of
 /// its own that start as the writer's root proofs.
-pub(crate) fn enter_worker(reduced_angle_series: bool, reuse_enclosures: bool, proofs: &Proofs) {
+pub(crate) fn enter_worker(
+    reduced_angle_series: bool,
+    reuse_enclosures: bool,
+    most_steps: u64,
+    proofs: &Proofs,
+) {
     install(State {
         request: NEXT_REQUEST.fetch_add(1, AtomicOrdering::Relaxed),
         aborted: Arc::new(AtomicBool::new(false)),
@@ -1664,6 +1755,8 @@ pub(crate) fn enter_worker(reduced_angle_series: bool, reuse_enclosures: bool, p
         reuse_enclosures,
         worker: true,
         ticks: 0,
+        steps: 0,
+        most_steps,
     });
     clear_proofs();
     ROOT_PROOFS.with(|slot| *slot.borrow_mut() = proofs.roots.clone());

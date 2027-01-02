@@ -377,6 +377,7 @@ fn cut_face(
             // The side of the meridian on which the boundary arrives and leaves.
             let mut sides = Vec::with_capacity(2);
             for half in &halves {
+                catallax_numbers::tick();
                 let [from, to] = ends(model, *half).expect("checked");
                 let toward = if to == vertex {
                     directions(model, *half)?[1].scaled(&Real::from_i64(-1))
@@ -403,6 +404,7 @@ fn cut_face(
         for crossing in crossings {
             let mut index = sorted.len();
             for (i, other) in sorted.iter().enumerate() {
+                catallax_numbers::tick();
                 match order(&crossing.height, &other.height, dec)? {
                     std::cmp::Ordering::Less => {
                         index = i;
@@ -437,6 +439,7 @@ fn cut_face(
                 GeomKey::Surface(definition.surface),
             );
             for end in [pair[0].vertex, pair[1].vertex] {
+                catallax_numbers::tick();
                 let point = model.vertex(end).point;
                 incident(model, GeomKey::Point(point), GeomKey::Curve(curve));
             }
@@ -547,6 +550,7 @@ fn cut_face(
         let mut cut = false;
         let mut at = seed;
         while !visited[at] {
+            catallax_numbers::tick();
             visited[at] = true;
             cut |= at >= boundary;
             walk.push(model.add_coedge(Coedge {
@@ -629,6 +633,7 @@ pub(super) fn split(model: &mut Model, body: BodyId, dec: &mut Decider) -> Resul
                             [arcs[1], arcs[0]]
                         };
                         for edge in arcs {
+                            catallax_numbers::tick();
                             walk.push(model.add_coedge(Coedge {
                                 edge,
                                 sense: coedge.sense,

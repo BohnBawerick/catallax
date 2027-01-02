@@ -903,6 +903,7 @@ impl SolverHooks for CurveCurveHooks<'_> {
         let mut added = false;
         let mut i = 0;
         while i < guesses.len() {
+            catallax_numbers::tick();
             let (guess1, guess2) = guesses[i];
             let found = local_curve_intersect(
                 curve1,
@@ -1267,6 +1268,7 @@ pub(crate) fn global_coincidence_check_with_drop(
                 )?
             };
             for solution in part.solutions.as_slice() {
+                catallax_numbers::tick();
                 let skip = if split_other {
                     across_closed_seam(solution, this, interval, other, other_interval, true)
                 } else {
@@ -1506,6 +1508,7 @@ fn classify_range(
     let mut step = 1.0 / 16.0001;
     let mut ii = 1;
     while !done && step < 1.0 {
+        catallax_numbers::tick();
         let tgt = if ii > 1 { 2 } else { 1 };
         let t1 = start[0] + step * delta[0];
         let t2 = start[1] + step * delta[1];
@@ -2022,6 +2025,7 @@ fn combine(
         let mut kept: Vec<Solution> = Vec::new();
         let mut ii = 0;
         while ii < items.len() {
+            catallax_numbers::tick();
             if cull[ii] {
                 if items[ii].kind == SolutionType::RangeOfValues {
                     let (start, finish) = (items[ii].start.value, items[ii].end.value);

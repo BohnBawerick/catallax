@@ -334,6 +334,7 @@ fn thin_walled(surface: &FormSurface) -> bool {
                 let at = |i: usize, j: usize| sub(grid[i * (STEPS + 1) + j], middle);
                 let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
                 for [a, b, c] in [[a, b, c], [a, c, d]] {
+                    catallax_numbers::tick();
                     six_volumes += dot(a, cross(b, c));
                     two_areas += length(cross(sub(b, a), sub(c, a)));
                 }

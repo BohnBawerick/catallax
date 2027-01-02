@@ -400,6 +400,7 @@ fn lay_and_build(
                 vec![None; steps.len()]
             };
             for step in &steps {
+                catallax_numbers::tick();
                 if let Some(span) = &mut spans[step.edge] {
                     span.off = span.off.max(off);
                 }
@@ -667,6 +668,7 @@ impl Filled {
                 }
                 let mut uses = Vec::with_capacity(ring.len());
                 for own in ring {
+                    catallax_numbers::tick();
                     let Coedge { edge, sense } = *old.coedge(*own);
                     let (curve, range) = part_of(old, edge, dec)?;
                     uses.push(LoopEdge {
@@ -677,6 +679,7 @@ impl Filled {
                 }
                 let found = follow(surface, [None; 2], &uses, face.sense == Sense::Same, dec)?;
                 for (own, (gap, places, copy)) in ring.iter().zip(found) {
+                    catallax_numbers::tick();
                     let widest = gaps.entry(old.coedge(*own).edge).or_default();
                     *widest = (widest.0.max(gap), widest.1 + places);
                     copies.extend(copy.map(|copy| (*own, copy)));
@@ -750,6 +753,7 @@ impl Filled {
                 for id in &old.shell(*shell).faces {
                     let mut face = old.face(*id).clone();
                     for ring in &mut face.loops {
+                        catallax_numbers::tick();
                         let copy = match old.loop_(*ring) {
                             Loop::Vertex(corner) => Loop::Vertex(vertices[corner]),
                             Loop::Coedges(uses) => {
@@ -986,6 +990,7 @@ fn faces_of(
                     Ring::Edges(steps, copies) => {
                         let mut uses = Vec::with_capacity(steps.len());
                         for (step, copy) in steps.iter().zip(copies) {
+                            catallax_numbers::tick();
                             let coedge = Coedge {
                                 edge: edges[step.edge].expect("a used edge"),
                                 sense: sense(step.forward),

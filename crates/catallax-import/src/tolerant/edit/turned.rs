@@ -530,6 +530,7 @@ fn meets_itself(
     stack.reverse();
     let mut bits: Vec<Bit> = Vec::new();
     while let Some(bit) = stack.pop() {
+        catallax_numbers::tick();
         let long = bit.range[1] - bit.range[0];
         if bit.ways[1] - bit.ways[0] > TURN && long > 1e-9 * whole && bits.len() < BITS {
             let [a, b] = halves(bit.range);
@@ -556,6 +557,7 @@ fn meets_itself(
         for other in &bits[last + 1..] {
             let mut pairs = vec![(bits[i], *other)];
             while let Some((a, b)) = pairs.pop() {
+                catallax_numbers::tick();
                 if !a.meets(&b) {
                     continue;
                 }

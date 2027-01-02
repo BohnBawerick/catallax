@@ -110,6 +110,7 @@ pub(crate) fn find_span(knots: &[f64], degree: usize, u: f64, from_left: bool) -
     if u >= a[m] {
         let mut i = m - 1;
         while i > 0 && a[i + 1] < a[i] + 1e-12 {
+            catallax_numbers::tick();
             i -= 1;
         }
         return i + degree;
@@ -117,6 +118,7 @@ pub(crate) fn find_span(knots: &[f64], degree: usize, u: f64, from_left: bool) -
     if u <= a[0] {
         let mut i = 0;
         while i < m - 1 && a[i + 1] < a[i] + 1e-12 {
+            catallax_numbers::tick();
             i += 1;
         }
         return i + degree;
@@ -124,6 +126,7 @@ pub(crate) fn find_span(knots: &[f64], degree: usize, u: f64, from_left: bool) -
     let (mut low, mut high) = (0, m);
     let mut mid = (low + high) / 2;
     loop {
+        catallax_numbers::tick();
         let outside = if from_left {
             u <= a[mid] || u > a[mid + 1]
         } else {
@@ -351,6 +354,7 @@ impl BSplineCurve {
                 let mut left = vec![row[0]];
                 let mut right = vec![row[row.len() - 1]];
                 while row.len() > 1 {
+                    catallax_numbers::tick();
                     row = row.windows(2).map(|p| average(p[0], p[1])).collect();
                     left.push(row[0]);
                     right.push(row[row.len() - 1]);
@@ -391,6 +395,7 @@ impl BSplineCurve {
                 for j in i + 1..samples - 1 {
                     let p1 = self.points[j * step].euclidean();
                     for k in j + 1..samples {
+                        catallax_numbers::tick();
                         let p2 = self.points[k * step].euclidean();
                         let cross = triangle_area_squared(p0, p1, p2);
                         if cross > max_cross {
@@ -561,6 +566,7 @@ impl BSplineCurve {
                 for k in 0..=derivatives {
                     let mut value = w * ordinary[k][i];
                     for j in 1..=k {
+                        catallax_numbers::tick();
                         value -= binomial(k, j) * denominator[j] * basis[k - j][i];
                     }
                     basis[k][i] = value / denominator[0];
@@ -754,6 +760,7 @@ impl BSplineSurface {
             let mut points = vec![self.points[0]; counts[0] * counts[1]];
             for j in 0..self.counts[other] {
                 for i in 0..size {
+                    catallax_numbers::tick();
                     let index = if axis == 0 {
                         i * counts[1] + j
                     } else {
@@ -816,6 +823,7 @@ impl BSplineSurface {
                 for i in 1..=degree - multiplicity {
                     let a = span - degree + i;
                     for k in 0..=degree - i - multiplicity {
+                        catallax_numbers::tick();
                         let alpha =
                             (parameter - knots[a + k]) / (knots[span + k + 1] - knots[a + k]);
                         row[k] = combine(alpha, row[k + 1], 1.0 - alpha, row[k]);
@@ -1139,6 +1147,7 @@ pub(crate) fn basis_derivatives(
             let j1 = if rk >= -1 { 1 } else { -rk };
             let j2 = if (r - 1) <= pk { k - 1 } else { p - r };
             for j in j1..=j2 {
+                catallax_numbers::tick();
                 let col = (rk + j) as usize;
                 if ndu[row][col].abs() <= d_knot_tol {
                     return Err(Fault::Degenerate);
@@ -1231,6 +1240,7 @@ impl BSplineSurface {
                 let mut line_vec = at(fixed, high[axis]) - line_point;
                 let mut try_index = high[axis] - 1;
                 while line_vec.length_squared() < 1e-24 {
+                    catallax_numbers::tick();
                     line_vec = at(fixed, try_index) - line_point;
                     if try_index == 0 {
                         break;
@@ -1247,6 +1257,7 @@ impl BSplineSurface {
                     result.bounding_box.add_point(current);
                 }
                 for i in start[axis] + 1..=high[axis] {
+                    catallax_numbers::tick();
                     let next = at(fixed, i);
                     if axis == 1 {
                         result.bounding_box.add_point(next);
@@ -1311,6 +1322,7 @@ impl BSplineSurface {
             }
             let mut jj = 0;
             while jj <= j_max {
+                catallax_numbers::tick();
                 // ignore repeated control points on singular boundaries
                 let mut degenerate = false;
                 if jj == 0 || jj == j_max {
@@ -1322,6 +1334,7 @@ impl BSplineSurface {
                     };
                     let mut kk = 0;
                     while kk <= row_length {
+                        catallax_numbers::tick();
                         bbox.add_point(at(ki, kj).euclidean());
                         if kk == 1 {
                             degenerate = bbox.is_point_sized(tolerance);

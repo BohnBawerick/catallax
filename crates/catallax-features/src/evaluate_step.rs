@@ -44,6 +44,7 @@ impl Records {
         let mut set = 0;
         let mut i = 0;
         while i < records.len() {
+            catallax_numbers::tick();
             set |= 1 << records[i] as u8;
             i += 1;
         }

@@ -316,6 +316,7 @@ fn convex(model: &Model, body: BodyId, dec: &mut Decider) -> Result<ConvexCell, 
                 return Err(bad("a convex planar face needs a polygonal boundary"));
             };
             for coedge in coedges {
+                catallax_numbers::tick();
                 let edge = model.edge(model.coedge(*coedge).edge);
                 if !matches!(
                     model.geom().curve(edge.curve),

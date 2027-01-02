@@ -52,7 +52,6 @@ use std::{
     hash::{Hash, Hasher},
     num::NonZeroUsize,
     ops::ControlFlow,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -1233,6 +1232,8 @@ pub struct Helpers {
     stopped: Arc<AtomicBool>,
     proofs: crate::operation::Proofs,
     roots: Arc<SharedRoots>,
+    limits: crate::Limits,
+    steps: u64,
 }
 
 impl Helpers {
@@ -1256,6 +1257,8 @@ impl Helpers {
             stopped: Arc::new(AtomicBool::new(false)),
             proofs: crate::operation::proofs(),
             roots: Arc::default(),
+            limits: crate::Limits::here(),
+            steps: crate::operation::steps_left(),
         })
     }
 
@@ -1284,6 +1287,11 @@ impl Helpers {
     /// caches of its own and a decider with the writer's policy. Nothing it
     /// charges reaches the writer except through [`record`].
     pub fn run<T>(&self, work: impl FnOnce(&mut Decider) -> T) -> T {
+        self.limits.run(|| self.run_within(work))
+    }
+
+    // [`Self::run`] under the limits that this thread has already.
+    fn run_within<T>(&self, work: impl FnOnce(&mut Decider) -> T) -> T {
         struct Leave;
         impl Drop for Leave {
             fn drop(&mut self) {
@@ -1305,6 +1313,7 @@ impl Helpers {
         crate::operation::enter_worker(
             self.reduced_angle_series,
             self.reuse_enclosures,
+            self.steps,
             &self.proofs,
         );
         STOPPED.with(|stopped| *stopped.borrow_mut() = Some(self.stopped.clone()));
@@ -1379,15 +1388,15 @@ pub fn scoped_in_order<T: Send, B>(
                 .spawn_scoped(scope, move || {
                     // Abandon the item and this helper's caches on unwind.
                     // The writer retries the item with its own decider.
-                    let _ = catch_unwind(AssertUnwindSafe(|| {
-                        helpers.run(|dec| {
+                    let _ = helpers.limits.catch(|| {
+                        helpers.run_within(|dec| {
                             while !helpers.stopped() {
                                 let Some(index) = slot.claim() else { break };
                                 let (value, charges) = record(|| evaluate(index, dec));
                                 slot.complete(charges.map(|charges| Box::new((value, charges))));
                             }
                         });
-                    }));
+                    });
                 });
             if spawned.is_err() {
                 break;
@@ -1467,7 +1476,7 @@ pub fn scoped_tasks<T: Send, E: From<Refusal>>(
         let _stop = Stop(&open);
         let (done, results) = std::sync::mpsc::channel();
         for _ in 0..threads().min(count) {
-            let (done, open, run) = (done.clone(), &open, &run);
+            let (done, open, run, helpers) = (done.clone(), &open, &run, &helpers);
             let spawned = std::thread::Builder::new()
                 .name("catallax-tasks".into())
                 .stack_size(helpers.stack_size())
@@ -1475,7 +1484,9 @@ pub fn scoped_tasks<T: Send, E: From<Refusal>>(
                     loop {
                         let next = lock(open).next();
                         let Some((index, task)) = next else { break };
-                        if done.send((index, run(index, task))).is_err() {
+                        // What it unwinds with goes on at its turn on the caller's thread.
+                        let value = helpers.limits.catch(|| run(index, task));
+                        if done.send((index, value)).is_err() {
                             break;
                         }
                     }
@@ -1502,6 +1513,7 @@ pub fn scoped_tasks<T: Send, E: From<Refusal>>(
                     }
                 };
             };
+            let recorded = recorded.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             consume(index, recorded.commit()?, dec)?;
         }
         Ok(())
@@ -1636,6 +1648,9 @@ struct Job {
     proofs: crate::operation::Proofs,
     /// Cold root proofs of this loop's workers.
     roots: Arc<SharedRoots>,
+    /// The writer's own, and the steps it may still go.
+    limits: crate::Limits,
+    steps: u64,
     /// Items workers have finished or will never start.
     finished: Mutex<usize>,
     all_finished: Condvar,
@@ -1801,7 +1816,12 @@ fn run_item(job: &Arc<Job>, index: usize) {
             crate::operation::leave_worker();
         }
     }
-    crate::operation::enter_worker(job.reduced_angle_series, job.reuse_enclosures, &job.proofs);
+    crate::operation::enter_worker(
+        job.reduced_angle_series,
+        job.reuse_enclosures,
+        job.steps,
+        &job.proofs,
+    );
     ITEM.with(|item| *item.borrow_mut() = Some((job.clone(), index)));
     WORKER.with(|worker| {
         *worker.borrow_mut() = Some(Worker {
@@ -1819,9 +1839,7 @@ fn run_item(job: &Arc<Job>, index: usize) {
     let mut dec = Decider::new(job.policy);
     dec.set_deadline(job.deadline);
     // A panic in an item run ahead is the writer's to meet, if it is real.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        (job.body)(index, &mut dec);
-    }));
+    let _ = job.limits.catch(|| (job.body)(index, &mut dec));
 }
 
 /// One loop's place in the source. It remembers how long the loop's recent
@@ -1959,6 +1977,8 @@ impl RunAhead {
             tables,
             proofs: crate::operation::proofs(),
             roots: Arc::default(),
+            limits: crate::Limits::here(),
+            steps: crate::operation::steps_left(),
             finished: Mutex::new(index + 1),
             all_finished: Condvar::new(),
         });
@@ -2303,6 +2323,8 @@ impl<T: Send + Sync + 'static> ValuesAhead<T> {
             tables: Vec::new(),
             proofs: crate::operation::proofs(),
             roots: Arc::default(),
+            limits: crate::Limits::here(),
+            steps: crate::operation::steps_left(),
             finished: Mutex::new(index + 1),
             all_finished: Condvar::new(),
         });

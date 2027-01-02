@@ -432,6 +432,7 @@ impl Fan {
                     return Ok(None);
                 };
                 for coedge in uses {
+                    catallax_numbers::tick();
                     let coedge = model.coedge(*coedge);
                     faces
                         .entry(coedge.edge)
@@ -779,6 +780,7 @@ fn sampled(f: impl Fn(f64) -> Option<(V, V)>) -> Option<Samples> {
     };
     let mut spans = SPANS;
     loop {
+        catallax_numbers::tick();
         let width = 1.0 / spans as f64;
         let mut points = Vec::with_capacity(spans + 1);
         let mut slopes = Vec::with_capacity(spans + 1);
@@ -843,6 +845,7 @@ fn by_length(f: impl Fn(f64) -> Option<(V, V)>) -> Option<impl Fn(f64) -> Option
     let mut table = vec![(0.0, 0.0)];
     let mut total = 0.0;
     while let Some((a, b, whole, before, depth)) = pending.pop() {
+        catallax_numbers::tick();
         let middle = 0.5 * (a + b);
         let (left, right) = (piece(&f, a, middle)?, piece(&f, middle, b)?);
         if !(left + right).is_finite() || table.len() > MOST {
@@ -1912,6 +1915,7 @@ fn construct(
             // (new edge, sense, the old vertex this use ends at)
             let mut mapped = Vec::with_capacity(uses.len());
             for coedge in uses {
+                catallax_numbers::tick();
                 let coedge = model.coedge(coedge).clone();
                 let old_ends = ends_of(model, coedge.edge);
                 let leaves = old_ends[usize::from(coedge.sense == Sense::Same)];
@@ -1943,6 +1947,7 @@ fn construct(
                     .get(&(old, leaves))
                     .ok_or_else(|| bad("a rebuilt boundary has a gap no junction closes"))?;
                 for (edge, sense) in walk(scratch.model, path, here, there)? {
+                    catallax_numbers::tick();
                     coedges.push(scratch.model.add_coedge(Coedge { edge, sense }));
                 }
             }

@@ -320,6 +320,7 @@ impl Cut {
             let mut closed = Vec::with_capacity(row.len() + 1);
             let mut uses = std::mem::take(row).into_iter().peekable();
             while let Some(own) = uses.next() {
+                catallax_numbers::tick();
                 let from = walked(&self.edit, own.used.edge, own.used.sense)[1];
                 let (to, next_uv) = match uses.peek() {
                     Some(next) => (

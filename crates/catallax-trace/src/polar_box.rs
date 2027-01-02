@@ -497,6 +497,7 @@ pub fn surface_polar_box(
             .into_iter()
             .flatten()
             {
+                catallax_numbers::tick();
                 if let Some(dv0) = dv0 {
                     add(&mut polar, &mut trial, du.cross(dv0));
                 }
@@ -530,6 +531,7 @@ impl<'a> PolarBoxes<'a> {
         let mut parents = vec![None; count];
         let mut stack = vec![cache.top];
         while let Some(id) = stack.pop() {
+            catallax_numbers::tick();
             if let Some([a, b]) = cache.trees.get(id).and_then(|n| n.children) {
                 parents[a.0 as usize] = Some(id.0 as usize);
                 parents[b.0 as usize] = Some(id.0 as usize);
@@ -554,6 +556,7 @@ impl<'a> PolarBoxes<'a> {
         let mut start: Option<PolarBox> = None;
         let mut cursor = self.parents[id];
         while let Some(parent) = cursor {
+            catallax_numbers::tick();
             if let Some(found) = self.boxes[parent] {
                 start = Some(found);
                 break;
@@ -571,6 +574,7 @@ impl<'a> PolarBoxes<'a> {
             }
         };
         while let Some(node) = chain.pop() {
+            catallax_numbers::tick();
             let guess = (last.state != PolarState::Unbounded).then_some(last);
             let built = surface_polar_box(self.surface, self.domain(node), guess.as_ref());
             self.boxes[node] = Some(built);

@@ -283,6 +283,7 @@ impl SolverHooks for LineSurfaceHooks<'_> {
         let mut unit = self.vector;
         let mut i = 0;
         while i < uv_guesses.len() {
+            catallax_numbers::tick();
             let found = local_curve_intersect(
                 surface,
                 uv_domain,
@@ -418,6 +419,7 @@ impl SolverHooks for LineSurfaceHooks<'_> {
                 };
                 let mut coincident = false;
                 for solution in &found {
+                    catallax_numbers::tick();
                     if solution.kind == SolutionType::RangeOfValues {
                         coincident = true;
                         solver.add_sorted_solution(
@@ -652,8 +654,10 @@ pub fn global_line_intersect(
     ];
     let mut ii = 0;
     while ii < solutions.len() {
+        catallax_numbers::tick();
         let mut jj = ii + 1;
         while jj < solutions.len() {
+            catallax_numbers::tick();
             let (a, b) = (&solutions[ii], &solutions[jj]);
             let mut same = a.kind == b.kind;
             for k in 0..3 {
@@ -754,6 +758,7 @@ pub fn global_line_intersect(
     let mut processed = 0;
     let mut ii = 1;
     while ii < solutions.len() {
+        catallax_numbers::tick();
         let last_end = if solutions[processed].kind == SolutionType::RangeOfValues {
             solutions[processed].end
         } else {

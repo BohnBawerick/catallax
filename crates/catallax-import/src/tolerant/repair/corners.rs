@@ -55,6 +55,7 @@ pub(super) fn place(
             dec.charge_work(1)?;
             let edge = &body.edges[usage.edge];
             for vertex in edge.vertices {
+                catallax_numbers::tick();
                 let (faces, straight) = &mut at[vertex];
                 if faces.last().is_none_or(|(last, _)| *last != index) {
                     faces.push((index, &face.surface));

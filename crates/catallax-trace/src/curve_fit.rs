@@ -209,6 +209,7 @@ impl Band {
                 let low = 0.max(j - half);
                 let mut sum = 0.0;
                 for k in low..i {
+                    catallax_numbers::tick();
                     sum += self.at(i as usize, k - i + half) * self.at(k as usize, j - k + half);
                 }
                 let slot = self.slot(i as usize, j - i + half)?;
@@ -218,6 +219,7 @@ impl Band {
                 let low = 0.max(j - half);
                 let mut sum = 0.0;
                 for k in low..i {
+                    catallax_numbers::tick();
                     sum += self.at(j as usize, k - j + half) * self.at(k as usize, i - k + half);
                 }
                 if self.at(i as usize, half).abs() < LU_PIVOT_TOLERANCE {
@@ -672,6 +674,7 @@ fn approximate_derivatives(
         for j in 0.max(i - pi)..=nd.min(i + pi) {
             let (iu, ju) = (i as usize, j as usize);
             for kk in first[iu].max(first[ju])..=last[iu].min(last[ju]) {
+                catallax_numbers::tick();
                 let ik = index[kk as usize];
                 let value = normal.at(iu, j - i + half) + a.get(kk, i - ik)? * a.get(kk, j - ik)?;
                 normal.set(iu, j - i + half, value)?;
@@ -743,11 +746,13 @@ fn rotated_least_squares(
             continue;
         };
         while column < unknowns {
+            catallax_numbers::tick();
             if row[0] != 0.0 {
                 let diagonal = triangle[column * width];
                 let length = diagonal.hypot(row[0]);
                 let (cos, sin) = (diagonal / length, row[0] / length);
                 for offset in 0..width {
+                    catallax_numbers::tick();
                     let old = triangle[column * width + offset];
                     triangle[column * width + offset] = cos * old + sin * row[offset];
                     row[offset] = cos * row[offset] - sin * old;
@@ -1218,6 +1223,7 @@ fn count_search(
     let mut count = p + 1;
     let mut passed = None;
     loop {
+        catallax_numbers::tick();
         let candidate = fit(count);
         if let Some(candidate) = &candidate
             && best.as_ref().is_none_or(|old| candidate.bound < old.bound)
@@ -1238,6 +1244,7 @@ fn count_search(
     }
     let (mut count, mut within) = passed?;
     while count - failed > 1 {
+        catallax_numbers::tick();
         let middle = failed + (count - failed) / 2;
         match fit(middle) {
             Some(candidate) if candidate.bound <= tolerance => {

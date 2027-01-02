@@ -657,6 +657,7 @@ impl Intersector<'_> {
                 for one in ones {
                     for two in twos {
                         for (t, _, _) in one.intersect_conic(two, EFF_ZERO_SQRT * 100.0) {
+                            catallax_numbers::tick();
                             let p = one.evaluate_point(t);
                             let mut p = Vector3::new(p.x, p.y, 0.0);
                             p.unitize()?;
@@ -1827,6 +1828,7 @@ impl Tracer {
             Ok(())
         };
         loop {
+            catallax_numbers::tick();
             // Fix WR-76: a tangent curve traced from its other end that has
             // run onto the free end of a found curve is that same curve,
             // whose earlier trace stopped part way. The two traces meet
@@ -1860,6 +1862,7 @@ impl Tracer {
             }
             let mut decreased = false;
             while !outcome.good {
+                catallax_numbers::tick();
                 step /= 1.5;
                 if step < EFF_ZERO * 100.0 {
                     break;
@@ -1905,6 +1908,7 @@ impl Tracer {
             {
                 let mut last_parameter = next.curve_parameter;
                 while outcome.good && !outcome.clipped {
+                    catallax_numbers::tick();
                     step *= 1.5;
                     outcome = match self.next_point(intersector, &mut last, step, &mut next) {
                         Ok(outcome) => outcome,
@@ -2525,6 +2529,7 @@ impl Intersector<'_> {
                 let mut delta = if side == 0 { stride } else { -stride };
                 let mut ii = 1usize;
                 loop {
+                    catallax_numbers::tick();
                     let tgt = if ii > 1 { 2 } else { 1 };
                     inside[tgt] = false;
                     let uv0 = point.uv[s] + delta * point.uv_deriv[s];
@@ -3061,6 +3066,7 @@ impl Tracer {
                     }
                 };
                 for found in solutions.as_slice() {
+                    catallax_numbers::tick();
                     let mut solution = *found;
                     if solution.kind == crate::solution::SolutionType::RangeOfValues {
                         let size = solution.end.parameters[0] - solution.start.parameters[0];

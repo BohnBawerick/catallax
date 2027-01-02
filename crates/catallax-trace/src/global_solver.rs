@@ -623,6 +623,7 @@ impl<'a> GlobalSolver<'a> {
     ) -> Result<(), SolverRefusal> {
         let mut pending = vec![start];
         while let Some(branch) = pending.pop() {
+            catallax_numbers::tick();
             crate::surface_work::checkpoint(crate::surface_work::Kind::Search, 1)?;
             if !hooks.branch_may_contain_answers(self, &branch)? {
                 continue;
@@ -652,6 +653,7 @@ impl<'a> GlobalSolver<'a> {
             SolverOperation::Intersect | SolverOperation::IntersectionTest => {
                 let mut i = 0;
                 while i + 1 < self.num_trees {
+                    catallax_numbers::tick();
                     let mut grown = self.bbox(branch, i)?;
                     grown.expand_absolute(tolerance);
                     for j in i + 1..self.num_trees {
@@ -1202,6 +1204,7 @@ impl<'a> GlobalSolver<'a> {
         let mut insertion_index = self.solutions.len();
         let mut ii = 0;
         while ii < self.solutions.len() {
+            catallax_numbers::tick();
             let test = self.solutions[ii];
             let (pair, preferred) = hooks.identical_solutions(self.objects, solution, &test);
             if pair == SolutionPair::Identical {
@@ -1325,11 +1328,14 @@ impl<'a> GlobalSolver<'a> {
         // sequential, so every pair is tried.
         let mut done = false;
         while !done && self.solutions.len() < 100 && !self.solutions.is_empty() {
+            catallax_numbers::tick();
             done = true;
             let mut k = 0;
             while k + 1 < self.solutions.len() {
+                catallax_numbers::tick();
                 let mut j = k + 1;
                 while j < self.solutions.len() {
+                    catallax_numbers::tick();
                     let mut lower = self.solutions[k];
                     let mut upper = self.solutions[j];
                     let combined = combine_min_max(
@@ -1383,6 +1389,7 @@ impl<'a> GlobalSolver<'a> {
                 tolerance = max(self.tolerance, first_tolerance + last_tolerance);
             }
             while self.solutions.len() > 1 {
+                catallax_numbers::tick();
                 let last = self.solutions[self.solutions.len() - 1];
                 if (first.start.value - last.start.value).abs() > tolerance {
                     self.solutions.set_size(self.solutions.len() - 1);

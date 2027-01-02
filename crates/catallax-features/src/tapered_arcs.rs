@@ -674,6 +674,7 @@ pub(super) fn build(
             let n = segments.len();
             let mut walls = Vec::with_capacity(n);
             for s in segments {
+                catallax_numbers::tick();
                 let (surface, same_sense) = vertical(profile, s, &vector, positive);
                 let support = definition.support(&surface, same_sense, dec)?;
                 let sense = if support.same_sense {
@@ -690,6 +691,7 @@ pub(super) fn build(
                     let mut vertices = Vec::with_capacity(n);
                     let mut seams = Vec::with_capacity(n);
                     for (k, s) in segments.iter().enumerate() {
+                        catallax_numbers::tick();
                         let low: Point3 = profile.world(&s.start, &zero).into();
                         let high = top_point(&top[k].0);
                         let pair = [vertex(model, low.clone()), vertex(model, high.clone())];

@@ -71,6 +71,7 @@ fn cuts(controls: &[P]) -> Option<Vec<Rational>> {
     let mut ends = vec![Rational::zero()];
     let mut pending = vec![(Rational::one(), 0)];
     while let Some((to, depth)) = pending.pop() {
+        catallax_numbers::tick();
         let from = ends.last().expect("the start");
         if whole([from, &to]) {
             ends.push(to);
@@ -85,6 +86,7 @@ fn cuts(controls: &[P]) -> Option<Vec<Rational>> {
     let mut kept = vec![Rational::zero()];
     let mut at = 0;
     while at + 1 < ends.len() {
+        catallax_numbers::tick();
         at = (at + 1..ends.len())
             .rev()
             .find(|next| *next == at + 1 || whole([&ends[at], &ends[*next]]))
@@ -263,6 +265,7 @@ fn meets_carrier(
         let factor = UPoly::new(vec![-&at, Rational::one()]);
         let mut on = false;
         while equation.eval(&at).is_zero() {
+            catallax_numbers::tick();
             equation = equation
                 .div_rem(&factor)
                 .expect("a linear divisor is not zero")

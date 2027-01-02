@@ -185,6 +185,7 @@ impl<C: PointSolveCurve + ?Sized> EvalFunction for PointCurveExtrema<'_, C> {
             }
         } else {
             while pv[1].length_squared() > 1.0e4 {
+                catallax_numbers::tick();
                 self.scale_steps += 1;
                 v = v.divided(10.0);
                 for p in &mut pv {

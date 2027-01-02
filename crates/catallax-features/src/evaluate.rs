@@ -644,7 +644,7 @@ fn evaluate_impl(
             value,
             changes,
             effects,
-        } = catallax_numbers::guard(|| {
+        } = catallax_numbers::guard_until(dec.deadline(), || {
             ways::run(
                 recipe,
                 files,

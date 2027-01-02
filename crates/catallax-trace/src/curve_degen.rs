@@ -301,7 +301,9 @@ fn curve_type(curve: &BSplineCurve, tol: f64) -> Result<CurveType, Fault> {
         let mut tl = knots[p];
         let mut i = p + 1;
         'spans: while i < m {
+            catallax_numbers::tick();
             while i < m && knots[i] == knots[i + 1] {
+                catallax_numbers::tick();
                 i += 1;
             }
             let tr = knots[i];
@@ -353,8 +355,10 @@ fn curve_type(curve: &BSplineCurve, tol: f64) -> Result<CurveType, Fault> {
     let mut normal_sum = Vector3::new(0.0, 0.0, 0.0);
     let mut samples = Vec::new();
     while i < m {
+        catallax_numbers::tick();
         let kl = if i == p + 1 { 0 } else { 1 };
         while i < m && knots[i] == knots[i + 1] {
+            catallax_numbers::tick();
             i += 1;
         }
         let kr = if closed && i == m { kh - 1 } else { kh };
@@ -450,8 +454,10 @@ fn arc_length(curve: &BSplineCurve, ul: f64, ur: f64, tol: f64) -> Result<f64, F
     let (mut a, mut b) = (p, p + 1);
     let mut r: i64;
     while b < m {
+        catallax_numbers::tick();
         let i = b;
         while b < m && knots[b] == knots[b + 1] {
+            catallax_numbers::tick();
             b += 1;
         }
         let multiplicity = b - i + 1;
@@ -466,6 +472,7 @@ fn arc_length(curve: &BSplineCurve, ul: f64, ur: f64, tol: f64) -> Result<f64, F
                 let save = r as usize - j;
                 let s = multiplicity + j;
                 for k in (s..=p).rev() {
+                    catallax_numbers::tick();
                     bezier[k] =
                         combine(alphas[k - s], bezier[k], complements[k - s], bezier[k - 1]);
                 }
@@ -500,6 +507,7 @@ fn degenerate_segments(curve: &BSplineCurve, tol: f64) -> Result<Vec<[f64; 2]>, 
     let mut ii = p;
     let mut start = curve_point(curve, knots[ii])?;
     loop {
+        catallax_numbers::tick();
         let end = curve_point(curve, knots[ii + 1])?;
         let mut d1 = distance(start, end);
         if d1 <= tol {
@@ -532,6 +540,7 @@ fn degenerate_segments(curve: &BSplineCurve, tol: f64) -> Result<Vec<[f64; 2]>, 
         start = end;
         ii += 1;
         while knots[ii] == knots[ii + 1] {
+            catallax_numbers::tick();
             ii += 1;
             // SMLib reads past the knots of a curve whose last span has no
             // length; refuse it instead.
@@ -562,6 +571,7 @@ fn run_end(segments: &[[f64; 2]], ii: usize) -> usize {
     let ns = segments.len() - 1;
     let mut jj = ii;
     while jj < ns {
+        catallax_numbers::tick();
         if segments[jj][1] != segments[jj + 1][0] {
             break;
         }
@@ -610,6 +620,7 @@ pub(crate) fn remove_degenerate_segments(
     // Make each run a Bezier piece and shrink its parameter length.
     let mut ii = 0;
     while ii <= ns {
+        catallax_numbers::tick();
         let jj = run_end(&segs, ii);
         if segs[ii][0] == up[0] && segs[jj][1] == up[mp] {
             // Only the first run can cover the curve, so nothing has been
@@ -680,6 +691,7 @@ pub(crate) fn remove_degenerate_segments(
     // `p` at their middle.
     let mut ii = 0;
     while ii <= ns {
+        catallax_numbers::tick();
         let jj = run_end(&segs, ii);
         let (nq, mq) = (qw.len() - 1, uq.len() - 1);
         if segs[ii][0] == up[0] {
@@ -823,6 +835,7 @@ fn removal_error(
     let end = at(p - s + 2, rw.len())?;
     rw[end] = pw(r - s + 1)?;
     while j - i > 0 {
+        catallax_numbers::tick();
         let alf = (u(i + p + 1)? - u(i)?) / (u(r)? - u(i)?);
         let oma = 1.0 - alf;
         let bet = (u(j + p + 1)? - u(j)?) / (u(j + p + 1)? - u(r)?);
@@ -986,8 +999,10 @@ pub(crate) fn remove_knots(curve: &BSplineCurve, mut tol: f64) -> Result<BSpline
 
     let mut r = p + 1;
     while r <= n {
+        catallax_numbers::tick();
         let i = r;
         while r <= n && uq[r as usize] == uq[r as usize + 1] {
+            catallax_numbers::tick();
             r += 1;
         }
         let ru = at(r, size)?;
@@ -996,6 +1011,7 @@ pub(crate) fn remove_knots(curve: &BSplineCurve, mut tol: f64) -> Result<BSpline
         r += 1;
     }
     loop {
+        catallax_numbers::tick();
         let (mut b, mut s, mut r) = (br[(p + 1) as usize], sr[(p + 1) as usize], p + 1);
         for i in p + 2..=m - p - 1 {
             if br[i as usize] < b {
@@ -1069,6 +1085,7 @@ pub(crate) fn remove_knots(curve: &BSplineCurve, mut tol: f64) -> Result<BSpline
         let end = at(last + 1 - off, rw.len())?;
         rw[end] = qw[at(last + 1, qw.len())?];
         while j - i > 0 {
+            catallax_numbers::tick();
             let alf = (u(&uq, i + p + 1)? - u(&uq, i)?) / (u(&uq, r)? - u(&uq, i)?);
             let oma = 1.0 - alf;
             let bet = (u(&uq, j + p + 1)? - u(&uq, j)?) / (u(&uq, j + p + 1)? - u(&uq, r)?);
@@ -1085,6 +1102,7 @@ pub(crate) fn remove_knots(curve: &BSplineCurve, mut tol: f64) -> Result<BSpline
             let (mut i, mut j) = (first, last);
             let (mut wmin, mut wmax) = (f64::MAX, f64::MIN_POSITIVE);
             while j - i > 0 {
+                catallax_numbers::tick();
                 let wi = rw[(i - off) as usize].coordinates[3];
                 let wj = rw[(j - off) as usize].coordinates[3];
                 if wi < wmin {
@@ -1113,6 +1131,7 @@ pub(crate) fn remove_knots(curve: &BSplineCurve, mut tol: f64) -> Result<BSpline
         }
         let (mut i, mut j) = (first, last);
         while j - i > 0 {
+            catallax_numbers::tick();
             qw[i as usize] = rw[(i - off) as usize];
             qw[j as usize] = rw[(j - off) as usize];
             i += 1;

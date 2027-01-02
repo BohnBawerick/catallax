@@ -1005,6 +1005,7 @@ impl PlainSurface {
                     ),
                 ];
                 for (backwards, holds) in sides {
+                    catallax_numbers::tick();
                     if holds
                         && found
                             .replace(Side {

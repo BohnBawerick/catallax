@@ -102,6 +102,7 @@ pub(crate) fn build(
             let own = boundaries::construct(&chains[end.chain], corner, section, tolerance, dec)?;
             let mut pair = [0; 2];
             for (side, contact) in own.contacts.iter().enumerate() {
+                catallax_numbers::tick();
                 let index = contact.contact;
                 let face = corner.faces[index];
                 if face != strip.source.faces[side] {

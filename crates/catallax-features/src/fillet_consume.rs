@@ -118,6 +118,7 @@ fn event_fraction(model: &Model, run: &Run, dec: &mut Decider) -> Result<Option<
                 continue;
             };
             for coedge in coedges {
+                catallax_numbers::tick();
                 let id = model.coedge(*coedge).edge;
                 if id == run.edge {
                     continue;

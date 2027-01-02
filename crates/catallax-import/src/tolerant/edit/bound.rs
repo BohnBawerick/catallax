@@ -259,6 +259,7 @@ fn halves(rows: &[Row]) -> [Vec<Row>; 2] {
         let mut now = row.clone();
         let (mut low, mut high) = (Vec::new(), Vec::new());
         while !now.is_empty() {
+            catallax_numbers::tick();
             low.push(now[0]);
             high.push(now[now.len() - 1]);
             now = now.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
@@ -385,6 +386,7 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<(f64, V)> {
     let mut most = 0.0f64;
     let mut stack = vec![(rows, 0)];
     while let Some((rows, depth)) = stack.pop() {
+        catallax_numbers::tick();
         let bound = gap(&rows);
         if bound <= 1.1 * seen.0 + 1e-10 || bound <= most {
             most = most.max(bound);

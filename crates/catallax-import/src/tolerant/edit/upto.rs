@@ -133,6 +133,7 @@ impl Lines<'_> {
                     continue;
                 }
                 for hit in roots::crossings(&e.curve, e.range, &wall.surface, JOIN, dec)? {
+                    catallax_numbers::tick();
                     cut.extend(hit.over);
                 }
             }
@@ -221,6 +222,7 @@ fn flat(
         for u in sweep.faces[*start].loops.iter().flatten() {
             let e = &sweep.edges[u.edge];
             for t in e.curve.samples(e.range) {
+                catallax_numbers::tick();
                 let p = e.curve.point(t);
                 let ahead = dot(sub(point, p), normal) / lean;
                 if ahead < -near {
@@ -336,6 +338,7 @@ fn curved(lines: &Lines<'_>, end: &[Origin], dec: &mut Decider) -> Result<EditSo
                 let start = lines.starts.contains(&face);
                 let wall = dot(inward, lines.way).abs() < 1e-6;
                 for by in lines.steps() {
+                    catallax_numbers::tick();
                     let q = if wall { along(*p, inward, by) } else { *p };
                     let Some(hits) = lines.hits(q, dec)? else {
                         continue;
@@ -416,6 +419,7 @@ fn defined(lines: &Lines<'_>, made: &Solid, dec: &mut Decider) -> Result<(), Ref
             }
             let normal = read.normal(face, p);
             for (told, by) in told.iter_mut().zip([-step, step]) {
+                catallax_numbers::tick();
                 let p = along(p, normal, by);
                 let (Some(whole), Some(found)) =
                     (inside(lines.sweep, p, dec)?, inside(&read, p, dec)?)

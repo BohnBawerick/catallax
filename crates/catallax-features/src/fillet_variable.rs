@@ -115,6 +115,7 @@ pub(super) fn convex_skin(
             }
             let into = normal.cross(&along);
             for p in &polygon {
+                catallax_numbers::tick();
                 if sign(&p.minus(a).dot(&into), dec)? == Sign::Negative {
                     return Err(unsupported(
                         "source face has no proved convex polygon domain",
@@ -319,6 +320,7 @@ pub(crate) fn build(
         // unhandled roll-over event over the whole band and affected region.
         for (face, plane, normal) in &planes {
             for point in support.carrier().controls() {
+                catallax_numbers::tick();
                 let side = sign(&point.minus(&plane.origin).dot(normal), dec)?;
                 if side == Sign::Positive
                     || (!input.faces.contains(face)
@@ -365,6 +367,7 @@ pub(crate) fn build(
         let mut feet = [[band.input.ends[0]; 2]; 2];
         for (end, old) in band.input.ends.iter().copied().enumerate() {
             for (side, rail) in feet.iter_mut().enumerate() {
+                catallax_numbers::tick();
                 rail[end] = if band.support.zero_end(end) {
                     old
                 } else {
@@ -422,6 +425,7 @@ pub(crate) fn build(
                 edit.gaps.insert((band.caps[end], old), Gap::Edge(cap));
             }
             for (edge, adjacent) in &uses {
+                catallax_numbers::tick();
                 if *edge == band.input.edge {
                     continue;
                 }

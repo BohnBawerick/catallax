@@ -419,6 +419,7 @@ pub(super) fn facet(
     let mut face = first;
     let mut previous = None;
     loop {
+        catallax_numbers::tick();
         let [a, b] = touching[&face];
         let run = if Some(a) == previous { b } else { a };
         cycle.push((face, run));
@@ -599,6 +600,7 @@ pub(super) fn crossing(
                 continue;
             }
             for (edge, incident) in uses {
+                catallax_numbers::tick();
                 let e = model.edge(*edge);
                 if !((e.start == Some(va) && e.end == Some(vb))
                     || (e.start == Some(vb) && e.end == Some(va)))
@@ -956,6 +958,7 @@ pub(super) fn sew_crossings(
         let mut previous = start;
         let mut at = model.edge(first).start;
         loop {
+            catallax_numbers::tick();
             let row = links
                 .remove(&(face, current))
                 .ok_or_else(|| bad("crossing caps do not form a chain"))?;
@@ -1199,6 +1202,7 @@ pub(super) fn name_overlap_limit(
             for axis in 0..3 {
                 let mut first = None;
                 for (p, q) in low.iter().flat_map(|p| high.iter().map(move |q| (p, q))) {
+                    catallax_numbers::tick();
                     let from = &q.0[axis] - &p.0[axis];
                     let to = &q.1[axis] - &p.1[axis];
                     if sign(&to, dec)? == Sign::Positive {
@@ -1220,6 +1224,7 @@ pub(super) fn name_overlap_limit(
                 for axis in 0..3 {
                     let mut clear = true;
                     for (p, q) in low.iter().flat_map(|p| high.iter().map(move |q| (p, q))) {
+                        catallax_numbers::tick();
                         let from = &q.0[axis] - &p.0[axis];
                         let to = &q.1[axis] - &p.1[axis];
                         if sign(&scale_between(&from, &to, &fraction), dec)? != Sign::Positive {

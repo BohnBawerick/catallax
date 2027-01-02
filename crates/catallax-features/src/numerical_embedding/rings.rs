@@ -38,6 +38,7 @@ fn ring_band(
 
 fn root(parents: &mut [usize], mut index: usize) -> usize {
     while parents[index] != index {
+        catallax_numbers::tick();
         parents[index] = parents[parents[index]];
         index = parents[index];
     }
@@ -337,6 +338,7 @@ pub(super) fn seam_meets(row: &[EdgeUse], seam: f64, span: [&Rational; 2]) -> bo
         let (from, to) = (a.min(b), a.max(b));
         let mut pass = ((from + SAME_MERIDIAN) / turn).ceil() * turn;
         while pass < to - SAME_MERIDIAN {
+            catallax_numbers::tick();
             let share = (pass - a) / (b - a);
             let (v0, v1) = (v0.to_f64_nearest(), v1.to_f64_nearest());
             let height = v0 + share * (v1 - v0);

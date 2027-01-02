@@ -502,11 +502,13 @@ impl Circle {
             let input_mid = domain.mid();
             let mut this_mid = (lowest + highest) / 2.0;
             while this_mid > input_mid + 180.0 + EFF_ZERO {
+                catallax_numbers::tick();
                 lowest -= 360.0;
                 highest -= 360.0;
                 this_mid -= 360.0;
             }
             while this_mid < input_mid - 180.0 - EFF_ZERO {
+                catallax_numbers::tick();
                 lowest += 360.0;
                 highest += 360.0;
                 this_mid += 360.0;

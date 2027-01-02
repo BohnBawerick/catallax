@@ -827,6 +827,7 @@ pub(crate) fn warp(
         for (boundary, (row, copies)) in sheet.rows.into_iter().zip(sheet.copies).enumerate() {
             let mut uses = Vec::with_capacity(row.len());
             for (at, ((own, _), copy)) in row.into_iter().zip(copies).enumerate() {
+                catallax_numbers::tick();
                 let mut new = EdgeUse::new(own.edge, own.sense, UseCopy::Curve(copy.curve));
                 if let Some(known) = &known {
                     let (edge_bound, stretch) = edge_bounds[own.edge];

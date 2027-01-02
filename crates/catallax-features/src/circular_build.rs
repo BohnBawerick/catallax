@@ -79,6 +79,7 @@ pub(crate) fn skin(
             }
             let mut curves = Vec::new();
             for lp in &f.loops {
+                catallax_numbers::tick();
                 let Loop::Coedges(cs) = model.loop_(*lp) else {
                     return Err(bad("a circular skin has an unsupported singular trim"));
                 };
@@ -100,6 +101,7 @@ pub(crate) fn skin(
             for (curve, point, tangent, positive) in &expected {
                 let mut same = false;
                 for (k, (actual, actual_positive)) in curves.iter().enumerate() {
+                    catallax_numbers::tick();
                     if used[k] {
                         continue;
                     }

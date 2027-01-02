@@ -106,17 +106,20 @@ impl<const N: usize> Net<N> {
                     .collect();
                 for k in 0..n {
                     for i in (k..n).rev() {
+                        catallax_numbers::tick();
                         line[i] = &line[i] + &(&line[i + 1] * &low);
                     }
                 }
                 let mut scale = exact(&Rational::one(), bits);
                 for value in line.iter_mut().skip(1) {
+                    catallax_numbers::tick();
                     scale = &scale * &width;
                     *value = &*value * &scale;
                 }
                 for m in 0..=n {
                     let mut sum = exact(&Rational::zero(), bits);
                     for (j, factor) in factors[m].iter().enumerate() {
+                        catallax_numbers::tick();
                         sum = &sum + &(factor * &line[j]);
                     }
                     values[start + m * stride] = sum;
@@ -141,6 +144,7 @@ impl<const N: usize> Net<N> {
             high[start + n * stride] = work[n].clone();
             for round in 1..=n {
                 for i in 0..=n - round {
+                    catallax_numbers::tick();
                     work[i] = &(&work[i] + &work[i + 1]) * &half;
                 }
                 low[start + round * stride] = work[0].clone();

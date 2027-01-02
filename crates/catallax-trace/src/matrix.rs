@@ -83,6 +83,7 @@ impl Matrix {
             for row in 0..col {
                 let mut sum = self[row][col];
                 for k in 0..row {
+                    catallax_numbers::tick();
                     sum -= self[row][k] * self[k][col];
                 }
                 self[row][col] = sum;
@@ -92,6 +93,7 @@ impl Matrix {
             for row in col..n {
                 let mut sum = self[row][col];
                 for k in 0..col {
+                    catallax_numbers::tick();
                     sum -= self[row][k] * self[k][col];
                 }
                 self[row][col] = sum;

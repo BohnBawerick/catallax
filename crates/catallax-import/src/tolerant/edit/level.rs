@@ -672,6 +672,7 @@ fn root(
     mut k: (usize, usize),
 ) -> (usize, usize) {
     while let Some(up) = of.get(&k).copied().filter(|up| *up != k) {
+        catallax_numbers::tick();
         k = up;
     }
     of.entry(k).or_insert(k);
@@ -851,6 +852,7 @@ impl Level<'_> {
         // Uphill to the widest place, by ever shorter steps.
         let mut step = 0.5 * room;
         while step > 1e-3 * room {
+            catallax_numbers::tick();
             let mut moved = false;
             for i in 0..6 {
                 let mut q = p;
@@ -1021,10 +1023,12 @@ impl Level<'_> {
         }
         // Edges of an opening that go on into each other end one way.
         loop {
+            catallax_numbers::tick();
             let mut changed = false;
             for a in 0..out.len() {
                 let Join::Lean(angle) = out[a] else { continue };
                 for b in 0..out.len() {
+                    catallax_numbers::tick();
                     if out[b] != Join::Past {
                         continue;
                     }
@@ -1361,6 +1365,7 @@ impl Build<'_> {
         let lives = |f: usize| !matches!(fates[f], Fate::None);
         let mut of: Vec<usize> = (0..fates.len()).collect();
         loop {
+            catallax_numbers::tick();
             let mut changed = false;
             for (edge, users) in self.read.users.iter().enumerate() {
                 if self.joins[edge] != Join::Smooth {
@@ -1419,6 +1424,7 @@ impl Build<'_> {
             for row in &face.loops {
                 let mut uses = Vec::new();
                 for u in row {
+                    catallax_numbers::tick();
                     let key = self.key(u.edge, f, lives);
                     let e = &solid.edges[u.edge];
                     let edge = match edges.get(&key) {
@@ -1727,6 +1733,7 @@ impl Build<'_> {
                 let mut next = Vec::new();
                 let mut tip = None;
                 for u in row {
+                    catallax_numbers::tick();
                     let stretch = &parted.stretches[u.edge];
                     if let Whole::Line(line) = stretch.of
                         && !stands.contains_key(&u.edge)
@@ -2562,6 +2569,7 @@ impl Build<'_> {
                                 self.out.vertices.push(Vertex { p, tol: 0.0 });
                                 let corner = self.out.vertices.len() - 1;
                                 for ends in [[from, corner], [corner, own.ends[first]]] {
+                                    catallax_numbers::tick();
                                     let edge = self.line_on(&onto, ends)?;
                                     next.push(Use {
                                         edge,
@@ -2674,6 +2682,7 @@ impl Build<'_> {
         for (edge, (e, users)) in self.out.edges.iter().zip(&users).enumerate() {
             for a in users {
                 for b in users.range(a + 1..) {
+                    catallax_numbers::tick();
                     let own = pairs.entry((*a, *b)).or_default();
                     own.0.push(edge);
                     own.1.extend(e.ends);
@@ -2690,6 +2699,7 @@ impl Build<'_> {
         for (v, (faces, whole)) in round.iter().enumerate() {
             for a in faces.iter().filter(|_| *whole) {
                 for b in faces.range(a + 1..) {
+                    catallax_numbers::tick();
                     pairs.entry((*a, *b)).or_default().1.insert(v);
                 }
             }
@@ -2935,9 +2945,11 @@ pub(super) fn open_seams(solid: &Solid, face: &mut Face) {
         let mut left: Vec<Use> = row.iter().copied().filter(|u| !seam(u)).collect();
         let mut used: BTreeSet<usize> = BTreeSet::new();
         while !left.is_empty() {
+            catallax_numbers::tick();
             let mut next = vec![left.remove(0)];
             let start = solid.run(next[0])[0];
             loop {
+                catallax_numbers::tick();
                 let end = solid.run(next[next.len() - 1])[1];
                 used.insert(end);
                 if end == start {

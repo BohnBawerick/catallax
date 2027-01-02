@@ -914,6 +914,7 @@ pub(super) fn whole(form: &CurveForm, p: V) -> [f64; 2] {
             .into_iter()
             .any(|t| length(sub(form.point(t), middle)) < far)
     {
+        catallax_numbers::tick();
         reach *= 2.0;
     }
     [-reach, reach]

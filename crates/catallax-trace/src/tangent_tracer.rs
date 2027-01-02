@@ -508,6 +508,7 @@ impl<'a> TangentTracer<'a> {
                 let mi = at_mut(&mut m, i)?;
                 let f = at(mi, c)? / mcc;
                 for jj in c..5 {
+                    catallax_numbers::tick();
                     *at_mut(mi, jj)? -= f * at(&mc, jj)?;
                 }
             }
@@ -550,14 +551,17 @@ impl<'a> TangentTracer<'a> {
         let mut lambda = 1e-3;
         let mut it = 0;
         while it < 200 && cost > 1e-34 {
+            catallax_numbers::tick();
             let mut a = [[0.0_f64; 4]; 4];
             let mut g = [0.0_f64; 4];
             for (aa, (arow, ga)) in a.iter_mut().zip(g.iter_mut()).enumerate() {
                 for (ji, &ri) in cur.j.iter().zip(&cur.r) {
+                    catallax_numbers::tick();
                     *ga += at(ji, aa)? * ri;
                 }
                 for (bb, ab) in arow.iter_mut().enumerate() {
                     for ji in &cur.j {
+                        catallax_numbers::tick();
                         *ab += at(ji, aa)? * at(ji, bb)?;
                     }
                 }
@@ -573,6 +577,7 @@ impl<'a> TangentTracer<'a> {
                 let mut bm = a;
                 let mut nb = [0.0_f64; 4];
                 for (aa, (brow, nba)) in bm.iter_mut().zip(nb.iter_mut()).enumerate() {
+                    catallax_numbers::tick();
                     let ad = at(&at(&a, aa)?, aa)?;
                     *at_mut(brow, aa)? += lambda * (ad + 1e-12 * diag_max) + 1e-30;
                     *nba = -at(&g, aa)?;
@@ -589,6 +594,7 @@ impl<'a> TangentTracer<'a> {
                 };
                 let mut cost_t = 0.0;
                 for &ri in &trial.r {
+                    catallax_numbers::tick();
                     cost_t += ri * ri;
                 }
                 if cost_t < cost {
@@ -895,6 +901,7 @@ impl<'a> TangentTracer<'a> {
         let mut cur_is_node = p0.ang < deg2rad(0.01);
         let mut iter = 0;
         while iter < 20000 && pts.len() < 5000 {
+            catallax_numbers::tick();
             poll()?;
             iter += 1;
             let (res, nxt) = self.step(&cur, t, h)?;

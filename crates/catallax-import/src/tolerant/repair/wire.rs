@@ -211,6 +211,7 @@ pub(super) fn fix(
                 // All connections and final closure have been planned before the first
                 // write. Whole-body source/cap/topology checks still precede publication.
                 for join in joins {
+                    catallax_numbers::tick();
                     apply_join(body, join, plan, dec)?;
                 }
                 let order: Vec<_> = ordered.iter().map(|item| item.original).collect();

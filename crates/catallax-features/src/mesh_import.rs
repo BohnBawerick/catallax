@@ -162,6 +162,7 @@ impl FaceNames {
                     .find(|origin| !taken.contains(origin))
                     .expect("the counter does not end");
                 for &t in triangles {
+                    catallax_numbers::tick();
                     labels[t as usize] = origins.len() as u32;
                 }
                 taken.insert(fresh.clone());

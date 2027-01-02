@@ -28,6 +28,7 @@ pub(crate) fn sqrt(n: &Rational) -> Option<Rational> {
         }
         let mut x = Integer::one().mul_pow2(n.bit_length().div_ceil(2));
         loop {
+            catallax_numbers::tick();
             let q = n.div_rem_floor(&x)?.0;
             let y = (&x + &q).div_rem_floor(&Integer::from_i64(2))?.0;
             if y >= x {
@@ -74,6 +75,7 @@ pub(crate) fn face_on(
             let e = model.edge(edge).clone();
             incident(model, GeomKey::Curve(e.curve), GeomKey::Surface(surface));
             for vertex in [e.start, e.end].into_iter().flatten() {
+                catallax_numbers::tick();
                 incident(
                     model,
                     GeomKey::Point(model.vertex(vertex).point),

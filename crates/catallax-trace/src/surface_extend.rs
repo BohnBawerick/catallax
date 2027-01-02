@@ -163,6 +163,7 @@ pub(crate) fn remove_knot_in_place(
         let mut count = 0;
         let mut k = span;
         while k >= 0 {
+            catallax_numbers::tick();
             let equal = t == knots[k as usize];
             k -= 1;
             if !equal {
@@ -196,6 +197,7 @@ pub(crate) fn remove_knot_in_place(
         BASIS_TOLERANCE * (s.knots[axis][last_knot as usize] - s.knots[axis][0]).abs();
     let mut k = 0;
     while k < times {
+        catallax_numbers::tick();
         let off = first - 1;
         // NLib's scratch arrays run to the index `2 * max(p, q)`.
         if off < 0 || last + 1 > along || last + 1 - off > size || last - first > size {
@@ -204,6 +206,7 @@ pub(crate) fn remove_knot_in_place(
         let knot = |s: &SurfaceParts, index: i64| s.knots[axis][index as usize];
         let (mut i, mut j) = (first, last);
         while j - i > k {
+            catallax_numbers::tick();
             let (fi, fj) = ((i - first) as usize, (j - first) as usize);
             alf[fi] = (knot(s, i + degree + 1) - knot(s, i)) / (t - knot(s, i));
             oma[fi] = 1.0 - alf[fi];
@@ -260,6 +263,7 @@ pub(crate) fn remove_knot_in_place(
             work[0] = get(s, off);
             work[(last + 1 - off) as usize] = get(s, last + 1);
             while j - i > k {
+                catallax_numbers::tick();
                 let (fi, fj) = ((i - first) as usize, (j - first) as usize);
                 work[ii as usize] = combine(alf[fi], get(s, i), oma[fi], work[(ii - 1) as usize]);
                 work[jj as usize] = combine(bet[fj], get(s, j), omb[fj], work[(jj + 1) as usize]);
@@ -298,6 +302,7 @@ pub(crate) fn remove_knot_in_place(
                 let (mut low, mut high) = (first, last);
                 let (mut wmin, mut wmax) = (f64::MAX, f64::MIN_POSITIVE);
                 while high - low > k {
+                    catallax_numbers::tick();
                     let wi = work[(low - off) as usize].coordinates[3];
                     let wj = work[(high - off) as usize].coordinates[3];
                     wmin = if wi < wmin { wi } else { wmin };
@@ -314,6 +319,7 @@ pub(crate) fn remove_knot_in_place(
             }
             let (mut low, mut high) = (first, last);
             while high - low > k {
+                catallax_numbers::tick();
                 let (a, b) = (work[(low - off) as usize], work[(high - off) as usize]);
                 if axis == 0 {
                     s.set(low, line, a);
@@ -438,9 +444,11 @@ pub(crate) fn is_closed_smooth(
     // U closure: the edges at the first and last U knots, along V.
     let mut ii = q;
     'u: loop {
+        catallax_numbers::tick();
         let dv = (knots_v[ii + 1] - knots_v[ii]) / q as f64;
         let mut jj = 0;
         while jj <= q {
+            catallax_numbers::tick();
             let (first, last) = if jj == q {
                 let v = knots_v[ii + 1];
                 (
@@ -481,6 +489,7 @@ pub(crate) fn is_closed_smooth(
             break;
         }
         while ii < s && knots_v[ii] == knots_v[ii + 1] {
+            catallax_numbers::tick();
             ii += 1;
         }
         if ii >= s {
@@ -490,9 +499,11 @@ pub(crate) fn is_closed_smooth(
     // V closure: the edges at the first and last V knots, along U.
     let mut ii = p;
     'v: loop {
+        catallax_numbers::tick();
         let du = (knots_u[ii + 1] - knots_u[ii]) / p as f64;
         let mut jj = 0;
         while jj <= p {
+            catallax_numbers::tick();
             let (first, last) = if jj == p {
                 let u = knots_u[ii + 1];
                 (
@@ -533,6 +544,7 @@ pub(crate) fn is_closed_smooth(
             break;
         }
         while ii < r && knots_u[ii] == knots_u[ii + 1] {
+            catallax_numbers::tick();
             ii += 1;
         }
         if ii >= r {
@@ -763,6 +775,7 @@ pub fn evaluate_unbounded(
             }
             let mut turns = 0u32;
             while *value < low {
+                catallax_numbers::tick();
                 *value += high - low;
                 turns += 1;
                 if turns > 1_000_000 {
@@ -770,6 +783,7 @@ pub fn evaluate_unbounded(
                 }
             }
             while *value > high {
+                catallax_numbers::tick();
                 *value += low - high;
                 turns += 1;
                 if turns > 1_000_000 {
@@ -783,6 +797,7 @@ pub fn evaluate_unbounded(
                 wrap(&mut u, us, ue)?;
             } else if u < us {
                 loop {
+                    catallax_numbers::tick();
                     let target = if us - u <= EXTENSION_STEP * (ue - us) {
                         u
                     } else {
@@ -796,6 +811,7 @@ pub fn evaluate_unbounded(
                 }
             } else {
                 loop {
+                    catallax_numbers::tick();
                     let target = if u - ue <= EXTENSION_STEP * (ue - us) {
                         u
                     } else {
@@ -814,6 +830,7 @@ pub fn evaluate_unbounded(
                 wrap(&mut v, vs, ve)?;
             } else if v < vs {
                 loop {
+                    catallax_numbers::tick();
                     let target = if vs - v <= EXTENSION_STEP * (ve - vs) {
                         v
                     } else {
@@ -827,6 +844,7 @@ pub fn evaluate_unbounded(
                 }
             } else {
                 loop {
+                    catallax_numbers::tick();
                     let target = if v - ve <= EXTENSION_STEP * (ve - vs) {
                         v
                     } else {

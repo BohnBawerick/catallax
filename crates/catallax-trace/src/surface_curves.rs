@@ -373,6 +373,7 @@ impl Tracer {
         let mut planar = [vec![flat(first.uv[0])], vec![flat(first.uv[1])]];
         let mut i = 1;
         while i < points.len() {
+            catallax_numbers::tick();
             crate::surface_work::checkpoint(crate::surface_work::Kind::Trace, 1)?;
             let previous = &points[i - 1];
             let mut current = &points[i];
@@ -990,6 +991,7 @@ impl Intersector<'_> {
             tracer.find_boundary_start_points(self, overlap.bbox, &mut curves)?;
         }
         while let Some(start) = tracer.start_points.pop() {
+            catallax_numbers::tick();
             crate::surface_work::checkpoint(crate::surface_work::Kind::Trace, 1)?;
             tracer.trace_direction = 1.0;
             let count = curves.len();
@@ -1039,6 +1041,7 @@ impl Intersector<'_> {
         }
         let mut index = 0;
         while index < curves.len() {
+            catallax_numbers::tick();
             crate::surface_work::checkpoint(crate::surface_work::Kind::Trace, 1)?;
             if curves[index].curve.is_degenerate(EFF_ZERO) {
                 // SMLib ignores this evaluation's status.

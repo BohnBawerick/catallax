@@ -135,6 +135,7 @@ fn knot_vector_is_valid(u: &[f64], p: i64) -> bool {
     let at = |i: i64| u[i as usize];
     let mut i = 0;
     while i < m && at(i) == at(i + 1) {
+        catallax_numbers::tick();
         i += 1;
     }
     if i != p {
@@ -142,6 +143,7 @@ fn knot_vector_is_valid(u: &[f64], p: i64) -> bool {
     }
     i = m;
     while i > 0 && at(i) == at(i - 1) {
+        catallax_numbers::tick();
         i -= 1;
     }
     if m - i != p {
@@ -149,11 +151,13 @@ fn knot_vector_is_valid(u: &[f64], p: i64) -> bool {
     }
     let (mut start, mut end) = (p, p + 1);
     while end <= m - p {
+        catallax_numbers::tick();
         if at(start) > at(end) {
             return false;
         }
         i = end;
         while end < m - p && at(end) == at(end + 1) {
+            catallax_numbers::tick();
             end += 1;
         }
         if end - i + 1 > p {
@@ -226,6 +230,7 @@ fn basis_function_derivatives(u: &[f64], i: i64, p: i64, x: f64, order: i64) -> 
                 saved = derivative[0] / (at(i + p - k + l) - at(i));
             }
             for j in 0..k - l + 1 {
+                catallax_numbers::tick();
                 let ju = j as usize;
                 let (right, left) = (at(p - k + l + i + j + 1), at(i + j + 1));
                 let factor = (p - k + l) as f64;
@@ -271,6 +276,7 @@ pub(crate) fn basis_global_max(u: &[f64], i: i64, p: i64, tolerance: f64) -> Opt
     let mut du = (at(i + p + 1) - at(i)) / steps as f64;
     let (mut right, mut left) = (at(i), at(i));
     while right < at(i + p + 1) {
+        catallax_numbers::tick();
         left = right;
         right += du;
         if right > at(i + p + 1) {
@@ -291,9 +297,11 @@ pub(crate) fn basis_global_max(u: &[f64], i: i64, p: i64, tolerance: f64) -> Opt
     let mut converged = false;
     let mut derivatives = [0.0; 3];
     while iteration < ITERATIONS {
+        catallax_numbers::tick();
         guess = 0.5 * (left + right);
         let mut k = 0;
         while k < ITERATIONS {
+            catallax_numbers::tick();
             derivatives = basis_function_derivatives(u, i, p, guess, 2)?;
             if derivatives[1].abs() < tolerance && derivatives[0] > tolerance {
                 converged = true;
@@ -395,8 +403,10 @@ fn elevate(curve: &Parts, t: i64) -> Result<Parts, Fault> {
     let matrix = elevation_matrix(p, t);
     let upi = |i: i64| up[i as usize];
     while b < mp {
+        catallax_numbers::tick();
         let mut i = b;
         while b < mp && upi(b) == upi(b + 1) {
+            catallax_numbers::tick();
             b += 1;
         }
         let multiplicity = b - i + 1;
@@ -415,6 +425,7 @@ fn elevate(curve: &Parts, t: i64) -> Result<Parts, Fault> {
                 let save = r - j;
                 let s = multiplicity + j;
                 for k in (s..=p).rev() {
+                    catallax_numbers::tick();
                     bw[k as usize] = combine(
                         alphas[(k - s) as usize],
                         bw[k as usize],
@@ -431,6 +442,7 @@ fn elevate(curve: &Parts, t: i64) -> Result<Parts, Fault> {
             let high = if i > p { p } else { i };
             dw[i as usize] = ZERO;
             for j in low..=high {
+                catallax_numbers::tick();
                 blend(
                     matrix[i as usize][j as usize],
                     bw[j as usize],
@@ -449,6 +461,7 @@ fn elevate(curve: &Parts, t: i64) -> Result<Parts, Fault> {
                 let mut j = last;
                 let mut l = j - kind + 1;
                 while j - i > k {
+                    catallax_numbers::tick();
                     if i < cind {
                         let alpha = (upi(b) - uq[i as usize]) / (upi(a) - uq[i as usize]);
                         qw[i as usize] =
@@ -538,6 +551,7 @@ fn remove_knot(
         let mut count = 0;
         let mut k = span;
         while k >= 0 {
+            catallax_numbers::tick();
             let equal = u == curve.knots[k as usize];
             k -= 1;
             if !equal {
@@ -563,6 +577,7 @@ fn remove_knot(
         found.map_or(1.0, |(max, _)| max)
     };
     while removed < times {
+        catallax_numbers::tick();
         let k = removed;
         let offset = first - 1;
         if offset < 0 || last + 1 > n || last + 1 - offset > 2 * p {
@@ -574,6 +589,7 @@ fn remove_knot(
         work[(last + 1 - offset) as usize] = out.points[(last + 1) as usize];
         let (mut alpha, mut beta) = (0.5, 0.5);
         while j - i > k {
+            catallax_numbers::tick();
             alpha = (uq(&out, i + p + 1) - uq(&out, i)) / (u - uq(&out, i));
             let beta_numerator = uq(&out, j + p - k + 1) - uq(&out, j - k);
             beta = beta_numerator / (uq(&out, j + p - k + 1) - u);
@@ -633,6 +649,7 @@ fn remove_knot(
             let (mut low, mut high) = (first, last);
             let (mut wmin, mut wmax) = (f64::MAX, f64::MIN_POSITIVE);
             while high - low > k {
+                catallax_numbers::tick();
                 let wi = work[(low - offset) as usize].coordinates[3];
                 let wj = work[(high - offset) as usize].coordinates[3];
                 if wi < wmin {
@@ -656,6 +673,7 @@ fn remove_knot(
         }
         let (mut low, mut high) = (first, last);
         while high - low > k {
+            catallax_numbers::tick();
             out.points[low as usize] = work[(low - offset) as usize];
             out.points[high as usize] = work[(high - offset) as usize];
             low += 1;
@@ -730,12 +748,14 @@ pub fn compatible_knot_vectors(
     // `ST_notdone`.
     let not_done = |index: &[i64]| (0..count).any(|r| index[r] < top[r]);
     while not_done(&index) {
+        catallax_numbers::tick();
         if index[0] > top[0] {
             return Err(Fault::Degenerate);
         }
         let gap_after = |u: &[f64], at: i64, top: i64| {
             let mut next = at + 1;
             while next <= top && u[next as usize] <= u[at as usize] {
+                catallax_numbers::tick();
                 next += 1;
             }
             if next <= top {
@@ -766,6 +786,7 @@ pub fn compatible_knot_vectors(
                 while index[r] < top[r]
                     && knots[r][index[r] as usize + 1] <= knots[r][index[r] as usize]
                 {
+                    catallax_numbers::tick();
                     index[r] += 1;
                 }
                 multiplicity[r] = index[r] - start + 1;
@@ -790,6 +811,7 @@ pub fn compatible_knot_vectors(
         for r in 0..count {
             if index[r] >= 0 && (knots[r][index[r] as usize] - average).abs() < limit {
                 for s in 1..=multiplicity[r] {
+                    catallax_numbers::tick();
                     knots[r][(index[r] - multiplicity[r] + s) as usize] = average;
                 }
             }
@@ -797,6 +819,7 @@ pub fn compatible_knot_vectors(
         let highest = multiplicity.iter().copied().max().unwrap_or(0);
         for r in 0..count {
             for _ in multiplicity[r] + 1..=highest {
+                catallax_numbers::tick();
                 additions[r].push(average);
             }
             index[r] += 1;

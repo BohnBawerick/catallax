@@ -353,6 +353,7 @@ impl RotationalThicken {
                 }
                 let mut paths = Vec::new();
                 for (i, end) in patch.ends.iter().enumerate() {
+                    catallax_numbers::tick();
                     if sign(&sweep.vertices[*end][0], dec)? == Sign::Zero {
                         if !matches!(patch.surface, Surface::Plane(_)) {
                             return Err(bad(
@@ -415,6 +416,7 @@ pub(crate) fn assemble(
         for lp in &model.face(*face).loops {
             if let Loop::Coedges(coedges) = model.loop_(*lp) {
                 for coedge in coedges {
+                    catallax_numbers::tick();
                     owners
                         .entry(model.coedge(*coedge).edge)
                         .or_default()
@@ -439,8 +441,10 @@ pub(crate) fn assemble(
         let mut component = Vec::new();
         seen[i] = true;
         while let Some(j) = stack.pop() {
+            catallax_numbers::tick();
             component.push(faces[j]);
             for k in &neighbours[j] {
+                catallax_numbers::tick();
                 if !seen[*k] {
                     seen[*k] = true;
                     stack.push(*k);

@@ -105,11 +105,13 @@ impl PlanarThicken {
         let mut stack = vec![start];
         seen[start] = true;
         while let Some(i) = stack.pop() {
+            catallax_numbers::tick();
             for uses in self.edges.values() {
                 if !uses.iter().any(|(f, _)| *f == i) {
                     continue;
                 }
                 for (j, _) in uses {
+                    catallax_numbers::tick();
                     if self.selected[*j] && !seen[*j] {
                         seen[*j] = true;
                         stack.push(*j);
@@ -553,6 +555,7 @@ impl PlanarThicken {
             let mut at = start;
             let mut path = Vec::new();
             loop {
+                catallax_numbers::tick();
                 let (end, edge, sense) = next
                     .remove(&at)
                     .ok_or_else(|| bad("the selected spherical normal fan does not close"))?;

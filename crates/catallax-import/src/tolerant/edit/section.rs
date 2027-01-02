@@ -940,6 +940,7 @@ impl Walk<'_> {
         const N: usize = 16;
         let mut radius = 1e-3 * size;
         let (angles, radius) = loop {
+            catallax_numbers::tick();
             // Nothing that is no number is within it either.
             if radius.is_nan() || radius <= 0.0 || radius > 0.125 * size {
                 return Vec::new();
@@ -1079,6 +1080,7 @@ impl Walk<'_> {
         let mut next = None;
         let mut corner = None;
         while *h > 1e-7 {
+            catallax_numbers::tick();
             let ahead = along(at.p, at.t, way * *h);
             if let Some(step) = self.settle(ahead, Some(at.t)) {
                 let step = step.facing(at.t);
@@ -1854,6 +1856,7 @@ fn cover(
             let inset = at + inward * 1e-3 * (high - low);
             if let Some(inner) = over.iso(way, inset) {
                 for hit in crossings(&inner, part[way], other, SEEN, dec)? {
+                    catallax_numbers::tick();
                     found.starts.push(inner.point(hit.t));
                 }
             }

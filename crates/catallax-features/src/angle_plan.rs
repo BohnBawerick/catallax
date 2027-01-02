@@ -136,6 +136,7 @@ fn relations(recipe: &Recipe, sizes: &[Rational]) -> Option<BTreeSet<Vec<(usize,
             let seed = own.clone();
             for copy in 1..count {
                 for tilt in &seed {
+                    catallax_numbers::tick();
                     if own.len() >= MAX_TILTS {
                         return None;
                     }
@@ -195,6 +196,7 @@ fn solve(
         })
         .collect();
     loop {
+        catallax_numbers::tick();
         rows.remove(&Vec::new());
         // The shortest relation first, so that sums stay short.
         let Some(row) = rows

@@ -203,6 +203,7 @@ fn spots([a, b]: [&Read<'_>; 2]) -> Vec<V> {
                 continue;
             }
             for there in &other.boxes {
+                catallax_numbers::tick();
                 if !own.boxes[face].grown(JOIN).meets(there) {
                     continue;
                 }
@@ -236,6 +237,7 @@ pub(super) fn sound(
                 continue;
             };
             for t in between(&line) {
+                catallax_numbers::tick();
                 if !(0..=1).contains(&depth(&line[0].1, t)) {
                     let q = along(*p, dir, t);
                     return Err(refuse(

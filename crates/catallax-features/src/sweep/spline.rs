@@ -95,6 +95,7 @@ pub(super) fn build(
         let mut ids = Vec::new();
         for segment in &boundary.segments {
             for (index, id) in segment.ids.iter().enumerate() {
+                catallax_numbers::tick();
                 let fraction = Rational::from_ratio(index as i64, segment.ids.len() as i64)
                     .expect("segment origins");
                 let xy: [Rational; 2] = std::array::from_fn(|axis| {
@@ -118,6 +119,7 @@ pub(super) fn build(
         let mut tensor_weights = Vec::new();
         for vertex in vertices {
             for (delta, weight) in displacement.iter().zip(&weights) {
+                catallax_numbers::tick();
                 net.push(vertex.plus(&delta.to_real()));
                 tensor_weights.push(weight.clone());
             }

@@ -238,6 +238,7 @@ pub(super) fn passed(body: &Draft, dec: &mut Decider) -> Result<Places, Error> {
                 .filter(|vertex| !ends.contains(vertex))
                 .collect();
             for corner in corners {
+                catallax_numbers::tick();
                 let written = meetings.corners[corner];
                 if seam.off(written) > reach {
                     continue;

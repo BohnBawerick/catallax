@@ -881,6 +881,7 @@ fn translated_cap_sweep(
                 for path in &mut paths {
                     path.reverse();
                     for (_, sense) in path {
+                        catallax_numbers::tick();
                         *sense = reverse(*sense);
                     }
                 }

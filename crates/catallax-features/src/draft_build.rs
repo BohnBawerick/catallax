@@ -706,6 +706,7 @@ fn selected(
         for lp in &model.face(*face).loops {
             if let Loop::Coedges(cs) = model.loop_(*lp) {
                 for c in cs {
+                    catallax_numbers::tick();
                     edges.entry(model.coedge(*c).edge).or_default().push(*face);
                 }
             }
@@ -808,6 +809,7 @@ pub(crate) fn planar_skin(
             }
             if let Loop::Coedges(cs) = model.loop_(*lp) {
                 for c in cs {
+                    catallax_numbers::tick();
                     let edge = model.edge(model.coedge(*c).edge);
                     vertices.extend([edge.start, edge.end].into_iter().flatten());
                 }
@@ -845,6 +847,7 @@ pub(crate) fn planar_skin(
             };
             let mut cycle = Vec::with_capacity(cs.len());
             for c in cs {
+                catallax_numbers::tick();
                 let coedge = model.coedge(*c);
                 let edge = model.edge(coedge.edge);
                 if !matches!(model.geom().curve(edge.curve), Curve::Line(_)) {
@@ -1616,6 +1619,7 @@ fn assemble_polyhedral(
     for face in &cell.faces {
         for cycle in &face.loops {
             for i in 0..cycle.len() {
+                catallax_numbers::tick();
                 let (a, b) = (cycle[i], cycle[(i + 1) % cycle.len()]);
                 carriers
                     .entry((a.min(b), a.max(b)))
@@ -1632,6 +1636,7 @@ fn assemble_polyhedral(
         for cycle in &face.loops {
             let mut path = Vec::with_capacity(cycle.len());
             for i in 0..cycle.len() {
+                catallax_numbers::tick();
                 let (a, b) = (cycle[i], cycle[(i + 1) % cycle.len()]);
                 let pair = (a.min(b), a.max(b));
                 let edge = if let Some(edge) = edges.get(&pair) {

@@ -255,6 +255,7 @@ pub(super) fn build(
                 dec,
             )?
         {
+            catallax_numbers::tick();
             order.swap(j, j - 1);
             j -= 1;
         }

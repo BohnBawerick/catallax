@@ -200,6 +200,7 @@ fn find_nonsingular_stepoff(
     );
     let mut step_size = 0.001;
     while step_size < 0.2 {
+        catallax_numbers::tick();
         for along_v in [u_is_degenerate, !u_is_degenerate] {
             let step = if along_v {
                 Vector2::new(0.0, (middle.y - uv.y) * step_size)
@@ -449,6 +450,7 @@ fn is_dog_leg(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2) -> Result<bool
 fn remove_duplicates(solutions: &mut Vec<Vector2>, tol_u: f64, tol_v: f64) {
     let mut ii = 1;
     while ii < solutions.len() {
+        catallax_numbers::tick();
         let uv = solutions[ii];
         let duplicate = solutions[..ii]
             .iter()
@@ -1683,6 +1685,7 @@ pub(crate) fn general_drop_curve(
             // The stack of span ends still to reach: [t, u, v, du, dv].
             let mut stack: Vec<(f64, [Vector2; 2])> = vec![(end.t, end.uv)];
             while let Some(&(t, uv)) = stack.last() {
+                catallax_numbers::tick();
                 end.t = t;
                 end.uv = uv;
                 start.fix_boundary_tangents(domain, &mut end, tol_u, tol_v);

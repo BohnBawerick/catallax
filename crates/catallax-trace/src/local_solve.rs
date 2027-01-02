@@ -56,6 +56,7 @@ pub fn periodic_wrap(interval: Extent1, value: f64) -> f64 {
     }
     let mut steps = 0;
     while value < interval.min {
+        catallax_numbers::tick();
         if steps == WRAP_STEPS {
             return snap_ends(
                 interval,
@@ -66,6 +67,7 @@ pub fn periodic_wrap(interval: Extent1, value: f64) -> f64 {
         value = snap_ends(interval, value + period);
     }
     while value > interval.max {
+        catallax_numbers::tick();
         if steps == WRAP_STEPS {
             return snap_ends(
                 interval,
@@ -332,6 +334,7 @@ impl<E: EvalFunction> LocalSolve1d<E> {
         mut bracket: Bracket,
     ) -> Result<(f64, f64), Fault> {
         loop {
+            catallax_numbers::tick();
             let Bracket {
                 lower_t,
                 upper_t,
@@ -420,6 +423,7 @@ impl<E: EvalFunction> LocalSolve1d<E> {
         let mut e: f64 = 0.0;
         let mut iter: u64 = 1;
         while iter <= self.max_iter {
+            catallax_numbers::tick();
             crate::surface_work::checkpoint(crate::surface_work::Kind::Local, 1)?;
             let tol1 = tol * x.abs() + ZEPS;
             let tol2 = 2.0 * tol1;
@@ -711,6 +715,7 @@ impl<E: EvalFunction> LocalSolve1d<E> {
         let mut queue = IterationQueue::new();
         self.iter = 0;
         while self.iter < self.max_iter {
+            catallax_numbers::tick();
             crate::surface_work::checkpoint(crate::surface_work::Kind::Local, 1)?;
             if self.curr.f_of_t < 0.0 {
                 self.have_lower_bracket = true;
@@ -1149,6 +1154,7 @@ impl<E: EvalNFunctions> LocalSolveNd<E> {
 
         self.current_iteration = 0;
         while self.current_iteration < self.maximum_iterations {
+            catallax_numbers::tick();
             crate::surface_work::checkpoint(crate::surface_work::Kind::Local, 1)?;
             for value in equations.iter_mut() {
                 *value = -*value;
@@ -1163,10 +1169,12 @@ impl<E: EvalNFunctions> LocalSolveNd<E> {
             let mut have_good_step = false;
             let mut step_scale = 1.0;
             'line_search: while !have_good_step {
+                catallax_numbers::tick();
                 crate::surface_work::checkpoint(crate::surface_work::Kind::Local, 1)?;
                 let mut step_size = 0.0;
                 have_good_step = true;
                 for ii in 0..count {
+                    catallax_numbers::tick();
                     let this_step = step_scale * step_unclamped[ii];
                     step_size += this_step.abs();
                     next_guess[ii] = solution[ii] + this_step;
@@ -1212,6 +1220,7 @@ impl<E: EvalNFunctions> LocalSolveNd<E> {
                 if clamped {
                     let mut scale_factor = 1.0;
                     for ii in 0..count {
+                        catallax_numbers::tick();
                         let base_step = next_guess[ii] - solution[ii];
                         if base_step.abs() > EFF_ZERO {
                             let this_scale = (next_clamped[ii] - solution[ii]) / base_step;
@@ -1222,6 +1231,7 @@ impl<E: EvalNFunctions> LocalSolveNd<E> {
                     }
                     if scale_factor < 1.0 - EFF_ZERO && scale_factor > 0.0 {
                         for ii in 0..count {
+                            catallax_numbers::tick();
                             let this_step = step_scale * step_unclamped[ii];
                             next_clamped_scaled[ii] = solution[ii] + scale_factor * this_step;
                         }

@@ -183,7 +183,7 @@ impl Proofs {
             let size = SHARE_OF_EDGE * self.read[index].edges.unwrap_or(0) as u64;
             let share = (SHARE + size).min(left);
             let mut taken = 0;
-            let built = guarded(|| {
+            let built = guarded(dec.deadline(), || {
                 let again = self.again(index, dec).map_err(Unproved::from);
                 // Reading a body again is no part of its proof.
                 let before = spent();

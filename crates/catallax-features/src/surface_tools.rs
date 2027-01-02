@@ -122,6 +122,7 @@ fn runs(path: &Path, spans: bool, dec: &mut Decider) -> Result<Vec<Run>, Refusal
                     let mut controls = Vec::with_capacity(homogeneous.len());
                     let mut weights = Vec::with_capacity(homogeneous.len());
                     for p in &homogeneous {
+                        catallax_numbers::tick();
                         let w = rational(&p[3])?;
                         controls.push(RPoint3::new(
                             &rational(&p[0])? / &w,

@@ -313,6 +313,7 @@ pub(super) fn build(
                 return Err(bad("a planar nearest region needs closed polygonal loops"));
             }
             for j in 0..cycle.len() {
+                catallax_numbers::tick();
                 let a = cycle[j];
                 let b = cycle[(j + 1) % cycle.len()];
                 let previous = cycle[(j + cycle.len() - 1) % cycle.len()];
@@ -373,6 +374,7 @@ pub(super) fn build(
                 let mut origins = Vec::new();
                 for a in &skin.patches[first.face].origins {
                     for b in &skin.patches[second.face].origins {
+                        catallax_numbers::tick();
                         let edge = EdgeName::new(a.clone(), b.clone())
                             .map_err(|error| bad(error.to_string()))?;
                         origins.push(Origin {
@@ -416,6 +418,7 @@ pub(super) fn build(
         let mut constraints = Vec::with_capacity(active * 2);
         for face in incident.iter().filter(|face| kept(face.face)) {
             for toward in &face.toward {
+                catallax_numbers::tick();
                 constraints.push(Plane {
                     origin: skin.vertices[vertex].clone(),
                     normal: toward.clone(),

@@ -284,6 +284,7 @@ fn span(degree: usize, count: usize, knots: &[Rational], at: f64) -> usize {
     let at = Rational::from_f64_exact(at).unwrap_or_else(Rational::zero);
     let mut index = degree;
     while index + 1 < count && knots[index + 1] <= at {
+        catallax_numbers::tick();
         index += 1;
     }
     index

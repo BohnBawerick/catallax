@@ -306,6 +306,7 @@ pub(super) fn build(
             let mut source = false;
             if let Surface::Cylinder(other) = &surface {
                 for support in &definition.supports {
+                    catallax_numbers::tick();
                     if let Surface::Cylinder(cylinder) = support {
                         source |= same_cylinder(cylinder, other, dec)?;
                     }

@@ -220,6 +220,7 @@ fn without_closed(
             .filter(|(i, _)| !walls.contains(i))
         {
             for (r, cycle) in patch.loops.iter().enumerate() {
+                catallax_numbers::tick();
                 if cycle.iter().all(|v| corners.contains(v)) {
                     ends.push((i, r));
                 } else if cycle.iter().any(|v| corners.contains(v)) {
@@ -238,6 +239,7 @@ fn without_closed(
         for (i, r) in &ends {
             let cycle = &patches[*i].loops[*r];
             for (k, a) in cycle.iter().enumerate() {
+                catallax_numbers::tick();
                 let b = cycle[(k + 1) % cycle.len()];
                 let [was, is] = [before, after].map(|points| points[b].minus(&points[*a]));
                 if sign(&was.dot(&is), dec)? != Sign::Negative {
@@ -279,9 +281,11 @@ fn loops_from_tiles(tiles: &[Vec<usize>]) -> Result<Vec<Vec<usize>>, Refusal> {
     }
     let mut loops = Vec::new();
     while let Some((&start, _)) = next.first_key_value() {
+        catallax_numbers::tick();
         let mut cycle = vec![start];
         let mut at = start;
         loop {
+            catallax_numbers::tick();
             let Some(to) = next.remove(&at) else {
                 return Err(failure(
                     "draft.nonclosing-boundary",
@@ -408,6 +412,7 @@ impl Clipper<'_> {
         let mut cap = vec![start];
         let mut at = start;
         loop {
+            catallax_numbers::tick();
             let Some(to) = next.remove(&at) else {
                 return Err(failure(
                     "draft.nonclosing-boundary",
@@ -437,6 +442,7 @@ impl Clipper<'_> {
 
 fn root(parent: &mut [usize], mut i: usize) -> usize {
     while parent[i] != i {
+        catallax_numbers::tick();
         parent[i] = parent[parent[i]];
         i = parent[i];
     }
@@ -581,6 +587,7 @@ impl Skin {
             for (index, patch) in self.patches.iter().enumerate() {
                 for cycle in &patch.loops {
                     for i in 0..cycle.len() {
+                        catallax_numbers::tick();
                         let (a, b) = (cycle[i], cycle[(i + 1) % cycle.len()]);
                         edges.entry((a.min(b), a.max(b))).or_default().push(index);
                     }
@@ -589,6 +596,7 @@ impl Skin {
             for uses in edges.values() {
                 for &a in uses {
                     for &b in uses {
+                        catallax_numbers::tick();
                         if a != b && !neighbours[a].contains(&b) {
                             neighbours[a].push(b);
                         }
@@ -797,6 +805,7 @@ impl Skin {
             let mut straight = true;
             for face in faces {
                 for cycle in &patches[*face].loops {
+                    catallax_numbers::tick();
                     if let Some(j) = cycle.iter().position(|v| *v == i) {
                         let a = &self.vertices[cycle[(j + cycle.len() - 1) % cycle.len()]];
                         let b = &self.vertices[i];
@@ -832,6 +841,7 @@ impl Skin {
             'triple: for a in 0..faces.len() {
                 for b in a + 1..faces.len() {
                     for c in b + 1..faces.len() {
+                        catallax_numbers::tick();
                         if let Some(point) = triple(
                             &patches[faces[a]].plane,
                             &patches[faces[b]].plane,
@@ -977,6 +987,7 @@ impl Skin {
                 let mut positive = false;
                 let mut negative = false;
                 for i in cell.faces.iter().flat_map(|f| &f.cycle) {
+                    catallax_numbers::tick();
                     positive |= clipper.signs[*i] == Sign::Positive;
                     negative |= clipper.signs[*i] == Sign::Negative;
                 }
@@ -1090,6 +1101,7 @@ impl Skin {
         } else {
             let mut queue = VecDeque::from([exterior]);
             while let Some(at) = queue.pop_front() {
+                catallax_numbers::tick();
                 for i in &adjacent[at] {
                     let face = &interfaces[*i];
                     let (to, delta) = if at == face.from {
@@ -1131,8 +1143,10 @@ impl Skin {
             let mut queue = VecDeque::from([first]);
             visited[first] = true;
             while let Some(at) = queue.pop_front() {
+                catallax_numbers::tick();
                 component.insert(at);
                 for i in &adjacent[at] {
+                    catallax_numbers::tick();
                     let f = &interfaces[*i];
                     let to = if at == f.from { f.to } else { f.from };
                     if to != exterior && !visited[to] && winding[to] == Some(1) {
@@ -1191,6 +1205,7 @@ impl Skin {
             let mut edges = BTreeMap::new();
             for (i, (face, _)) in boundary.iter().enumerate() {
                 for j in 0..face.cycle.len() {
+                    catallax_numbers::tick();
                     let (a, b) = (face.cycle[j], face.cycle[(j + 1) % face.cycle.len()]);
                     let key = (face.support, face.same_sense, a.min(b), a.max(b));
                     if let Some(previous) = edges.insert(key, i) {
@@ -1219,6 +1234,7 @@ impl Skin {
                 let mut origins = BTreeSet::new();
                 let mut tiles = Vec::new();
                 for i in group {
+                    catallax_numbers::tick();
                     origins.extend(boundary[i].1.iter().cloned());
                     tiles.push(boundary[i].0.cycle.iter().map(|v| remap[v]).collect());
                 }
@@ -1230,6 +1246,7 @@ impl Skin {
                 };
                 let mut outer = None;
                 for (i, cycle) in loops.iter().enumerate() {
+                    catallax_numbers::tick();
                     if sign(&area(&points, cycle, &normal), dec)? == Sign::Positive
                         && outer.replace(i).is_some()
                     {
@@ -1248,6 +1265,7 @@ impl Skin {
                 loops.swap(0, outer);
                 for cycle in &loops {
                     for i in 0..cycle.len() {
+                        catallax_numbers::tick();
                         let (a, b) = (cycle[i], cycle[(i + 1) % cycle.len()]);
                         let entry = incidence.entry((a.min(b), a.max(b))).or_default();
                         entry.0 += 1;

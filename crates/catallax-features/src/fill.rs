@@ -122,6 +122,7 @@ impl Bezier {
         let half = Rational::from_ratio(1, 2).expect("one half");
         let mut rows = vec![self.0.clone()];
         while rows.last().expect("a row").len() > 1 {
+            catallax_numbers::tick();
             let last = rows.last().expect("a row");
             let next = last.windows(2).map(|w| lerp(&w[0], &w[1], &half)).collect();
             rows.push(next);
@@ -134,6 +135,7 @@ impl Bezier {
     fn elevated(&self, degree: usize) -> Self {
         let mut controls = self.0.clone();
         while controls.len() - 1 < degree {
+            catallax_numbers::tick();
             let n = controls.len() as i64;
             let mut next = Vec::with_capacity(controls.len() + 1);
             next.push(controls[0].clone());

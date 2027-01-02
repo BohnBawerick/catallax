@@ -221,6 +221,7 @@ impl CircularSkin {
                     _ => Vec::new(),
                 };
                 for h in roots {
+                    catallax_numbers::tick();
                     if sign(&(&h - &lower), dec)? == Sign::Positive
                         && sign(&(&upper - &h), dec)? == Sign::Positive
                     {

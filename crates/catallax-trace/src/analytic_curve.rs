@@ -351,6 +351,7 @@ fn circle_line(
         };
         for a in circle_solutions.as_slice() {
             for b in line_solutions.as_slice() {
+                catallax_numbers::tick();
                 let mut parameters = [a.start.parameters[0], b.start.parameters[0]];
                 let first = circle.spline().evaluate_point(parameters[0])?;
                 let second = line.evaluate_point(parameters[1]);
@@ -470,6 +471,7 @@ fn circle_circle(
         )?;
         for a in first_solutions.as_slice() {
             for b in second_solutions.as_slice() {
+                catallax_numbers::tick();
                 let mut parameters = [a.start.parameters[0], b.start.parameters[0]];
                 let p1 = first.spline().evaluate_point(parameters[0])?;
                 let p2 = second.spline().evaluate_point(parameters[1])?;

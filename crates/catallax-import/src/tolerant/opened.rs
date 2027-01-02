@@ -271,7 +271,7 @@ impl OpenedStep {
             Proof::Not(_) => {}
         }
         self.told = Arc::default();
-        guarded(|| {
+        guarded(dec.deadline(), || {
             let _verdicts = self.known();
             let (proof, answer) = match self.proofs.one(index, dec) {
                 Ok(exact) => {
@@ -792,7 +792,7 @@ pub fn open_step_placed(
     pose: &Pose,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
-    guarded(|| {
+    guarded(dec.deadline(), || {
         let open = || {
             let before = current_operation_work().used;
             let file = reading::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
@@ -815,8 +815,11 @@ pub fn open_step_placed(
 const LARGE_FILE: usize = 20_000_000;
 
 /// A file that fails an internal check is refused, and the caller keeps running.
-fn guarded<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    catallax_numbers::guard(run).unwrap_or_else(|fault| Err(fault.into()))
+fn guarded<T>(
+    deadline: Option<std::time::Instant>,
+    run: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    catallax_numbers::guard_until(deadline, run).unwrap_or_else(|fault| Err(fault.into()))
 }
 
 /// How opening a file writes a body to the model.
@@ -883,7 +886,11 @@ fn write_solids(
         if current_operation_work().exhausted || dec.check_deadline().is_err() {
             return;
         }
-        if let Ok(solid) = file.fill_laid(&part.draft, asked, dec) {
+        // One that goes more steps than a request has is left out, and not the whole file.
+        let solid = guarded(dec.deadline(), || {
+            file.fill_laid(&part.draft, asked, dec).map_err(Into::into)
+        });
+        if let Ok(solid) = solid {
             outcome.solid = OnceLock::from(Arc::new(solid));
         }
     }
@@ -908,7 +915,7 @@ pub fn reopen(
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
-    guarded(|| {
+    guarded(dec.deadline(), || {
         let before = current_operation_work().used;
         super::charge_record(controls, dec)?;
         if controls.format != super::RECORD_FORMAT {

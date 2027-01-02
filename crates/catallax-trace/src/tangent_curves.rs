@@ -116,6 +116,7 @@ fn covers(c: &Curve, rc: &[TcPt], tol: f64, cov_tol: f64) -> Result<bool> {
     let stride = (rc.len() / 40).max(1);
     let mut i = 0;
     while i < rc.len() {
+        catallax_numbers::tick();
         let Some(p) = rc.get(i) else { break };
         match drop_distance(c, p.p, tol * 10.0)? {
             Some(d) if d <= cov_tol => {}
@@ -138,6 +139,7 @@ fn covers_crossing(c: &Curve, rc: &[TcPt], tol: f64, cov_tol: f64, size: f64) ->
     let mut on = false;
     let mut i = 0;
     while i < rc.len() {
+        catallax_numbers::tick();
         let Some(p) = rc.get(i) else { break };
         let in_band = 20.0 * tol >= 0.02 * size * libm::sin(p.ang);
         match drop_distance(c, p.p, tol * 10.0)? {
@@ -383,6 +385,7 @@ pub(crate) fn find_tangent_curves(
     tr.tangent = false;
     let mut in_ = 0;
     while in_ < nodes.len() && in_ < 50 {
+        catallax_numbers::tick();
         poll()?;
         let node = *nodes.get(in_).ok_or(Stop)?;
         // the node, and the node in other parameter charts: a surface corner can map to
@@ -400,6 +403,7 @@ pub(crate) fn find_tangent_curves(
                     Point2::new(dom.max.x, dom.min.y),
                 ];
                 for c in corners {
+                    catallax_numbers::tick();
                     if c.distance(own) < 1e-9 * (1.0 + dom.max_dimension()) {
                         continue;
                     }
@@ -412,6 +416,7 @@ pub(crate) fn find_tangent_curves(
             }
             for (i0, a0) in alt[0].iter().enumerate() {
                 for (i1, a1) in alt[1].iter().enumerate() {
+                    catallax_numbers::tick();
                     if i0 == 0 && i1 == 0 {
                         continue;
                     }
@@ -468,6 +473,7 @@ pub(crate) fn find_tangent_curves(
                     let mut best = libm::cos(deg2rad(45.0));
                     let mut back: Option<usize> = None;
                     for (j, d) in dirs.iter().enumerate() {
+                        catallax_numbers::tick();
                         let c = -d.dot(dir);
                         if c > best {
                             best = c;
@@ -532,6 +538,7 @@ pub(crate) fn find_tangent_curves(
                 let t = unit(b.p - a.p);
                 let mut xg = [0.0; 4];
                 for ((g, &xa), &xb) in xg.iter_mut().zip(&a.x).zip(&b.x) {
+                    catallax_numbers::tick();
                     *g = 0.5 * (xa + xb);
                 }
                 let Some(q) = tr.solve(&mut xg, SolveMode::Plane, hm, t, None, 0.0)? else {
@@ -626,6 +633,7 @@ pub(crate) fn find_tangent_curves(
     if !nodes.is_empty() {
         let mut ii = 0;
         while ii < out.len() {
+            catallax_numbers::tick();
             let Some(c) = out.get(ii).map(|entry| &entry.curve) else {
                 break;
             };
@@ -638,6 +646,7 @@ pub(crate) fn find_tangent_curves(
                 };
                 let mut near = false;
                 for (kk, rb) in dense.iter().enumerate() {
+                    catallax_numbers::tick();
                     let (Some(nc), Some(&kp)) = (new_curves.get(kk), keep.get(kk)) else {
                         break;
                     };
@@ -723,6 +732,7 @@ pub(crate) fn find_tangent_curves(
         if !nc.cross {
             let mut ii = 0;
             while ii < out.len() {
+                catallax_numbers::tick();
                 let Some(c) = out.get(ii).map(|entry| &entry.curve) else {
                     break;
                 };
@@ -783,6 +793,7 @@ pub(crate) fn find_tangent_curves(
                     true,
                 ) {
                     for (slot, value) in tp.surface[s].iter_mut().zip(&cells) {
+                        catallax_numbers::tick();
                         *slot = *value;
                     }
                 }

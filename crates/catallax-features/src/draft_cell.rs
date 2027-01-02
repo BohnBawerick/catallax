@@ -104,6 +104,7 @@ fn adjacent_walk(
     let mut walk = vec![start];
     let mut previous = start;
     while next != start {
+        catallax_numbers::tick();
         if walk.len() == cycle.len() {
             return Ok(None);
         }
@@ -175,6 +176,7 @@ impl PlanarCell {
                     let point = axial_coordinates(Point3::origin().plus(&vector), [a, b, c]);
                     let mut inside = true;
                     for (index, support) in supports.iter().enumerate() {
+                        catallax_numbers::tick();
                         if index != i
                             && index != j
                             && index != k
@@ -189,6 +191,7 @@ impl PlanarCell {
                     }
                     let mut duplicate = false;
                     for (index, previous) in vertices.iter().enumerate() {
+                        catallax_numbers::tick();
                         if exact_sign(&point.minus(previous).norm_squared(), dec)? == Sign::Zero {
                             incident[index].extend([i, j, k]);
                             duplicate = true;
@@ -216,6 +219,7 @@ impl PlanarCell {
                         .any(|support| [i, j, k].iter().all(|v| incident[*v].contains(support)))
                 };
                 for (k, vertex) in vertices.iter().enumerate().skip(j + 1) {
+                    catallax_numbers::tick();
                     if !shared(k)
                         && exact_sign(&cross.dot(&vertex.minus(first)), dec)? != Sign::Zero
                     {
@@ -253,6 +257,7 @@ impl PlanarCell {
                 let direction = direction.scaled(&Real::from_i64(orientation));
                 let mut recession = true;
                 for support in &supports {
+                    catallax_numbers::tick();
                     if exact_sign(&support.plane.normal.dot(&direction), dec)? == Sign::Positive {
                         recession = false;
                         break;
@@ -284,6 +289,7 @@ impl PlanarCell {
             let first = &vertices[cycle[0]];
             for i in 1..cycle.len() {
                 for j in i + 1..cycle.len() {
+                    catallax_numbers::tick();
                     if exact_sign(
                         &vertices[cycle[i]]
                             .minus(first)
@@ -331,6 +337,7 @@ impl PlanarCell {
             for i in 1..cycle.len() {
                 let mut j = i;
                 while j > 0 {
+                    catallax_numbers::tick();
                     let a = coordinates(cycle[j - 1]);
                     let b = coordinates(cycle[j]);
                     let (ha, hb) = (half(&a, dec)?, half(&b, dec)?);

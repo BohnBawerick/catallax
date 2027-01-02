@@ -494,12 +494,14 @@ pub(crate) fn drop_iso_curve(
         .map(|(k, _)| k)
         .collect();
     while !knots.is_empty() && knots[0] < interval.min - EFF_ZERO_SQRT {
+        catallax_numbers::tick();
         knots.remove(0);
     }
     while knots
         .last()
         .is_some_and(|&k| k > interval.max + EFF_ZERO_SQRT)
     {
+        catallax_numbers::tick();
         knots.pop();
     }
     if knots.is_empty() || !are_same(knots[0], interval.min) {
@@ -702,6 +704,7 @@ fn common_basis(
     let missing = |from: &[f64], into: &[f64]| -> Vec<f64> {
         let (mut i, mut j, mut out) = (0, 0, Vec::new());
         while i < from.len() {
+            catallax_numbers::tick();
             if j < into.len() && into[j] == from[i] {
                 i += 1;
                 j += 1;
@@ -973,6 +976,7 @@ impl DropTracer<'_> {
         }
         let mut ii = 1;
         while ii < self.breaks.len() {
+            catallax_numbers::tick();
             let t0 = snap_curve_to_knots(self.curve, self.breaks[ii - 1], EFF_ZERO_SQRT / 100.0);
             let t1 = snap_curve_to_knots(self.curve, self.breaks[ii], EFF_ZERO_SQRT / 100.0);
             self.breaks[ii - 1] = t0;
@@ -1041,6 +1045,7 @@ impl DropTracer<'_> {
             let mut jj = 0;
             let mut last_uv = Vector2::new(0.0, 0.0);
             while jj < solutions.len() {
+                catallax_numbers::tick();
                 let solution = solutions.as_slice()[jj];
                 let mut uv =
                     Vector2::new(solution.start.parameters[0], solution.start.parameters[1]);
@@ -1091,6 +1096,7 @@ impl DropTracer<'_> {
                 if let Some((mut line, mut drop, mut deviation)) = iso {
                     let mut kk = ii + 1;
                     while kk < self.breaks.len() {
+                        catallax_numbers::tick();
                         let longer = Extent1 {
                             min: span.min,
                             max: self.breaks[kk],
@@ -1121,6 +1127,7 @@ impl DropTracer<'_> {
                         let v_range = Extent1::new(a.y.min(b.y), a.y.max(b.y));
                         let mut kk = jj + 1;
                         while kk < solutions.len() {
+                            catallax_numbers::tick();
                             let next = solutions.as_slice()[kk].start.parameters;
                             if u_range.contains_value(next[0], 0.0)
                                 && v_range.contains_value(next[1], 0.0)

@@ -19,20 +19,32 @@ pub const INTERNAL_FAULT: &str = "kernel.internal-fault";
 /// interrupted may be half made. The panic hook still reports the place, as it
 /// would without this guard. It belongs at the edge of a whole step or query.
 /// Inside one it would hide a fault from the code that has to be put right.
+///
+/// It is also where a request that is over comes out ([`crate::tick`]).
+/// [`guard_until`] gives it a deadline and [`crate::stoppable`] a cancel flag.
 pub fn guard<T>(run: impl FnOnce() -> T) -> Result<T, Refusal> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|panic| {
-        let cause = panic
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("no reason was recorded");
-        Refusal::new(
-            INTERNAL_FAULT,
-            format!(
-                "a check failed before the result was complete, so nothing was changed: {cause}"
-            ),
-        )
-    })
+    crate::stoppable(None, None, run)
+}
+
+/// [`guard`] with the deadline of the caller's decider: every loop inside stops at it.
+pub fn guard_until<T>(
+    deadline: Option<std::time::Instant>,
+    run: impl FnOnce() -> T,
+) -> Result<T, Refusal> {
+    crate::stoppable(deadline, None, run)
+}
+
+/// The refusal that says what a failed check said.
+pub(crate) fn fault(panic: &(dyn std::any::Any + Send)) -> Refusal {
+    let cause = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("no reason was recorded");
+    Refusal::new(
+        INTERNAL_FAULT,
+        format!("a check failed before the result was complete, so nothing was changed: {cause}"),
+    )
 }
 
 #[cfg(test)]

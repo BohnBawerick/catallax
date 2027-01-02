@@ -166,6 +166,7 @@ pub(super) fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
                 }
             }
             for (i, row) in rows.iter_mut().enumerate() {
+                catallax_numbers::tick();
                 row[i] += still;
             }
             let columns = [
@@ -227,6 +228,7 @@ fn rise(surface: &Surface, from: V, up: V, to: f64, wide: f64) -> (V, Option<End
         // As far as it goes on rising about as it does here.
         let mut step = left / slope;
         loop {
+            catallax_numbers::tick();
             if step < 1e-9 * wide {
                 return (p, Some(end));
             }
@@ -358,6 +360,7 @@ fn hull(mut points: Vec<Uv>) -> Vec<Uv> {
             while let [.., a, b] = row[..]
                 && turns([a, b], p) <= 0.0
             {
+                catallax_numbers::tick();
                 row.pop();
             }
             row.push(p);
@@ -583,10 +586,12 @@ impl<'a> Move<'a> {
         // more face to stay on.
         let mut fixed: BTreeSet<usize> = BTreeSet::new();
         loop {
+            catallax_numbers::tick();
             self.flats = BTreeSet::from([self.face]);
             let mut beside: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
             let mut next: Vec<usize> = self.smooth(self.face).iter().map(|s| s.1).collect();
             while let Some(face) = next.pop() {
+                catallax_numbers::tick();
                 let plane = self.read.solid.faces[face].surface.plane_frame();
                 if plane.is_some()
                     || fixed.contains(&face)
@@ -597,6 +602,7 @@ impl<'a> Move<'a> {
                 }
                 let smooth = self.smooth(face);
                 for (_, other) in &smooth {
+                    catallax_numbers::tick();
                     if self.level_with(*other) && self.flats.insert(*other) {
                         next.extend(self.smooth(*other).iter().map(|s| s.1));
                     }
@@ -611,6 +617,7 @@ impl<'a> Move<'a> {
                 // The places where it rests on a face that stays.
                 let mut rest: Vec<(usize, V)> = Vec::new();
                 for (edge, other) in smooth {
+                    catallax_numbers::tick();
                     if self.flats.contains(other) || beside.contains_key(other) {
                         continue;
                     }
@@ -732,6 +739,7 @@ impl<'a> Move<'a> {
                 }
                 self.moves.insert(cone, by);
                 for (_, flat) in self.smooth(cone) {
+                    catallax_numbers::tick();
                     let Some(frame) = solid.faces[flat].surface.plane_frame() else {
                         continue;
                     };
@@ -757,6 +765,7 @@ impl<'a> Move<'a> {
         let mut all = BTreeSet::from([self.face]);
         let mut next = vec![self.face];
         while let Some(face) = next.pop() {
+            catallax_numbers::tick();
             for (_, other) in self.smooth(face) {
                 if !all.insert(other) {
                     continue;
@@ -978,6 +987,7 @@ impl<'a> Move<'a> {
         for face in self.moves.keys() {
             for (i, row) in solid.faces[*face].loops.iter().enumerate() {
                 for (k, u) in row.iter().enumerate() {
+                    catallax_numbers::tick();
                     place.insert((u.edge, u.forward), [*face, i, k]);
                 }
             }
@@ -989,9 +999,11 @@ impl<'a> Move<'a> {
             .collect();
         let mut out = Vec::new();
         while let Some(&first) = left.iter().next() {
+            catallax_numbers::tick();
             let mut row = Vec::new();
             let mut now = first;
             loop {
+                catallax_numbers::tick();
                 left.remove(&now);
                 let [face, i, k] = place[&now];
                 let u = Use {
@@ -1791,6 +1803,7 @@ impl Move<'_> {
                     // The foot of a wall starts at the wall and goes down from it.
                     let mut points = self.read.points_in(other);
                     for u in solid.faces[other].loops.iter().flatten() {
+                        catallax_numbers::tick();
                         let e = &solid.edges[u.edge];
                         points.extend(self.samples(u.edge).into_iter().map(|t| e.curve.point(t)));
                     }
@@ -2084,6 +2097,7 @@ impl Move<'_> {
                 }
                 let mut span = [0.0f64; 2];
                 for p in patch.controls.iter().flatten() {
+                    catallax_numbers::tick();
                     let h = dot(sub(*p, frame.o), frame.z);
                     span = [span[0].min(h), span[1].max(h)];
                 }
@@ -2748,6 +2762,7 @@ impl Build<'_, '_> {
             }
             let mut all = vec![start];
             while all.len() < n && goes_on(ring, all[all.len() - 1]) {
+                catallax_numbers::tick();
                 all.push((all[all.len() - 1] + 1) % n);
             }
             let rim = ring.spans[start].rims[0];
@@ -2755,6 +2770,7 @@ impl Build<'_, '_> {
             let (mut low, mut high) = (Vec::new(), Vec::new());
             for k in &all {
                 for rim in ring.spans[*k].rims.clone() {
+                    catallax_numbers::tick();
                     let e = &solid.edges[rim.edge];
                     let u = Use {
                         edge: rim.edge,
@@ -3034,13 +3050,16 @@ impl Build<'_, '_> {
         let mut out = Vec::new();
         let mut k = first;
         while k < first + count {
+            catallax_numbers::tick();
             // A run of edges that stay, then one of edges that are cut.
             let start = k;
             while k < first + count && stays(k) {
+                catallax_numbers::tick();
                 k += 1;
             }
             let last = k - 1;
             while k < first + count && !stays(k) {
+                catallax_numbers::tick();
                 k += 1;
             }
             let gap: Vec<Use> = (last + 1..k).map(|k| row[k % count]).collect();
@@ -3162,6 +3181,7 @@ fn tried(
     let first = 0.02 * size + 2.0 * by.abs() + (2.0 * size * by.abs()).sqrt();
     let mut wide = first;
     let (mut solid, made, strips, near) = loop {
+        catallax_numbers::tick();
         let (mut sheet, strips) = own.sheet(wide, wide / first - 1.0, dec)?;
         let mut put = glue(lump, &sheet, dec);
         // A sheet that passes through the old place of what it replaces may be
@@ -3284,6 +3304,7 @@ fn flush(solid: &mut Solid, own: &Move<'_>) {
         })
     };
     while let Some((a, b)) = next(solid) {
+        catallax_numbers::tick();
         let gone = solid.faces[b].clone();
         if !Arc::ptr_eq(&gone.surface, plane) {
             solid.faces[b].surface = Arc::clone(plane);

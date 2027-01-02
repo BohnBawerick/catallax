@@ -475,6 +475,7 @@ pub(crate) fn revolve_by(
             let mut vertices = Vec::new();
             let mut orbit = Vec::new();
             for s in segments {
+                catallax_numbers::tick();
                 let p = qpoint(&s.start);
                 let on_axis = frame.signed(&p).is_zero();
                 let first = if s.full || full {
@@ -529,6 +530,7 @@ pub(crate) fn revolve_by(
                 let mut profile_edges = Vec::new();
                 if !full {
                     for (layer, start_vertex) in vertices[i].iter().copied().enumerate() {
+                        catallax_numbers::tick();
                         if layer == 1 && surface.is_none() {
                             profile_edges.push(profile_edges[0]);
                             continue;
@@ -609,6 +611,7 @@ pub(crate) fn revolve_by(
                         .collect();
                     let half = Rational::from_ratio(1, 2).expect("nonzero");
                     while row.len() > 1 {
+                        catallax_numbers::tick();
                         row = row
                             .windows(2)
                             .map(|w| w[0].scaled(&half).plus(&w[1].scaled(&half)))
@@ -664,6 +667,7 @@ pub(crate) fn revolve_by(
                     if forward == Sense::Reversed {
                         path.reverse();
                         for (_, s) in &mut path {
+                            catallax_numbers::tick();
                             *s = reverse(*s);
                         }
                     }

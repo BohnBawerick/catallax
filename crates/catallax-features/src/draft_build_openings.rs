@@ -226,6 +226,7 @@ pub(super) fn extract(
             let point = model.geom().position(model.vertex(vertex).point);
             let mut found = false;
             for other in cell.vertices() {
+                catallax_numbers::tick();
                 found |= sign(&point.minus(other).norm_squared(), dec)? == Sign::Zero;
             }
             if !found {
@@ -269,6 +270,7 @@ pub(super) fn certify(
         }
         for opening in openings {
             for point in opening.cell.vertices() {
+                catallax_numbers::tick();
                 if sign(&point.minus(&plane.origin).dot(&plane.normal), dec)? != Sign::Negative {
                     return Err(bad(
                         "a polygonal opening touches or crosses the drafted envelope",

@@ -1078,6 +1078,7 @@ fn as_marked(
             if let Loop::Coedges(row) = model.loop_(*boundary) {
                 dec.charge_work(row.len() as u64)?;
                 for coedge in row {
+                    catallax_numbers::tick();
                     *used.entry(model.coedge(*coedge).edge).or_default() += 1;
                 }
             }
@@ -1199,6 +1200,7 @@ fn as_marked(
                 let mut loops = Vec::new();
                 let mut points = Vec::new();
                 for boundary in &face.loops {
+                    catallax_numbers::tick();
                     match model.loop_(*boundary) {
                         Loop::Vertex(v) => points.push(vertices[v]),
                         Loop::Coedges(row) => loops.push(
@@ -1223,6 +1225,7 @@ fn as_marked(
                 if loops.is_empty() && points.is_empty() && !ball {
                     let form = geometry.surface_form(face.surface, dec)?;
                     for uv in poles(form) {
+                        catallax_numbers::tick();
                         points.push(solid.vertices.len());
                         solid.vertices.push(Vertex {
                             p: form.point(uv),
@@ -1636,6 +1639,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 let mut path: Vec<f64> = Vec::with_capacity(at.len());
                 let mut skipped = 0;
                 for t in at {
+                    catallax_numbers::tick();
                     let p = e.curve.point(t);
                     // At a pole the angle has no value, and what is read there would
                     // take an edge along the border for one across it. It is that of
@@ -1678,6 +1682,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 let mut crossed = 0;
                 let mut clear = f64::INFINITY;
                 for path in &paths {
+                    catallax_numbers::tick();
                     crossed += usize::from(across(path, cut, slack));
                     clear = path
                         .iter()
@@ -1810,9 +1815,11 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
             }
             for (edge, end, t) in ended {
+                catallax_numbers::tick();
                 end_at(&mut solid.edges[edge], end, t);
             }
             for (edge, places) in cuts {
+                catallax_numbers::tick();
                 let before = solid.edges.len();
                 split(solid, edge, places);
                 parents.extend((before..solid.edges.len()).map(|_| edge));

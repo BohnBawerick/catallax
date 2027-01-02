@@ -207,6 +207,7 @@ pub(in crate::tolerant::edit) fn arrange(
             let slack = reach + 2.0 * (chords[0].sag + chords[1].sag);
             for i in 0..chords[0].p.len() - 1 {
                 for j in 0..chords[1].p.len() - 1 {
+                    catallax_numbers::tick();
                     let pair = [(&chords[0], i), (&chords[1], j)];
                     let [p, q] = pair.map(|(c, k)| [c.p[k], c.p[k + 1]]);
                     let (gap, s, t) = chord_gap(p, q);
@@ -263,6 +264,7 @@ pub(in crate::tolerant::edit) fn arrange(
                 .filter_map(|own| known_of(*own, face))
                 .collect();
             for hit in roots::crossings(&e.curve, e.range, surface, reach, dec)? {
+                catallax_numbers::tick();
                 let leaves = |t: &f64| {
                     let p = e.curve.point(*t);
                     joins.iter().any(|known| known.joins(&net.read, p))
@@ -352,11 +354,13 @@ pub(in crate::tolerant::edit) fn arrange(
                 shared.corners.retain(|p| !known.joins(&net.read, *p));
             }
             for p in shared.corners {
+                catallax_numbers::tick();
                 if [a, b].iter().all(|f| net.within(*f, p, JOIN)) {
                     net.contact_at(p, [s, t]);
                 }
             }
             for section in shared.curves {
+                catallax_numbers::tick();
                 let edge = Edge {
                     curve: Arc::new(section.curve),
                     range: section.range,
@@ -397,6 +401,7 @@ pub(in crate::tolerant::edit) fn arrange(
                     vec![hit.t]
                 };
                 for t in ends {
+                    catallax_numbers::tick();
                     // The curve and the surface go on far past the faces, and
                     // most of their meetings are nobody's corner.
                     let p = e.curve.point(t);
@@ -452,6 +457,7 @@ pub(in crate::tolerant::edit) fn arrange(
     for (edge, lies) in net.lies.iter().enumerate() {
         for &(face, [from, to]) in lies {
             for &piece in &parts[edge] {
+                catallax_numbers::tick();
                 let [a, b] = pieces[piece].range;
                 if (from..=to).contains(&(0.5 * (a + b)))
                     && net

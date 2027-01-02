@@ -461,6 +461,7 @@ impl<'a> Tilted<'a> {
         for (face, (surface, _)) in &new {
             for u in read.solid.faces[*face].loops.iter().flatten() {
                 for p in &read.chords[u.edge].p {
+                    catallax_numbers::tick();
                     reach = reach.max(surface.foot(*p, None).signed.abs());
                 }
             }
@@ -647,6 +648,7 @@ impl<'a> Tilted<'a> {
         for edge in &held {
             for wall in faces.iter().filter_map(|f| self.new.get(f)) {
                 for p in self.on_edge(&solid.edges[*edge], &wall.0, start, dec)? {
+                    catallax_numbers::tick();
                     let far = dist(p, start).min(dist(p, old));
                     // The edge itself may be a little off its faces.
                     let own = give + 2.0 * solid.edges[*edge].tol;
@@ -716,6 +718,7 @@ impl<'a> Tilted<'a> {
             }
             for (_, surface) in faces.iter().zip(&all).filter(|(f, _)| **f != a && **f != b) {
                 for p in self.on_edge(e, surface, start, dec)? {
+                    catallax_numbers::tick();
                     let mut gaps = all.iter().map(|s| s.foot(p, None).signed.abs());
                     if gaps.all(|gap| gap <= self.give(e.tol))
                         && best.is_none_or(|best| dist(p, start) < best.0)
@@ -737,6 +740,7 @@ impl<'a> Tilted<'a> {
         let mut reached = vec![from];
         let mut next = 0;
         while let Some(&face) = reached.get(next) {
+            catallax_numbers::tick();
             next += 1;
             for (edge, users) in self.read.users.iter().enumerate() {
                 let [(a, _), (b, _)] = users[..] else {
@@ -787,6 +791,7 @@ impl<'a> Tilted<'a> {
                 for s in found(self.curves(a, b, start, dec))?.unwrap_or_default() {
                     let mut places = vec![s.near(start)];
                     for (k, c) in all.iter().enumerate() {
+                        catallax_numbers::tick();
                         if k == i || k == j {
                             continue;
                         }
@@ -794,6 +799,7 @@ impl<'a> Tilted<'a> {
                         places.extend(hits.iter().map(|hit| s.curve.point(hit.t)));
                     }
                     for p in places {
+                        catallax_numbers::tick();
                         let gap = off(p);
                         if gap <= give && dist(p, start) < near {
                             near = dist(p, start);
@@ -861,6 +867,7 @@ impl<'a> Tilted<'a> {
         for (f, face) in solid.faces.iter().enumerate() {
             for row in &face.loops {
                 for (k, u) in row.iter().enumerate() {
+                    catallax_numbers::tick();
                     if solid.run(*u)[1] != v {
                         continue;
                     }
@@ -873,12 +880,14 @@ impl<'a> Tilted<'a> {
         }
         let mut out = Vec::new();
         while let Some((&first, _)) = next.iter().next() {
+            catallax_numbers::tick();
             let mut fan = Fan {
                 faces: Vec::new(),
                 tips: Vec::new(),
             };
             let mut key = first;
             while let Some((face, go)) = next.remove(&key) {
+                catallax_numbers::tick();
                 fan.faces.push(face);
                 fan.tips.push(Ok(go));
                 // The next face comes in by the end this one leaves by.
@@ -1098,6 +1107,7 @@ impl<'a> Tilted<'a> {
             Err(k) => partings[k].ends[1] = at,
         };
         loop {
+            catallax_numbers::tick();
             let met = self.met(v, &fan.faces, dec)?;
             let (p, off) = met.unwrap_or((old.p, f64::INFINITY));
             let n = fan.faces.len();
@@ -1640,12 +1650,14 @@ fn path(out: &Solid, edges: &[(usize, [usize; 2])], from: usize, to: usize) -> V
     let mut ways: Vec<(usize, Vec<Use>)> = vec![(from, Vec::new())];
     let mut seen = BTreeSet::from([from]);
     while !ways.is_empty() {
+        catallax_numbers::tick();
         let mut next = Vec::new();
         for (v, way) in ways {
             if v == to {
                 return way;
             }
             for (edge, [a, b]) in edges {
+                catallax_numbers::tick();
                 let w = if *a == v {
                     *b
                 } else if *b == v {
@@ -1935,10 +1947,13 @@ impl Events<'_, '_> {
         let mut left: BTreeSet<usize> = (0..now.out.faces.len()).filter(is_narrow).collect();
         let mut out = Vec::new();
         while let Some(first) = left.pop_first() {
+            catallax_numbers::tick();
             let mut group = BTreeSet::from([first]);
             let mut next = vec![first];
             while let Some(face) = next.pop() {
+                catallax_numbers::tick();
                 for u in now.out.faces[face].loops.iter().flatten() {
+                    catallax_numbers::tick();
                     if let Some(other) = self.beyond(u.edge, face)
                         && now.folded.contains(&u.edge)
                         && left.remove(&other)
@@ -1991,6 +2006,7 @@ impl Events<'_, '_> {
             };
             for (k, e) in self.now.out.edges.iter_mut().enumerate() {
                 for end in &mut e.ends {
+                    catallax_numbers::tick();
                     if ends.contains(end) && !across.contains(&k) {
                         *end = new;
                         moved.insert(k);
@@ -2734,6 +2750,7 @@ fn once_round(
                 continue;
             }
             for sheet in [a, b].into_iter().filter(|f| outlines.contains_key(f)) {
+                catallax_numbers::tick();
                 laid.extend(edges.iter().map(|edge| (*edge, sheet)));
             }
             let known = Known {
@@ -2804,6 +2821,7 @@ fn once_round(
         // What such walls go round may have a face on it that stays where it was, as one
         // side of a hole whose other sides have met. That part of it is turned over too.
         loop {
+            catallax_numbers::tick();
             let edges: BTreeSet<usize> = past
                 .iter()
                 .flat_map(|f| lump.faces[*f].loops.iter().flatten().map(|u| u.edge))
@@ -3040,9 +3058,11 @@ fn without_short(solid: &mut Solid) {
         solid.vertices[a].tol = tol;
         for face in &mut solid.faces {
             for row in &mut face.loops {
+                catallax_numbers::tick();
                 row.retain(|u| u.edge != edge);
             }
             for v in face.points.iter_mut().filter(|v| **v == b) {
+                catallax_numbers::tick();
                 *v = a;
             }
         }
@@ -3077,6 +3097,7 @@ fn whole_faces(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     loop {
+        catallax_numbers::tick();
         let read = Read::new(solid, dec)?;
         // The faces beside a chosen one, and those beside them: a wall may pass the
         // first and meet the second.

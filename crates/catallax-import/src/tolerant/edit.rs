@@ -328,6 +328,7 @@ impl EditSolid {
                 let e = &solid.edges[u.edge];
                 room = room.max(e.tol);
                 for t in e.curve.samples(e.range) {
+                    catallax_numbers::tick();
                     let h = geom::dot(geom::sub(e.curve.point(t), point), n);
                     reach = [reach[0].min(h), reach[1].max(h)];
                 }

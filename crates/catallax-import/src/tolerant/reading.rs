@@ -399,6 +399,7 @@ fn over_bodies<T>(
     // Whether this pass shares the allowance; the last does not.
     let mut shared = true;
     while !waiting.is_empty() {
+        catallax_numbers::tick();
         let mut stopped = Vec::new();
         let mut given_back = 0u64;
         // Whether a try in this pass got less than the request had left.

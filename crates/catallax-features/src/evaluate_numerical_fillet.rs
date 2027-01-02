@@ -925,6 +925,7 @@ fn check_ends(
                     }
                     let mut at = [0.0; 3];
                     for (slot, value) in at.iter_mut().zip([&point.x, &point.y, &point.z]) {
+                        catallax_numbers::tick();
                         *slot = dec.enclose_budgeted_at(value, 64)?.mid().to_f64_nearest();
                     }
                     let [x, y, z] = at;

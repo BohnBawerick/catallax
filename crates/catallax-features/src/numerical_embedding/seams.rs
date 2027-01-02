@@ -253,6 +253,7 @@ pub(super) fn cut(
             let mut row = Vec::with_capacity(uses.len() + 1);
             let mut leaves = 0;
             for use_ in uses {
+                catallax_numbers::tick();
                 let use_ = model.coedge(*use_);
                 if use_.edge != cut.edge {
                     row.push(scratch.add_coedge(use_.clone()));

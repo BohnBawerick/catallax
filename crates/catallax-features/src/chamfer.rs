@@ -344,6 +344,7 @@ fn separated_in_cells(
     let mut cells = vec![bounds.each_ref().map(|b| (b.lo(), b.hi()))];
     let mut evaluated = 0;
     while let Some(cell) = cells.pop() {
+        catallax_numbers::tick();
         if evaluated == SEPARATION_CELLS {
             return Ok(false);
         }

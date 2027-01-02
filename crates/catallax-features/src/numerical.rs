@@ -457,6 +457,7 @@ impl NumericalRecipe {
             for row in d.uses(face)? {
                 let mut boundary = Vec::new();
                 for own in row {
+                    catallax_numbers::tick();
                     let UseCopy::Straight(ends) = &own.copy else {
                         return Err(unsupported());
                     };

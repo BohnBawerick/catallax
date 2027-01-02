@@ -94,6 +94,7 @@ fn uses(model: &Model, body: BodyId) -> Uses {
         for lp in &model.face(face).loops {
             if let Loop::Coedges(cs) = model.loop_(*lp) {
                 for c in cs {
+                    catallax_numbers::tick();
                     let c = model.coedge(*c);
                     uses.entry(c.edge).or_default().push((face, c.sense));
                 }
@@ -1011,6 +1012,7 @@ fn continue_tangent(
     let mut sources: BTreeMap<EdgeId, EdgeId> = selected.iter().map(|e| (*e, *e)).collect();
     let mut pending = selected;
     while let Some(edge) = pending.pop() {
+        catallax_numbers::tick();
         let source = sources[&edge];
         let [(first, _), (second, _)] = uses[&edge].as_slice() else {
             continue;
@@ -1021,6 +1023,7 @@ fn continue_tangent(
             let at = model.geom().position(model.vertex(v).point);
             for (stay, leave) in [(*first, *second), (*second, *first)] {
                 for (boundary, incident) in uses {
+                    catallax_numbers::tick();
                     if *boundary == edge || !touches(*boundary, v) {
                         continue;
                     }
@@ -1126,6 +1129,7 @@ fn connector(
                     .value;
             let mut inside = true;
             for sector in sectors {
+                catallax_numbers::tick();
                 inside &= sector.in_sector(&sample, dec)?;
             }
             if inside {
@@ -1347,6 +1351,7 @@ fn chain(model: &Model, caps: &[EdgeId], from: VertexId) -> Result<Vec<(EdgeId, 
     let mut at = from;
     let mut path = Vec::with_capacity(left.len());
     while !left.is_empty() {
+        catallax_numbers::tick();
         let next = left
             .iter()
             .position(|cap| {
@@ -1960,6 +1965,7 @@ fn cliff(
     let mut caps = Vec::new();
     let mut visited: Vec<FaceId> = Vec::new();
     let last = loop {
+        catallax_numbers::tick();
         if visited.contains(&face) || visited.len() == 8 {
             return Err(cliff_end("a cliff cut returns to a face it crossed"));
         }
@@ -2001,6 +2007,7 @@ fn cliff(
                 }
             };
             for p in points {
+                catallax_numbers::tick();
                 if same(&p, &from_p, dec)? || !run.definition.in_sector(&p, dec)? {
                     continue;
                 }
@@ -2139,6 +2146,7 @@ fn cliff(
             }
             let e = model.edge(*edge);
             for v in [e.start, e.end].into_iter().flatten() {
+                catallax_numbers::tick();
                 if gone.contains(&v) && !gaps.iter().any(|(f, w, _)| f == face && *w == v) {
                     gaps.push((*face, v, *cap));
                 }
@@ -2181,6 +2189,7 @@ fn cliff(
         for piece in traced.pieces() {
             let mut open = vec![(Rational::zero(), Rational::one(), 0u32)];
             while let Some((low, high, depth)) = open.pop() {
+                catallax_numbers::tick();
                 let t = catallax_numbers::Ball::from_rational(&low, precision)
                     .hull(&catallax_numbers::Ball::from_rational(&high, precision));
                 let boxed = piece.enclose(&t, dec)?;
@@ -2221,6 +2230,7 @@ fn cliff(
 fn close(model: &Model, mut arcs: Vec<(EdgeId, Sense)>) -> Result<Vec<(EdgeId, Sense)>, Refusal> {
     let mut path = vec![arcs.remove(0)];
     while !arcs.is_empty() {
+        catallax_numbers::tick();
         let end = edge_blend::ends(model, path.last().unwrap().0, path.last().unwrap().1).1;
         let next = arcs
             .iter()
@@ -3094,6 +3104,7 @@ fn build_strips(
                 (adjacent(model, run, a) && adjacent(model, run, b)).then_some(&circle.center)
             });
             for (index, face) in a.faces.iter().enumerate() {
+                catallax_numbers::tick();
                 if let Some(other) = b.faces.iter().position(|f| f == face)
                     && a.definition.bands_meet(index, &b.definition, other, dec)?
                 {
@@ -3601,6 +3612,7 @@ fn build_strips(
                 let unequal = unequal.map(|(shallow, m)| (shallow, vertex(model, m)));
                 for (index, run) in [*i, *j].into_iter().enumerate() {
                     for face in runs[run].faces {
+                        catallax_numbers::tick();
                         let v = match unequal {
                             _ if face == common => p,
                             Some((shallow, m)) if shallow == index => m,
@@ -3680,6 +3692,7 @@ fn build_strips(
                 for (strip, index) in indices.iter().enumerate() {
                     for (support, face) in corner.strips[strip].into_iter().zip(runs[*index].faces)
                     {
+                        catallax_numbers::tick();
                         if faces[support].replace(face).is_some_and(|f| f != face) {
                             return Err(bad("one corner support carries two input faces"));
                         }
@@ -3813,6 +3826,7 @@ fn build_strips(
                 }
             }
             for old in [input.start, input.end].into_iter().flatten() {
+                catallax_numbers::tick();
                 let v = run.ends[&(old, *face)];
                 let p = model.geom().position(model.vertex(v).point);
                 if !catallax_boolean::face_contains(model, *face, &p, dec)? {
@@ -3922,6 +3936,7 @@ fn build_strips(
                     input.start.unwrap()
                 };
                 for (cap, sense) in chain(model, &run.caps[&old], run.ends[&(old, face)])? {
+                    catallax_numbers::tick();
                     cap_uses.insert(cap, sense);
                     path.push((cap, sense));
                 }

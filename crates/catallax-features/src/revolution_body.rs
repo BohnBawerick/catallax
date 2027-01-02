@@ -114,13 +114,16 @@ fn bezier_spans(degree: usize, knots: &[Rational], controls: &[P2]) -> Vec<Vec<P
     let mut controls = controls.to_vec();
     let mut k = degree + 1;
     while k < controls.len() {
+        catallax_numbers::tick();
         let u = knots[k].clone();
         let mut multiplicity = knots[k..].iter().take_while(|x| **x == u).count();
         while multiplicity < degree {
+            catallax_numbers::tick();
             // Boehm's insertion of u into the span [knots[k - 1], knots[k]).
             let span = k - 1;
             let mut inserted = Vec::with_capacity(controls.len() + 1);
             for i in 0..=controls.len() {
+                catallax_numbers::tick();
                 if i + degree <= span {
                     inserted.push(controls[i].clone());
                 } else if i > span {
@@ -147,6 +150,7 @@ fn halves(span: &[P2]) -> [Vec<P2>; 2] {
     let mut left = vec![row[0].clone()];
     let mut right = vec![row[row.len() - 1].clone()];
     while row.len() > 1 {
+        catallax_numbers::tick();
         row = row.windows(2).map(|w| mix(&w[0], &w[1], &half)).collect();
         left.push(row[0].clone());
         right.push(row[row.len() - 1].clone());

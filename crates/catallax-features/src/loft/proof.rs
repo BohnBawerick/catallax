@@ -113,6 +113,7 @@ fn affine(
                 .plus(&y.scaled(&xy[1]))
                 .plus(&translation.scaled(&base[3]));
             for (axis, value) in components(&expected).iter().enumerate() {
+                catallax_numbers::tick();
                 if sign(&(&target[axis] - *value), dec)? != Sign::Zero {
                     return Ok(None);
                 }
@@ -304,6 +305,7 @@ fn separate(sources: &[BSplineSurface], bits: u32, dec: &mut Decider) -> Result<
             for sa in a.span_indices() {
                 let da = bounds(a, sa);
                 for sb in b.span_indices() {
+                    catallax_numbers::tick();
                     let db = bounds(b, sb);
                     if da[1] != db[1] {
                         continue;
@@ -536,6 +538,7 @@ fn spatial_affine(
                 for (i, row) in symmetric.iter().enumerate() {
                     let mut lower = row[i].eval_ball(&at, dec)?.lo();
                     for (j, entry) in row.iter().enumerate() {
+                        catallax_numbers::tick();
                         if i == j {
                             continue;
                         }
@@ -694,6 +697,7 @@ pub(super) fn smooth_joins(
             let start = pole(&r[0]);
             if wrap {
                 for gap in components(&end.minus(&start)) {
+                    catallax_numbers::tick();
                     if exact(gap, dec)? != Some(Sign::Zero) {
                         smooth = false;
                         break 'stations;
@@ -701,6 +705,7 @@ pub(super) fn smooth_joins(
                 }
             }
             for tangent in [end.minus(&pole(&l[l.len() - 2])), pole(&r[1]).minus(&start)] {
+                catallax_numbers::tick();
                 let along = direction.get_or_insert_with(|| tangent.clone());
                 if exact(&tangent.cross(along).norm_squared(), dec)? != Some(Sign::Zero)
                     || exact(&tangent.dot(along), dec)? != Some(Sign::Positive)
@@ -770,6 +775,7 @@ pub(super) fn prism(
         for (station, delta) in deltas.iter().enumerate() {
             for (base, next) in part.sections[0].iter().zip(&part.sections[station]) {
                 for (axis, component) in components(delta).iter().enumerate() {
+                    catallax_numbers::tick();
                     let difference = &(&next[axis] - &base[axis]) - &(*component * &base[3]);
                     if sign(&difference, dec)? != Sign::Zero {
                         return Ok(None);

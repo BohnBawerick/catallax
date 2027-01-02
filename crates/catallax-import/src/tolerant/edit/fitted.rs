@@ -18,6 +18,7 @@ pub(crate) fn curve(mut at: Vec<f64>, of: &mut dyn FnMut(f64) -> [V; 2]) -> Opti
     // The slope on either side of a break, where a corner may stand.
     let step = 1e-9 * (high - low);
     while at.len() <= MOST {
+        catallax_numbers::tick();
         let nodes: Vec<Node<3>> = at
             .iter()
             .enumerate()
@@ -79,6 +80,7 @@ pub(crate) fn surface(
     // How far the last fit was off, and how often halving hardly helped.
     let (mut before, mut stuck) = (f64::INFINITY, 0);
     while us.len() * vs.len() <= 1 << 14 {
+        catallax_numbers::tick();
         let thirds = |at: &[f64]| -> Vec<f64> {
             let mut out: Vec<f64> = at
                 .windows(2)
@@ -99,6 +101,7 @@ pub(crate) fn surface(
         let mut controls = points;
         for row in &mut controls {
             for k in (0..row.len() - 1).step_by(3) {
+                catallax_numbers::tick();
                 let own = cubic([row[k], row[k + 1], row[k + 2], row[k + 3]]);
                 row[k..k + 4].copy_from_slice(&own);
             }
@@ -107,6 +110,7 @@ pub(crate) fn surface(
             for k in (0..across.len() - 1).step_by(3) {
                 let own = cubic(std::array::from_fn(|i| controls[k + i][j]));
                 for (i, c) in own.into_iter().enumerate() {
+                    catallax_numbers::tick();
                     controls[k + i][j] = c;
                 }
             }
@@ -144,6 +148,7 @@ pub(crate) fn surface(
                     let at = |w: &[f64], k: i32| w[0] + (w[1] - w[0]) * f64::from(k) / 6.0;
                     for (axis, uv) in [(0, [at(u, a), at(v, b - 1)]), (1, [at(u, a - 1), at(v, b)])]
                     {
+                        catallax_numbers::tick();
                         let gap = dist(fit.at(uv).0, of(uv));
                         split[axis][[i, j][axis]] |= gap.is_nan() || gap > 0.5 * FIT;
                         most = most.max(gap);
@@ -164,6 +169,7 @@ pub(crate) fn surface(
         for (cells, split) in [&mut us, &mut vs].into_iter().zip(split) {
             let mut more = Vec::with_capacity(cells.len());
             for (pair, split) in cells.windows(2).zip(split) {
+                catallax_numbers::tick();
                 more.push(pair[0]);
                 if split {
                     more.push(0.5 * (pair[0] + pair[1]));

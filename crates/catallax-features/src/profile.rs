@@ -357,6 +357,7 @@ fn enclosed(segments: &[Arc], p: &P, dec: &mut Decider) -> Result<bool, Refusal>
     // A rational ray avoids every vertex and every circle tangency exactly.
     let mut slope = 0_i64;
     let direction = loop {
+        catallax_numbers::tick();
         let d = [Rational::one(), Rational::from_i64(slope)];
         let good = segments.iter().all(|s| {
             if !s.full

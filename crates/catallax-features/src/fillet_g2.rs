@@ -253,6 +253,7 @@ pub(crate) fn build(
         // so the variable constructor's clearance proof covers the section.
         for (face, plane, normal) in &planes {
             for point in ball.carrier().controls() {
+                catallax_numbers::tick();
                 let side = sign(&point.minus(&plane.origin).dot(normal), dec)?;
                 if side == Sign::Positive
                     || (!faces.contains(face) && !caps.contains(face) && side != Sign::Negative)
@@ -304,6 +305,7 @@ pub(crate) fn build(
         let mut feet = [[band.ends[0]; 2]; 2];
         for (side, rail) in feet.iter_mut().enumerate() {
             for (end, foot) in rail.iter_mut().enumerate() {
+                catallax_numbers::tick();
                 *foot = vertex(model, rows[4 * side + end].clone());
             }
         }
@@ -356,6 +358,7 @@ pub(crate) fn build(
             ));
             edit.gaps.insert((band.caps[end], old), Gap::Edge(cap));
             for (edge, adjacent) in &uses {
+                catallax_numbers::tick();
                 if *edge == band.edge {
                     continue;
                 }

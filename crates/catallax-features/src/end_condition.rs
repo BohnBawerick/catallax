@@ -160,6 +160,7 @@ fn ordered(values: &mut Vec<Real>, dec: &mut Decider) -> Result<(), Refusal> {
     for i in 1..values.len() {
         let mut j = i;
         while j > 0 && sign(&(&values[j] - &values[j - 1]), dec)? == Sign::Negative {
+            catallax_numbers::tick();
             values.swap(j, j - 1);
             j -= 1;
         }
@@ -231,6 +232,7 @@ fn profile_location(
     }
     let mut slope = 0i64;
     let d = loop {
+        catallax_numbers::tick();
         let d = [r(1), r(slope)];
         let mut good = true;
         for e in profile.loops.iter().flat_map(|b| &b.segments) {
@@ -338,6 +340,7 @@ fn boundary_in_cell(profile: &Profile, poly: &[P], dec: &mut Decider) -> Result<
             let d = sub(&poly[(i + 1) % poly.len()], &poly[i]);
             if let Some((c, rs, _)) = &e.circle {
                 for p in line_circle(&poly[i], &d, &qpoint(c), &Real::from(rs.clone()), dec)? {
+                    catallax_numbers::tick();
                     if e.contains(&p, dec)? {
                         cuts.push(p);
                     }
@@ -367,6 +370,7 @@ fn boundary_in_cell(profile: &Profile, poly: &[P], dec: &mut Decider) -> Result<
             for i in 1..cuts.len() {
                 let mut j = i;
                 while j > 0 {
+                    catallax_numbers::tick();
                     let v = sub(&cuts[j], &c);
                     let w = sub(&cuts[j - 1], &c);
                     let hv = half(&v, dec)?;
@@ -389,6 +393,7 @@ fn boundary_in_cell(profile: &Profile, poly: &[P], dec: &mut Decider) -> Result<
                 let mut j = i;
                 while j > 0 && sign(&dot(&sub(&cuts[j], &cuts[j - 1]), &d), dec)? == Sign::Negative
                 {
+                    catallax_numbers::tick();
                     cuts.swap(j, j - 1);
                     j -= 1;
                 }
@@ -650,6 +655,7 @@ impl Capped {
             for i in group {
                 let patch = &boundary.patches[*i];
                 for j in 0..patch.vertices.len() {
+                    catallax_numbers::tick();
                     let a = patch.vertices[j];
                     let b = patch.vertices[(j + 1) % patch.vertices.len()];
                     *edges.entry((a.min(b), a.max(b))).or_default() += 1;
@@ -675,6 +681,7 @@ impl Capped {
                 let mut negative = false;
                 let mut positive = false;
                 for p in &poly {
+                    catallax_numbers::tick();
                     match sign(&line.at(p), dec)? {
                         Sign::Negative => negative = true,
                         Sign::Positive => positive = true,

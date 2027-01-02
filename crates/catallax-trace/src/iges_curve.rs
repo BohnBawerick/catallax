@@ -307,11 +307,14 @@ fn correct(
     // Interior multiplicities above p.
     let mut ii = p + 1;
     while at(up, ii)? == at(up, ii - 1)? {
+        catallax_numbers::tick();
         ii += 1;
     }
     while at(up, ii)? < ue {
+        catallax_numbers::tick();
         let mut mult = 1;
         while at(up, ii)? == at(up, ii + mult)? {
+            catallax_numbers::tick();
             mult += 1;
         }
         if mult > p {
@@ -343,6 +346,7 @@ fn correct(
     // The first knot's multiplicity is at most p + 1.
     let mut mult = 0;
     while us == at(up, p + mult + 1)? {
+        catallax_numbers::tick();
         mult += 1;
     }
     if mult > 0 {
@@ -363,6 +367,7 @@ fn correct(
     // The last knot's multiplicity is at most p + 1.
     let mut mult = 0;
     while ue == at(up, *mm - p - mult - 1)? {
+        catallax_numbers::tick();
         mult += 1;
     }
     if mult > 0 {

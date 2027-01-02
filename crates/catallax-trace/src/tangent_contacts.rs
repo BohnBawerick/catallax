@@ -127,6 +127,7 @@ fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
         for i in k + 1..4 {
             let f = a[i][k] / a[k][k];
             for j in k..4 {
+                catallax_numbers::tick();
                 a[i][j] -= f * a[k][j];
             }
             b[i] -= f * b[k];

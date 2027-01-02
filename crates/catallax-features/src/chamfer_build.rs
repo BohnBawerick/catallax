@@ -41,6 +41,7 @@ fn uses(model: &Model, body: BodyId) -> Uses {
         for lp in &model.face(face).loops {
             if let Loop::Coedges(cs) = model.loop_(*lp) {
                 for c in cs {
+                    catallax_numbers::tick();
                     let c = model.coedge(*c);
                     uses.entry(c.edge).or_default().push((face, c.sense));
                 }
@@ -126,6 +127,7 @@ fn resolve(
             if let Some(previous) = selected.get(&edge) {
                 let previous: &[Real; 2] = previous;
                 for (a, b) in previous.iter().zip(&ordered) {
+                    catallax_numbers::tick();
                     if sign(&(a - b), dec)? != Sign::Zero {
                         return Err(Refusal::new(
                             "chamfer.conflicting-distances",
@@ -408,6 +410,7 @@ fn region_vertices(model: &Model, run: &Run) -> Vec<(VertexId, VertexId)> {
         for edge in cap {
             let edge = model.edge(*edge);
             for v in [edge.start, edge.end].into_iter().flatten() {
+                catallax_numbers::tick();
                 if !vertices.iter().any(|&(_, point)| point == v) {
                     vertices.push((old, v));
                 }
@@ -458,6 +461,7 @@ fn chain(
     let mut at = from;
     let mut left = edges.to_vec();
     while !left.is_empty() {
+        catallax_numbers::tick();
         let k = left
             .iter()
             .position(|e| {
@@ -545,6 +549,7 @@ fn describe_support_failure(
                     .map(|&(old, v)| corner::foot_track(model, run, old, v, applied))
                     .collect();
                 for support in &supports {
+                    catallax_numbers::tick();
                     if let Ok(Some(scale)) = corner::support_limit(support, &tracks, dec)
                         && until.is_none_or(|end| {
                             matches!(sign(&(&scale - end), dec), Ok(Sign::Negative | Sign::Zero))
@@ -938,6 +943,7 @@ pub(crate) fn build(
     // in every world coordinate. A strict gap along the cap separates
     // their complete planar affected hulls.
     'pair: while let Some((i, j)) = unresolved.pop_first() {
+        catallax_numbers::tick();
         let (a, b) = (&runs[i], &runs[j]);
         for caps in runs.iter().flat_map(|run| run.caps.values()) {
             let [_, _, bridge] = caps[..] else { continue };
@@ -953,6 +959,7 @@ pub(crate) fn build(
                 }
                 let mut side = None;
                 for p in region_points(model, run) {
+                    catallax_numbers::tick();
                     let projected = p.minus(&a).dot(&axis) * Real::from_i64(2);
                     let s = sign(&(&projected - &middle), dec)?;
                     if s == Sign::Zero || side.is_some_and(|previous| previous != s) {
@@ -1036,6 +1043,7 @@ pub(crate) fn build(
         let mut rails = Vec::with_capacity(2);
         for (i, face) in run.faces.iter().enumerate() {
             for old in [input.start, input.end].into_iter().flatten() {
+                catallax_numbers::tick();
                 let v = run.ends[&(old, *face)];
                 let p = model.geom().position(model.vertex(v).point);
                 if !catallax_boolean::face_contains(model, *face, &p, dec)? {

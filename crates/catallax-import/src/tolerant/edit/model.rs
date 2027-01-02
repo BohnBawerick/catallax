@@ -104,6 +104,7 @@ pub(super) fn add(model: &mut Model, drawn: &Drawn, dec: &mut Decider) -> Result
                 None => {
                     let mut steps = Vec::with_capacity(row.len());
                     for u in row {
+                        catallax_numbers::tick();
                         let curve = model.geom().curve_form(own(u.edge).0, dec)?;
                         steps.push(LoopEdge {
                             curve: curve.expect("a curve with parameters"),

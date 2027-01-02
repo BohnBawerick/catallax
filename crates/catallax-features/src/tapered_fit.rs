@@ -355,6 +355,7 @@ fn fit_loop(
         for k in 0..n {
             let mut row = Vec::with_capacity(nw + 1);
             for j in 0..=nw {
+                catallax_numbers::tick();
                 let w = j as f64 / nw as f64;
                 let p = map(k, 0.0, w)?;
                 let up = map(k, 0.0, (w + h).min(1.0))?;
@@ -370,6 +371,7 @@ fn fit_loop(
             for (i, column) in nodes.iter_mut().enumerate() {
                 let s = i as f64 / cs as f64;
                 for j in 0..=cw {
+                    catallax_numbers::tick();
                     let w = j as f64 / cw as f64;
                     let at = |ds: f64, dw: f64| {
                         map(k, (s + ds).clamp(0.0, 1.0), (w + dw).clamp(0.0, 1.0))
@@ -436,6 +438,7 @@ fn fit_loop(
                         samples.push((1.0, x, Some(false)));
                     }
                     for (a, b, along) in samples {
+                        catallax_numbers::tick();
                         let (s, w) = ((i as f64 + a) / cs as f64, (j as f64 + b) / cw as f64);
                         let error = distance(evaluate(&approximate, s, w), map(k, s, w)?);
                         checks.checked_points += 1;
@@ -567,9 +570,11 @@ fn parts_of(kind: &Kind, full: bool) -> usize {
                 if let Some(previous) = last {
                     let mut step = angle - previous;
                     while step > std::f64::consts::PI {
+                        catallax_numbers::tick();
                         step -= std::f64::consts::TAU;
                     }
                     while step < -std::f64::consts::PI {
+                        catallax_numbers::tick();
                         step += std::f64::consts::TAU;
                     }
                     total += step.abs();
@@ -769,6 +774,7 @@ pub(crate) fn build(
             let bands = patches[0].len();
             for patch in patches.iter().flatten() {
                 for p in patch.carrier().controls() {
+                    catallax_numbers::tick();
                     if let Some(p) = p.as_rational() {
                         radius = radius.max(p.x.abs() + p.y.abs() + p.z.abs());
                     }
@@ -822,6 +828,7 @@ pub(crate) fn build(
                 start_path.push((rows[0], crate::extrude::reverse(forward)));
                 end_path.push((rows[bands], forward));
                 for b in 0..bands {
+                    catallax_numbers::tick();
                     let mut path = vec![
                         (rows[b], Sense::Same),
                         (seams[next][b], Sense::Same),

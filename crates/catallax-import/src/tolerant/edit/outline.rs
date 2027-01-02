@@ -218,6 +218,7 @@ fn beside_poles(curve: &Curve, ts: &[f64], shape: &Shape) -> Vec<f64> {
         let mut away = 0.5 * least;
         out.push(near);
         while away < long {
+            catallax_numbers::tick();
             out.extend([near - away * pace, near + away * pace]);
             away *= 2.0;
         }
@@ -329,9 +330,11 @@ pub(super) fn flat(
                     let slack = 1e-9 * turn;
                     let mut x = uv[i];
                     while way * (x - before[i]) < -slack {
+                        catallax_numbers::tick();
                         x += way * turn;
                     }
                     while way * (x - before[i]) >= turn - slack {
+                        catallax_numbers::tick();
                         x -= way * turn;
                     }
                     if (x - before[i]).abs() <= slack && came == edge {
@@ -467,6 +470,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
                     let mut odd = false;
                     let mut near = f64::INFINITY;
                     for m in 0..ring.len() {
+                        catallax_numbers::tick();
                         let (x, y) = (ring[m], ring[(m + 1) % ring.len()]);
                         if (x[1] > p[1]) != (y[1] > p[1])
                             && p[0] < x[0] + (p[1] - x[1]) / (y[1] - x[1]) * (y[0] - x[0])
@@ -543,6 +547,7 @@ fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
             let ts = e.curve.stations(e.range, 1e-3 * e.curve.length(e.range));
             let last = ts.len() - 1;
             for k in 0..ts.len() {
+                catallax_numbers::tick();
                 let (before, after) = (ts[k.saturating_sub(1)], ts[(k + 1).min(last)]);
                 // The deepest place between two readings is beside the deepest
                 // reading.
@@ -667,6 +672,7 @@ impl Plan {
                     let e = &solid.edges[side.edge];
                     let mut cornered = false;
                     for (v, t) in e.ends.iter().zip(e.range) {
+                        catallax_numbers::tick();
                         let v = &solid.vertices[*v];
                         if dist(v.p, tip) < POLE {
                             cornered = true;
@@ -741,10 +747,12 @@ fn crossings(
             let begin = (0..n).find(|i| side(*i) != 0)?;
             let mut i = begin;
             while i < begin + n {
+                catallax_numbers::tick();
                 let a = side(i);
                 // The next reading clear of the line.
                 let mut j = i + 1;
                 while side(j) == 0 {
+                    catallax_numbers::tick();
                     j += 1;
                 }
                 let b = side(j);
@@ -968,6 +976,7 @@ fn corners_at(solid: &mut Solid, passed: &[(usize, f64, V)]) {
         }
         for part in std::iter::once(edge).chain(parts..solid.edges.len()) {
             for pole in &poles {
+                catallax_numbers::tick();
                 draw_to(solid, part, *pole);
             }
         }
@@ -1949,6 +1958,7 @@ fn walks(
             let mut best: Option<(f64, usize)> = None;
             let mut second = f64::INFINITY;
             for (k, l) in leave.iter().enumerate() {
+                catallax_numbers::tick();
                 let mut wide = turn(n, on[k], back).rem_euclid(full);
                 if wide <= 1e-9 || wide >= full - 1e-9 {
                     if !both_ways(solid, uses[a], uses[*l]) {
@@ -1988,6 +1998,7 @@ fn walks(
         let mut row = Vec::new();
         let mut at = first;
         while !done[at] {
+            catallax_numbers::tick();
             done[at] = true;
             row.push(uses[at]);
             at = next[at].expect("every use arrives at a corner");
@@ -2458,9 +2469,11 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
 /// and lies in pieces.
 pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
     loop {
+        catallax_numbers::tick();
         let mut users: Vec<Vec<usize>> = vec![Vec::new(); solid.edges.len()];
         for (i, face) in solid.faces.iter().enumerate() {
             for u in face.loops.iter().flatten() {
+                catallax_numbers::tick();
                 users[u.edge].push(i);
             }
         }

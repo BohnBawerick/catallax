@@ -242,6 +242,7 @@ fn wall_necks(
                         let start = far.control(0).minus(origin).dot(split);
                         let mut clear = None::<Rational>;
                         for control in far.controls() {
+                            catallax_numbers::tick();
                             let height =
                                 dec.enclose_budgeted_at(&control.minus(origin).dot(split), BITS)?;
                             let value = height.lo().abs().min(height.hi().abs());

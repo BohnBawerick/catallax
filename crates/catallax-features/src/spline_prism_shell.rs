@@ -358,6 +358,7 @@ fn curvature_coefficients(controls: &[P2]) -> Vec<Rational> {
 fn halves(controls: &[P2]) -> [Vec<P2>; 2] {
     let mut rows = vec![controls.to_vec()];
     while rows.last().expect("one row").len() > 1 {
+        catallax_numbers::tick();
         let row = rows.last().expect("one row");
         let next = row.windows(2).map(|w| midpoint(&w[0], &w[1])).collect();
         rows.push(next);
@@ -467,6 +468,7 @@ pub(super) fn spline_at(degree: usize, knots: &[Rational], controls: &[P2], u: &
     let n = controls.len();
     let mut span = degree;
     while span + 1 < n && knots[span + 1] <= *u {
+        catallax_numbers::tick();
         span += 1;
     }
     let mut d: Vec<P2> = (0..=degree)
@@ -492,6 +494,7 @@ fn bezier_at(controls: &[P2], u: &Rational) -> P2 {
     let mut row = controls.to_vec();
     let one = &Rational::one() - u;
     while row.len() > 1 {
+        catallax_numbers::tick();
         row = row
             .windows(2)
             .map(|w| add2(&scale2(&w[0], &one), &scale2(&w[1], u)))
@@ -1073,6 +1076,7 @@ pub(crate) fn fitted(
     for side in &sides {
         for a in &side.controls {
             for b in sides.iter().flat_map(|s| &s.controls) {
+                catallax_numbers::tick();
                 let d = sub2(a, b);
                 reach = reach.max(dot2(&d, &d));
             }

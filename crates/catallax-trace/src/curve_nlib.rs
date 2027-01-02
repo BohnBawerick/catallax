@@ -109,6 +109,7 @@ pub fn curve_derivatives(
                 degree - r as i64
             };
             for j in j1..=j2 {
+                catallax_numbers::tick();
                 let ju = j as usize;
                 a[s2][ju] = (a[s1][ju] - a[s1][ju - 1]) / ndu[(pk + 1) as usize][(rk + j) as usize];
                 d += a[s2][ju] * ndu[(rk + j) as usize][pk as usize];
@@ -165,6 +166,7 @@ pub fn curve_derivatives(
             for k in 0..=order {
                 let mut d = w * basis[k][i];
                 for j in 1..=k {
+                    catallax_numbers::tick();
                     d -= tri[k][j] as f64 * dd[j] * basis[k - j][i];
                 }
                 basis[k][i] = d / dd[0];
@@ -217,6 +219,7 @@ pub fn closest_point_on_curve(
     let (mut found, mut found_point) = (0.0, Vector3::new(0.0, 0.0, 0.0));
     let mut iteration = 0;
     while iteration < ITERATION_LIMIT {
+        catallax_numbers::tick();
         let d = curve_derivatives(curve, unew, true, 2)?;
         let v = d[0] - point;
         let numerator = d[1].dot(v);
@@ -249,6 +252,7 @@ pub fn closest_point_on_curve(
             if unew < knots[0] {
                 if knots[0] - unew < 100.0 * range {
                     while unew < knots[0] {
+                        catallax_numbers::tick();
                         unew = knots[m] - knots[0] + unew;
                     }
                     crossings = 0;
@@ -262,6 +266,7 @@ pub fn closest_point_on_curve(
             } else if unew > knots[m] {
                 if unew - knots[m] < 100.0 * range {
                     while unew > knots[m] {
+                        catallax_numbers::tick();
                         unew = knots[0] - knots[m] + unew;
                     }
                     crossings = 0;

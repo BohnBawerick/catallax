@@ -95,6 +95,7 @@ fn find_nonsingular_stepoff(
     );
     let mut step_size = 0.001;
     while step_size < 0.2 {
+        catallax_numbers::tick();
         for along_v in [u_is_degenerate, !u_is_degenerate] {
             let step = if along_v {
                 Vector2::new(0.0, (middle.y - uv.y) * step_size)

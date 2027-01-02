@@ -133,6 +133,7 @@ fn arctangent(x: &Rational) -> [Rational; 2] {
     let floor = Rational::one().mul_pow2(-BITS);
     let mut index = 1_i64;
     loop {
+        catallax_numbers::tick();
         power = &power * &square;
         let term = &power / &q(2 * index + 1);
         if index % 2 == 1 {
@@ -808,6 +809,7 @@ impl Section {
             .zip(&pieces)
             .map(|(mut piece, (_, bounds, _))| {
                 while piece.len() - 1 < degree {
+                    catallax_numbers::tick();
                     piece = elevated(&piece);
                 }
                 (piece, bounds.clone())
@@ -940,6 +942,7 @@ pub(super) fn append(
     let allowance = tolerance / &q(4);
     let mut per_turn = FIRST_SPANS_PER_TURN;
     let (net, bound) = loop {
+        catallax_numbers::tick();
         let net = Net::new(&screw, per_turn)?;
         if net.halves.len() - 1 > MAX_SPANS {
             return Err(Refusal::new(
@@ -1050,6 +1053,7 @@ pub(super) fn append(
                         &RVector3::zero(),
                     );
                     for row in &rows {
+                        catallax_numbers::tick();
                         controls.push(screw.place(row, &point).to_real());
                         weights.push(Real::from(&control[2] * &row.weight));
                     }
@@ -1207,6 +1211,7 @@ fn cells(
                 ];
                 let mut path = Vec::with_capacity(4);
                 for (side, key, ends, direction) in descriptions {
+                    catallax_numbers::tick();
                     let edge = *rows.entry(key).or_insert_with(|| {
                         let curve = model
                             .geom_mut()
@@ -1321,6 +1326,7 @@ fn cells(
         for cap in 0..2 {
             let mut paths = Vec::with_capacity(indices.len());
             for index in &indices {
+                catallax_numbers::tick();
                 let mut loop_rows = std::mem::take(&mut cap_rows[*index][cap]);
                 loop_rows.sort_by_key(|row| row.0);
                 let direction = loop_rows

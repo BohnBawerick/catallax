@@ -198,6 +198,7 @@ fn rolled<'a>(
     let mut parts: Vec<(usize, usize, Vec<Item<'a>>)> = Vec::new();
     let mut i = 0;
     while i < len {
+        catallax_numbers::tick();
         if clear[i] {
             i += 1;
             continue;

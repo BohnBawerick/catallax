@@ -202,6 +202,7 @@ fn univariate(knots: &[f64], p: usize, u: f64, span: usize, order: usize) -> [[f
                 p - r
             };
             for j in j1..=j2 {
+                catallax_numbers::tick();
                 let row = (rk + j as isize) as usize;
                 work[b][j] = (work[a][j] - work[a][j - 1]) / ndu[pk + 1][row];
                 value += work[b][j] * ndu[row][pk];
@@ -278,12 +279,14 @@ pub fn derivatives(
             for (i, item) in temporary[..=p].iter_mut().enumerate() {
                 *item = 0.0;
                 for (j, &basis_v) in dv[l][..=q].iter().enumerate() {
+                    catallax_numbers::tick();
                     *item += net(surface, ku - p + i, kv - q + j)[3] * basis_v;
                 }
             }
             for k in 0..=hu {
                 denominator[k][l] = 0.0;
                 for i in 0..=p {
+                    catallax_numbers::tick();
                     denominator[k][l] += temporary[i] * du[k][i];
                 }
             }
@@ -299,6 +302,7 @@ pub fn derivatives(
                     for l in 0..columns(k) {
                         let mut value = w * du[k][n] * dv[l][m];
                         for j in 1..=l {
+                            catallax_numbers::tick();
                             value -=
                                 PASCAL[l][j] * denominator[0][j] * basis[index(k, l - j, n, m)];
                         }
@@ -307,6 +311,7 @@ pub fn derivatives(
                                 PASCAL[k][i] * denominator[i][0] * basis[index(k - i, l, n, m)];
                             let mut value2 = 0.0;
                             for j in 1..=l {
+                                catallax_numbers::tick();
                                 value2 += PASCAL[l][j]
                                     * denominator[i][j]
                                     * basis[index(k - i, l - j, n, m)];
@@ -323,6 +328,7 @@ pub fn derivatives(
             for l in 0..columns(k) {
                 for i in 0..=p {
                     for j in 0..=q {
+                        catallax_numbers::tick();
                         basis[index(k, l, i, j)] = du[k][i] * dv[l][j];
                     }
                 }
@@ -342,6 +348,7 @@ pub fn derivatives(
             let mut sum = [0.0; 3];
             for i in 0..=p {
                 for j in 0..=q {
+                    catallax_numbers::tick();
                     let pt = points[i * (q + 1) + j];
                     let alpha = basis[index(k, l, i, j)];
                     sum[0] += alpha * pt[0];
@@ -545,6 +552,7 @@ fn evaluate_bounded(
     };
     let mut step = ZONE_TOL_3D / 10.0;
     while zero_sampling && step < 0.1 {
+        catallax_numbers::tick();
         step *= 10.0;
         let first = if du_length < dv_length {
             Vector2::new(uv.x, uv.y + step_v * step)
@@ -901,6 +909,7 @@ pub fn evaluate_normal_of<S: EvaluableSurface>(
             step_uv.y = if uv.y < mid.y { size.y } else { -size.y };
         }
         while step < 0.1 {
+            catallax_numbers::tick();
             let Ok([_, a, b]) = first_of(surface, uv + step * step_uv, sides) else {
                 step *= 10.0;
                 continue;
@@ -984,6 +993,7 @@ pub fn evaluate_normal_of<S: EvaluableSurface>(
     step = 1.0e-8;
     let (u_size, v_size) = (domain.u_interval().length(), domain.v_interval().length());
     while step < 0.1 {
+        catallax_numbers::tick();
         let (u_step, v_step) = (step * u_size, step * v_size);
         let first = Vector2::new(
             if sides[0] {

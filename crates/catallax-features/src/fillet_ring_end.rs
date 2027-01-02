@@ -151,9 +151,11 @@ fn bernstein(power: [Real; 5], lo: &Real) -> [Real; 5] {
         for (j, value) in shifted.iter_mut().enumerate().take(i + 1) {
             let mut term = coefficient * &Real::from_i64(choose(i, j));
             for _ in 0..i - j {
+                catallax_numbers::tick();
                 term = &term * lo;
             }
             for _ in 0..j {
+                catallax_numbers::tick();
                 term = &term * &width;
             }
             *value = &*value + &term;

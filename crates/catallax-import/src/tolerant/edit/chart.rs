@@ -172,6 +172,7 @@ impl Path {
         let mut level: Vec<[usize; 2]> = Vec::new();
         let mut first = 0;
         while first < all.len() {
+            catallax_numbers::tick();
             let more = (first + 1..all.len()).take_while(|k| self.clear[*k] < 1.0);
             let past = first + 1 + more.count();
             let place = &all[first..past];
@@ -402,6 +403,7 @@ impl Chart {
                     at[0][0] = at[1][0];
                 }
                 for k in (first..first + 8).step_by(2) {
+                    catallax_numbers::tick();
                     off = off.max(far(at[k], at[k + 2], at[k + 1]) / 4.0);
                 }
             }
@@ -637,6 +639,7 @@ impl Chart {
                 // chords from one point of the row to another.
                 let mut runs: Vec<[usize; 2]> = Vec::new();
                 for (n, held) in stretches.iter().enumerate() {
+                    catallax_numbers::tick();
                     read += 1;
                     if aside(held, [su, sv]) > clear * reach {
                         continue;
@@ -722,6 +725,7 @@ impl Chart {
                     }
                 }
                 for k in runs.iter().flat_map(|[from, to]| *from..*to) {
+                    catallax_numbers::tick();
                     let pair = [point(k), point(k + 1)];
                     // A chord that keeps to the path says nothing of it over
                     // all its length.
@@ -984,6 +988,7 @@ impl Chart {
     pub fn groups(&self, cycles: &[Vec<Side>]) -> Option<Vec<usize>> {
         fn root(group: &mut [usize], mut i: usize) -> usize {
             while group[i] != i {
+                catallax_numbers::tick();
                 i = group[i];
             }
             i
@@ -997,6 +1002,7 @@ impl Chart {
         for row in cycles.iter().skip(1) {
             for path in self.between(&cycles[0], row)? {
                 for pair in path.windows(2) {
+                    catallax_numbers::tick();
                     let (Some(&x), Some(&y)) =
                         (cycle_of.get(&pair[0].to), cycle_of.get(&pair[1].from))
                     else {
@@ -1280,6 +1286,7 @@ impl Chart {
                 let chords = &row.at[n * STRETCH..=((n + 1) * STRETCH).min(last)];
                 read += chords.len() as u64;
                 for pair in chords.windows(2) {
+                    catallax_numbers::tick();
                     let middle = std::array::from_fn(|i| 0.5 * (pair[0][i] + pair[1][i]));
                     let shift = less(self.onto(middle, uv), middle);
                     let [a, b] =
@@ -1419,6 +1426,7 @@ impl Chart {
         let mut ready: Vec<(f64, Uv)> = Vec::new();
         let mut rest = found.into_iter().peekable();
         while best.len() < first {
+            catallax_numbers::tick();
             let top = (0..ready.len()).max_by(|i, j| ready[*i].0.total_cmp(&ready[*j].0));
             let room = top.map_or(0.0, |i| ready[i].0);
             if let Some((_, uv)) = rest.next_if(|next| top.is_none() || next.0 > room) {

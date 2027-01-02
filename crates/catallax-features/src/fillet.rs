@@ -726,6 +726,7 @@ impl FilletDefinition {
                     let mut low = values[0].clone();
                     let mut high = values[0].clone();
                     for value in &values[1..] {
+                        catallax_numbers::tick();
                         if sign(&(value - &low), dec)? == Sign::Negative {
                             low = value.clone();
                         }

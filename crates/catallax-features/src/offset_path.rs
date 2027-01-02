@@ -245,6 +245,7 @@ fn halves(controls: &[[Rational; 4]]) -> Result<Vec<OffsetSpan>, Refusal> {
                 let w = &Rational::one() - u;
                 let mut row = cs.to_vec();
                 while row.len() > 1 {
+                    catallax_numbers::tick();
                     row = row
                         .windows(2)
                         .map(|p| std::array::from_fn(|k| &(&p[0][k] * &w) + &(&p[1][k] * u)))
@@ -414,6 +415,7 @@ fn spans(path: &Path, dec: &mut Decider) -> Result<Spans, Refusal> {
                     };
                     let mut controls = Vec::with_capacity(homogeneous.len());
                     for h in &homogeneous {
+                        catallax_numbers::tick();
                         controls.push([
                             rational(&h[0])?,
                             rational(&h[1])?,
@@ -714,6 +716,7 @@ pub fn offset_path(
         .collect();
     let mut index = 0;
     while index < n {
+        catallax_numbers::tick();
         let segment = spans[index].segment;
         let (id, kind) = &segments[segment];
         if index > 0
@@ -721,6 +724,7 @@ pub fn offset_path(
         {
             let mut name = format!("{}-corner", id.as_str());
             while taken.contains(&name) {
+                catallax_numbers::tick();
                 name.push('x');
             }
             taken.insert(name.clone());
@@ -729,6 +733,7 @@ pub fn offset_path(
         }
         let mut members = Vec::new();
         while index < n && spans[index].segment == segment {
+            catallax_numbers::tick();
             members.push(index);
             index += 1;
         }
@@ -785,6 +790,7 @@ pub fn offset_path(
             let width = &span.knots[1] - &span.knots[0];
             // Each piece starts at its node; the last node ends the span.
             for (piece, u) in fitted.pieces.iter().zip(&fitted.nodes) {
+                catallax_numbers::tick();
                 if controls.is_empty() {
                     controls.push(piece[0].clone());
                 }
@@ -816,6 +822,7 @@ pub fn offset_path(
     if let Some((centre, from, to)) = arcs[0].take() {
         let mut name = format!("{}-corner", segments[0].0.as_str());
         while taken.contains(&name) {
+            catallax_numbers::tick();
             name.push('x');
         }
         let name = ElementId::new(name).map_err(|e| refuse("offset.input", e.to_string()))?;

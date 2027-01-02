@@ -413,6 +413,7 @@ impl Spatial {
                     .filter_map(|(face, polygon)| (!polygon.is_empty()).then_some(face))
                     .collect();
                 for choice in &choices {
+                    catallax_numbers::tick();
                     let cell = ConvexCell::new([faces.clone(), choice.clone()].concat(), dec)?;
                     if !cell.is_empty() {
                         next.push(cell);

@@ -70,6 +70,7 @@ impl Source {
             for term in &component.terms {
                 let mut faces = Vec::with_capacity(term.sides.len());
                 for &(index, same) in &term.sides {
+                    catallax_numbers::tick();
                     let mut plane = component.planes[index].clone();
                     if !same {
                         plane.normal = plane.normal.scaled(&catallax_numbers::Real::from_i64(-1));

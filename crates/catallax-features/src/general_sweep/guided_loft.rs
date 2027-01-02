@@ -373,6 +373,7 @@ fn product(w: &[Rational], g: &[[Rational; 3]]) -> Vec<[Rational; 3]> {
 
 fn elevate(mut c: Vec<[Rational; 3]>, degree: usize) -> Vec<[Rational; 3]> {
     while c.len() <= degree {
+        catallax_numbers::tick();
         let n = c.len();
         let mut next = Vec::with_capacity(n + 1);
         next.push(c[0].clone());
@@ -1244,6 +1245,7 @@ fn solve(mut m: Vec<Vec<f64>>, mut b: Vec<V>) -> Option<Vec<V>> {
             let f = m[r][c] / pivot;
             if f != 0.0 {
                 for k in c..n {
+                    catallax_numbers::tick();
                     m[r][k] -= f * m[c][k];
                 }
                 b[r] = sub(b[r], mul(b[c], f));
@@ -1472,6 +1474,7 @@ pub(super) fn laid_out(
             for (station, controls) in interval.sections.iter().enumerate() {
                 let mut points = Vec::with_capacity(controls.len());
                 for p in controls {
+                    catallax_numbers::tick();
                     let coordinate = |axis: usize, dec: &mut Decider| -> Result<f64, Refusal> {
                         Ok(dec
                             .enclose_budgeted_at(&(&p[axis] / &p[3]), 128)?
@@ -1771,6 +1774,7 @@ pub(super) fn laid_out(
                 let mut weights = Vec::with_capacity((degree + 1) * 4);
                 for (j, row) in fit.rows[start..=start + degree].iter().enumerate() {
                     for p in row {
+                        catallax_numbers::tick();
                         points.push(Point3::new(
                             p[0].clone().into(),
                             p[1].clone().into(),

@@ -263,6 +263,7 @@ impl PlainReader<'_> {
                 };
                 let [mut across, mut along] = self.patch_runs(parent, depth + 1, dec)?;
                 for (runs, same_sense) in [(&mut across, senses[0]), (&mut along, senses[1])] {
+                    catallax_numbers::tick();
                     if !same_sense {
                         runs.reverse();
                         runs.iter_mut().for_each(|run| run.reverse());
@@ -276,6 +277,7 @@ impl PlainReader<'_> {
                     run: run.clone(),
                 };
                 for u in &across {
+                    catallax_numbers::tick();
                     pieces.extend(along.iter().map(|v| [piece(u), piece(v)]));
                 }
             }

@@ -492,6 +492,7 @@ pub(crate) fn build(
                 dec,
             )?
         {
+            catallax_numbers::tick();
             order.swap(j, j - 1);
             j -= 1;
         }
@@ -1068,6 +1069,7 @@ pub(super) fn chain(
     let start = ends(edge, sense).0;
     let mut current = ends(edge, sense).1;
     while !items.is_empty() {
+        catallax_numbers::tick();
         let next = items.iter().position(|(e, s)| match s {
             Some(s) => ends(*e, *s).0 == current,
             None => ends(*e, Sense::Same).0 == current || ends(*e, Sense::Reversed).0 == current,

@@ -910,6 +910,7 @@ impl<'a> Stepper<'a> {
         let mut middle = previous.clone();
         let mut i = 0;
         while i < max_iterations {
+            catallax_numbers::tick();
             let mut x_mid = x0 - y0 * (x1 - x0) / (y1 - y0);
             middle.set_uv((1.0 - x_mid) * previous.uv + x_mid * self.uv);
             middle.set_uv(self.problem.domain.clamp_point(middle.uv));
@@ -1801,6 +1802,7 @@ pub fn local_point_solve(
     let mut next = current.clone();
     let mut iterations = 0;
     while iterations < MAX_ITERATIONS {
+        catallax_numbers::tick();
         let ok = next.find_next_step(&mut current, &mut reason)?;
         if next.converged_tight(true)? {
             reason = TerminationReason::FoundAnswerConverged;

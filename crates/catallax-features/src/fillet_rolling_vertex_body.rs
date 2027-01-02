@@ -73,6 +73,7 @@ pub(crate) fn build(
         let mut canonical: [Option<&boundaries::BoundaryContact>; 3] = [None; 3];
         for boundary in &geometry[corner_index] {
             for contact in &boundary.contacts {
+                catallax_numbers::tick();
                 if let Some(previous) = canonical[contact.contact]
                     && (previous.xyz != contact.xyz || previous.sphere_uv != contact.sphere_uv)
                 {

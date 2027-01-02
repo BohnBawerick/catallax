@@ -353,6 +353,7 @@ impl Builder<'_> {
         };
         let mut gone = None;
         while over <= 16.0 * wide {
+            catallax_numbers::tick();
             let to = t + way * over / speed;
             let there = unit(spine(&e.curve, to).1).map_or(1.0, |u| way * dot(u, d));
             if there < 0.5 {
@@ -1325,6 +1326,7 @@ pub(super) fn sheet<'a>(
     let mut folded = BTreeSet::new();
     let mut halt: Option<Halt> = None;
     loop {
+        catallax_numbers::tick();
         let mut make = Builder {
             read: supports.read,
             supports,
@@ -1583,6 +1585,7 @@ impl<'a> Builder<'a> {
             for m in near {
                 let side = &pieces[m].side;
                 for on in side.on.iter().chain(&side.own) {
+                    catallax_numbers::tick();
                     let surface = Arc::clone(&read.solid.faces[on.face].surface);
                     make.settled.push([surface, Arc::clone(&strips[n].surface)]);
                 }
@@ -1799,6 +1802,7 @@ impl Builder<'_> {
                 let slack = 2.0 * (chords.sag + other.sag) + 1e-6 + e.tol;
                 for a in 0..chords.p.len() - 1 {
                     for b in 0..other.p.len() - 1 {
+                        catallax_numbers::tick();
                         let (gap, s, t) =
                             chord_gap([chords.p[a], chords.p[a + 1]], [other.p[b], other.p[b + 1]]);
                         if gap > slack {
@@ -2251,6 +2255,7 @@ impl Builder<'_> {
                     }
                     let h = &self.read.solid.edges[u.edge];
                     for hit in roots::crossings(&h.curve, h.range, &flat, 1e-7, dec)? {
+                        catallax_numbers::tick();
                         let x = h.curve.point(hit.t);
                         let far = dist(x, p) + dist(x, self.solid.vertices[to].p);
                         if best.is_none_or(|b| far < b.0) {
@@ -2347,6 +2352,7 @@ impl Builder<'_> {
                 .collect();
             for (_, _, ends, _) in &rounds {
                 for end in ends {
+                    catallax_numbers::tick();
                     if at.iter().all(|(_, v)| *v != end.1) {
                         at.push(*end);
                     }
@@ -2440,6 +2446,7 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
     for face in [one, other] {
         for row in &solid.faces[face].loops {
             for (k, u) in row.iter().enumerate() {
+                catallax_numbers::tick();
                 let after = row[(k + 1) % row.len()];
                 next.insert(*u, after);
                 last.insert(after, *u);
@@ -2478,9 +2485,11 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
     }
     let mut loops = Vec::new();
     while let Some((&start, _)) = next.iter().next() {
+        catallax_numbers::tick();
         let mut row = Vec::new();
         let mut at = start;
         while let Some(after) = next.remove(&at) {
+            catallax_numbers::tick();
             row.push(at);
             at = after;
         }

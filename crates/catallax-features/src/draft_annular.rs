@@ -174,6 +174,7 @@ impl ObliqueAnnularBound {
                     return Err(unsupported("oblique cap intersection is not closed"));
                 }
                 for point in ring.controls() {
+                    catallax_numbers::tick();
                     if sign(&point.minus(&plane.origin).dot(&plane.normal), dec)? != Sign::Zero {
                         return Err(unsupported("oblique cap intersection leaves its plane"));
                     }

@@ -137,6 +137,7 @@ pub fn embeds(model: &Model, body: BodyId) -> bool {
                 return false;
             };
             for coedge in uses {
+                catallax_numbers::tick();
                 if !seen.insert(model.coedge(*coedge).edge) {
                     return false;
                 }
@@ -608,6 +609,7 @@ fn native_uv(
             for (index, section) in sections.windows(2).enumerate() {
                 let count = density / pieces + usize::from(index < density % pieces);
                 for j in 1..=count {
+                    catallax_numbers::tick();
                     parameters.push(if j == count {
                         section[1]
                     } else {
@@ -622,6 +624,7 @@ fn native_uv(
             uvs.push(ends[0].approx);
             let mut sampled = true;
             for t in &parameters[1..density] {
+                catallax_numbers::tick();
                 let point = edge.point(*t);
                 let uv = face.invert(point, uvs.last().copied(), tolerances, dec)?;
                 let error = distance(face.point(uv, dec)?, point);
@@ -714,6 +717,7 @@ fn piecewise_quartic<const D: usize>(
     for pair in breaks.windows(2) {
         let mut from = pair[0];
         while from < pair[1] {
+            catallax_numbers::tick();
             let to = if pair[1] - from < 8 {
                 pair[1]
             } else {
@@ -806,6 +810,7 @@ fn fitted_edge(
                 let mut breaks = vec![0];
                 for (index, piece) in pieces.iter().enumerate() {
                     for j in 1..=density {
+                        catallax_numbers::tick();
                         points.push(if j == density {
                             corners[index + 1]
                         } else {
@@ -826,6 +831,7 @@ fn fitted_edge(
         'faces: for face_use in uses {
             let mut uvs = vec![face_use.ends[0].approx];
             for point in &points[1..n] {
+                catallax_numbers::tick();
                 let uv = face_use
                     .face
                     .invert(*point, uvs.last().copied(), tolerances, dec)?;
@@ -853,10 +859,12 @@ fn fitted_edge(
                 let s = lerp([pair[0], pair[1]], share);
                 let point = nurbs::evaluate(&knots, &controls, s);
                 for (face_use, uv_controls) in uses.iter().zip(&uv_fits) {
+                    catallax_numbers::tick();
                     let uv = nurbs::evaluate(&knots, uv_controls, s);
                     worst = worst.max(distance(face_use.face.point(uv, dec)?, point));
                 }
                 for (origin, normal) in planes {
+                    catallax_numbers::tick();
                     worst = worst.max(dot(sub(point, *origin), *normal).abs());
                 }
             }
@@ -937,6 +945,7 @@ fn coordinate_samples(
     for j in 1..density {
         let target = lo + width * (j as f64 / density as f64);
         while piece + 1 < pieces.len() && (corners[piece + 1][axis] - target) * width < 0.0 {
+            catallax_numbers::tick();
             piece += 1;
         }
         let span = corners[piece + 1][axis] - corners[piece][axis];
@@ -1115,6 +1124,7 @@ fn embed(
                     .or_default()
                     .push((index, use_.sense));
                 for vertex in edge_ends[&edge] {
+                    catallax_numbers::tick();
                     if uvs.contains_key(&(index, vertex)) {
                         continue;
                     }
@@ -1414,6 +1424,7 @@ fn embed(
             };
             let mut trims = Vec::with_capacity(coedges.len());
             for coedge in coedges {
+                catallax_numbers::tick();
                 let coedge = model.coedge(*coedge);
                 let edge = edge_index[&coedge.edge];
                 let whole = edit.edge_ends(edge);
@@ -1700,6 +1711,7 @@ pub(crate) fn fillet_guide(
             fits.push((knots, controls));
             for j in 0..density {
                 for share in CHECK_SHARES {
+                    catallax_numbers::tick();
                     let local = exact((j as f64 + share) / density as f64)?;
                     samples.push((index, local));
                 }

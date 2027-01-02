@@ -76,9 +76,11 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
     let mut iq: isize = -1;
     bw[..(p + 1) * width].copy_from_slice(&pw[..(p + 1) * width]);
     while ieu < r {
+        catallax_numbers::tick();
         iq += 1;
         let start = ieu;
         while ieu < r && u_knots[ieu] == u_knots[ieu + 1] {
+            catallax_numbers::tick();
             ieu += 1;
         }
         let mlu = ieu - start + 1;
@@ -94,6 +96,7 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
                 let save = ru - i;
                 for j in (su..=p).rev() {
                     for l in 0..=m {
+                        catallax_numbers::tick();
                         bw[j * width + l] = combine(
                             uals[j - su],
                             bw[j * width + l],
@@ -104,6 +107,7 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
                 }
                 if ieu < r {
                     for l in 0..=m {
+                        catallax_numbers::tick();
                         nbw[save * width + l] = bw[p * width + l];
                     }
                 }
@@ -117,15 +121,18 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
         let mut jq: isize = -1;
         for j in 0..=q {
             for k in 0..=p {
+                catallax_numbers::tick();
                 patches[iq_index * nsv][k * patch_width + j] = bw[k * width + j];
             }
         }
         while iev < s {
+            catallax_numbers::tick();
             jq += 1;
             let current = iq_index * nsv + jq as usize;
             let has_next = (jq as usize) < nsv - 1;
             let start = iev;
             while iev < s && v_knots[iev] == v_knots[iev + 1] {
+                catallax_numbers::tick();
                 iev += 1;
             }
             let mlv = iev - start + 1;
@@ -133,6 +140,7 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
             if mlv < q {
                 let num = v_knots[iev] - v_knots[isv];
                 for i in (mlv + 1..=q).rev() {
+                    catallax_numbers::tick();
                     vals[i - mlv - 1] = num / (v_knots[isv + i] - v_knots[isv]);
                     omvs[i - mlv - 1] = 1.0 - vals[i - mlv - 1];
                 }
@@ -141,6 +149,7 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
                     let save = rv - i;
                     for j in (sv..=q).rev() {
                         for k in 0..=p {
+                            catallax_numbers::tick();
                             let qw = &mut patches[current];
                             qw[k * patch_width + j] = combine(
                                 vals[j - sv],
@@ -152,6 +161,7 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
                     }
                     if iev < s && has_next {
                         for k in 0..=p {
+                            catallax_numbers::tick();
                             let value = patches[current][k * patch_width + q];
                             patches[current + 1][k * patch_width + save] = value;
                         }
@@ -160,16 +170,19 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
             }
             let (uq, vq) = &mut patch_knots[current];
             for i in 0..=p {
+                catallax_numbers::tick();
                 uq[i] = u_knots[isu];
                 uq[i + p + 1] = u_knots[ieu];
             }
             for j in 0..=q {
+                catallax_numbers::tick();
                 vq[j] = v_knots[isv];
                 vq[j + q + 1] = v_knots[iev];
             }
             if iev < s && has_next {
                 for i in rv..=q {
                     for k in 0..=p {
+                        catallax_numbers::tick();
                         patches[current + 1][k * patch_width + i] = bw[k * width + iev - q + i];
                     }
                 }
@@ -180,6 +193,7 @@ pub fn decompose(surface: &BSplineSurface) -> Result<([usize; 2], Vec<BSplineSur
         if ieu < r {
             for i in ru..=p {
                 for l in 0..=m {
+                    catallax_numbers::tick();
                     nbw[i * width + l] = pw[(ieu - p + i) * width + l];
                 }
             }
@@ -391,6 +405,7 @@ fn net_lines(
             line_vector = point(k, last) - line_point;
             let mut try_index = last.wrapping_sub(1);
             while line_vector.length_squared() < EFF_ZERO_SQ {
+                catallax_numbers::tick();
                 line_vector = point(k, try_index) - line_point;
                 if try_index == 0 {
                     break;
@@ -482,6 +497,7 @@ pub fn net_constants(
             let mut line_vector = last_point - line_point;
             let mut tries = 0;
             while tries <= 3 && line_vector.length_squared() < EFF_ZERO_SQ {
+                catallax_numbers::tick();
                 let du = 1.0 - 0.25 * tries as f64;
                 dv = (1 - jj) as f64 + ds * tries as f64;
                 line_vector = at(du, dv) - line_point;
@@ -512,6 +528,7 @@ pub fn net_constants(
             let mut line_vector = net(count, end) - line_point;
             let mut itr = 1;
             while itr < count && line_vector.length_squared() < EFF_ZERO_SQ {
+                catallax_numbers::tick();
                 let column = (end as isize - step * itr as isize) as usize;
                 line_vector = net(count - itr, column) - line_point;
                 itr += 1;
@@ -867,6 +884,7 @@ impl Builder<'_> {
     fn build_tree_top(&mut self, first: Vec<usize>, [mut nu, mut nv]: [usize; 2]) -> usize {
         let mut current = first;
         while nu > 1 || nv > 1 {
+            catallax_numbers::tick();
             let mut axis = 0;
             if nu == 1 {
                 axis = 1;
@@ -902,6 +920,7 @@ impl Builder<'_> {
             if axis == 1 {
                 for i in 0..nu {
                     for k in (1..nv).step_by(2) {
+                        catallax_numbers::tick();
                         let id = pair(self, current[i * nv + k - 1], current[i * nv + k], 1);
                         next.push(id);
                     }
@@ -913,6 +932,7 @@ impl Builder<'_> {
             } else {
                 for i in (1..nu).step_by(2) {
                     for k in 0..nv {
+                        catallax_numbers::tick();
                         let id = pair(self, current[(i - 1) * nv + k], current[i * nv + k], 0);
                         next.push(id);
                     }

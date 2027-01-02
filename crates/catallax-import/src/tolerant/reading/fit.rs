@@ -440,6 +440,7 @@ fn take_sides(surface: &PlainSurface, traces: &mut [Trace], edges: &[usize], met
                 .map_or(near, |other: usize| 1 - other);
             sides[index] = Some(side);
             for uv in &mut traces[index].uv {
+                catallax_numbers::tick();
                 uv[axis] = limits[side];
             }
         }
@@ -519,6 +520,7 @@ pub(super) fn check_body(
                 let edge = edges[usage.edge].as_ref().expect("active source edge");
                 let mut places = Vec::with_capacity(STATIONS + 1);
                 for (station, (uv, there)) in std::iter::zip(trace.uv, trace.points).enumerate() {
+                    catallax_numbers::tick();
                     let index = if usage.forward {
                         station
                     } else {
@@ -706,6 +708,7 @@ fn manifold(body: &Draft, dec: &mut Decider) -> Result<bool, Error> {
         for (edge_index, usage) in uses.iter().enumerate() {
             if !usage.is_empty() {
                 for vertex in body.edges[edge_index].vertices {
+                    catallax_numbers::tick();
                     vertex_edges[vertex].push(edge_index);
                 }
             }
@@ -720,6 +723,7 @@ fn manifold(body: &Draft, dec: &mut Decider) -> Result<bool, Error> {
             queue.clear();
             for &edge in &incident {
                 for &(face, _) in &uses[edge] {
+                    catallax_numbers::tick();
                     if !adjacent.contains(&face) {
                         adjacent.push(face);
                     }
@@ -727,6 +731,7 @@ fn manifold(body: &Draft, dec: &mut Decider) -> Result<bool, Error> {
             }
             queue.push(adjacent[0]);
             while let Some(face) = queue.pop() {
+                catallax_numbers::tick();
                 if visited.contains(&face) {
                     continue;
                 }
@@ -734,6 +739,7 @@ fn manifold(body: &Draft, dec: &mut Decider) -> Result<bool, Error> {
                 for &edge in &incident {
                     if uses[edge].iter().any(|&(value, _)| value == face) {
                         for &(other, _) in &uses[edge] {
+                            catallax_numbers::tick();
                             if !visited.contains(&other) {
                                 queue.push(other);
                             }

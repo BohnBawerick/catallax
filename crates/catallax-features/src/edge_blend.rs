@@ -156,6 +156,7 @@ pub(crate) fn apply(
                     // Each kept coedge with the input coedge it replaces.
                     let mut path = Vec::with_capacity(cs.len() + gap_edges);
                     for c in cs {
+                        catallax_numbers::tick();
                         let original = model.coedge(*c);
                         if edit.removed.contains(&(*old, original.edge)) {
                             continue;
@@ -169,6 +170,7 @@ pub(crate) fn apply(
                     }
                     let mut closed = Vec::with_capacity(path.len() + gap_edges);
                     for i in 0..path.len() {
+                        catallax_numbers::tick();
                         let (current, input) = path[i];
                         closed.push(current);
                         let (next, _) = path[(i + 1) % path.len()];

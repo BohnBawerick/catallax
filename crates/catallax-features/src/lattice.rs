@@ -113,6 +113,7 @@ pub fn cell_template(cell: &LatticeCell) -> Result<CellTemplate, Refusal> {
             for b in &beams {
                 for p in [&b.start, &b.end] {
                     for x in p {
+                        catallax_numbers::tick();
                         overhang = overhang.max(-x).max(x - &q(1));
                     }
                 }

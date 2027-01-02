@@ -405,6 +405,7 @@ impl SolverHooks for CurveSurfaceHooks<'_> {
         let mut deviation = 0.0;
         let mut i = 0;
         while i < uv_guesses.len() {
+            catallax_numbers::tick();
             let found = local_curve_intersect(
                 surface,
                 surface_domain,
@@ -552,6 +553,7 @@ impl SolverHooks for CurveSurfaceHooks<'_> {
                 let mut max_error: f64 = 0.0;
                 let mut found_range = false;
                 for solution in &found {
+                    catallax_numbers::tick();
                     let skip = if axis == 0 {
                         found_intersection && solution.start.value + EFF_ZERO > deviation
                     } else {
@@ -761,6 +763,7 @@ fn classify_intersecting_range(
     let mut fraction = 1.0 / 16.0001;
     let mut ii = 1usize;
     while !done && fraction < 1.0 {
+        catallax_numbers::tick();
         let target = if ii > 1 { 2 } else { 1 };
         let t = start[0] + fraction * delta[0];
         let guess = Vector2::new(

@@ -111,6 +111,7 @@ fn singular_parameters(
         let mut failed = false;
         let mut steps = 0;
         while steps < 80 && b - a > EFF_ZERO * (1.0 + a.abs()) {
+            catallax_numbers::tick();
             let next = if fc < fd {
                 b = d;
                 d = c;

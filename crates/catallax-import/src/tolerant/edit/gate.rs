@@ -105,6 +105,7 @@ fn spelled(
     let mut rest = *entities.get(&id)?;
     let mut text = String::with_capacity(rest.len());
     while let Some(at) = rest.find('#') {
+        catallax_numbers::tick();
         text.push_str(&rest[..at]);
         let digits = &rest[at + 1..];
         let end = digits
@@ -413,6 +414,7 @@ fn stands_still(s: &Spline<2>) -> Option<[f64; 2]> {
     let mut breaks = vec![first];
     let mut k = 0;
     while k < s.knots.len() {
+        catallax_numbers::tick();
         let knot = s.knots[k];
         let many = s.knots[k..]
             .iter()
@@ -629,6 +631,7 @@ fn copies(
                         };
                         let mut on = Vec::new();
                         for copy in associated {
+                            catallax_numbers::tick();
                             if let Geometry::Curve(SourceCurve::Pcurve(basis, _)) =
                                 parsed.geometry(copy, dec).map_err(source)?
                             {
@@ -1104,6 +1107,7 @@ fn outlines(
         let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
+                catallax_numbers::tick();
                 let along = listed.forward == body.edges[listed.edge].curve_same_sense;
                 closing.insert(listed.edge, along == boundary.orientation);
                 *used.entry(listed.edge).or_default() += 1;
@@ -1143,6 +1147,7 @@ fn outlines(
                             break;
                         };
                         for copy in associated {
+                            catallax_numbers::tick();
                             if let Geometry::Curve(SourceCurve::Pcurve(basis, _)) =
                                 parsed.geometry(copy, dec).map_err(source)?
                                 && basis == carrier
@@ -1389,9 +1394,11 @@ fn outlines(
                 let by = ((centre - middle(&paths[r])) / turn).round() * turn;
                 if by.abs() > 0.0 {
                     for uv in &mut paths[r] {
+                        catallax_numbers::tick();
                         uv[axis] += by;
                     }
                     for own in &mut moves[r] {
+                        catallax_numbers::tick();
                         own[axis] += by;
                     }
                 }
@@ -1432,6 +1439,7 @@ fn outlines(
         };
         for (r, path) in paths.iter().enumerate() {
             for k in (READINGS - 1..path.len()).step_by(READINGS) {
+                catallax_numbers::tick();
                 let (a, b) = (path[k], path[(k + 1) % path.len()]);
                 let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
                 let [p, q, m] = [a, b, middle].map(|uv| at(uv, &mut meter));
@@ -1553,6 +1561,7 @@ fn outlines(
                         continue;
                     }
                     for uv in &paths[row][n * READINGS..(n + 1) * READINGS] {
+                        catallax_numbers::tick();
                         seam = [seam[0].min(uv[axis]), seam[1].max(uv[axis])];
                     }
                 }
@@ -1573,6 +1582,7 @@ fn outlines(
             // the turn.
             let mut within = !apart || seam[1] - seam[0] < 1.5 * period;
             for uv in paths.iter().flatten() {
+                catallax_numbers::tick();
                 let kept = uv[axis].clamp(low - slack, high + slack);
                 if (kept - uv[axis]).abs() > 0.0 {
                     let mut on = *uv;
@@ -1666,6 +1676,7 @@ fn outlines(
                 let mut crosses = false;
                 for x in fine.windows(2) {
                     for y in others.windows(2) {
+                        catallax_numbers::tick();
                         if !crossing([x[0], x[1]], [y[0], y[1]]) {
                             continue;
                         }
@@ -1741,6 +1752,7 @@ fn outlines(
         for (r, row) in rows.iter().enumerate() {
             let path = &paths[r];
             for (c, (flat, range, along)) in row.iter().enumerate() {
+                catallax_numbers::tick();
                 let [from, to] = range.map(|t| flat.at(t));
                 // A whole turn on, the same curve sweeps what its move and
                 // its chord span more.
@@ -2366,6 +2378,7 @@ fn moved_file(
                 continue;
             }
             for end in e.ends {
+                catallax_numbers::tick();
                 used[end] = true;
             }
         }
@@ -2403,6 +2416,7 @@ fn moved_file(
                 asked += more;
                 let mut faces: Vec<usize> = Vec::new();
                 for found in boxed {
+                    catallax_numbers::tick();
                     asked += SEARCH;
                     // A border of a sheet is one in the file.
                     if read.users[found].len() == from.users[edge].len()
@@ -2424,6 +2438,7 @@ fn moved_file(
                     return Err(lost("an edge", p));
                 }
                 for (face, _) in &from.users[edge] {
+                    catallax_numbers::tick();
                     let looks = map.vector(from.normal(*face, at));
                     let there = faces.iter().any(|g| dot(read.normal(*g, p), looks) > 0.9);
                     if !there {
@@ -2601,6 +2616,7 @@ impl Part {
         let mut now = self.controls.clone();
         let (mut low, mut high) = (Vec::new(), Vec::new());
         while !now.is_empty() {
+            catallax_numbers::tick();
             low.push(now[0]);
             high.push(now[now.len() - 1]);
             now = now
@@ -2659,6 +2675,7 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
         }
     }
     while let Some((x, y)) = stack.pop() {
+        catallax_numbers::tick();
         let (hx, hy) = (x.hull(), y.hull());
         if !hx.grown(reach).meets(&hy) {
             continue;
@@ -2803,6 +2820,7 @@ fn meet_again(
     // hand of the second the first was then.
     let mut parted: Option<bool> = None;
     while s <= 0.5 {
+        catallax_numbers::tick();
         let uv = a(s);
         let (t, gap) = nearest(uv, guess);
         if t >= 0.5 {
@@ -3014,12 +3032,14 @@ fn apart(
             };
             let mut m = 0;
             while m < gaps.len() {
+                catallax_numbers::tick();
                 let mut end = gaps[m].0[1];
                 let mut good = shared(gaps[m].1, gaps[m].4);
                 let mut close = (gaps[m].2 <= 0.5 * JOIN).then_some(m);
                 let mut sides: [Option<usize>; 2] = [None; 2];
                 let mut n = m;
                 while n < gaps.len() && (n == m || gaps[n].0[0] <= end) {
+                    catallax_numbers::tick();
                     end = end.max(gaps[n].0[1]);
                     good |= shared(gaps[n].1, gaps[n].4);
                     close = close.or((gaps[n].2 <= 0.5 * JOIN).then_some(n));
@@ -3556,6 +3576,7 @@ fn membership_of_two(
             // A point that the first few lines do not tell is on an edge or
             // a seam of some body, and its neighbours speak for the place.
             for way in WAYS.into_iter().skip(judged.spots % 3).step_by(3) {
+                catallax_numbers::tick();
                 let Some(way) = unit(way) else { continue };
                 if along_line(inputs, kind, result, *p, way, dec)?.is_some() {
                     told += 1;
@@ -3570,6 +3591,7 @@ fn membership_of_two(
         if told == 0 && close {
             for p in &near {
                 for way in WAYS {
+                    catallax_numbers::tick();
                     let Some(way) = unit(way) else { continue };
                     if along_line(inputs, kind, result, *p, way, dec)?.is_some() {
                         told += 1;

@@ -247,6 +247,7 @@ impl<const D: usize> Spline<D> {
     }
     /// The point and its first derivatives, up to two, held to the ends.
     fn jet<const O: usize>(&self, t: f64) -> [[f64; D]; O] {
+        catallax_numbers::tick();
         let mut out = [[0.0; D]; O];
         let [low, high] = self.domain();
         if low >= high {
@@ -570,6 +571,7 @@ impl Curve {
     }
     /// The point and its first two derivatives.
     pub(super) fn jet(&self, t: f64) -> [V; 3] {
+        catallax_numbers::tick();
         match self {
             Self::Line { o, d } => [along(*o, *d, t), *d, [0.0; 3]],
             Self::Spline(s) => {
@@ -822,6 +824,7 @@ impl Curve {
         for pair in breaks.windows(2) {
             let mut stack = vec![(pair[0], pair[1], 0)];
             while let Some((a, b, depth)) = stack.pop() {
+                catallax_numbers::tick();
                 let (pa, pb) = (self.point(a), self.point(b));
                 let off = [0.25, 0.5, 0.75]
                     .map(|s| {
@@ -854,6 +857,7 @@ impl Curve {
 /// at a parameter (Boehm, 1980).
 fn passed_through(line: &mut Vec<[f64; 4]>, own: &mut Vec<f64>, p: usize, cut: f64) {
     while own.iter().filter(|k| k.total_cmp(&cut).is_eq()).count() < p {
+        catallax_numbers::tick();
         let k = own.iter().rposition(|k| *k <= cut).expect("a knot below");
         *line = (0..=line.len())
             .map(|j| {
@@ -952,6 +956,7 @@ impl Patch {
         Some(self)
     }
     pub fn at(&self, uv: Uv) -> (V, V, V) {
+        catallax_numbers::tick();
         let Jet { p, d: [du, dv], .. } = self.net().slopes(uv, Knot::Starts);
         (p, du, dv)
     }
@@ -1321,6 +1326,7 @@ impl Patch {
             }
             let mut out = Vec::new();
             while let Some((spans, part, depth)) = stack.pop() {
+                catallax_numbers::tick();
                 let net = self.points(spans, part);
                 let mut bounds = Bounds::EMPTY;
                 // How far the net bends along each direction: its second
@@ -1328,6 +1334,7 @@ impl Patch {
                 let mut bend = [0.0f64; 2];
                 for (a, row) in net.iter().enumerate() {
                     for (b, c) in row.iter().enumerate() {
+                        catallax_numbers::tick();
                         bounds.take(*c);
                         if a >= 2 {
                             let d = sub(sub(*c, net[a - 1][b]), sub(net[a - 1][b], net[a - 2][b]));
@@ -1576,6 +1583,7 @@ impl Patch {
     /// looks first, and does not change what it finds.
     fn nearest(&self, p: V, near: Option<Uv>) -> Uv {
         let look = || {
+            catallax_numbers::tick();
             count_uncharged_work(1);
             true
         };
@@ -1588,6 +1596,7 @@ impl Patch {
     fn descend(&self, p: V, start: Uv) -> Uv {
         let net = self.net();
         let jet = |uv| {
+            catallax_numbers::tick();
             count_uncharged_work(1);
             Some(net.jet(uv, Knot::Starts))
         };
@@ -1957,6 +1966,7 @@ impl Surface {
     }
     /// The point and the two first derivatives.
     pub fn at(&self, uv: Uv) -> (V, V, V) {
+        catallax_numbers::tick();
         match self {
             Self::Patch(p) => p.at(uv),
             Self::Revolution { curve, f, .. } => {
@@ -2123,6 +2133,7 @@ impl Surface {
         self.foot_near(p, None, near)
     }
     fn foot_near(&self, p: V, seed: Option<Uv>, near: Option<Uv>) -> Foot {
+        catallax_numbers::tick();
         if let Some((f, round)) = self.round() {
             let l = f.local(p);
             let own = round.foot(l, 0.0, 0.0);
@@ -2412,6 +2423,7 @@ pub(super) fn piece_halves(controls: &[[f64; 4]]) -> [Vec<[f64; 4]>; 2] {
     let mut now = controls.to_vec();
     let (mut low, mut high) = (Vec::new(), Vec::new());
     while !now.is_empty() {
+        catallax_numbers::tick();
         low.push(now[0]);
         high.push(now[now.len() - 1]);
         now = now
@@ -2559,6 +2571,7 @@ impl Patch {
         let mut near = Near::default();
         let mut read = 0;
         while let Some(part) = stack.pop() {
+            catallax_numbers::tick();
             read += 1;
             count_uncharged_work(1);
             if read > 4096 {
@@ -2898,6 +2911,7 @@ impl Surface {
                 let (first, last) = ((low / PI).ceil(), (high / PI).floor());
                 let mut k = first;
                 while k <= last {
+                    catallax_numbers::tick();
                     widest = widest.max(far(k * PI));
                     k += 1.0;
                 }
@@ -3073,6 +3087,7 @@ impl Surface {
                 let mut near = Near::default();
                 let mut read = 0;
                 while let Some((controls, ends, along)) = stack.pop() {
+                    catallax_numbers::tick();
                     read += 1;
                     if read > 4096 {
                         return Near::default();

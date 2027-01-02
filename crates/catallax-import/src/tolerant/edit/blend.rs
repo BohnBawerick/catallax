@@ -470,6 +470,7 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), 
     };
     let mut i = 0;
     while i < chosen.len() {
+        catallax_numbers::tick();
         let (edge, first) = chosen[i];
         i += 1;
         let ends = solid.edges[edge].ends;
@@ -482,6 +483,7 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), 
                 continue;
             };
             for &next in &at[v] {
+                catallax_numbers::tick();
                 let has = chosen.iter().find(|(e, _)| *e == next).map(|(_, f)| *f);
                 if has.is_some() && !ordered {
                     continue;
@@ -694,6 +696,7 @@ fn runs(read: &Read<'_>, supports: &Supports<'_>, chosen: &[Chosen], blend: Blen
         let mut closed = ends[0] == ends[1];
         if !closed {
             while let Some(next) = after(&links[links.len() - 1]) {
+                catallax_numbers::tick();
                 if next.edge == *edge {
                     closed = true;
                     break;
@@ -705,6 +708,7 @@ fn runs(read: &Read<'_>, supports: &Supports<'_>, chosen: &[Chosen], blend: Blen
             }
             if !closed {
                 while let Some(last) = after(&turned(&links[0])) {
+                    catallax_numbers::tick();
                     if done.contains(&last.edge) || links.iter().any(|l| l.edge == last.edge) {
                         break;
                     }
@@ -989,6 +993,7 @@ fn replace(
         let mut chosen: Vec<Chosen> = Vec::new();
         for (k, want) in wants.iter().enumerate() {
             for edge in want.edges(&lump, &users) {
+                catallax_numbers::tick();
                 if pass == 0 {
                     found[k] = true;
                 }
@@ -1084,6 +1089,7 @@ fn replace(
                 .collect();
             pieces.sort_unstable();
             for piece in pieces.into_iter().rev() {
+                catallax_numbers::tick();
                 if let Some(wall) = wall_of(&lump, piece) {
                     unite(&mut lump, piece, wall);
                 }
@@ -1187,6 +1193,7 @@ fn carry(
             })
         };
         while let Some((piece, wall, long)) = find(&made) {
+            catallax_numbers::tick();
             made.faces[wall].surface = long;
             unite(&mut made, piece, wall);
         }
@@ -1271,6 +1278,7 @@ fn column(
         let v = lump.run(*u)[0];
         for wall in &walls {
             for w in lump.faces[*wall].loops.iter().flatten() {
+                catallax_numbers::tick();
                 let e = &lump.edges[w.edge];
                 if row.iter().any(|own| own.edge == w.edge) || !e.ends.contains(&v) {
                     continue;
@@ -1346,6 +1354,7 @@ fn column(
         let mut ups: BTreeMap<usize, usize> = BTreeMap::new();
         for u in row {
             for v in lump.edges[u.edge].ends {
+                catallax_numbers::tick();
                 if corners.contains_key(&v) {
                     continue;
                 }
@@ -1617,6 +1626,7 @@ pub(super) fn join_walls(lump: &mut Solid, carried: &[[Arc<Surface>; 2]]) {
     };
     let mut joined = false;
     while let Some((piece, wall, long)) = find(lump) {
+        catallax_numbers::tick();
         lump.faces[wall].surface = long;
         unite(lump, piece, wall);
         joined = true;

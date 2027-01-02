@@ -87,6 +87,7 @@ fn samples(
         }
         for level in 1..h.len() {
             for i in 0..h.len() - level {
+                catallax_numbers::tick();
                 h[i] = std::array::from_fn(|axis| (1.0 - t) * h[i][axis] + t * h[i + 1][axis]);
             }
         }

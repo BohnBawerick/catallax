@@ -211,6 +211,7 @@ pub(super) type Over<'o> = &'o dyn Fn(usize, &Support, V) -> Option<Support>;
 fn skin(i: usize, on: &mut Support, x: V, over: Over<'_>) -> (f64, V) {
     let mut been = Vec::new();
     loop {
+        catallax_numbers::tick();
         let (far, n, at) = on.rest(x);
         match over(i, on, at) {
             // At an edge that is not quite tight, each face may send the
@@ -571,6 +572,7 @@ impl Bed<'_> {
         let (mut size, mut to) = (0.0, 1.0);
         let mut last: Option<[V; 2]> = None;
         while size < 1.0 {
+            catallax_numbers::tick();
             let bed = Bed {
                 blend: self.blend.sized(to),
                 ..*self
@@ -713,11 +715,13 @@ fn quintic(rim: &[[f64; 4]; 6], share: f64) -> [V; 3] {
         // The differences of the controls, then de Casteljau on them.
         for (done, by) in [5.0, 4.0].into_iter().take(order).enumerate() {
             for i in 0..5 - done {
+                catallax_numbers::tick();
                 row[i] = std::array::from_fn(|k| by * (row[i + 1][k] - row[i][k]));
             }
         }
         for size in (1..6 - order).rev() {
             for i in 0..size {
+                catallax_numbers::tick();
                 row[i] = std::array::from_fn(|k| row[i][k] + share * (row[i + 1][k] - row[i][k]));
             }
         }
@@ -1411,6 +1415,7 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
     while out.len() > 1
         && let Some(k) = out.iter().position(|(_, range)| short(*range))
     {
+        catallax_numbers::tick();
         let (_, range) = out.remove(k);
         if k > 0 && (k < out.len() || closed) {
             out[k - 1].1[1] = range[1];
@@ -1677,6 +1682,7 @@ fn fitted<const N: usize>(
     let end = stops.pop().unwrap_or(b);
     stops.dedup_by(|next, last| *next - *last < 4.0 * h);
     while stops.len() > 1 && end - stops[stops.len() - 1] < 4.0 * h {
+        catallax_numbers::tick();
         stops.pop();
     }
     stops.push(end);
@@ -1734,6 +1740,7 @@ fn fitted<const N: usize>(
             return None;
         }
         while high - low > 1e-12 * span {
+            catallax_numbers::tick();
             let middle = 0.5 * (low + high);
             if middle <= low || middle >= high {
                 break;

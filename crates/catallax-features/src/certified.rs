@@ -1166,6 +1166,7 @@ fn positive_lower(value: &Real, dec: &mut Decider) -> Result<Rational, Refusal> 
         ));
     }
     loop {
+        catallax_numbers::tick();
         let enclosure = dec.enclose_budgeted_at(value, bits)?;
         if enclosure.lo() > Rational::zero() {
             return Ok(enclosure.lo());

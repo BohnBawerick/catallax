@@ -258,6 +258,7 @@ fn written_prototype(
         count(&mut counts, &entity);
         for (_, parameters) in &mut entity.parts {
             for value in parameters {
+                catallax_numbers::tick();
                 remap(value, &ids, dec)?;
             }
         }
@@ -520,6 +521,7 @@ impl OpenedStep {
                 {
                     let mut replacement = entity.clone();
                     for (name, _) in &mut replacement.parts {
+                        catallax_numbers::tick();
                         if name == kind {
                             *name = "SHAPE_REPRESENTATION".into();
                         }

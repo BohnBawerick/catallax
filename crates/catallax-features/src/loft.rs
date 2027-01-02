@@ -162,6 +162,7 @@ pub(crate) fn correspond<'p>(
         for cut in cuts.windows(2) {
             let mut inputs = Vec::with_capacity(sections.len());
             for station in &authored {
+                catallax_numbers::tick();
                 let chart = station[loop_index]
                     .iter()
                     .find(|chart| chart.bounds[0] <= cut[0] && chart.bounds[1] >= cut[1])

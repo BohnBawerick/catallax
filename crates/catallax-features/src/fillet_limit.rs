@@ -471,6 +471,7 @@ fn rim_end_limit(
                 }
                 let mut sharp_border = false;
                 for &neighbour in &body_faces {
+                    catallax_numbers::tick();
                     if neighbour != plane_face
                         && uses_edge(model, neighbour, border_id)
                         && sharp(model, plane_face, neighbour, border_id, dec)?
@@ -702,6 +703,7 @@ fn boundary(
                 return Ok(None);
             };
             for (other, _) in incident {
+                catallax_numbers::tick();
                 if *other != face && !sharp(model, face, *other, edge, dec)? {
                     return Ok(None);
                 }
@@ -1078,6 +1080,7 @@ fn first_meeting(
                 continue;
             }
             for face in a.1.into_iter().filter(|face| b.1.contains(face)) {
+                catallax_numbers::tick();
                 if let Some(limit) = meeting(model, [a, b], face, dec)?
                     && match &first {
                         Some((least, _)) => sign(&(&limit - least), dec)? == Sign::Negative,

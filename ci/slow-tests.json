@@ -458,6 +458,7 @@
   "catallax-features surface_tools::b3_a_line_and_a_circle_projected_onto_a_dome_cut_it_in_three": 3.2,
   "catallax-features surface_tools::b4_a_line_projected_across_a_rounded_rim_cuts_the_torus_band": 8.6,
   "catallax-features surface_tools::c3_a_cylindrical_sheet_splits_a_round_bar_and_follows_an_edit": 4.9,
+  "catallax-features tiny_edges::a_ring_whose_hole_all_but_closes_is_cut_with_every_face_drawn": 21.2,
   "catallax-features tolerant_parts::a_ball_is_one_face_again_when_opened": 2.4,
   "catallax-features tolerant_parts::a_body_falls_apart_where_only_a_contact_holds_it": 2.8,
   "catallax-features tolerant_parts::a_boolean_is_one_of_intervals_along_every_line": 8.4,

@@ -17,6 +17,7 @@ use catallax_shapes::{Point3, Vector3};
 use std::rc::Rc;
 
 use super::poly::Poly;
+pub(super) use catallax_numbers::vector::by_value::{cross, dot};
 
 pub(super) type P3 = [Interval; 3];
 /// A control as (x w, y w, z w, w).
@@ -66,16 +67,6 @@ pub(super) fn plus(a: &P3, b: &P3) -> P3 {
 }
 pub(super) fn times(a: &P3, by: Interval) -> P3 {
     a.map(|x| x * by)
-}
-pub(super) fn dot(a: &P3, b: &P3) -> Interval {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-pub(super) fn cross(a: &P3, b: &P3) -> P3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 pub(super) fn length(a: &P3) -> Interval {
     root(a[0].square() + a[1].square() + a[2].square())

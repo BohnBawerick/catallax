@@ -63,6 +63,7 @@ pub(crate) mod sides;
 pub(super) mod solid;
 mod split;
 mod start;
+mod steps;
 mod strip;
 mod swept;
 mod taken;
@@ -81,8 +82,8 @@ pub use draft::Draft;
 pub use drill::DrillBand;
 pub use halve::{Halved, halve};
 pub use level::{TOO_THICK, too_thick};
-pub use split::EditSheet;
 pub use start::HoleStart;
+pub use steps::EditSheet;
 pub use unroll::{Outline, Piece, Sketch};
 
 use super::gaps::{EdgeGap, Gap};

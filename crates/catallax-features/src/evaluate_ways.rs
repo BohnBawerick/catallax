@@ -275,13 +275,21 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
     if within.undecided().is_some() || own_fault(&within) {
         return within;
     }
-    // Where the exact builders know what the round runs into or how large it
-    // may be, that is what the caller can act on: their refusal stands as it
-    // is, and what the other construction found is kept as its cause.
-    if ["; reaches face ", "; radius limit "]
+    // Where the exact builders found that the size asked for has no room, their
+    // refusal stands as it is, code and text: a caller reads it to find what is
+    // in the way and the largest size that works. What the other construction
+    // found is kept as its cause.
+    let no_room = matches!(
+        exact.code,
+        "fillet.radius-too-large"
+            | "fillet.unsupported-overflow"
+            | "fillet.contact-off-face"
+            | "chamfer.unsupported-overflow"
+    );
+    let knows = ["; reaches face ", "; radius limit "]
         .iter()
-        .any(|known| exact.detail.contains(known))
-    {
+        .any(|known| exact.detail.contains(known));
+    if no_room || knows {
         return exact.with_cause(within);
     }
     if within.code == catallax_import::tolerant::edit::TOO_THICK {
@@ -458,6 +466,21 @@ mod tests {
         let both = neither(exact(), ran_out.clone());
         assert_eq!(both, ran_out);
         assert!(both.undecided().is_some());
+        // An exact refusal that the size has no room stands, code and text.
+        for code in [
+            "chamfer.unsupported-overflow",
+            "fillet.unsupported-overflow",
+            "fillet.radius-too-large",
+        ] {
+            let full = Refusal::new(code, "reaches a neighbouring face");
+            let second = Refusal::new("chamfer.tolerant-clearance", "wider than a face");
+            let both = neither(full.clone(), second.clone());
+            assert_eq!(
+                (both.code, both.detail.as_str()),
+                (code, full.detail.as_str())
+            );
+            assert_eq!(both.causes(), [second]);
+        }
         // A strip too large keeps its code and its place.
         let large = Refusal::new("fillet.radius-too-large", "near (1.0000, 2.0000, 3.0000)");
         let both = neither(exact(), large);

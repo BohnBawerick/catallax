@@ -33,7 +33,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::chart::Side;
 use super::geom::{Surface, V, cross, dist, dot, norm};
-use super::solid::{Edge, Face, Pass, Place, Read, Solid, rays};
+use super::solid::{Edge, Pass, Place, Read, Solid, Use, rays};
 
 /// What has to be turned so that a face looks out of the material with its loops
 /// round it.
@@ -110,11 +110,11 @@ const NO_WIDTH: f64 = 1e-3;
 /// old limit and never widens it.
 const WIDTH_SHARE: f64 = 1e-4;
 
-/// Whether every edge of a face lies on another one, as near as the two edges may be off by
-/// and as narrow as a body of its size can tell apart. Of most faces the first place says
-/// that it does not.
-fn without_width(read: &Read<'_>, face: &Face) -> bool {
-    let edges: Vec<usize> = face.loops.iter().flatten().map(|used| used.edge).collect();
+/// Whether every edge of some loops of a face lies on another one of them, as near as the
+/// two edges may be off by and as narrow as a body of its size can tell apart. Of most faces
+/// the first place says that it does not.
+fn without_width(read: &Read<'_>, loops: &[Vec<Use>]) -> bool {
+    let edges: Vec<usize> = loops.iter().flatten().map(|used| used.edge).collect();
     let body = (WIDTH_SHARE * read.bounds.size()).min(NO_WIDTH);
     let on_another = |edge: &usize| {
         let own = &read.solid.edges[*edge];
@@ -132,7 +132,28 @@ fn without_width(read: &Read<'_>, face: &Face) -> bool {
 
 /// Reads the loops of a face without their direction. `None` where no path across the
 /// surface tells which part of it they bound.
+///
+/// A hole between two edges that lie on each other takes nothing from the face, and where
+/// it lies on the face's outer boundary no path tells its side. Then the others tell alone,
+/// and it goes round as the file has it.
 fn region(read: &Read<'_>, face: usize, flat_torn: bool) -> Option<Region> {
+    region_but(read, face, flat_torn, &BTreeSet::new()).or_else(|| {
+        let loops = &read.solid.faces[face].loops;
+        let empty: BTreeSet<usize> = (0..loops.len())
+            .filter(|&row| without_width(read, &loops[row..=row]))
+            .collect();
+        (!empty.is_empty() && empty.len() < loops.len())
+            .then(|| region_but(read, face, flat_torn, &empty))?
+    })
+}
+
+/// [`region`] by all loops but some.
+fn region_but(
+    read: &Read<'_>,
+    face: usize,
+    flat_torn: bool,
+    but: &BTreeSet<usize>,
+) -> Option<Region> {
     let own = &read.solid.faces[face];
     let mut count = BTreeMap::<usize, u32>::new();
     for used in own.loops.iter().flatten() {
@@ -146,10 +167,10 @@ fn region(read: &Read<'_>, face: usize, flat_torn: bool) -> Option<Region> {
     // A loop is cut where it comes to a seam.
     let mut strands: Vec<Vec<Side>> = Vec::new();
     let mut of = Vec::with_capacity(own.loops.len());
-    for row in &own.loops {
+    for (place, row) in own.loops.iter().enumerate() {
         let first = strands.len();
         let mut on = false;
-        for used in row {
+        for used in row.iter().filter(|_| !but.contains(&place)) {
             if seams.contains(&used.edge) {
                 on = false;
                 continue;
@@ -168,7 +189,7 @@ fn region(read: &Read<'_>, face: usize, flat_torn: bool) -> Option<Region> {
     // path tells of the two sides is chance. A face with no width whose path answers
     // contradict one another is taken as written; a wider one is read by the clearest
     // path. One whose paths tell keeps their answer.
-    let thin = seams.is_empty() && !chart.open().is_empty() && without_width(read, own);
+    let thin = seams.is_empty() && !chart.open().is_empty() && without_width(read, &own.loops);
     let flat = || Region {
         wrong: vec![false; own.loops.len()],
         either: false,
@@ -181,8 +202,10 @@ fn region(read: &Read<'_>, face: usize, flat_torn: bool) -> Option<Region> {
         return Some(flat());
     }
     let mut wrong = Vec::with_capacity(own.loops.len());
-    for (row, strands) in own.loops.iter().zip(of) {
-        let own_way = if strands.is_empty() {
+    for (place, (row, strands)) in own.loops.iter().zip(of).enumerate() {
+        let own_way = if but.contains(&place) {
+            None
+        } else if strands.is_empty() {
             let row: Vec<Side> = row.iter().map(|u| (u.edge, u.forward)).collect();
             chart.round_seams(&row).map(|round| round == own.same)
         } else {

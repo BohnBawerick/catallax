@@ -1003,12 +1003,9 @@ impl FaceBuilder<'_, '_> {
         } else {
             Point2::new(uv[0], uv[1] * self.stretch)
         };
-        if self.unproved {
-            // Keep the sampled UV; only the CDT coordinates need Spade's range.
-            spade::mitigate_underflow(point)
-        } else {
-            point
-        }
+        // Spade takes no number nearer to zero than about 1e-43. Only the place in the
+        // triangulation is put there: the sample keeps its UV, by which it is bounded.
+        spade::mitigate_underflow(point)
     }
 
     fn unplace_collapsed(station: f64, [x, y]: Uv) -> Uv {
@@ -1959,14 +1956,7 @@ impl FaceBuilder<'_, '_> {
         let finite_band = self.band.is_some();
         let stretch = self.stretch;
         let unproved = self.unproved;
-        let place_band = |[u, v]: Uv| {
-            let point = Point2::new(u, v * stretch);
-            if unproved {
-                spade::mitigate_underflow(point)
-            } else {
-                point
-            }
-        };
+        let place_band = |[u, v]: Uv| spade::mitigate_underflow(Point2::new(u, v * stretch));
         let round = |uv| refinement_uv(chart, finite_band, uv, true);
         let mut widen = false;
         for pass in 0..CENTROID_ROUNDS + SPLIT_ROUNDS {

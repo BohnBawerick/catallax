@@ -4,7 +4,8 @@
 
 use catallax_features::{ImportFiles, evaluate_with_files};
 use catallax_iges::{IgesOptions, write_iges};
-use catallax_import::tolerant::opened::open_step;
+use catallax_import::tolerant::edit::weigh_opened;
+use catallax_import::tolerant::opened::{open_iges, open_step};
 use catallax_import::{SourceFormat, apply_source, sha256_hex};
 use catallax_measure::{Accuracy, bounding_box, volume};
 use catallax_numbers::{Decider, Rational};
@@ -160,7 +161,7 @@ fn a_turned_shaft_with_a_groove_and_a_keyway_saves_and_reopens() {
     saves_and_reopens("shaft", &built.model, built.result, &[SourceFormat::Step]);
 
     // The keyway's walls meet the round at irrational places, which no written number
-    // lies on, so the file is read back by the step that opens IGES parts.
+    // lies on, so the file is read back as the application opens one, within tolerances.
     let mut iges = Vec::new();
     write_iges(
         &built.model,
@@ -170,29 +171,28 @@ fn a_turned_shaft_with_a_groove_and_a_keyway_saves_and_reopens() {
         &mut iges,
     )
     .unwrap_or_else(|error| panic!("shaft: IGES save refused: {error:?}"));
-    let sha = sha256_hex(&iges);
-    let again = json!({
-        "format": FORMAT_V6,
-        "name": "shaft again",
-        "steps": [{
-            "id": "part", "op": "import_iges",
-            "file": {"name": "shaft.igs", "sha256": sha},
-            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
-        }],
-        "result": "part",
-    })
-    .to_string();
-    let again = Recipe::parse(&again).unwrap();
-    let files = ImportFiles::from([(sha, &iges[..])]);
-    let reopened = catallax_numbers::with_operation_budget(400_000_000, || {
-        evaluate_with_files(&again, &files, &mut Decider::default())
+    let opened = catallax_numbers::with_operation_budget(400_000_000, || {
+        let step = StepId::new("part").unwrap();
+        let sha = sha256_hex(&iges);
+        open_iges(
+            &iges,
+            &sha,
+            &step,
+            Default::default(),
+            &mut Decider::default(),
+        )
     })
     .0
     .unwrap_or_else(|error| panic!("shaft: IGES reopened refused: {error:?}"));
-    assert_close(
-        &first_volume(&built.model, built.result),
-        &first_volume(&reopened.model, reopened.result),
-        "shaft: IGES",
+    assert_eq!(opened.bodies().len(), 1, "shaft: IGES");
+    let weight = weigh_opened(&opened, 0, 1e-9, &mut Decider::default())
+        .unwrap_or_else(|error| panic!("shaft: IGES not weighed: {error:?}"))
+        .0;
+    let before = first_volume(&built.model, built.result).0.to_f64_nearest();
+    assert!(
+        (weight.volume.value - before).abs() < 1e-5 * before,
+        "shaft: IGES volume {} for {before}",
+        weight.volume.value
     );
 }
 

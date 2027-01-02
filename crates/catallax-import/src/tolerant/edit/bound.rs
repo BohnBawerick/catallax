@@ -31,13 +31,23 @@ const HALVINGS: usize = 8;
 
 /// The largest distance of a curve's part from any surface, from above. `None`
 /// where the curve has no Bezier pieces, or the surface is not told.
-pub(crate) fn curve_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Option<f64> {
+///
+/// A bound no larger than `enough` is as good as a close one to a caller that only asks
+/// whether the part keeps within it, and then `None` also says that it does not. `tries`
+/// counts the parts read of a spline or turned surface, each one work to charge.
+pub(crate) fn curve_gap(
+    curve: &Curve,
+    range: [f64; 2],
+    surface: &Surface,
+    enough: f64,
+    tries: &mut u64,
+) -> Option<f64> {
     if !matches!(surface, Surface::Patch(_) | Surface::Revolution { .. }) {
         return whole_gap(curve, range, surface);
     }
     pieces(curve, range)?
         .into_iter()
-        .map(|piece| fitted_gap(piece, surface))
+        .map(|piece| fitted_gap(piece, surface, enough, tries))
         .try_fold(0.0, |most: f64, gap| Some(most.max(gap?)))
 }
 
@@ -73,19 +83,27 @@ pub(crate) fn whole_gap_at(curve: &Curve, range: [f64; 2], surface: &Surface) ->
 /// point is farther from the surface than from any one point of it, so a guess
 /// at the feet of a whole piece bounds it ([`beside_feet`]), and so does the
 /// foot of its middle with how far the piece reaches.
-fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
+fn fitted_gap(piece: Vec<Point>, surface: &Surface, enough: f64, tries: &mut u64) -> Option<f64> {
     const MOST: usize = 1024;
+    const ASKED: usize = 8;
     let mut stack = vec![piece];
     let (mut most, mut read) = (0.0f64, 0.0f64);
-    for _ in 0..MOST {
+    // One that is only asked whether it keeps near is cut again by its caller, which
+    // reads far more cheaply than more halves of it would be here.
+    for _ in 0..if enough > 0.0 { ASKED } else { MOST } {
         let Some(piece) = stack.pop() else {
             return Some(most);
         };
+        *tries += 1;
         let (o, reach, _) = piece_hold(&piece);
         let foot = surface.foot(o, None);
         read = read.max(foot.signed.abs());
-        // No more than a tenth above what was read of the piece so far.
-        let close = |far: &f64| *far <= 1.1 * read + 1e-9;
+        if enough > 0.0 && read > enough {
+            return None;
+        }
+        // No more than a tenth above what was read of the piece so far, or within what
+        // was asked about.
+        let close = |far: &f64| *far <= (1.1 * read + 1e-9).max(enough);
         let far = Some(foot.signed.abs() + reach).filter(close).or_else(|| {
             // Any parameters give a bound, and those the feet are in a good one.
             let all = match surface {
@@ -1405,6 +1423,6 @@ mod tests {
             },
             [0.0, 6.0],
         );
-        assert!(curve_gap(&line, [0.0, 3.0], &wall).unwrap() < 1e-9);
+        assert!(curve_gap(&line, [0.0, 3.0], &wall, 0.0, &mut 0).unwrap() < 1e-9);
     }
 }

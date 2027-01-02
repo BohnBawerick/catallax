@@ -797,6 +797,12 @@ impl Law {
         (t, dist(spine(&self.curve, t).0, p))
     }
 
+    /// The radius, where it is the same all along.
+    fn constant(&self) -> Option<f64> {
+        let [start, end] = self.radii;
+        (start.total_cmp(&end).is_eq()).then_some(start)
+    }
+
     /// Whether the law's edge passes through a point.
     pub fn through(&self, p: V, tol: f64) -> bool {
         let (t, far) = self.place(p);
@@ -1000,6 +1006,18 @@ impl<'a> Side<'a> {
             into[i] = if u.forward { 1.0 } else { -1.0 };
         }
         let own = faces.map(|face| supports.of(face));
+        let law = {
+            let e = &supports.read.solid.edges[edge];
+            let (p, within) = (e.curve.point(e.middle()), e.tol.max(1e-6));
+            let mut laws = supports.laws.iter();
+            laws.find(|law| law.through(p, within)).cloned()
+        };
+        // A radius that does not change along an edge is an ordinary round
+        // there, with its exact strips.
+        let (blend, law) = match law.as_deref().and_then(Law::constant) {
+            Some(radius) => (Blend::Round(radius), None),
+            None => (blend, law),
+        };
         let mut side = Self {
             supports,
             edge,
@@ -1011,12 +1029,7 @@ impl<'a> Side<'a> {
             hand: 1.0,
             known: Arc::default(),
             ramps: Arc::new(supports.ramps.get(&edge).cloned().unwrap_or_default()),
-            law: {
-                let e = &supports.read.solid.edges()[edge];
-                let (p, within) = (e.curve.point(e.middle()), e.tol.max(1e-6));
-                let mut laws = supports.laws.iter();
-                laws.find(|law| law.through(p, within)).cloned()
-            },
+            law,
             path: None,
         };
         let e = &solid.edges()[edge];
@@ -1083,6 +1096,14 @@ impl<'a> Side<'a> {
     /// The direction from the edge into one of its faces.
     fn inward(&self, i: usize, p: V, w: V) -> Option<V> {
         self.bed().inward(i, p, w)
+    }
+
+    /// The radius of the ball that the round has beside a point of its edge.
+    pub fn radius_at(&self, p: V) -> Option<f64> {
+        match &self.law {
+            Some(law) => Some(law.radius(p)),
+            None => self.blend.ball(),
+        }
     }
 
     pub fn section(&self, t: f64) -> Option<Section> {

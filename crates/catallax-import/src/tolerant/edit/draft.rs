@@ -397,6 +397,24 @@ impl Law {
     }
 }
 
+/// Whether a new curve goes round as the closed edge did that it replaces.
+fn goes_round(e: &Edge, run: &Run) -> bool {
+    let turn = e.range[1] - e.range[0];
+    let mut last = e.range[0];
+    let mut sum = 0.0;
+    for k in 0..=64 {
+        let p = run
+            .curve
+            .point(run.from + (run.to - run.from) * f64::from(k) / 64.0);
+        let t = e.curve.project(p, last);
+        if k > 0 {
+            sum += (t - last + 0.5 * turn).rem_euclid(turn) - 0.5 * turn;
+        }
+        last = t;
+    }
+    sum.abs() > 0.5 * turn
+}
+
 /// The refusal of a wall that comes clear of a face that it was joined to.
 fn left(p: V) -> Refusal {
     stop(format!(
@@ -1409,6 +1427,11 @@ impl<'a> Tilted<'a> {
             run = in_order(shared(s, w, ends, near, dec)?);
         }
         let run = run.ok_or_else(missed)?;
+        // A rim that a face comes off on one side is still met by the other, along
+        // a curve that goes there and back rather than round.
+        if old.closed && !goes_round(e, &run) {
+            return Err(left(middle));
+        }
         let turned = turned(&run, near);
         Ok((run, turned))
     }
@@ -3449,4 +3472,41 @@ fn dist_of(old: &Surface, new: &Surface, x: V) -> f64 {
     let p = old.point(old.foot(x, None).uv);
     let q = new.point(new.foot(x, None).uv);
     dist(p, q)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A plane just under the top of a ring meets it along a curve that goes along
+    // one side and back along the other, over the lowered half alone.
+    #[test]
+    fn a_curve_that_goes_there_and_back_does_not_replace_a_rim() {
+        let frame = Frame::new([0.0; 3], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
+        let turn = std::f64::consts::TAU;
+        let rim = Edge {
+            curve: Arc::new(Curve::circle(frame, 8.0)),
+            range: [0.0, turn],
+            ends: [0, 0],
+            tol: 0.0,
+        };
+        let fitted = |angle: &dyn Fn(f64) -> f64| {
+            let of = |s: f64| {
+                let a = angle(s);
+                Some([8.0 * a.cos(), 8.0 * a.sin(), 0.0])
+            };
+            let curve = level::fit::<3>(&of, &[0.0, 0.5, 1.0], FIT, 10).unwrap();
+            Run {
+                curve: Arc::new(Curve::Spline(curve)),
+                from: 0.0,
+                to: 1.0,
+            }
+        };
+        assert!(goes_round(&rim, &fitted(&|s| turn * s)));
+        assert!(goes_round(&rim, &fitted(&|s| turn * (1.0 - s))));
+        assert!(!goes_round(
+            &rim,
+            &fitted(&|s| 0.25 * turn * (1.0 - (turn * s).cos()))
+        ));
+    }
 }

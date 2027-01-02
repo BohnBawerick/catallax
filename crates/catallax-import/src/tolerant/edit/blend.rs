@@ -191,6 +191,63 @@ fn laws(source: &Solid, asks: &[RadiusAsk]) -> Result<Vec<Arc<Law>>, Refusal> {
     Ok(out)
 }
 
+/// The laws of a step with the ones of the edges that a chosen edge runs on
+/// into tangentially, which the strip takes too, as the ordinary round does:
+/// each keeps the radius that the strip comes to it with, and one between two
+/// chosen edges goes from the one radius to the other. An edge that the strip
+/// comes to with no radius is left as it is.
+fn carried_on(source: &Solid, chosen: &mut Vec<Chosen>, mut laws: Vec<Arc<Law>>) -> Vec<Arc<Law>> {
+    if laws.is_empty() {
+        return laws;
+    }
+    let law_of = |laws: &[Arc<Law>], e: usize| {
+        let edge = &source.edges[e];
+        let p = edge.curve.point(edge.middle());
+        laws.iter()
+            .find(|law| law.through(p, edge.tol.max(1e-6)))
+            .cloned()
+    };
+    // The radius at each vertex that a strip comes to.
+    let mut at: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut bare = Vec::new();
+    for &(e, _) in chosen.iter() {
+        match law_of(&laws, e) {
+            Some(law) => {
+                for v in source.edges[e].ends {
+                    at.insert(v, law.radius(source.vertices[v].p));
+                }
+            }
+            None => bare.push(e),
+        }
+    }
+    let mut none = BTreeSet::new();
+    while let Some(k) = bare
+        .iter()
+        .position(|e| source.edges[*e].ends.iter().any(|v| at.contains_key(v)))
+    {
+        let e = bare.remove(k);
+        let edge = &source.edges[e];
+        let [a, b] = edge.ends.map(|v| at.get(&v).copied());
+        let radii = [a.or(b).unwrap_or(0.0), b.or(a).unwrap_or(0.0)];
+        // Law::radius is never quite nothing.
+        if radii[0].max(radii[1]) < 1e-6 {
+            none.insert(e);
+        } else {
+            laws.push(Arc::new(Law::new(
+                Arc::clone(&edge.curve),
+                edge.range,
+                true,
+                radii,
+            )));
+        }
+        for (v, radius) in edge.ends.into_iter().zip(radii) {
+            at.entry(v).or_insert(radius);
+        }
+    }
+    chosen.retain(|(e, _)| !none.contains(e));
+    laws
+}
+
 /// A round's curvature-continuous corner: how far along each edge from the
 /// corner's vertex the rounds pass into its section, one and a half radii when
 /// absent, and what to do on an edge too short for that.
@@ -824,6 +881,7 @@ pub(crate) fn blend(
     };
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen, ordered)?;
+    let laws = carried_on(source, &mut chosen, laws);
     let without_law = |&(e, _): &Chosen| {
         let edge = &source.edges()[e];
         let p = edge.curve.point(edge.middle());

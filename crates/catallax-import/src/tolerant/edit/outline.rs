@@ -25,8 +25,8 @@ use catallax_numbers::{Decider, Refusal};
 use super::boolean::JOIN;
 use super::gate::STATED_CORNER;
 use super::geom::{
-    Curve, Patch, Profile, Spline, Surface, Uv, V, along, cross, dist, dot, mul, norm, on_axis,
-    sub, unit,
+    Curve, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm,
+    on_axis, sub, unit,
 };
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 use super::write::POLE;
@@ -493,7 +493,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
             }
         }
     }
-    if pokes_out(solid, f, around) {
+    if !poking(solid, f, around).is_empty() {
         return Err(OUTSIDE);
     }
     Ok(())
@@ -501,15 +501,60 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
 
 const OUTSIDE: &str = "a hole of a face lies outside the boundary that goes round the face";
 
-/// Whether a hole of a plane face passes a straight edge of the boundary round
-/// it, as a hole does that is taken to touch the edge. The edge ends where the
-/// hole touches it, so its ends count.
+/// The farthest that a straight edge is moved to clear a hole that touches it, in mm:
+/// the rounding of a turned body. A hole that is farther past is refused.
+const TUCKED: f64 = 2e-9;
+
+/// Moves each straight edge of a plane face that a hole passes by a hair out to where
+/// the hole reaches, with the corners at its ends. A body turned into rounded numbers
+/// has such a hole where one touches an edge.
+pub(super) fn tucked(solid: &mut Solid) {
+    let mut moves: Vec<(usize, V)> = Vec::new();
+    for f in &solid.faces {
+        if f.loops.len() < 2 || f.surface.plane_frame().is_none() {
+            continue;
+        }
+        let shape = Shape::of(&f.surface);
+        let sign = if f.same { 1.0 } else { -1.0 };
+        let mut outer = f
+            .loops
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| sign * flat(solid, &f.surface, f.same, row, &shape).area > 0.0);
+        let (Some((around, _)), None) = (outer.next(), outer.next()) else {
+            continue;
+        };
+        for (edge, by) in poking(solid, f, around) {
+            if norm(by) <= TUCKED && !moves.iter().any(|(e, _)| *e == edge) {
+                moves.push((edge, by));
+            }
+        }
+    }
+    let mut moved: Vec<usize> = Vec::new();
+    for (edge, by) in moves {
+        let e = &mut solid.edges[edge];
+        let Curve::Line { o, d } = *e.curve else {
+            continue;
+        };
+        e.curve = Arc::new(Curve::Line { o: add(o, by), d });
+        for v in e.ends {
+            if !moved.contains(&v) {
+                solid.vertices[v].p = add(solid.vertices[v].p, by);
+                moved.push(v);
+            }
+        }
+    }
+}
+
+/// The straight edges of the boundary round a plane face that a hole passes, as a hole
+/// does that is taken to touch the edge, and the move that takes each out to the hole.
+/// The edge ends where the hole touches it, so its ends count.
 ///
 /// Where a hole of a plane is past such an edge by more than 1e-9 mm,
 /// OpenCASCADE takes it for material: it reads a plate with a bore of 283 mm3
 /// as 565 mm3 too heavy. From 1e-10 mm it calls the face invalid. At a round
 /// edge, and on a round surface, it reads the hole as it is.
-fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
+fn poking(solid: &Solid, face: &super::solid::Face, around: usize) -> Vec<(usize, V)> {
     /// Half of what makes the face invalid, far above the last digits of a hole
     /// that touches.
     const ON: f64 = 5e-11;
@@ -517,7 +562,7 @@ fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
     /// face, or is found by its readings.
     const FAR: f64 = 1e-5;
     let Some(frame) = face.surface.plane_frame() else {
-        return false;
+        return Vec::new();
     };
     let normal = mul(frame.z, if face.same { 1.0 } else { -1.0 });
     let edge = |u: &Use| &solid.edges()[u.edge];
@@ -530,13 +575,15 @@ fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
         let (from, to) = if u.forward { (a, b) } else { (b, a) };
         // The face is on the left.
         let way = unit(sub(to, from))?;
-        Some((from, way, dist(from, to), cross(way, normal)))
+        Some((u.edge, from, way, dist(from, to), cross(way, normal)))
     });
     let holes = || {
         let rows = face.loops.iter().enumerate();
         rows.filter(|(k, _)| *k != around).flat_map(|(_, row)| row)
     };
-    for (from, way, long, out) in straight {
+    let mut found = Vec::new();
+    for (edge_of, from, way, long, out) in straight {
+        let mut most = 0.0f64;
         for u in holes() {
             let e = edge(u);
             let past = |t: f64| dot(sub(e.curve.point(t), from), out);
@@ -560,12 +607,15 @@ fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
                     && along > -JOIN
                     && along < long + JOIN
                 {
-                    return true;
+                    most = most.max(deep);
                 }
             }
         }
+        if most > 0.0 {
+            found.push((edge_of, mul(out, most)));
+        }
     }
-    false
+    found
 }
 
 /// Where a function of one parameter is greatest between two values, where it
@@ -685,6 +735,24 @@ impl Plan {
         }
         out
     }
+}
+
+/// Whether a line goes through a place that two boundaries touch at. Cut open there,
+/// they may come out as one that passes the corner twice.
+fn through_touch(solid: &Solid, paths: &[(usize, Flat)], found: &[Crossing]) -> bool {
+    found.iter().any(|c| {
+        let on = || solid.edges[c.edge].curve.point(c.t);
+        let p = c.corner.map_or_else(on, |v| solid.vertices[v].p);
+        let rows = paths.iter().filter(|(row, path)| {
+            path.samples.iter().any(|s| {
+                let edge = &solid.edges[solid.faces_use(*row, s.at).edge];
+                edge.ends
+                    .iter()
+                    .any(|v| dist(solid.vertices[*v].p, p) <= 1e-6)
+            })
+        });
+        rows.count() > 1
+    })
 }
 
 /// The crossings of the boundaries of a face with the line where parameter
@@ -1625,6 +1693,7 @@ fn plans(
     solid: &Solid,
     way: usize,
     tips: bool,
+    apart: bool,
     passed: &mut Vec<(usize, f64, V)>,
     dec: &mut Decider,
 ) -> Result<Vec<Plan>, Refusal> {
@@ -1703,10 +1772,11 @@ fn plans(
         // the boundary comes near the pole, and OpenCASCADE read a dome with
         // such a piece as another shape.
         let polar = shape.poles.iter().any(|(_, fixed, _)| *fixed == 1 - way);
-        let mut chosen = own;
+        let mut chosen = own.filter(|(_, found)| !apart || !through_touch(solid, &paths, found));
         let drawn = chosen.is_some();
         for value in values.iter().copied().filter(|_| !drawn) {
-            let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
+            let found = crossings(solid, &surface, &paths, &shape, way, value);
+            let Some(found) = found.filter(|f| !apart || !through_touch(solid, &paths, f)) else {
                 continue;
             };
             let clean = found.iter().all(|c| c.corner.is_none());
@@ -2637,6 +2707,7 @@ fn mend(solid: &mut Solid, corner: usize) {
 pub(super) fn close(
     solid: &mut Solid,
     tips: bool,
+    apart: bool,
     dec: &mut Decider,
 ) -> Result<Vec<usize>, Refusal> {
     // A ball's seam is taken away first: its face is written with its poles
@@ -2644,11 +2715,11 @@ pub(super) fn close(
     rejoin(solid, false)?;
     for way in 0..2 {
         let mut passed = Vec::new();
-        let mut plans = self::plans(solid, way, tips, &mut passed, dec)?;
+        let mut plans = self::plans(solid, way, tips, apart, &mut passed, dec)?;
         if !passed.is_empty() {
             corners_at(solid, &passed);
             passed.clear();
-            plans = self::plans(solid, way, tips, &mut passed, dec)?;
+            plans = self::plans(solid, way, tips, apart, &mut passed, dec)?;
         }
         if let Some((.., pole)) = passed.first() {
             return Err(untraced(

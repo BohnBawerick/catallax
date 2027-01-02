@@ -5,6 +5,9 @@ use catallax_numbers::{Decider, Refusal};
 use super::geom::{Curve, Surface, dist, dot, mul, norm, sub, unit};
 use super::section::APART;
 
+/// The work of one part read of a fitted surface while a stretch is bounded against it.
+const PER_TRY: u64 = 32;
+
 /// One meeting of a curve with a surface.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hit {
@@ -179,13 +182,15 @@ pub(crate) fn crossings_known_to(
         // bounded all along, and the bound is no more than a tenth above what
         // the stretch reaches.
         let on = |x: &Reading| x.signed.abs() <= 2.0 * tol;
-        if 16.0 * step <= whole
-            && [&a, &m, &b].into_iter().all(on)
-            && super::bound::curve_gap(curve, [a.t, b.t], surface)
-                .is_some_and(|gap| gap <= 2.2 * tol + 2e-9)
-        {
-            lie(&mut flat, a.t, b.t);
-            continue;
+        if 16.0 * step <= whole && [&a, &m, &b].into_iter().all(on) {
+            let enough = 2.2 * tol + 2e-9;
+            let mut tries = 0;
+            let gap = super::bound::curve_gap(curve, [a.t, b.t], surface, enough, &mut tries);
+            dec.charge_work(PER_TRY * tries)?;
+            if gap.is_some_and(|gap| gap <= enough) {
+                lie(&mut flat, a.t, b.t);
+                continue;
+            }
         }
         // Shorter than the tolerance, a stretch has one side or none.
         let small = half.is_nan() || half <= 0.5 * tol;

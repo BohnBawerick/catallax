@@ -5972,7 +5972,8 @@ fn a_hole_a_hair_past_the_side_of_a_plate_is_not_written() {
     for (at, builds) in [
         ("3", true),
         ("30000001/10000000", true),
-        ("2999999999/1000000000", false),
+        // A hair that rounding leaves: the side is written out to where the bore reaches.
+        ("2999999999/1000000000", true),
         ("299999999/100000000", false),
         ("2999999/1000000", true),
     ] {

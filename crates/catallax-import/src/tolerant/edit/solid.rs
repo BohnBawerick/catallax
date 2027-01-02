@@ -254,7 +254,7 @@ impl<'a> Read<'a> {
             .iter()
             .map(|face| face_box(solid, &chords, face))
             .collect();
-        for (b, face) in boxes.iter().zip(&solid.faces) {
+        for (b, face) in boxes.iter().zip(solid.faces()) {
             bounds.join(&b.grown(loose(solid, face)));
         }
         Ok(Self {
@@ -630,7 +630,7 @@ impl<'a> Read<'a> {
         let mut out: Vec<Pass> = Vec::new();
         self.charge(dec)?;
         for face in faces {
-            let f = &self.solid.faces[face];
+            let f = &self.solid.faces()[face];
             // A block whose top was healed 0.02 mm over its walls read every
             // point in it as outside: a line up never met the top, which lies
             // that far off the box of its boundary.
@@ -789,7 +789,7 @@ pub(super) fn patch_range(
 /// loose.
 fn loose(solid: &Solid, face: &Face) -> f64 {
     let uses = face.loops.iter().flatten();
-    uses.map(|u| solid.edges[u.edge].tol).fold(0.0, f64::max)
+    uses.map(|u| solid.edges()[u.edge].tol).fold(0.0, f64::max)
 }
 
 /// A box round a face: its boundary, and for a curved surface the parts that

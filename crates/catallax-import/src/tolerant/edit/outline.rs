@@ -2302,7 +2302,7 @@ const LOOSE: f64 = 10.0 * JOIN;
 fn grazing(solid: &Solid, row: &[Use], part: &[usize], corner: usize) -> bool {
     let mut ways: [Vec<(V, f64)>; 2] = [Vec::new(), Vec::new()];
     for (i, u) in row.iter().enumerate() {
-        let e = &solid.edges[u.edge];
+        let e = &solid.edges()[u.edge];
         for end in (0..2).filter(|end| e.ends[*end] == corner) {
             if let Some(way) = e.curve.tangent(e.range[end]) {
                 ways[usize::from(part.contains(&i))].push((way, e.tol));

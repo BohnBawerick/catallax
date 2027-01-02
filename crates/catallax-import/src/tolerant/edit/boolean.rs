@@ -710,7 +710,7 @@ impl<'a> Work<'a> {
 /// of the two it is shows in what can be built: a judged Boolean holds its corners
 /// back first, and takes the meeting point where that is refused.
 fn zones(solid: &Solid, corners: Corners) -> Vec<Vertex> {
-    let mut out = solid.vertices.clone();
+    let mut out = solid.vertices().to_vec();
     if out.iter().all(|v| v.tol <= JOIN) {
         return out;
     }
@@ -729,7 +729,7 @@ fn zones(solid: &Solid, corners: Corners) -> Vec<Vertex> {
         }
     }
     let mut bounds = Bounds::EMPTY;
-    for v in &solid.vertices {
+    for v in solid.vertices() {
         bounds.take(v.p);
     }
     let widest = widest_corner(bounds.size());
@@ -1642,7 +1642,7 @@ impl Cuts<'_> {
     /// The parts that some pieces cut a face into.
     /// The loops of a face by the pieces of its edges.
     fn rows(&self, side: usize, face: usize) -> Vec<Vec<Dart>> {
-        let f = &self.work.reads[side].solid.faces[face];
+        let f = &self.work.reads[side].solid.faces()[face];
         f.loops
             .iter()
             .map(|row| {
@@ -1677,7 +1677,7 @@ impl Cuts<'_> {
         dec: &mut Decider,
     ) -> Result<Vec<Region>, Refusal> {
         let work = &self.work;
-        let f = &work.reads[side].solid.faces[face];
+        let f = &work.reads[side].solid.faces()[face];
         let rows = self.rows(side, face);
         dec.charge_work(1 + 4 * across.len() as u64)?;
         // Each face of the other body that goes through this one along a
@@ -4031,8 +4031,8 @@ mod zone_tests {
             ..Solid::default()
         };
         let together = common_point(
-            solid.faces.iter().map(|f| &*f.surface).collect(),
-            solid.vertices[0].p,
+            solid.faces().iter().map(|f| &*f.surface).collect(),
+            solid.vertices()[0].p,
         );
         assert!(
             together.is_some_and(|p| (p[0] - 0.1826).abs() < 1e-3),

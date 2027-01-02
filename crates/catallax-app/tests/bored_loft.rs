@@ -72,9 +72,9 @@ fn a_smooth_loft_with_a_bore_along_it_has_a_weight_and_a_file() {
         let step = StepId::new("part").unwrap();
         let opened = open_step(&file, &sha256_hex(&file), &step, Default::default(), dec).unwrap();
         assert_eq!(opened.bodies().len(), 1);
-        let (model, body) = opened.solid(0).unwrap();
-        assert_eq!(model.counts(body).faces, 7);
-        let read = middle(model, body, dec);
+        let solid = opened.solid(0, dec).unwrap();
+        assert_eq!(solid.model.counts(solid.body).faces, 7);
+        let read = middle(&solid.model, solid.body, dec);
         assert!((read - expected).abs() < 1e-6, "{read} for {expected}");
     });
     assert!(!work.exhausted, "{} work units", work.used);

@@ -288,144 +288,34 @@ impl FreeFormSurface {
             }
             knots = finer;
         }
-        if kept.is_none()
-            && nearest.is_none()
-            && start.is_some()
-            && std::env::var_os("FIT_TRACE").is_some()
-        {
-            if let Some(s) = &seen {
-                let far = |p: V| {
-                    let (z, [dx, dy]) = s.heights.jet([p[0], p[1]]);
-                    (p[2] - z) / (1.0 + dx * dx + dy * dy).sqrt()
+        if kept.is_none() && nearest.is_none() {
+            super::trace(|| {
+                let Some(s) = &seen else {
+                    return "fit none".into();
                 };
-                let t = ties.iter().max_by(|a, b| {
-                    (far(a.at).abs() / a.within.unwrap_or(goal.tied))
-                        .total_cmp(&(far(b.at).abs() / b.within.unwrap_or(goal.tied)))
-                });
+                let far = |p: V| s.miss(p);
                 let m = judged
                     .iter()
                     .filter(|s| !s.beyond)
-                    .max_by(|a, b| far(a.at).abs().total_cmp(&far(b.at).abs()));
-                let first = start.unwrap().0;
-                if let Some(path) =
-                    std::env::var_os("FIT_DUMP").filter(|p| !std::path::Path::new(p).exists())
-                {
-                    use std::fmt::Write as _;
-                    let mut out = String::new();
-                    let _ = writeln!(out, "{:?}", s.heights.knots());
-                    let _ = writeln!(
-                        out,
-                        "{:?}",
-                        s.heights
-                            .controls()
-                            .concat()
-                            .iter()
-                            .map(|c| c[2])
-                            .collect::<Vec<_>>()
-                    );
-                    let _ = writeln!(out, "{:?}", first.heights.knots());
-                    let _ = writeln!(
-                        out,
-                        "{:?}",
-                        first
-                            .heights
-                            .controls()
-                            .concat()
-                            .iter()
-                            .map(|c| c[2])
-                            .collect::<Vec<_>>()
-                    );
-                    let _ = writeln!(
-                        out,
-                        "{:?}",
-                        samples
-                            .iter()
-                            .map(|s| [s.at[0], s.at[1], s.at[2], s.weight])
-                            .collect::<Vec<_>>()
-                    );
-                    let _ = writeln!(
-                        out,
-                        "{:?}",
-                        ties.iter()
-                            .map(|t| {
-                                let x = t.slope.unwrap_or([1e9; 2]);
-                                [t.at[0], t.at[1], t.at[2], x[0], x[1]]
-                            })
-                            .collect::<Vec<_>>()
-                    );
-                    let _ = writeln!(
-                        out,
-                        "{:?}",
-                        judged
-                            .iter()
-                            .filter(|s| !s.beyond)
-                            .map(|s| s.at)
-                            .collect::<Vec<_>>()
-                    );
-                    let _ = writeln!(out, "[{}, {}]", goal.edge, calm);
-                    let _ = std::fs::write(path, out);
-                }
-                if let Some(m) = m {
-                    let d = |p: &V| ((p[0] - m.at[0]).powi(2) + (p[1] - m.at[1]).powi(2)).sqrt();
-                    let mut near: Vec<&Tie> = ties.iter().collect();
-                    near.sort_by(|a, b| d(&a.at).total_cmp(&d(&b.at)));
-                    let c = s.heights.cells();
-                    let fc = first.heights.cells();
-                    let q = [m.at[0], m.at[1]];
-                    eprintln!(
-                        "DUMP at {:.3?} world {:.3?} slope {:?} own {:?} cell {:?} firstcell {:?} calm {calm} least {least}",
-                        m.at,
-                        frame.world(m.at),
-                        s.slope(q),
-                        first.slope(q),
-                        c.sides(c.cell(q)),
-                        fc.sides(fc.cell(q))
-                    );
-                    for t in near.iter().take(9) {
-                        let own = first.slope([t.at[0], t.at[1]]);
-                        eprintln!(
-                            "DUMP  tie d {:.3} at {:.3?} off {:.5} left {:.5} turn {:.3?} own {:.3?}",
-                            d(&t.at),
-                            [t.at[0], t.at[1]],
-                            t.at[2] - first.height([t.at[0], t.at[1]]),
-                            t.at[2] - s.height([t.at[0], t.at[1]]),
-                            t.slope.map(|x| [x[0] - own[0], x[1] - own[1]]),
-                            own
-                        );
-                    }
-                    let mut near: Vec<&Sample> = samples.iter().collect();
-                    near.sort_by(|a, b| d(&a.at).total_cmp(&d(&b.at)));
-                    for t in near.iter().take(9) {
-                        eprintln!(
-                            "DUMP  cover d {:.3} at {:.3?} off {:.5} left {:.5}",
-                            d(&t.at),
-                            [t.at[0], t.at[1]],
-                            t.at[2] - first.height([t.at[0], t.at[1]]),
-                            t.at[2] - s.height([t.at[0], t.at[1]])
-                        );
-                    }
-                }
-                let ft = |p: V| {
-                    let (z, [dx, dy]) = first.heights.jet([p[0], p[1]]);
-                    (p[2] - z) / (1.0 + dx * dx + dy * dy).sqrt()
-                };
-                eprintln!(
-                    "TRACE fit cells {:?} size {:?} edge {:.3} ties {} tie {:?} sample {:?}",
+                    .max_by(|a, b| far(a.at).total_cmp(&far(b.at)));
+                let t = ties.iter().max_by(|a, b| far(a.at).total_cmp(&far(b.at)));
+                format!(
+                    "fit cells {:?} size {:?} edge {:.3} ties {} samples {} calm {calm} least {least} sample {:?} tie {:?} start {:?} uneven {:?} span {:?}",
                     s.spans(),
                     s.heights.cells().size(),
                     goal.edge,
                     ties.len(),
-                    t.map(|t| (
-                        far(t.at),
-                        ft(t.at),
-                        t.within,
-                        t.slope,
-                        s.slope([t.at[0], t.at[1]]),
-                        frame.world(t.at)
-                    )),
-                    m.map(|m| (far(m.at), ft(m.at), frame.world(m.at)))
-                );
-            }
+                    judged.len(),
+                    m.map(|m| (far(m.at), m.at, frame.world(m.at))),
+                    t.map(|t| (far(t.at), t.at)),
+                    start.map(|s| s.0.spans()),
+                    m.map(|m| s.heights.uneven(s.heights.cells().cell([m.at[0], m.at[1]]))),
+                    m.map(|m| s
+                        .heights
+                        .cells()
+                        .sides(s.heights.cells().cell([m.at[0], m.at[1]])))
+                )
+            });
         } // TRACE
         Ok(kept.or(nearest).map(|k| k.1).ok_or(last))
     }

@@ -606,7 +606,7 @@ pub(super) struct Piece {
 
 /// The triangles' normals, with those of slivers taken from their neighbours: a
 /// height that is small against the tolerance says nothing of the way a thin
-/// triangle faces.
+/// triangle faces. One that faces as a neighbour does says enough.
 pub(super) fn steady(shape: &Shape, within: f64) -> Vec<V> {
     let longest = |t: u32| {
         let p = shape.corners(t);
@@ -619,7 +619,14 @@ pub(super) fn steady(shape: &Shape, within: f64) -> Vec<V> {
         .map(|t| {
             let (slot, long) = longest(t);
             let high = 2.0 * shape.areas[t as usize] / long;
-            (high < 2.0 * within && high < 0.2 * long).then(|| shape.mesh.twin(t, slot))
+            let sliver = high < 2.0 * within && high < 0.2 * long;
+            let own = shape.normals[t as usize];
+            let alike = |slot: usize| {
+                let u = shape.mesh.twin(t, slot);
+                dot(own, shape.normals[u as usize]) > 0.99
+            };
+            let sure = high > 0.1 * within && (0..3).any(alike);
+            (sliver && !sure).then(|| shape.mesh.twin(t, slot))
         })
         .collect();
     let mut out = shape.normals.clone();
@@ -764,8 +771,19 @@ pub(super) fn sharp_edges(shape: &Shape, normals: &[V]) -> Vec<[bool; 3]> {
                 }
                 next += 1;
             }
-            // Each edge is listed from both sides.
-            if line.len() < 12 {
+            // Each edge is listed from both sides. One that is long against the triangles
+            // beside it, as along an extruded part, counts as often as they are wide.
+            let count: f64 = line
+                .iter()
+                .map(|&(t, slot)| {
+                    let p = shape.corners(t);
+                    let long = norm(sub(p[(slot + 1) % 3], p[slot]));
+                    let u = shape.mesh.twin(t, slot);
+                    let area = shape.areas[t as usize].max(shape.areas[u as usize]);
+                    (long * long / (2.0 * area)).max(1.0)
+                })
+                .sum();
+            if count < 12.0 {
                 for (t, slot) in line {
                     sharp[t as usize][slot] = false;
                 }

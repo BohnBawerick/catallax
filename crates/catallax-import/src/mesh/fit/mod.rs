@@ -708,6 +708,45 @@ impl Draft<'_> {
             };
             if halves.len() < 2 {
                 let why = format!("{reason}, and a free-form face stays {off:.3} mm off");
+                if std::env::var_os("FIT_TRACE").is_some()
+                    && let Ok(region) =
+                        seams::soften(self.shape, areas, &piece, self.limits.whole, of, dec)?
+                {
+                    let w = *piece
+                        .triangles
+                        .iter()
+                        .max_by(|&&a, &&b| {
+                            self.raw
+                                .triangle_deviation(a, &region.surface)
+                                .total_cmp(&self.raw.triangle_deviation(b, &region.surface))
+                        })
+                        .unwrap();
+                    let c = self.raw.corners(w);
+                    eprintln!(
+                        "TRACE flat piece tris {} halved {halved} off {off:.3} worst {w} corners {:.3?} normal {:.3?} offs {:.4?} frame {:.3?} spans {:?} edge {:.3}",
+                        piece.triangles.len(),
+                        c,
+                        self.raw.normals[w as usize],
+                        c.map(|p| region.surface.distance(p)),
+                        piece.frame.axes[2],
+                        match &region.surface {
+                            FittedSurface::FreeForm(s) => s.spans(),
+                            _ => [0, 0],
+                        },
+                        region.soft.as_ref().unwrap().edge
+                    );
+                    eprintln!(
+                        "TRACE   lean {:?}",
+                        piece
+                            .triangles
+                            .iter()
+                            .map(|&t| (100.0
+                                * linalg::dot(self.raw.normals[t as usize], piece.frame.axes[2]))
+                                as i32)
+                            .take(40)
+                            .collect::<Vec<_>>()
+                    );
+                } // TRACE
                 self.flatten(&piece.triangles, why, dec)?;
                 continue;
             }

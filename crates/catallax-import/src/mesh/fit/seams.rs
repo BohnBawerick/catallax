@@ -145,7 +145,7 @@ pub(super) fn soften(
         let corners = shape.corners(t).map(|p| piece.frame.local(p));
         for slot in 0..3 {
             let (a, b) = (corners[slot], corners[(slot + 1) % 3]);
-            let count = (norm(sub(b, a)) / (2.0 * side)) as usize;
+            let count = ((norm(sub(b, a)) / (2.0 * edge)) as usize).min(32);
             if count > 1 && t < shape.mesh.twin(t, slot) {
                 samples.extend((1..count).map(|k| Sample {
                     at: add(a, mul(sub(b, a), k as f64 / count as f64)),

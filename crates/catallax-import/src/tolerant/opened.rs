@@ -641,7 +641,7 @@ impl OpenedStep {
         }
         let paid = self.told(index, |told| told.followed);
         let made = if paid {
-            uncharged_memo(|| self.follow(index, dec))?
+            beside_the_allowance(|| self.follow(index, dec))?
         } else {
             self.follow(index, dec)?
         };

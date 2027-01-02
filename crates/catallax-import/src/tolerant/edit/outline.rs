@@ -503,7 +503,7 @@ const OUTSIDE: &str = "a hole of a face lies outside the boundary that goes roun
 
 /// The farthest that a straight edge is moved to clear a hole that touches it, in mm:
 /// the rounding of a turned body. A hole that is farther past is refused.
-const TUCKED: f64 = 5e-10;
+const TUCKED: f64 = 2e-9;
 
 /// Moves each straight edge of a plane face that a hole passes by a hair out to where
 /// the hole reaches, with the corners at its ends. A body turned into rounded numbers

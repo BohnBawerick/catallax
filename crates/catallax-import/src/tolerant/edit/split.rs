@@ -11,7 +11,7 @@
 //! bounds them ([`super::boolean::halves`]). Each half is judged as the solid
 //! without the other, which holds the two to make up the whole and share nothing.
 
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::Refusal;
 use catallax_recipe::Origin;
 
 use super::geom::{Bounds, Frame, V, along, dot, sub};

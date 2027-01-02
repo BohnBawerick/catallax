@@ -12,7 +12,6 @@
 //! makes the same cut, and that simpler tool is used.
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::Origin;
 
 use std::sync::Arc;
 

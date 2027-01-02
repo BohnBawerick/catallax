@@ -10,12 +10,11 @@
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_recipe::{Origin, OriginPattern};
+use catallax_recipe::Origin;
 
 use super::geom::{
     Curve, Frame, Node, Patch, Spline, Surface, V, add, cross, dist, dot, mul, norm, sub, unit,
 };
-use super::level;
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 use super::strip::FIT;
 

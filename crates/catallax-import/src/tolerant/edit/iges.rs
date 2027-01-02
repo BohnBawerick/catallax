@@ -198,7 +198,7 @@ mod tests {
 
     use super::*;
     use crate::tolerant::edit::drill::{DrillBand, solid};
-    use crate::tolerant::edit::geom::{cross, dist, dot, mul, norm, unit};
+    use crate::tolerant::edit::geom::{cross, dist, dot, unit};
     use crate::tolerant::edit::strip::Support;
 
     /// A corner off its faces that no stored tolerance tells of: the gap is

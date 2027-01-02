@@ -1070,6 +1070,13 @@ impl OperationAllowance {
         Ok(Self { limit })
     }
 
+    /// An allowance that no request pays for, for what is worked out once for whoever asks
+    /// first. Charging that one would make the same question cost more the first time. Fill
+    /// the memo through [`uncharged_memo`], which also keeps the arithmetic off the books.
+    pub fn aside(limit: u64) -> Self {
+        Self { limit }
+    }
+
     /// Moves units to a separate single-use job without creating work.
     pub fn split_off(&mut self, limit: u64) -> Option<Self> {
         self.limit = self.limit.checked_sub(limit)?;

@@ -1782,21 +1782,15 @@ fn mitre_corner_vertices_lie_on_the_field_corner_face() {
             }
             assert!(near, "{name}: {p:?} is not on a field corner face");
         }
-        // A B-rep display finding: with every edge at radius 2, one display
-        // vertex of the B-rep's corner sphere about (2, 18, 2) lies 0.62 um
-        // past the circle where the sphere meets the bottom strip along
-        // x_min, outside the B-rep's own corner face and 96 nm inside the
-        // strip's exact cylinder. The same vertex comes out in both cases.
-        let findings = usize::from(matches!(name, "every 2/2" | "every after a mitred loop"));
-        assert_eq!(
-            past.len(),
-            findings,
+        // No display vertex of a corner face lies past the circle where its sphere
+        // meets a strip: such a vertex is on the sphere and outside the face.
+        assert!(
+            past.is_empty(),
             "{name}: corner vertices past the cell: {past:?}"
         );
         eprintln!(
-            "{name}: {} corner vertices within 1 nm, {} on a corner sphere past its cell",
-            points.len() - past.len(),
-            past.len()
+            "{name}: {} corner vertices within 1 nm, none past its cell",
+            points.len()
         );
     }
 }

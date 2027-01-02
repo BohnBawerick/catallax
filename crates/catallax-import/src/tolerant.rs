@@ -29,6 +29,7 @@ mod tear;
 pub use changes::{Change, LeftOutFace};
 pub use declared::{Declaration, DeclaredFile};
 pub use filled::Filled;
+pub(crate) use filled::LaidBodies;
 pub use reading::Stage;
 
 /// Initial numerical uncertainty and the largest tolerance that repair may give, in mm.

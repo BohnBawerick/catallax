@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::{Decider, Refusal, current_operation_work, refund_on_refusal};
 use serde::Serialize;
 
-use super::{OpenedStep, Storage, Tier, reading};
+use super::{OpenedStep, Tier, reading};
 use crate::geometry_source::{
     AngleUnit, ParsedStep, Written, product_representations, step_reachable,
 };
@@ -345,7 +345,7 @@ impl OpenedStep {
     fn own_file(&self, index: usize, dec: &mut Decider) -> Result<Option<Own>, Refusal> {
         let written = tried(dec, |dec| own_file(self, index, dec))?;
         if written.is_none()
-            && !matches!(self.bodies[index].storage, Storage::Tolerant)
+            && (self.exact(index).is_some() || self.bodies[index].is_loose())
             && let Some(measured) = self.measured_again(index, dec)?
         {
             return tried(dec, |dec| own_file(&measured, index, dec));

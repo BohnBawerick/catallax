@@ -601,20 +601,15 @@ fn measure(mesh: &Mesh) -> (f64, f64) {
     (area, volume)
 }
 
-/// Opens a file as the app does, with no work left for a proof, so that what
-/// opens is the tolerant solid.
+/// Opens a file as the app does and proves nothing of it, so that what opens is the
+/// tolerant solid.
 fn open(source: &[u8]) -> Result<OpenedStep, String> {
-    let under = |allowance: u64| {
-        let step = StepId::new("cell").map_err(|error| format!("{error:?}"))?;
-        let dec = &mut Decider::default();
-        with_operation_budget(allowance, || {
-            opened::open_step(source, &sha256_hex(source), &step, Default::default(), dec)
-                .map_err(|error| format!("open: {error:?}"))
-        })
-        .0
-    };
-    let whole = under(20_000_000)?;
-    under(whole.read_work_used() + whole.native_admission_work_used() + 50)
+    let step = StepId::new("cell").map_err(|error| format!("{error:?}"))?;
+    let dec = &mut Decider::default();
+    let open = || opened::open_step(source, &sha256_hex(source), &step, Default::default(), dec);
+    let (opened, _) = with_operation_budget(20_000_000, open);
+    let opened = opened.map_err(|error| format!("open: {error:?}"))?;
+    Ok(opened.unproved())
 }
 
 impl Cell {

@@ -433,7 +433,8 @@ pub(crate) fn check_pair_by_surfaces(
 }
 
 pub(crate) use verdicts::{
-    Proved, Scope as Verdicts, passed, refuse, refused, scope as verdict_scope, trust,
+    Proved, Scope as Verdicts, aside as scope_of_its_own, passed, refuse, refused,
+    scope as verdict_scope, trust,
 };
 
 /// Whole solids' exact verdicts kept for the length of one opening.
@@ -565,6 +566,30 @@ mod verdicts {
                 let _ = KEPT.try_with(|kept| kept.borrow_mut().take());
                 let _ = REFUSED.try_with(|refused| refused.borrow_mut().clear());
             }
+        }
+    }
+
+    /// The verdicts that were kept when a scope of its own began, put back when it ends.
+    #[must_use]
+    pub(crate) struct Aside {
+        kept: Option<HashMap<Key, Vec<Kept>>>,
+        refused: Vec<(Solid, ImportRefusal)>,
+    }
+
+    impl Drop for Aside {
+        fn drop(&mut self) {
+            let _ = KEPT.try_with(|kept| *kept.borrow_mut() = self.kept.take());
+            let refused = std::mem::take(&mut self.refused);
+            let _ = REFUSED.try_with(|own| *own.borrow_mut() = refused);
+        }
+    }
+
+    /// A scope that knows nothing of the one it is in, and leaves nothing in it. What is
+    /// worked out once for whoever asks first must not hang on what that one had proved.
+    pub(crate) fn aside() -> Aside {
+        Aside {
+            kept: KEPT.with(|kept| kept.borrow_mut().replace(HashMap::new())),
+            refused: REFUSED.with(|refused| std::mem::take(&mut *refused.borrow_mut())),
         }
     }
 

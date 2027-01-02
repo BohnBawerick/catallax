@@ -414,9 +414,9 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
     let BuildError::Geometry { refusal: wide, .. } = outcome.unwrap_err() else {
         panic!("expected a geometric refusal");
     };
-    assert_eq!(wide.code, "fillet.radius-too-large", "{wide:?}");
-    let overflows = |cause: &catallax_numbers::Refusal| cause.code == "fillet.unsupported-overflow";
-    assert!(wide.causes().iter().any(overflows), "{wide:?}");
+    assert_eq!(wide.code, "fillet.unsupported-overflow", "{wide:?}");
+    let too_large = |cause: &catallax_numbers::Refusal| cause.code == "fillet.radius-too-large";
+    assert!(wide.causes().iter().any(too_large), "{wide:?}");
     // A second round whose edge runs on tangentially into the first round's
     // end section goes on along it and down the edge below, within a
     // tolerance, as an ordinary round does.

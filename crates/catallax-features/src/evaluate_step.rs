@@ -43,8 +43,8 @@ impl Records {
     const fn of(records: &[Record]) -> Self {
         let mut set = 0;
         let mut i = 0;
+        // No tick: a list written in the source.
         while i < records.len() {
-            catallax_numbers::tick();
             set |= 1 << records[i] as u8;
             i += 1;
         }

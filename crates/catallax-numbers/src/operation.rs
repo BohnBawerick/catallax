@@ -1901,7 +1901,7 @@ mod allowance_tests {
         let (_, writer) = with_operation_budget(10, || {
             let snapshot = proofs();
             std::thread::spawn(move || {
-                enter_worker(false, false, &snapshot);
+                enter_worker(false, false, u64::MAX, &snapshot);
                 assert!(
                     std::panic::catch_unwind(|| {
                         OperationTask::capture().run(|| {

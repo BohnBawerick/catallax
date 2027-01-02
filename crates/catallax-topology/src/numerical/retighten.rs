@@ -33,6 +33,7 @@
 //! a rounded point, and the rule vertex >= edge allows it.
 
 use super::*;
+use catallax_numbers::vector::{cross, dot, sub};
 use catallax_numbers::{Fact, FactKind, FactOrigin};
 use catallax_shapes::{BSplineCurve, Circle, GeomKey, Line};
 
@@ -48,22 +49,6 @@ fn point(p: &Point3) -> Option<V> {
 
 fn vector(v: &catallax_shapes::Vector3) -> Option<V> {
     Some([rational(&v.x)?, rational(&v.y)?, rational(&v.z)?])
-}
-
-fn sub(a: &V, b: &V) -> V {
-    [&a[0] - &b[0], &a[1] - &b[1], &a[2] - &b[2]]
-}
-
-fn dot(a: &V, b: &V) -> Rational {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
-
-fn cross(a: &V, b: &V) -> V {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
 }
 
 fn zero(v: &V) -> bool {

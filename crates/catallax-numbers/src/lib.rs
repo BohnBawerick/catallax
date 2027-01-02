@@ -68,6 +68,7 @@ mod tower;
 mod trace;
 mod turn;
 mod unit_roots;
+pub mod vector;
 mod watch;
 pub use trace::{
     OperationEntry, OperationSpan, record_operation_path, wall_clock_start, with_operation_log,

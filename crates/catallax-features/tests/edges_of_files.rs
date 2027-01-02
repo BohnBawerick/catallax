@@ -413,3 +413,86 @@ fn an_edge_may_cross_a_crease_that_it_misses_by_a_little() {
         expected,
     );
 }
+
+/// A block 10 by 10 by 10 whose front is two faces, parted halfway up by an edge
+/// written as a bend of lines that leaves them by `off` in its middle.
+fn block_parted_loosely(off: [f64; 2]) -> Vec<u8> {
+    let mut file = File::default();
+    let at: Vec<[f64; 3]> = [
+        [0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0],
+        [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10],
+        [0, 0, 5], [10, 0, 5],
+    ]
+    .iter()
+    .map(|p| p.map(f64::from))
+    .collect();
+    let corners: Vec<(usize, [f64; 3])> = at.iter().map(|p| (file.vertex(*p), *p)).collect();
+    let mut line = |a: usize, b: usize| file.segment(corners[a], corners[b]);
+    let [a, b, c, d] = [line(0, 1), line(1, 2), line(2, 3), line(3, 0)];
+    let [e, f, g, h] = [line(4, 5), line(5, 6), line(6, 7), line(7, 4)];
+    let [i, j, k, l] = [line(0, 8), line(8, 4), line(1, 9), line(9, 5)];
+    let [m, n] = [line(2, 6), line(3, 7)];
+    let bend: Vec<String> = [at[8], [5.0, off[0], 5.0 + off[1]], at[9]]
+        .iter()
+        .map(|p| format!("#{}", file.point(*p)))
+        .collect();
+    let bend = file.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.F.,(2,1,2),(0.,1.,2.),.UNSPECIFIED.)",
+        bend.join(",")
+    ));
+    let parting = file.edge(corners[8].0, corners[9].0, bend);
+    let sides = [
+        ([0.0, 0.0, 0.0], DOWN, X, vec![(d, false), (c, false), (b, false), (a, false)]),
+        ([0.0, 0.0, 10.0], Z, X, vec![(e, true), (f, true), (g, true), (h, true)]),
+        ([0.0; 3], [0.0, -1.0, 0.0], X, vec![(a, true), (k, true), (parting, false), (i, false)]),
+        ([0.0; 3], [0.0, -1.0, 0.0], X, vec![(parting, true), (l, true), (e, false), (j, false)]),
+        ([10.0, 0.0, 0.0], X, [0.0, 1.0, 0.0], vec![(b, true), (m, true), (f, false), (l, false), (k, false)]),
+        ([0.0, 10.0, 0.0], [0.0, 1.0, 0.0], X, vec![(c, true), (n, true), (g, false), (m, false)]),
+        ([0.0; 3], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], vec![(d, true), (i, true), (j, true), (h, false), (n, false)]),
+    ];
+    let faces: Vec<usize> = sides
+        .into_iter()
+        .map(|(origin, normal, reference, ring)| {
+            let plane = file.on("PLANE", [origin, normal, reference], "");
+            file.face(plane, &[ring], true)
+        })
+        .collect();
+    file.solid(&faces)
+}
+
+#[test]
+fn a_flat_bottomed_hole_may_end_beside_a_loose_edge() {
+    let dec = &mut Decider::default();
+    let id = StepId::new("part").unwrap();
+    // A drill of radius 2 whose axis is 1 in from the front takes this much of the
+    // section of the block.
+    let section = 8.0 * PI / 3.0 + 3f64.sqrt();
+    let mut failed = Vec::new();
+    for off in [[0.004, 0.0], [-0.004, 0.0], [0.0, 0.004], [0.0, -0.004], [0.003, 0.003]] {
+        let bytes = block_parted_loosely(off);
+        let sha256 = catallax_import::sha256_hex(&bytes);
+        for depth in [4.997, 4.999, 5.0, 5.001, 5.003] {
+            let opened = open_step(&bytes, &sha256, &id, Default::default(), dec).unwrap();
+            let block = EditSolid::of_opened(&opened, &id, None, dec).unwrap();
+            let band = DrillBand {
+                depth: [-1.0, depth],
+                radius: [2.0; 2],
+                wall: Vec::new(),
+                end: Vec::new(),
+            };
+            let drill = EditSolid::drill([5.0, 1.0, 10.0], DOWN, &[band], &[]).unwrap();
+            let volume = block
+                .boolean(&drill, BooleanKind::Subtract, dec)
+                .and_then(|made| made.publish(dec))
+                .and_then(|made| EditSolid::of_opened(&made.opened, &id, None, dec))
+                .and_then(|back| back.weigh(1e-6, dec))
+                .map(|weight| weight.volume.value);
+            let expected = 1000.0 - section * depth;
+            match volume {
+                Ok(volume) if (volume - expected).abs() < 0.1 => {}
+                other => failed.push(format!("{off:?} {depth}: {other:?}")),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

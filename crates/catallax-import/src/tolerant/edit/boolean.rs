@@ -3401,7 +3401,52 @@ fn add_curve(
                 }
                 continue;
             }
-            [Some(true), Some(true)] => {}
+            [Some(true), Some(true)] => {
+                // A part that runs along a loose edge of a face, from corner to
+                // corner of it, is that edge: two pieces there would be told
+                // apart nowhere.
+                if let [Some(a), Some(b)] = known
+                    && on(from) < on(to)
+                {
+                    let part = match &*curve {
+                        Curve::Spline(whole) => {
+                            Arc::new(Curve::Spline(whole.part([on(from), on(to)])))
+                        }
+                        _ => Arc::clone(&curve),
+                    };
+                    let piece = Piece {
+                        curve: part,
+                        range: [on(from), on(to)],
+                        ends: [a, b],
+                        tol: 0.0,
+                    };
+                    let off = aside(piece.middle());
+                    let loose = (0..2).find_map(|side| {
+                        let uses = work.reads[side].solid.faces[faces[side]].loops.iter();
+                        uses.flatten()
+                            .flat_map(|u| &parts[side][u.edge])
+                            .map(|own| stands[*own].0)
+                            .find(|own| {
+                                let own = &work.pieces[*own];
+                                own.tol > JOIN && runs_with(&piece, own, off).is_some()
+                            })
+                            .map(|own| (side, own))
+                    });
+                    if let Some((side, own)) = loose {
+                        let other = 1 - side;
+                        let uses = work.reads[other].solid.faces[faces[other]].loops.iter();
+                        let bounds = uses
+                            .flatten()
+                            .flat_map(|u| &parts[other][u.edge])
+                            .any(|piece| stands[*piece].0 == own);
+                        if !bounds {
+                            inner[other][faces[other]].insert(own);
+                            shared.insert(own);
+                        }
+                        continue;
+                    }
+                }
+            }
         }
         let ends = match known {
             [Some(a), Some(b)] => [a, b],

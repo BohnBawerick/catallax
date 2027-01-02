@@ -937,3 +937,63 @@ fn a_noncoplanar_four_chamfer_corner_names_a_zero_limit() {
     assert!(refusal.detail.contains("do not lie in one plane; no setback builds this corner at the current ratio (limit 0 mm)"), "{refusal:?}");
     assert!(!refusal.detail.contains("maximum unknown"), "{refusal:?}");
 }
+
+/// A block of 50 by 30 by 20 with two drawn pockets, or bosses, of 16 by 12 by 8, each
+/// with a chamfer of 1 mm round its four-sided rim, one chamfer step after the other.
+#[test]
+fn two_drawn_pockets_or_bosses_each_take_a_chamfer_round_their_rim() {
+    let flat = |z: &str| json!({"rotation":["1","0","0","0"], "translation":["0","0",z]});
+    let sketch = |id: &str, z: &str, corners: [[&str; 2]; 4]| {
+        let sides: Vec<Value> = ["a", "b", "c", "d"]
+            .iter()
+            .zip(corners)
+            .map(|(side, to)| json!({"kind":"line", "id":side, "to":to}))
+            .collect();
+        json!({"id":id, "op":"sketch", "plane":flat(z), "loops":[sides]})
+    };
+    let rim = |tool: &str| -> Vec<Value> {
+        ["a", "b", "c", "d"]
+            .map(|s| json!({"between":[{"step":"base","role":"end"}, {"step":tool,"role":{"side":{"segment":s}}}]}))
+            .to_vec()
+    };
+    // Each rim takes off, or a foot adds, 28 d^2 + 4 d^3 / 3 at a setback d of 1.
+    let bevel = 88.0 / 3.0;
+    let pocket = 16.0 * 12.0 * 8.0;
+    for (kind, reach, expected) in [
+        ("subtract", "-8", 30000.0 - 2.0 * (pocket + bevel)),
+        ("union", "8", 30000.0 + 2.0 * (pocket + bevel)),
+    ] {
+        let recipe = json!({"format":"catallax-recipe/4", "name":"two rims", "steps":[
+            sketch("plan", "0", [["50","0"], ["50","30"], ["0","30"], ["0","0"]]),
+            {"id":"base", "op":"extrude", "profile":"plan", "distance":"20"},
+            sketch("s1", "20", [["20","9"], ["20","21"], ["4","21"], ["4","9"]]),
+            {"id":"t1", "op":"extrude", "profile":"s1", "distance":reach},
+            {"id":"p1", "op":"boolean", "kind":kind, "target":"base", "tool":"t1"},
+            // Drawn the other way round, as a mirrored sketch is.
+            sketch("s2", "20", [["28","9"], ["28","21"], ["44","21"], ["44","9"]]),
+            {"id":"t2", "op":"extrude", "profile":"s2", "distance":reach},
+            {"id":"p2", "op":"boolean", "kind":kind, "target":"p1", "tool":"t2"},
+            {"id":"c1", "op":"chamfer", "body":"p2", "distance":"1", "edges":rim("t1")},
+            {"id":"c2", "op":"chamfer", "body":"c1", "distance":"1", "edges":rim("t2")}
+        ], "result":"c2"});
+        let built = evaluate(
+            &Recipe::parse(&recipe.to_string()).unwrap(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert!(built.model.check(built.result).is_empty(), "{kind}");
+        let volume = catallax_measure::volume(
+            &built.model,
+            built.result,
+            &Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap()
+        .value;
+        let found = volume.lo.to_f64_nearest();
+        assert!(
+            (found - expected).abs() < 1e-9,
+            "{kind}: {found} for {expected}"
+        );
+    }
+}

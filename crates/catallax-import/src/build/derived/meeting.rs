@@ -78,7 +78,11 @@ fn joints(faces: &[StepFace]) -> Option<BTreeMap<&str, (&OrientedEdge, Vec<usize
                 .into_iter()
                 .flatten()
             {
-                if matches!(edge.curve, Curve::BSpline(_) | Curve::Retained(_)) {
+                // Of the splines, only a closed ring is placed where its faces meet.
+                if matches!(edge.curve, Curve::Retained(_))
+                    || (matches!(edge.curve, Curve::BSpline(_))
+                        && !crate::spline_build::closed_ring(edge))
+                {
                     return None;
                 }
                 joints
@@ -162,6 +166,9 @@ pub(in crate::build) fn derive(
         let edge = joint.edge;
         if joint.ring() {
             marks.insert(&edge.start.point);
+            if joint.built.is_some() {
+                continue;
+            }
             // It has to be near the ring all the same, whether the ring stays as
             // written or is built where its faces meet.
             if !on_written(edge) {
@@ -284,8 +291,16 @@ fn meeting(
             continue;
         };
         let form = catallax_intersect::curve_form(model.geom(), curve, dec)?;
-        let Some(same) = beside(edge, &form, dec)? else {
-            continue;
+        let same = if matches!(edge.curve, Curve::BSpline(_)) {
+            let Some(same) = spline_beside(model, edge, curve, dec)? else {
+                continue;
+            };
+            same
+        } else {
+            let Some(same) = beside(edge, &form, dec)? else {
+                continue;
+            };
+            same
         };
         if found.replace((curve, form, same)).is_some() {
             return Ok(None);
@@ -309,7 +324,12 @@ fn meeting(
                     Err(refusal) => return spent(refusal),
                 };
             let witness = model.geom().position(branch.witness);
-            if runs_along(&edge.curve, &enclose(&witness, dec)?, &tangent) == Some(true) {
+            let aligned = if matches!(edge.curve, Curve::BSpline(_)) {
+                spline_runs_along(edge, &witness, &tangent, dec)?
+            } else {
+                runs_along(&edge.curve, &enclose(&witness, dec)?, &tangent)
+            };
+            if aligned == Some(true) {
                 let section = Section {
                     faces: order.map(|index| faces[index].name.clone()),
                     witness,
@@ -585,6 +605,179 @@ fn axis_gap(a: &Balls, b: &Balls) -> Option<(Ball, bool)> {
         scaled(b, &Ball::from_rational(&Rational::from_i64(-1), BITS))
     };
     Some((length(&minus(a, &b))?, same))
+}
+
+fn spline_curve(
+    edge: &OrientedEdge,
+    dec: &mut Decider,
+) -> Result<Option<catallax_shapes::BSplineCurve>, Refusal> {
+    let Curve::BSpline(source) = &edge.curve else {
+        return Ok(None);
+    };
+    if source.closed != Some(true) {
+        return Ok(None);
+    }
+    Ok(Some(source.geometry.to_curve(dec)?))
+}
+
+fn sample_spline(
+    curve: &catallax_shapes::BSplineCurve,
+    count: usize,
+    dec: &mut Decider,
+) -> Result<Vec<[f64; 3]>, Refusal> {
+    let [lo, hi] = curve.domain();
+    let lo = (*lo).clone();
+    let hi = (*hi).clone();
+    let span = &hi - &lo;
+    let mut points = Vec::with_capacity(count + 1);
+    for i in 0..=count {
+        let fraction = Rational::from_ratio(i as i64, count as i64).expect("count is nonzero");
+        let parameter = &lo + &(&span * &fraction);
+        let p = curve.point_at(&Real::from_rational(parameter), dec)?;
+        points.push([p.x.to_f64(), p.y.to_f64(), p.z.to_f64()]);
+    }
+    Ok(points)
+}
+
+fn trace_samples(
+    model: &Model,
+    curve: CurveId,
+    dec: &mut Decider,
+) -> Result<Option<Vec<[f64; 3]>>, Refusal> {
+    let answer = catallax_intersect::trace(model.geom(), curve, None, None, dec);
+    let trace = match answer {
+        Ok(answer) if answer.is_exact() => answer.value,
+        Ok(_) => return Ok(None),
+        Err(refusal) => return spent(refusal),
+    };
+    if trace.pieces().is_empty() {
+        return Ok(None);
+    }
+    let mut points = Vec::new();
+    for piece in trace.pieces() {
+        for i in 0..=16 {
+            let fraction = Rational::from_ratio(i, 16).expect("denominator is nonzero");
+            let p = piece.evaluate_exact(&fraction, dec)?;
+            points.push([p.x.to_f64(), p.y.to_f64(), p.z.to_f64()]);
+        }
+    }
+    Ok(Some(points))
+}
+
+fn clouds_near(a: &[[f64; 3]], b: &[[f64; 3]]) -> bool {
+    let Some(first) = a.first() else {
+        return false;
+    };
+    let [mut low, mut high] = [*first, *first];
+    for p in a {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(p[axis]);
+            high[axis] = high[axis].max(p[axis]);
+        }
+    }
+    let diameter =
+        ((high[0] - low[0]).powi(2) + (high[1] - low[1]).powi(2) + (high[2] - low[2]).powi(2))
+            .sqrt();
+    let limit = (0.08 * diameter.max(1e-12)).powi(2);
+    let nearest = |p: &[f64; 3], cloud: &[[f64; 3]]| {
+        cloud
+            .iter()
+            .any(|q| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2) <= limit)
+    };
+    a.iter().all(|p| nearest(p, b)) && b.iter().all(|q| nearest(q, a))
+}
+
+fn spline_beside(
+    model: &Model,
+    edge: &OrientedEdge,
+    curve: CurveId,
+    dec: &mut Decider,
+) -> Result<Option<bool>, Refusal> {
+    if edge.start.point != edge.end.point {
+        return Ok(None);
+    }
+    let Some(written) = spline_curve(edge, dec)? else {
+        return Ok(None);
+    };
+    let written = sample_spline(&written, 96, dec)?;
+    let Some(exact) = trace_samples(model, curve, dec)? else {
+        return Ok(None);
+    };
+    Ok(if clouds_near(&written, &exact) {
+        same_way_round(&written, &exact)
+    } else {
+        None
+    })
+}
+
+/// Whether two rings' points, each in the order of its curve, go round the same
+/// way. A closed edge has no second corner to say it by.
+fn same_way_round(written: &[[f64; 3]], exact: &[[f64; 3]]) -> Option<bool> {
+    let nearest = |p: &[f64; 3]| {
+        let square = |q: &[f64; 3]| (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>();
+        (0..exact.len()).min_by(|&a, &b| square(&exact[a]).total_cmp(&square(&exact[b])))
+    };
+    let count = exact.len() as i64;
+    let mut travel = 0;
+    for pair in written.windows(2) {
+        let step = (nearest(&pair[1])? as i64 - nearest(&pair[0])? as i64).rem_euclid(count);
+        travel += if step > count / 2 { step - count } else { step };
+    }
+    (travel != 0).then_some(travel > 0)
+}
+
+fn spline_runs_along(
+    edge: &OrientedEdge,
+    witness: &Point3,
+    direction: &Balls,
+    dec: &mut Decider,
+) -> Result<Option<bool>, Refusal> {
+    let Some(spline) = spline_curve(edge, dec)? else {
+        return Ok(None);
+    };
+    let [lo, hi] = spline.domain();
+    let lo = (*lo).clone();
+    let hi = (*hi).clone();
+    let span = &hi - &lo;
+    let target = [witness.x.to_f64(), witness.y.to_f64(), witness.z.to_f64()];
+    let mut best = (Rational::from_i64(0), f64::INFINITY);
+    for i in 0..=128 {
+        let fraction = Rational::from_ratio(i, 128).expect("denominator is nonzero");
+        let parameter = &lo + &(&span * &fraction);
+        let p = spline.point_at(&Real::from_rational(parameter.clone()), dec)?;
+        let distance = (p.x.to_f64() - target[0]).powi(2)
+            + (p.y.to_f64() - target[1]).powi(2)
+            + (p.z.to_f64() - target[2]).powi(2);
+        if distance < best.1 {
+            best = (parameter, distance);
+        }
+    }
+    let step = &span / &Rational::from_i64(1_000_000);
+    let before = &best.0 - &step;
+    let after = &best.0 + &step;
+    let (before, after) = if before < lo {
+        (lo.clone(), &lo + &step)
+    } else if after > hi {
+        (&hi - &step, hi.clone())
+    } else {
+        (before, after)
+    };
+    let p0 = spline.point_at(&Real::from_rational(before), dec)?;
+    let p1 = spline.point_at(&Real::from_rational(after), dec)?;
+    let tangent = [
+        p1.x.to_f64() - p0.x.to_f64(),
+        p1.y.to_f64() - p0.y.to_f64(),
+        p1.z.to_f64() - p0.z.to_f64(),
+    ];
+    let exact = direction.each_ref().map(|c| c.mid().to_f64_nearest());
+    let dot = tangent[0] * exact[0] + tangent[1] * exact[1] + tangent[2] * exact[2];
+    Ok(if dot > 0.0 {
+        Some(true)
+    } else if dot < 0.0 {
+        Some(false)
+    } else {
+        None
+    })
 }
 
 /// Whether a component stays within 1 nm of the written edge along all of the

@@ -679,6 +679,8 @@ impl ParsedStep {
                     .source
                     .marks
                     .carried(groups.iter().map(|group| &group.becomes)),
+                // That is of the bodies where they were.
+                laid: crate::tolerant::LaidBodies::default(),
                 ..(*self.source).clone()
             }),
         })

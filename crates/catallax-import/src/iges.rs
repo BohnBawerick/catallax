@@ -2529,6 +2529,7 @@ impl Reader<'_> {
             geometry,
             closed,
             self_intersect: None,
+            swept: false,
         })
     }
 }

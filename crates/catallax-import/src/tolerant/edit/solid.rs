@@ -254,8 +254,8 @@ impl<'a> Read<'a> {
             .iter()
             .map(|face| face_box(solid, &chords, face))
             .collect();
-        for b in &boxes {
-            bounds.join(b);
+        for (b, face) in boxes.iter().zip(&solid.faces) {
+            bounds.join(&b.grown(loose(solid, face)));
         }
         Ok(Self {
             solid,
@@ -630,8 +630,12 @@ impl<'a> Read<'a> {
         let mut out: Vec<Pass> = Vec::new();
         self.charge(dec)?;
         for face in faces {
-            let f = &self.solid.faces()[face];
-            let Some([low, high]) = self.boxes[face].grown(1e-6).clip(o, dir) else {
+            let f = &self.solid.faces[face];
+            // A block whose top was healed 0.02 mm over its walls read every
+            // point in it as outside: a line up never met the top, which lies
+            // that far off the box of its boundary.
+            let reach = self.boxes[face].grown(1e-6 + loose(self.solid, f));
+            let Some([low, high]) = reach.clip(o, dir) else {
                 continue;
             };
             if high < after {
@@ -779,6 +783,13 @@ pub(super) fn patch_range(
         };
     }
     range
+}
+
+/// How far a face's surface may lie from its boundary: as far as its edges are
+/// loose.
+fn loose(solid: &Solid, face: &Face) -> f64 {
+    let uses = face.loops.iter().flatten();
+    uses.map(|u| solid.edges[u.edge].tol).fold(0.0, f64::max)
 }
 
 /// A box round a face: its boundary, and for a curved surface the parts that

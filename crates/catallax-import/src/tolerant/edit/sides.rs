@@ -451,8 +451,8 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
 }
 
 /// The answer for a solid whose marks are all right, which most are: every loop goes round
-/// its face, every edge is travelled once each way, and lines enter and leave the faces
-/// as they look. `None` for any other.
+/// its face, every edge is travelled once each way, and a line enters and leaves each shell
+/// as its faces look. `None` for any other.
 fn as_marked(
     read: &Read<'_>,
     regions: &[Region],
@@ -483,13 +483,8 @@ fn as_marked(
         regions: &one,
         joined: &joined,
     };
-    let Ok(mut tables) = lines.all(dec)? else {
-        return Ok(None);
-    };
-    let mut known = BTreeMap::new();
-    if narrowed(&mut tables, &mut known).is_some()
-        || (0..count).any(|face| known.get(&joined.root(face).0) != Some(&false))
-    {
+    let choice: Vec<bool> = regions.iter().map(|own| own.either).collect();
+    if !lines.look_out(&choice, dec)? {
         return Ok(None);
     }
     Ok(Some(Sides {
@@ -784,6 +779,43 @@ impl Lines<'_> {
             }
         }
         Ok(Ok(tables))
+    }
+
+    /// Whether every shell looks out of the material as it stands, where its faces agree:
+    /// each goes round its loops, and two that share an edge travel it opposite ways. The
+    /// faces of a shell then all look out or all look in, so one line through any of them
+    /// tells of all. A face with a `choice` could be the rest of its surface as well, and
+    /// its neighbours do not tell which: a line goes through it too.
+    fn look_out(&self, choice: &[bool], dec: &mut Decider) -> Result<bool, Refusal> {
+        let count = self.regions.len();
+        let root = |face: usize| self.joined.root(face).0;
+        let (mut shells, mut met) = (BTreeSet::new(), vec![false; count]);
+        for points in [1, POINTS] {
+            let first = (0..count).filter(|face| choice[*face]);
+            for face in first.chain(0..count) {
+                let told = met[face] || !choice[face] && shells.contains(&root(face));
+                if told || self.regions[face].flat {
+                    continue;
+                }
+                match self.through(face, points, dec)? {
+                    Told::Line(faces, table) => {
+                        let mut known = BTreeMap::new();
+                        if narrowed(&mut [table], &mut known).is_some()
+                            || known.values().any(|turned| *turned)
+                        {
+                            return Ok(false);
+                        }
+                        for face in faces {
+                            met[face] = true;
+                        }
+                        shells.extend(known.into_keys());
+                    }
+                    Told::Odd => return Ok(false),
+                    Told::Nothing => {}
+                }
+            }
+        }
+        Ok((0..count).all(|face| shells.contains(&root(face))))
     }
 
     /// Draws lines through a face until one tells of it, through so many of its points at

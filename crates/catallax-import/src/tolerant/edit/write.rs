@@ -591,13 +591,22 @@ fn trace(
                 }
             }
         }
-        go_on(ends[0], first)
+        first
     };
     let beside = |t: f64, seed: Uv| -> Uv {
         let p = e.curve.point(inside(t));
         near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
     };
     let read = |t: f64, seed: Uv| go_on(t, beside(t, seed));
+    // Where a surface folds, a search with nothing to start from can stop short
+    // of the nearest place. The first point is read again from where it was
+    // found, and so is as close as every other.
+    let first = {
+        let p = e.curve.point(inside(ends[0]));
+        let again = beside(ends[0], first);
+        let closer = dist(surface.point(again), p) + 1e-9 < dist(surface.point(first), p);
+        go_on(ends[0], if closer { again } else { first })
+    };
     // Follow the path in steps small enough to keep to one sheet. An edge may go
     // round its face many times, as the edge of a thread does, and a step over
     // whole turns looks like none. So a step counts only where two places inside
@@ -835,7 +844,7 @@ fn trace(
             break;
         }
         if !grown {
-            let mut fit = fit;
+            let mut fit = Spline::hermite(&unstill(moving(settled(&nodes, |t| e.curve.point(t)))));
             if let Some(p) = patch {
                 // The whole path stays in the patch when its controls do.
                 let d = p.domain();
@@ -1023,6 +1032,41 @@ fn moving(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
         } else {
             nodes[k - 1].d[1] = nodes[k].d[1];
             nodes.remove(k);
+        }
+    }
+    nodes
+}
+
+/// The nodes of a finished path with no piece that is one point, however long its stretch
+/// of the parameter: an edge that goes on past its surface's border, or stands at an end of
+/// its own curve, leaves the path where it was. [`moving`] keeps such a stretch while the
+/// fit is still closing. The piece beside it takes the stretch over, with its slopes made
+/// less by as much, so that it goes through the same places in the parameters.
+fn unstill(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
+    let still = |a: &Node<2>, b: &Node<2>| {
+        let third = (b.t - a.t) / 3.0;
+        (0..2).all(|i| {
+            let near = STILL * a.p[i].abs().max(1.0);
+            [b.p[i] - a.p[i], a.d[1][i] * third, b.d[0][i] * third]
+                .into_iter()
+                .all(|off| off.abs() <= near)
+        })
+    };
+    let mut k = 1;
+    while nodes.len() > 2 && k < nodes.len() {
+        if !still(&nodes[k - 1], &nodes[k]) {
+            k += 1;
+        } else if k + 1 < nodes.len() {
+            let share = (nodes[k + 1].t - nodes[k].t) / (nodes[k + 1].t - nodes[k - 1].t);
+            nodes[k - 1].d[1] = nodes[k].d[1].map(|d| d * share);
+            nodes[k + 1].d[0] = nodes[k + 1].d[0].map(|d| d * share);
+            nodes.remove(k);
+        } else {
+            let share = (nodes[k - 1].t - nodes[k - 2].t) / (nodes[k].t - nodes[k - 2].t);
+            nodes[k - 2].d[1] = nodes[k - 2].d[1].map(|d| d * share);
+            nodes[k].d[0] = nodes[k - 1].d[0].map(|d| d * share);
+            nodes.remove(k - 1);
+            k = (k - 1).max(1);
         }
     }
     nodes
@@ -2182,6 +2226,46 @@ pub(super) fn is_round(surface: &Surface) -> bool {
 mod tests {
     use super::super::solid::{Edge, Face, Vertex};
     use super::*;
+
+    #[test]
+    fn a_finished_path_has_no_piece_that_is_one_point() {
+        // Two stretches along a line, with one between or after them over which it stands.
+        let node = |t: f64, x: f64, before: f64, after: f64| Node {
+            t,
+            p: [x, 2.0],
+            d: [[before, 0.0], [after, 0.0]],
+        };
+        let paths = [
+            [
+                node(0.0, 0.0, 1.0, 1.0),
+                node(1.0, 1.0, 1.0, 0.0),
+                node(1.5, 1.0, 0.0, 1.0),
+                node(2.5, 2.0, 1.0, 1.0),
+            ],
+            [
+                node(0.0, 0.0, 1.0, 1.0),
+                node(1.0, 1.0, 1.0, 1.0),
+                node(2.0, 2.0, 1.0, 0.0),
+                node(2.5, 2.0, 0.0, 0.0),
+            ],
+        ];
+        for nodes in paths {
+            let made = unstill(nodes.to_vec());
+            assert_eq!(made.len(), 3);
+            assert_eq!([made[0].t, made[2].t], [0.0, 2.5]);
+            let path = Spline::hermite(&made);
+            for k in 0..=50 {
+                let t = f64::from(k) * 0.05;
+                // A line run at one pace stays one, at a lesser pace where it took over
+                // a stretch.
+                let [x, y] = path.at(t).0;
+                assert_eq!(y, 2.0);
+                assert!((0.0..=2.0 + 1e-12).contains(&x), "{t}: {x}");
+                let [next, _] = path.at(t + 0.05).0;
+                assert!(t >= 2.45 || next > x, "{t}: {x} then {next}");
+            }
+        }
+    }
 
     /// The one solid holds all that the edit solid holds beside its shape: a body that
     /// goes there and back is the same body.

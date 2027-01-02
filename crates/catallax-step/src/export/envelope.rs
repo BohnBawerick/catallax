@@ -3,6 +3,7 @@
 //! from the surface it bounds. Each boundary keeps the straight parameter-line
 //! pcurve that holds exactly on the rows' own parametrisation.
 
+use super::spline_wall::zero;
 use super::*;
 use crate::graph::Field;
 use crate::junction::EnvelopeEdge;
@@ -62,36 +63,82 @@ fn evened_weights(
         .collect()
 }
 
-/// Whether every edge of a face follows a row that one of the atlas's charts
-/// records. Such an edge is an axis-parallel line in the atlas's parameters,
-/// so its pcurve on the piecewise carrier is exact.
-fn runs_along_rows(model: &Model, face: FaceId, atlas: &catallax_shapes::RationalAtlas) -> bool {
-    let follows = |coedge: &catallax_topology::CoedgeId| {
-        let edge = model.edge(model.coedge(*coedge).edge);
-        let catallax_shapes::Curve::BSpline(curve) = model.geom().curve(edge.curve) else {
-            return false;
+/// Whether every edge of a face follows a row of one of the atlas's charts: one
+/// that its curve records, or a straight side of a chart from corner to corner.
+/// Such an edge is an axis-parallel line in the atlas's parameters, so its
+/// pcurve on the piecewise carrier is exact.
+fn runs_along_rows(
+    model: &Model,
+    face: FaceId,
+    atlas: &catallax_shapes::RationalAtlas,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    for &lp in &model.face(face).loops {
+        let Loop::Coedges(coedges) = model.loop_(lp) else {
+            return Ok(false);
         };
-        curve.rows().iter().any(|row| {
-            atlas
-                .charts()
-                .iter()
-                .any(|chart| chart.patch().shares_definition_nodes(row.patch()))
-        })
+        for coedge in coedges {
+            let edge = model.coedge(*coedge).edge;
+            let follows = match model.geom().curve(model.edge(edge).curve) {
+                catallax_shapes::Curve::BSpline(curve) => curve.rows().iter().any(|row| {
+                    atlas
+                        .charts()
+                        .iter()
+                        .any(|chart| chart.patch().shares_definition_nodes(row.patch()))
+                }),
+                catallax_shapes::Curve::Line(_) => is_a_straight_side(model, edge, atlas, dec)?,
+                _ => false,
+            };
+            if !follows {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether a straight edge is a whole side of one of the atlas's charts. A section of a
+/// loft that is a line is stored as one, with no record of the row it is.
+fn is_a_straight_side(
+    model: &Model,
+    edge: EdgeId,
+    atlas: &catallax_shapes::RationalAtlas,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    use catallax_shapes::SplineBoundary::{UMax, UMin, VMax, VMin};
+    let edge = model.edge(edge);
+    let (Some(start), Some(end)) = (edge.start, edge.end) else {
+        return Ok(false);
     };
-    model
-        .face(face)
-        .loops
-        .iter()
-        .all(|&lp| match model.loop_(lp) {
-            Loop::Coedges(coedges) => coedges.iter().all(follows),
-            Loop::Vertex(_) => false,
-        })
+    let ends = [start, end].map(|vertex| model.geom().position(model.vertex(vertex).point));
+    let mut same = |a: &Point3, b: &Point3| -> Result<bool, Refusal> {
+        let gap = a.minus(b);
+        Ok(zero(&gap.x, dec)? && zero(&gap.y, dec)? && zero(&gap.z, dec)?)
+    };
+    for chart in atlas.charts() {
+        for side in [UMin, UMax, VMin, VMax] {
+            let row = chart.patch().boundary(side);
+            // Two controls are a line. A view that records no row is less than the side.
+            if row.rows().is_empty() || row.control_count() != 2 {
+                continue;
+            }
+            let [a, b] = [0, 1].map(|index| row.controls().nth(index).expect("two controls"));
+            if same(&ends[0], a)? && same(&ends[1], b)? || same(&ends[0], b)? && same(&ends[1], a)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl Exporter<'_> {
     /// Records the multi-chart atlas surfaces whose faces all run along chart
     /// rows.
-    pub(super) fn plan_row_atlases(&mut self, bodies: impl Iterator<Item = BodyId>) {
+    pub(super) fn plan_row_atlases(
+        &mut self,
+        bodies: impl Iterator<Item = BodyId>,
+    ) -> Result<(), Refusal> {
         let mut faces: BTreeMap<SurfaceId, bool> = BTreeMap::new();
         for body in bodies {
             for face in self.model.faces_of_body(body) {
@@ -100,7 +147,7 @@ impl Exporter<'_> {
                     self.model.geom().surface(id)
                     && atlas.charts().len() > 1
                 {
-                    let rows = runs_along_rows(self.model, face, atlas);
+                    let rows = runs_along_rows(self.model, face, atlas, self.dec)?;
                     *faces.entry(id).or_insert(true) &= rows;
                 }
             }
@@ -109,6 +156,7 @@ impl Exporter<'_> {
             .into_iter()
             .filter_map(|(id, rows)| rows.then_some(id))
             .collect();
+        Ok(())
     }
 
     fn rolling_envelope(&self, id: SurfaceId) -> Result<&RollingEnvelope, Refusal> {
@@ -171,11 +219,42 @@ impl Exporter<'_> {
             {
                 atlas.piecewise_carrier(self.dec)?.ok_or_else(unsupported)?
             }
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if atlas.covers_source() => {
+                let source = atlas.source().clone();
+                let bits = self.dec.policy().max_precision_bits.min(192);
+                if bits == 0 {
+                    return Err(number::budget(
+                        "a spline surface has no control enclosure precision",
+                    ));
+                }
+                let controls = source
+                    .controls()
+                    .iter()
+                    .zip(source.weights())
+                    .map(|(point, weight)| {
+                        Ok((
+                            [
+                                self.dec.enclose_at(&point.x, bits)?,
+                                self.dec.enclose_at(&point.y, bits)?,
+                                self.dec.enclose_at(&point.z, bits)?,
+                            ],
+                            self.dec.enclose_at(weight, bits)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, catallax_numbers::Refusal>>()?;
+                (source, controls)
+            }
             Surface::BSpline(SplineSupport::SplineFillet(fillet)) => (
                 fillet.carrier().clone(),
                 fillet.enclosed_controls(self.dec)?,
             ),
             _ => return Err(unsupported()),
+        };
+        let (closed_u, closed_v) = match self.model.geom().surface(id) {
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if atlas.covers_source() => {
+                (atlas.periodic_u(), atlas.periodic_v())
+            }
+            _ => (false, false),
         };
         let digits = self.digits();
         let mut points = Vec::with_capacity(carrier.controls().len());
@@ -266,8 +345,8 @@ impl Exporter<'_> {
                     text(degree_v.to_string()),
                     grid(points.iter().map(|p| Field::Ref(*p)).collect()),
                     text(".UNSPECIFIED."),
-                    boolean(false),
-                    boolean(false),
+                    boolean(closed_u),
+                    boolean(closed_v),
                     boolean(false),
                 ],
             ),

@@ -2035,7 +2035,7 @@ impl<'a> Exporter<'a> {
             catallax_numbers::OperationSpan::begin("brep", &"export", "step.planning", self.dec);
         let trimmed_rows = self.plan_spline_fillets(bodies.iter().copied().chain(envelope))?;
         self.plan_rational_patches(bodies.iter().copied().chain(envelope))?;
-        self.plan_row_atlases(bodies.iter().copied().chain(envelope));
+        self.plan_row_atlases(bodies.iter().copied().chain(envelope))?;
         self.register_rows(trimmed_rows)?;
         self.plan_linear_bands(bodies.iter().copied().chain(envelope))?;
         self.plan_mitre_bands(bodies.iter().copied().chain(envelope))?;
@@ -2100,6 +2100,7 @@ impl<'a> Exporter<'a> {
                             let pmi = self.pmi.as_ref().map(|pmi| prepared.pmi(pmi));
                             let styles = prepared.styles(&self.styles);
                             let sources = prepared.source_faces();
+                            let written_sources = prepared.written_sources();
                             Exporter::new(&prepared.model, self.options, self.dec)
                                 .face_regions(pmi.is_some())
                                 .pmi(pmi)
@@ -2113,6 +2114,11 @@ impl<'a> Exporter<'a> {
                                 .charts(prepared.plan)
                                 .build_parts(&prepared.bodies[..bodies.len()], envelope)
                                 .map(|mut answer| {
+                                    for (copy, ids) in std::mem::take(&mut answer.value.faces) {
+                                        let face =
+                                            written_sources.get(&copy).copied().unwrap_or(copy);
+                                        answer.value.faces.entry(face).or_default().extend(ids);
+                                    }
                                     for region in &mut answer.value.report.face_map {
                                         if let Some(source) = sources.get(&region.face) {
                                             region.face = *source;
@@ -2299,6 +2305,7 @@ impl<'a> Exporter<'a> {
             layout,
             references: preamble.references,
             items: solids,
+            faces: self.written_faces,
             description,
             report: self.report,
             check_publish_deadline: false,

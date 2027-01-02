@@ -145,6 +145,7 @@ pub(crate) fn revolved(
         geometry,
         closed: [Some(true), profile.closed],
         self_intersect: None,
+        swept: true,
     })
 }
 
@@ -195,6 +196,7 @@ pub(crate) fn extruded(
         geometry,
         closed: [profile.closed, Some(false)],
         self_intersect: None,
+        swept: true,
     })
 }
 
@@ -480,6 +482,7 @@ impl Reader<'_> {
             geometry,
             closed: [closed, Some(false)],
             self_intersect: None,
+            swept: true,
         }))
     }
 }

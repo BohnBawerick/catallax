@@ -25,28 +25,28 @@ no, the step goes on within a tolerance, and the no has cost next to nothing. Th
 | `extrude_tapered` | always | never |
 | `extrude_through` | on an exact body | never |
 | `extrude_from` | on an exact body | never |
-| `extrude_to` | up to a face of an exact body | up to a face of an opened part |
-| `extrude_next` | up to an exact body | up to an opened part |
-| `extrude_on_face` | on a face of an exact body | on a face of an opened part |
+| `extrude_to` | up to a face of an exact body | up to another face, or the body has tolerances |
+| `extrude_next` | up to an exact body | up to another body, or the body has tolerances |
+| `extrude_on_face` | on a face of an exact body | on another face, or the body has tolerances |
 | `revolve` | always | never |
 | `hole` | every meeting of a wall of the hole with a face has a closed form | any other meeting, or the body has tolerances |
 | `boolean` | every meeting of two faces has a closed form | any other meeting, or a body has tolerances |
-| `imprint` | on an exact body | on an opened part or another body with tolerances |
-| `split` | of an exact body | of an opened part |
+| `imprint` | on an exact body | any other mark, or the body has tolerances |
+| `split` | of an exact body | any other split, or the body has tolerances |
 | `fillet` | the rolling ball leaves planes, cylinders, cones, spheres and tori, or an envelope with a proved form | the ball rolls on other faces, or the body has tolerances |
 | `fillet_variable` | the edge is between two flats, and the flats at its ends are square to it | any other edge, or the body has tolerances |
 | `fillet_g2` | the edge is between two flats, and the flats at its ends are square to it | any other edge, or the body has tolerances |
-| `chamfer` | of an exact body | of an opened part |
+| `chamfer` | of an exact body | any other edge, or the body has tolerances |
 | `shell` | the faces inside have exact offsets | another face is offset, or the body has tolerances |
 | `offset` | the faces have exact offsets | another face is offset, or the body has tolerances |
-| `thicken` | of faces of an exact body | of faces of an opened part |
-| `draft` | of an exact body | of an opened part |
+| `thicken` | of faces of an exact body | of other faces, or the body has tolerances |
+| `draft` | of an exact body | any other face, or the body has tolerances |
 | `sweep` | along lines and arcs | never |
 | `loft` | ruled, between straight edges | never |
 | `wrap` | onto a plane or a cylinder of an exact body | onto any other face, or the body has tolerances |
-| `fill` | a path of its own, or a face of an exact body | a face of an opened part |
-| `pattern` | of an exact body | of an opened part |
-| `mirror` | of an exact body | of an opened part |
+| `fill` | a path of its own, or a face of an exact body | a face of a body with tolerances, or one with no exact construction |
+| `pattern` | of an exact body | where the exact copies are refused, or the body has tolerances |
+| `mirror` | of an exact body | where the exact image is refused, or the body has tolerances |
 | `twist` | never | always |
 | `bend` | never | always |
 | `form` | never | always |

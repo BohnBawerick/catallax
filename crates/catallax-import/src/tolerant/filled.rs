@@ -13,11 +13,12 @@
 //! out.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use catallax_numbers::{Decider, MarkLog, Rational, Refusal};
 use catallax_shapes::binary64::vector::{V, dot, length, sub};
 use catallax_shapes::binary64::{CurveForm, Round, SurfaceForm};
-use catallax_shapes::{CurveId, Point3, PointDef, SurfaceId};
+use catallax_shapes::{CurveId, GeomStore, Point3, PointDef, SurfaceId};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, CoedgeId, Edge, EdgeId, Face, FaceId, Followed, Loop, LoopEdge,
     Lump, Model, Sense, Shell, ShellId, Tolerance, Vertex, VertexId, follow_loop, widest_gap,
@@ -123,7 +124,7 @@ enum Ring {
 }
 
 /// A surface of the file once it is stored.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Known {
     id: SurfaceId,
     back: bool,
@@ -171,6 +172,70 @@ impl Asked<'_> {
     };
 }
 
+/// An edge as its own curve has it, and where its ends were when that was found.
+#[derive(Clone, Debug)]
+struct LaidEdge {
+    ends: [V; 2],
+    along: bool,
+    curve: CurveId,
+    range: [f64; 2],
+    runs_along: bool,
+    off: f64,
+}
+
+/// The curves and surfaces of one body as they are stored, and what part of its curve each
+/// edge is. To find that takes most of the time of [`fill`]. It hangs on the entities of the
+/// file and on where the corners are, and on nothing that is asked of the body.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Laid {
+    geometry: GeomStore,
+    /// By name. One that repair drew is not among them.
+    edges: BTreeMap<String, LaidEdge>,
+    surfaces: BTreeMap<EntityId, Known>,
+}
+
+impl Laid {
+    /// An edge that is still between the same places, running the same way.
+    fn edge(&self, edge: &DraftEdge, ends: [V; 2]) -> Option<&LaidEdge> {
+        let bits = |ends: [V; 2]| ends.map(|p| p.map(f64::to_bits));
+        self.edges.get(&edge.name).filter(|laid| {
+            !edge.redrawn && laid.along == edge.curve_same_sense && bits(laid.ends) == bits(ends)
+        })
+    }
+}
+
+/// What was laid of each body when the sides of its faces were looked at, until the body is
+/// written. Two files are the same whatever they still hold of it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LaidBodies(Arc<Mutex<BTreeMap<EntityId, Laid>>>);
+
+impl PartialEq for LaidBodies {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for LaidBodies {}
+
+impl LaidBodies {
+    fn all(&self) -> MutexGuard<'_, BTreeMap<EntityId, Laid>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn keep(&self, body: &str, laid: Laid) {
+        if let Ok(body) = entity(body) {
+            self.all().insert(body, laid);
+        }
+    }
+    pub fn take(&self, body: &str) -> Laid {
+        let body = entity(body).ok();
+        body.and_then(|body| self.all().remove(&body))
+            .unwrap_or_default()
+    }
+    /// Drops what no body has taken.
+    pub fn clear(&self) {
+        self.all().clear();
+    }
+}
+
 /// Puts one body of a file into a model of its own.
 pub(super) fn fill(
     source: &ParsedStep,
@@ -180,8 +245,29 @@ pub(super) fn fill(
     asked: Asked<'_>,
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
+    fill_on(
+        source,
+        length_mm,
+        angles,
+        body,
+        asked,
+        &mut Laid::default(),
+        dec,
+    )
+}
+
+/// [`fill`], going on with what was laid of the body before, and adding to it.
+pub(super) fn fill_on(
+    source: &ParsedStep,
+    length_mm: &Rational,
+    angles: &AngleUnit,
+    body: &Draft,
+    asked: Asked<'_>,
+    laid: &mut Laid,
+    dec: &mut Decider,
+) -> Result<Filled, Error> {
     let reader = &mut PlainReader::new(source, length_mm, angles);
-    fill_from(reader, length_mm, angles, body, asked, dec)
+    lay_and_build(reader, length_mm, angles, body, asked, laid, dec)
 }
 
 /// [`fill`], going on with what `reader` has read of the file.
@@ -193,7 +279,21 @@ pub(super) fn fill_from(
     asked: Asked<'_>,
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
+    let laid = &mut Laid::default();
+    lay_and_build(reader, length_mm, angles, body, asked, laid, dec)
+}
+
+fn lay_and_build(
+    reader: &mut PlainReader<'_>,
+    length_mm: &Rational,
+    angles: &AngleUnit,
+    body: &Draft,
+    asked: Asked<'_>,
+    laid: &mut Laid,
+    dec: &mut Decider,
+) -> Result<Filled, Error> {
     let mut model = Model::new();
+    *model.geom_mut() = std::mem::take(&mut laid.geometry);
     let source = reader.source();
     let mut shapes = Shapes::new(reader, length_mm, angles);
     let corners: Vec<V> = body
@@ -211,7 +311,26 @@ pub(super) fn fill_from(
     let repaired = repaired(body);
     for (edge, used) in body.edges.iter().zip(used) {
         spans.push(if used {
-            let mut span = span(&mut model, source, &mut shapes, (body, edge), &corners, dec)?;
+            let ends = edge.vertices.map(|v| corners[v]);
+            let mut span = if let Some(known) = laid.edge(edge, ends) {
+                let form = form_of(&model, known.curve, &edge.name, dec)?;
+                Span::new(form, known.curve, known.range, known.runs_along, known.off)
+            } else {
+                let (span, own) =
+                    span(&mut model, source, &mut shapes, (body, edge), &corners, dec)?;
+                if own && !edge.redrawn {
+                    let known = LaidEdge {
+                        ends,
+                        along: edge.curve_same_sense,
+                        curve: span.curve,
+                        range: span.range,
+                        runs_along: span.along,
+                        off: span.off,
+                    };
+                    laid.edges.insert(edge.name.clone(), known);
+                }
+                span
+            };
             let own = repaired.get(&(true, edge.name.as_str()));
             span.off = span.off.max(own.copied().unwrap_or(0.0));
             if asked.as_opened {
@@ -222,7 +341,6 @@ pub(super) fn fill_from(
             None
         });
     }
-    let mut surfaces: BTreeMap<EntityId, Known> = BTreeMap::new();
     let mut sides = Vec::new();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         dec.check_deadline()?;
@@ -233,7 +351,7 @@ pub(super) fn fill_from(
             } => surface,
             _ => return Err(broken(&face.name, "a face has no surface")),
         };
-        let known = match surfaces.get(&id) {
+        let known = match laid.surfaces.get(&id) {
             Some(known) => *known,
             None => {
                 let stored = shapes.surface(id, dec)?;
@@ -243,7 +361,7 @@ pub(super) fn fill_from(
                     part: stored.part,
                     off: stored.off,
                 };
-                surfaces.insert(id, known);
+                laid.surfaces.insert(id, known);
                 known
             }
         };
@@ -302,6 +420,7 @@ pub(super) fn fill_from(
                 .transpose()?,
         });
     }
+    laid.geometry = model.geom().clone();
     build(model, body, &corners, spans, sides, asked, dec)
 }
 
@@ -334,7 +453,7 @@ fn steps(uses: &[DraftUse], orientation: bool, spans: &[Option<Span>]) -> Vec<St
 
 /// An edge's curve, and the part of it between the edge's corners. Where they lie so far
 /// off the curve that it has nothing between them, the edge is the straight line from one
-/// to the other.
+/// to the other. Whether it is its own curve comes with it.
 fn span(
     model: &mut Model,
     source: &ParsedStep,
@@ -342,7 +461,7 @@ fn span(
     (body, edge): (&Draft, &DraftEdge),
     corners: &[V],
     dec: &mut Decider,
-) -> Result<Span, Error> {
+) -> Result<(Span, bool), Error> {
     let name = &edge.name;
     let stored = match (edge.source_curve(source, dec)?, &edge.curve) {
         (Some(curve), _) => shapes.curve(curve, dec)?,
@@ -399,9 +518,9 @@ fn span(
             *foot = foot_of(form, end)
                 .ok_or_else(|| broken(name, "no point of its curve is near its end"))?;
         }
-        return Ok(Span::new(form, curve, range, true, off));
+        return Ok((Span::new(form, curve, range, true, off), false));
     }
-    Ok(Span::new(form, curve, range, along, off))
+    Ok((Span::new(form, curve, range, along, off), true))
 }
 
 /// Where a curve comes nearest to an end of an edge on it. Most splines end where their
@@ -530,10 +649,13 @@ impl Filled {
         let old = &self.model;
         let mut copies: BTreeMap<CoedgeId, Followed> = BTreeMap::new();
         let mut gaps: BTreeMap<EdgeId, Reach> = BTreeMap::new();
+        // The surfaces are searched here, point by point, and what the searches keep of them
+        // is not kept for as long as the body.
+        let searched = old.geom().with_forms_apart();
         for face in old.faces_of_body(self.body) {
             dec.check_deadline()?;
             let face = old.face(face);
-            let surface = old.geom().surface_form(face.surface, dec)?;
+            let surface = searched.surface_form(face.surface, dec)?;
             for ring in &face.loops {
                 let Loop::Coedges(ring) = old.loop_(*ring) else {
                     continue;

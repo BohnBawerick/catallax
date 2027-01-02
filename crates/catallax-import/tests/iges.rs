@@ -379,6 +379,22 @@ fn iges_keeps_whole_bilinear_faces_and_refuses_rectangular_trims() {
         matches!(&refusal, ImportRefusal::SelfIntersectionNotVerified { reason, .. } if reason.contains("boundary certification")),
         "{refusal:?}"
     );
+    let opened = catallax_import::tolerant::opened::open_iges(
+        &trimmed,
+        &sha256_hex(&trimmed),
+        &StepId::new("roof").unwrap(),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    assert_eq!(opened.bodies().len(), 1);
+    assert!(opened.bodies()[0].refusal().is_none());
+    let filled = opened.solid(0, &mut Decider::default()).unwrap();
+    assert_eq!(
+        filled.model.body(filled.body).kind,
+        catallax_topology::BodyKind::Solid
+    );
+    assert_eq!(filled.faces.len(), 6);
 }
 
 #[test]

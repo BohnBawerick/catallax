@@ -154,6 +154,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "SCOPE",
         Kind::RequestFailure,
     ),
+    ("catallax-numbers/src/stop.rs", "atomic", Kind::Setting),
+    (
+        "catallax-numbers/src/stop.rs",
+        "cancel",
+        Kind::RequestFailure,
+    ),
+    ("catallax-numbers/src/stop.rs", "told", Kind::RequestFailure),
     // What the number types have counted on this thread for its installed
     // counter, and whether the count is closed. A worker's is its own, and it
     // reaches the writer only with a record the writer adopts.

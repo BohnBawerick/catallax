@@ -15,7 +15,7 @@ New in `catallax_numbers`:
 | Before | Now |
 | --- | --- |
 | a deadline on the decider was seen where a decision or a charge looked at it | every loop of a recipe step and of opening a file sees it |
-| a loop that charges nothing ran on past the allowance | it is refused with `numbers.operation-budget` after ten seconds to a minute |
+| a loop that charges nothing ran on past the allowance | it is refused with `numbers.operation-budget` after half a minute to a minute |
 | a step whose exact construction never ended gave no answer | the construction within a tolerance is asked after a quarter of the steps |
 
 Functions called without a guard, such as `weigh_opened`, see the flag and the deadline inside

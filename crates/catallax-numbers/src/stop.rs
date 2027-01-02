@@ -27,12 +27,12 @@ pub const CANCELLED: &str = "numbers.cancelled";
 
 /// Ticks between two looks at the clock.
 const LOOK: u32 = 16;
-/// The steps of one tick, and of an operation on exact numbers beside its price. A step is about
-/// a third of a nanosecond, in tight loops and on long numbers alike.
-const TICK: u32 = 16;
-const OPERATION: u32 = 64;
-/// The steps of exact arithmetic between two looks: some microseconds of it.
-const ARITHMETIC: u32 = 1 << 15;
+/// The steps of one tick, and of an operation on exact numbers beside its price. So a step takes
+/// two nanoseconds or more, in tight loops, on short numbers and on long ones.
+const TICK: u32 = 4;
+const OPERATION: u32 = 16;
+/// The steps of exact arithmetic between two looks: a few dozen microseconds of it.
+const ARITHMETIC: u32 = 1 << 13;
 
 /// Why a request ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

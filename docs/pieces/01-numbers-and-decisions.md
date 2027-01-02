@@ -306,7 +306,7 @@ arithmetic, look whether the request is over:
 | --- | --- |
 | its deadline has passed (`guard_until`, which a recipe step gets from its decider) | `numbers.deadline` |
 | its caller's flag is set (`stoppable`) | `numbers.cancelled` |
-| it has gone more steps than a request may: 400 for each unit of its allowance, and not fewer than with an allowance of 100,000,000 | `numbers.operation-budget` |
+| it has gone more steps than a request may: 240 for each unit of its allowance, and not fewer than with an allowance of 100,000,000 | `numbers.operation-budget` |
 
 A request that is over unwinds to the guard at its edge, and nothing that was half made is
 read. Nothing is printed. The same way out catches a failed check. If the guard around it is

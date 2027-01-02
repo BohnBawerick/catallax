@@ -55,10 +55,10 @@ struct State {
 }
 
 /// The steps that go with one unit of an allowance, and the allowance below which no request
-/// has fewer: what an application gives a build. So many steps take ten seconds to a minute, and
-/// they end a loop that would never end by itself. The most that a part has needed is a fifth of
-/// them.
-const STEPS: u64 = 400;
+/// has fewer: what an application gives a build. So many steps take half a minute to a minute, and
+/// they end a loop that would never end by itself. The most that anything in the tests needs is a
+/// third of them.
+const STEPS: u64 = 240;
 const USUAL: u64 = 100_000_000;
 /// The part of its steps that a request gives to a way that has another one after it.
 const FIRST_WAY: u64 = 4;

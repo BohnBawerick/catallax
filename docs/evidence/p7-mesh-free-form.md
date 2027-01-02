@@ -60,7 +60,7 @@ Of 84 meshes of machined parts from public STEP files, 81 give the file they gav
 - One keeps its simple faces. Two more cylinders and four spline faces take the place of 340 flat facets, 0.006 mm from the mesh where it was 0.005 before.
 - One has the same faces, but an edge no longer runs 0.19 mm past its corner and back.
 
-Reading all 84 takes 51.1 s on one thread where it took 50.0 s. Meshes that stay flat cost more, up to 1.8 times as long.
+Reading all 84 takes 51.5 s on one thread where it took 49.9 s. Meshes that stay flat cost more, up to 1.8 times as long.
 
 ## Measured and sculpted meshes
 

@@ -482,6 +482,7 @@
   "catallax-features turned_walls::a_turned_part_is_hollowed_by_a_recipe": 35.6,
   "catallax-features turned_walls::a_wavy_turned_face_is_moved": 52.1,
   "catallax-features turned_walls::the_size_of_a_turned_part_does_not_count": 64.7,
+  "catallax-features twins::a_made_part_and_its_twin_agree": 16.2,
   "catallax-features variable_fillets::a_linear_law_on_a_circular_edge_follows_its_contact_sections": 114.5,
   "catallax-features variable_fillets::linear_sections_match_independent_volume_centroid_and_inertia": 2.8,
   "catallax-features vertex_corners::partial_four_face_corner_keeps_a_sphere_a_cliff_and_both_lower_strips": 4.3,

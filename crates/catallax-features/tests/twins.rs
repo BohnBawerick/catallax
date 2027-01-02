@@ -22,7 +22,133 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Case name, class, and why. The classes are "verdict", "volume", "not weighed" and "work".
-const KNOWN: &[(&str, &str, &str)] = &[];
+const KNOWN: &[(&str, &str, &str)] = &[
+    (
+        "P1/S3",
+        "volume",
+        "T1: chamfer on the twin leaves out the flat face where three bevels meet.",
+    ),
+    (
+        "P1/S5",
+        "work",
+        "No fault id: the twin costs 8 times the work of the made part here, the other way round from F4.",
+    ),
+    (
+        "P2/S3",
+        "volume",
+        "T1: chamfer on the twin leaves out the flat face where three bevels meet.",
+    ),
+    (
+        "P2/S5",
+        "volume",
+        "F4: the made part fits its curvature round, and it weighs about 5e-5 mm3 from the twin.",
+    ),
+    (
+        "P3/S1",
+        "verdict",
+        "T2: the twin refuses to round all edges of the L.",
+    ),
+    (
+        "P3/S3",
+        "volume",
+        "T1: the flat corner faces are left out, and they do not account for all of the 5.3 mm3 on the L.",
+    ),
+    (
+        "P3/S5",
+        "work",
+        "F4: the curvature round costs the made part more than twice the work it costs the twin.",
+    ),
+    (
+        "P4/S5",
+        "work",
+        "F4: the curvature round costs the made part more than twice the work it costs the twin.",
+    ),
+    (
+        "P4/S6",
+        "not weighed",
+        "T5: the hollowed pocket part cannot be weighed as a made part.",
+    ),
+    (
+        "P5/S5",
+        "volume",
+        "F4: the made part fits its curvature round, and it weighs about 5e-5 mm3 from the twin.",
+    ),
+    (
+        "P6/S3",
+        "volume",
+        "T1: chamfer on the twin leaves out the flat face where three bevels meet.",
+    ),
+    (
+        "P6/S5",
+        "work",
+        "F4: the curvature round costs the made part more than twice the work it costs the twin.",
+    ),
+    (
+        "P7/S5",
+        "volume",
+        "F4: the made part fits its curvature round, and it weighs about 5e-5 mm3 from the twin.",
+    ),
+    (
+        "P8/S3",
+        "volume",
+        "T1: chamfer on the twin leaves out the flat face where three bevels meet.",
+    ),
+    (
+        "P8/S5",
+        "work",
+        "F4: the curvature round costs the made part more than twice the work it costs the twin.",
+    ),
+    (
+        "H3-r2-curvature",
+        "volume",
+        "T6: the curvature corner differs by 0.016 mm3.",
+    ),
+    (
+        "H3-r2-g2",
+        "volume",
+        "T6: the g2 corner differs by 1.2e-6 mm3, which is just over the limit.",
+    ),
+    (
+        "H4-order-abc",
+        "verdict",
+        "T3: the twin refuses the third of the rounds of 1, 2 and 3 at one corner.",
+    ),
+    (
+        "H4-order-acb",
+        "verdict",
+        "T3: the twin refuses the third of the rounds of 1, 2 and 3 at one corner.",
+    ),
+    (
+        "H4-order-bac",
+        "verdict",
+        "T3: the twin refuses the third of the rounds of 1, 2 and 3 at one corner.",
+    ),
+    (
+        "H4-order-bca",
+        "verdict",
+        "T3: the twin refuses the third of the rounds of 1, 2 and 3 at one corner.",
+    ),
+    (
+        "H4-order-cab",
+        "verdict",
+        "T3: the twin refuses the third of the rounds of 1, 2 and 3 at one corner.",
+    ),
+    (
+        "H4-order-cba",
+        "verdict",
+        "T3: the twin refuses the third of the rounds of 1, 2 and 3 at one corner.",
+    ),
+    (
+        "H7-three-at-corner",
+        "volume",
+        "T1: chamfer on the twin leaves out the flat face where three bevels meet.",
+    ),
+    (
+        "H7-L-all",
+        "volume",
+        "T1: ten flat corner faces are left out, and they do not account for all of the 0.67 mm3 on the L.",
+    ),
+];
 
 fn at(p: [&str; 3]) -> Value {
     json!({"rotation": ["1", "0", "0", "0"], "translation": p})

@@ -47,9 +47,6 @@ pub struct MeasuredStepOptions<'a> {
     pub rounding: f64,
     /// How far healing moved a corner, or zero.
     pub moved: f64,
-    /// Added to every point in space as it is written, in millimetres. A body far from the
-    /// origin is given in numbers counted from here, which binary64 holds closely.
-    pub origin: [f64; 3],
 }
 
 /// Where a body's faces and edges are in its file.
@@ -64,6 +61,48 @@ pub struct MeasuredStepReport {
     /// How far up from its tip a cone's written origin is. The second parameter in the
     /// file is less by that than the body's.
     pub heights: BTreeMap<FaceId, Rational>,
+}
+
+/// A file of [`write_measured_step`] with every point in space moved by `by`, in
+/// millimetres. Nothing else in it depends on where the body stands: directions, lengths and
+/// the numbers in the surfaces' parameters are those of the body.
+pub fn move_measured_step(file: &[u8], by: [f64; 3]) -> Vec<u8> {
+    // An entity is a line, and a name in quotes spells a quote twice.
+    const POINT: &str = "=CARTESIAN_POINT('',(";
+    let lines = || file.split_inclusive(|byte| *byte == b'\n');
+    let text = || lines().filter_map(|line| std::str::from_utf8(line).ok());
+    // The frame of the representation is not a place of the body: other programs move all
+    // that is in the representation by it.
+    let frame = text()
+        .filter_map(|line| line.split_once("SHAPE_REPRESENTATION("))
+        .find_map(|(_, rest)| rest.rsplit_once(",(")?.1.split([',', ')']).next())
+        .and_then(|placement| {
+            let start = format!("{placement}=AXIS2_PLACEMENT_3D('',");
+            text().find_map(|line| line.strip_prefix(&start)?.split(',').next())
+        });
+    let mut out = Vec::with_capacity(file.len() + file.len() / 8);
+    for line in lines() {
+        let moved = std::str::from_utf8(line).ok().and_then(|line| {
+            let (id, rest) = line.split_once(POINT)?;
+            let (numbers, end) = rest.split_once(')')?;
+            let digits = id.strip_prefix('#')?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) || frame == Some(id) {
+                return None;
+            }
+            let numbers: Vec<f64> = numbers
+                .split(',')
+                .map(|x| x.parse().ok())
+                .collect::<Option<_>>()?;
+            let [x, y, z]: [f64; 3] = numbers.try_into().ok()?;
+            let all = [x + by[0], y + by[1], z + by[2]].map(number);
+            Some(format!("{id}{POINT}{}){end}", all.join(",")))
+        });
+        match moved {
+            Some(moved) => out.extend_from_slice(moved.as_bytes()),
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
 }
 
 /// Writes one body.
@@ -83,7 +122,6 @@ pub fn write_measured_step(
         shared: BTreeMap::new(),
         flat: None,
         heights: BTreeMap::new(),
-        origin: options.origin,
     };
     let (items, representation, places) = writer.body(body, options.solid_name)?;
     let (mut graph, heights) = (writer.graph, writer.heights);
@@ -182,7 +220,6 @@ struct Writer<'a> {
     /// What the curves in a surface's parameters are in.
     flat: Option<Id>,
     heights: BTreeMap<FaceId, Rational>,
-    origin: [f64; 3],
 }
 
 fn unwritten(what: impl Into<String>) -> Refusal {
@@ -279,17 +316,8 @@ impl Writer<'_> {
         Ok([self.near(&d.x)?, self.near(&d.y)?, self.near(&d.z)?])
     }
 
-    /// A point in space, counted from the origin of the file, or one of two numbers in a
-    /// surface's parameters.
     fn point(&mut self, p: &[f64]) -> Id {
-        let numbers = match *p {
-            [x, y, z] => {
-                let [a, b, c] = self.origin;
-                list(&[x + a, y + b, z + c])
-            }
-            _ => list(p),
-        };
-        self.graph.add("CARTESIAN_POINT", vec![text("''"), numbers])
+        self.graph.add("CARTESIAN_POINT", vec![text("''"), list(p)])
     }
     /// A point of a spline, written once: neighbours have the points of the side
     /// between them in common, and a file is read back by its length.

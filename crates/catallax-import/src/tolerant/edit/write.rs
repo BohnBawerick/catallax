@@ -1843,13 +1843,7 @@ pub(crate) fn paths(
 /// Writes the solid as STEP: as the one solid, with the boundaries, paths and seams that
 /// readers take.
 pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result<Written, Refusal> {
-    // Far from the origin binary64 holds too few digits to fit paths to: they fill with
-    // points that scatter, and another program reads the body inside out. So a far body is
-    // written in numbers counted from a place near it, which the points of the file have
-    // added to them.
-    let rounding = rounding(solid);
-    let (near, home) = solid.at_home();
-    let (mut solid, sources) = ready(&longest_first(&near), true, dec)?;
+    let (mut solid, sources) = ready(&longest_first(solid), true, dec)?;
     let longer = patches == Patches::Longer && lengthen(&mut solid, dec)?;
     let first = |own: &str, other: &str, last: &str| {
         let found = [own, other, last].into_iter().find(|name| !name.is_empty());
@@ -1859,25 +1853,20 @@ pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result
     let name = &solid.name;
     let solid_name = first(&name.solid, &name.product, "");
     let product_name = first(&name.product, &name.solid, "part");
+    let rounding = rounding(&solid);
     let options = MeasuredStepOptions {
         product_name: &product_name,
         solid_name: &solid_name,
         tolerance: solid.tolerance() + rounding,
         rounding,
         moved: solid.moved(),
-        origin: home,
     };
     let drawn = drawn(solid, dec)?;
     let mut model = Model::new();
     let added = super::model::add(&mut model, &drawn, dec)?;
     let mut bytes = Vec::new();
     let report = write_measured_step(&model, added.body, &options, dec, &mut bytes)?;
-    let mut known = known(&model, &drawn, &added, &report);
-    for (_, points) in known.edges.values_mut() {
-        for p in points {
-            *p = add(*p, home);
-        }
-    }
+    let known = known(&model, &drawn, &added, &report);
     Ok(Written {
         bytes,
         faces: added.faces.iter().map(|face| report.faces[face]).collect(),

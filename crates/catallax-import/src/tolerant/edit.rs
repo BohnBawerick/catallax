@@ -34,6 +34,7 @@ mod boolean;
 mod bound;
 mod chart;
 mod check;
+pub(crate) mod close;
 mod corner;
 mod draft;
 mod draft_check;

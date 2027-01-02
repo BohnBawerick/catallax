@@ -23,13 +23,13 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
-use super::gate::STATED_CORNER;
+use super::close::POLE;
+use super::close::STATED_CORNER;
 use super::geom::{
     Curve, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm,
     on_axis, sub, unit,
 };
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
-use super::write::POLE;
 
 /// How a surface's parameters close: the period of each that comes back to
 /// its start, and the points that whole sides shrink to, each with the
@@ -1591,7 +1591,7 @@ fn ball_seam(
                 && (0..=48).any(|k| {
                     let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0;
                     unit(sub(e.curve.point(t), ball.o))
-                        .is_some_and(|d| norm(super::geom::cross(d, z)) <= super::write::CLEAR)
+                        .is_some_and(|d| norm(super::geom::cross(d, z)) <= super::close::CLEAR)
                 })
         };
         if edges.iter().any(near) {
@@ -1662,7 +1662,7 @@ fn corner_line(
     };
     // How near a corner, in mm, the line and the two edges end. The gate holds the paths of a
     // boundary to this where they meet.
-    let meet = STATED_CORNER / super::gate::corner_share(super::write::is_round(surface));
+    let meet = STATED_CORNER / super::close::corner_share(super::write::is_round(surface));
     let mut values: Vec<f64> = Vec::new();
     let next = |row: &'_ [Use], k: usize| row[(k + 1) % row.len()];
     let rows = solid.faces()[face].loops.iter();
@@ -2288,7 +2288,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                     _ => line.project(p, own[k]),
                 };
                 let off = dist(line.point(t), line.point(own[k]));
-                if off <= super::write::CLOSE {
+                if off <= super::close::CLOSE {
                     t
                 } else {
                     own[k]

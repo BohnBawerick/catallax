@@ -102,11 +102,7 @@ pub(super) fn written(kind: &str, value: &Vec3) -> Entity {
     }
 }
 
-/// A body whose middle is farther than this from the origin, in millimetres along an axis,
-/// is read and weighed from a copy of its file that is brought home. Binary64 holds a
-/// hundred metres to a hundred-billionth of a millimetre and three hundred kilometres only
-/// to a ten-millionth, which is as large as the tolerances some files state.
-pub(crate) const FAR_MM: f64 = 1e5;
+pub(crate) use crate::tolerant::edit::close::FAR_MM;
 
 /// What is taken off a far body is a whole number of these, in millimetres, so that bodies
 /// that stand together are brought home together.

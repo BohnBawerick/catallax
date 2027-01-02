@@ -43,6 +43,7 @@ use catallax_topology::BodyKind;
 
 use super::boolean::{JOIN, Kind};
 use super::bound::pieces;
+use super::close::{CLOSE, STATED_CORNER, corner_share};
 use super::geom::{Bounds, Spline, V, add, along, cross, dist, dot, mid, mul, sub, summed, unit};
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
 use super::write::{Patches, Written};
@@ -867,46 +868,6 @@ fn crossing(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
 /// limit itself is off by the last digits of a number.
 const SEAM_ON: f64 = 1e-10;
 
-/// How wide a corner is taken to be at the least: the accuracy the file
-/// states, which "write::step" gives as no less.
-pub(super) const STATED_CORNER: f64 = 1e-7;
-
-/// What share of a corner's width two curves of a boundary may end apart at
-/// it, by the least of the surface's greatest stretches along its two
-/// parameters.
-///
-/// OpenCASCADE 8.0 takes two ends for one place while they are no farther
-/// apart in the parameters than twice the corner's tolerance over its bound of
-/// the surface's stretch, the lesser of the two parameters' bounds
-/// ("ShapeAnalysis_Wire::CheckLacking"). Past that it mends the outline, here
-/// with an edge of no length, and then meshed an ellipsoid's face with 500
-/// triangles for 146,000, at half its volume: right with the ends 1e-8 of the
-/// parameter apart, wrong at 1e-7, where that limit is 6e-8. Its bound was 11
-/// times the greatest stretch of a ball and of an ellipsoid written as
-/// splines, 5 times that of a spline cone and twice that of a turned dome, so
-/// its limit is the corner's width over 5.4 times the stretch at the least.
-///
-/// It mends so only where the two ends are within twice the corner's
-/// tolerance of each other in space ("ShapeAnalysis_Surface::IsDegenerated",
-/// as "ShapeFix_Wire::FixLacking" asks it). Farther apart it widens the
-/// corner to hold both, which loses nothing: fourteen wall pairs with such
-/// corners mesh right. So the share holds two ends that near each other, and
-/// of those a curve the writer can move, which it ends where the next
-/// begins, to the digit.
-const CORNER_SHARE: f64 = 6.0;
-
-/// The same on a cylinder, a cone, a ball or a ring. That reader's bound is
-/// the stretch itself there, so its limit is twice the corner's width over the
-/// stretch, and the file is held to that. A cylinder whose seam starts at a
-/// corner 0.0017 mm off its rim has the seam's curve end 0.0017 of the
-/// parameter from the rim's, at a corner 0.0024 wide, and is read right.
-const ROUND_SHARE: f64 = 0.5;
-
-/// The share of [`CORNER_SHARE`] or [`ROUND_SHARE`] that a kind of surface has.
-pub(super) fn corner_share(round: bool) -> f64 {
-    if round { ROUND_SHARE } else { CORNER_SHARE }
-}
-
 /// A surface's greatest stretch along each parameter over a window of them, in
 /// millimetres for one of the parameter.
 pub(super) fn greatest_stretch(
@@ -1494,7 +1455,7 @@ fn outlines(
                 // last digit does not set the check and the writer apart:
                 // the writer measures from its edges' own ends, and this from
                 // where the corners' feet are.
-                let close_by = dist(p, q) <= super::write::CLOSE;
+                let close_by = dist(p, q) <= CLOSE;
                 let room = |k: usize, start: bool, to: [f64; 2]| {
                     let (Flat::Spline(s), _, along) = &rows[r][k] else {
                         return false;

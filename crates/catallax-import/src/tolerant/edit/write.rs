@@ -9,6 +9,7 @@ use catallax_step::{MeasuredStepOptions, MeasuredStepReport, write_measured_step
 use catallax_topology::{BodyFacts, BodyId, Loop, Model};
 
 use super::boolean::JOIN;
+use super::close::{CLEAR, CLOSE, POLE, corner_share};
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
     dot, mul, norm, sub, unit,
@@ -157,10 +158,6 @@ pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
 pub(crate) fn surface_written(solid: &Solid, face: usize) -> Surface {
     super::outline::off_first_line(solid, face, framed_at(solid, face, 0.05))
 }
-
-/// The least sine of the angle between a ball's pole and the edges of a face
-/// written on it: 17 degrees.
-pub(super) const CLEAR: f64 = 0.3;
 
 fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
     let f = &solid.faces()[face];
@@ -326,10 +323,6 @@ fn as_written(s: &Surface) -> Surface {
         _ => s.clone(),
     }
 }
-
-/// How close the path of an edge in a face's parameters is held to the face,
-/// and so how close two places of the face are that the path takes for one.
-pub(super) const CLOSE: f64 = 1e-6;
 
 /// How near a path of a STEP file is brought to its edge where halving does it: a reader
 /// that mends nothing, as OpenCASCADE's plain one, drops a path 1e-7 mm from its edge.
@@ -1806,7 +1799,7 @@ pub(crate) fn paths(
                 let long = (a[0] - b[0]).hypot(a[1] - b[1]) * u.min(v);
                 let width = off(last, end).max(off(first, start));
                 let closes = (0..2).any(|i| wide(i).is_some());
-                if !closes || long * super::gate::corner_share(is_round(written)) <= width {
+                if !closes || long * corner_share(is_round(written)) <= width {
                     continue;
                 }
             }
@@ -2296,8 +2289,6 @@ fn listed(solid: &Solid, at: usize, written: &Surface) -> Vec<(usize, usize)> {
     rows.iter().enumerate().map(start).collect()
 }
 
-/// How near a pole a point is taken for it, in millimetres.
-pub(super) const POLE: f64 = 1e-6;
 /// The places that the path of an edge on its face goes through at most.
 const PLACES: usize = 1 << 16;
 

@@ -8,11 +8,11 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
 use super::chart::{Chart, Side, Visits};
+use super::close::FAR_MM;
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
 pub(crate) use super::lists::Solid;
-use crate::geometry_source::FAR_MM;
 use crate::tolerant::gaps::Gap;
 
 #[derive(Clone, Copy, Debug)]

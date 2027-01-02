@@ -57,6 +57,14 @@ impl<'a> Wishes<'a> {
         true
     }
 
+    /// How far at most the edge of a chord runs from it, for a chord of a curved
+    /// edge.
+    pub(crate) fn reach(&self, a: usize, b: usize) -> Option<f64> {
+        let pair = [a.min(b), a.max(b)];
+        let &(_, reach) = self.owners?.get(&pair)?;
+        Some(reach)
+    }
+
     /// The chords to split after a face could not be built. A face that names
     /// none may still have chords that do not nest as its edges do, such as a
     /// small hole behind a chord of the outline, or that leave it no room. Every

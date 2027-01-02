@@ -13,7 +13,8 @@ use catallax_shapes::{
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 use spade::{
     ConstrainedDelaunayTriangulation, HasPosition, HierarchyHintGenerator, Point2,
-    PositionInTriangulation, Triangulation, handles::FixedVertexHandle,
+    PositionInTriangulation, Triangulation,
+    handles::{FixedFaceHandle, FixedVertexHandle, InnerTag},
 };
 
 use crate::{
@@ -1602,14 +1603,20 @@ impl FaceBuilder<'_, '_> {
                 // Query the fixed boundary triangulation before bulk loading.
                 // A new point on a rail would split only this face's constraint
                 // and destroy the shared polyline on its adjacent face.
-                match self.cdt.locate(self.place(uv)) {
+                let beside = match self.cdt.locate(self.place(uv)) {
                     PositionInTriangulation::OnVertex(_) => continue,
                     PositionInTriangulation::OnEdge(edge)
                         if self.cdt.is_constraint_edge(edge.as_undirected()) =>
                     {
                         continue;
                     }
-                    _ => {}
+                    PositionInTriangulation::OnFace(face) => Some(face),
+                    _ => None,
+                };
+                if let Some(face) = beside
+                    && self.hugs_border(face, uv)?
+                {
+                    continue;
                 }
                 let (nodes, indices) = queued.get_or_insert_with(|| {
                     let nodes = self.unload();
@@ -1629,6 +1636,36 @@ impl FaceBuilder<'_, '_> {
         } else {
             Ok(())
         }
+    }
+
+    /// Whether a place in a facet is as near a chord of a curved edge as the edge
+    /// runs from it. A point there may be on the edge itself, or past it for the
+    /// face on the other side, which keeps to the chord: a facet of the chord and
+    /// such a point would fold over that face.
+    fn hugs_border(&mut self, face: FixedFaceHandle<InnerTag>, uv: Uv) -> Result<bool, Refusal> {
+        let chords: Vec<_> = (self.cdt.face(face).adjacent_edges().into_iter())
+            .filter(|edge| edge.is_constraint_edge())
+            .filter_map(|edge| {
+                let [a, b] = edge.vertices().map(|vertex| vertex.data().mesh);
+                Some(([a, b], self.wishes.reach(a, b)?))
+            })
+            .collect();
+        if chords.is_empty() {
+            return Ok(false);
+        }
+        let at = (self.chart).preview_position(self.chart.canonical(uv), self.dec)?;
+        Ok(chords.iter().any(|&([a, b], reach)| {
+            let (a, b) = (self.positions[a], self.positions[b]);
+            let along: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+            let from: [f64; 3] = std::array::from_fn(|k| at[k] - a[k]);
+            let square: f64 = along.iter().map(|x| x * x).sum();
+            let share: f64 = (0..3).map(|k| from[k] * along[k]).sum::<f64>() / square;
+            let share = share.clamp(0.0, 1.0);
+            let off: f64 = (0..3)
+                .map(|k| (from[k] - share * along[k]) * (from[k] - share * along[k]))
+                .sum();
+            libm::sqrt(off) <= reach
+        }))
     }
 
     /// Doubles the seeded margin of each neighbouring tile, up to the whole

@@ -94,6 +94,9 @@ fn made(
         work.used + work.refunded + work.uncharged
     };
     let (used, refunded, before) = (work().used, work().refunded, counted());
+    // A way that has another one after it gets a part of the steps, and one that is stopped
+    // there leaves a model that nobody may read.
+    let (kept, mut stopped) = ((fits || goes_on).then(|| model.clone()), false);
     let mut exact = || {
         step::build(
             Way::Exact,
@@ -107,9 +110,6 @@ fn made(
             dec,
         )
     };
-    // A way that has another one after it gets a part of the steps, and one that is stopped
-    // there leaves a model that nobody may read.
-    let (kept, mut stopped) = ((fits || goes_on).then(|| model.clone()), false);
     let exact = || {
         if kept.is_none() {
             return exact();

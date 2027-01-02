@@ -70,27 +70,39 @@ where
     std::array::from_fn(|axis| &a[axis] * factor)
 }
 
-/// The forms for a number that is copied, such as `Interval`. Each takes a
-/// vector or a reference to one.
+/// The forms for a number that is copied, such as `Interval`. The `_ref` forms take references.
 pub mod by_value {
-    use std::borrow::Borrow;
     use std::ops::{Add, Mul, Sub};
 
     /// The dot product, summed from the first coordinate to the last.
-    pub fn dot<T>(a: impl Borrow<[T; 3]>, b: impl Borrow<[T; 3]>) -> T
+    pub fn dot<T>(a: [T; 3], b: [T; 3]) -> T
     where
         T: Copy + Add<Output = T> + Mul<Output = T>,
     {
-        let (a, b) = (a.borrow(), b.borrow());
+        dot_ref(&a, &b)
+    }
+
+    /// [`dot`] of two vectors held by reference.
+    pub fn dot_ref<T>(a: &[T; 3], b: &[T; 3]) -> T
+    where
+        T: Copy + Add<Output = T> + Mul<Output = T>,
+    {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     }
 
     /// The cross product of two vectors in space.
-    pub fn cross<T>(a: impl Borrow<[T; 3]>, b: impl Borrow<[T; 3]>) -> [T; 3]
+    pub fn cross<T>(a: [T; 3], b: [T; 3]) -> [T; 3]
     where
         T: Copy + Sub<Output = T> + Mul<Output = T>,
     {
-        let (a, b) = (a.borrow(), b.borrow());
+        cross_ref(&a, &b)
+    }
+
+    /// [`cross`] of two vectors held by reference.
+    pub fn cross_ref<T>(a: &[T; 3], b: &[T; 3]) -> [T; 3]
+    where
+        T: Copy + Sub<Output = T> + Mul<Output = T>,
+    {
         [
             a[1] * b[2] - a[2] * b[1],
             a[2] * b[0] - a[0] * b[2],

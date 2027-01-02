@@ -17,7 +17,7 @@ use catallax_shapes::{Point3, Vector3};
 use std::rc::Rc;
 
 use super::poly::Poly;
-pub(super) use catallax_numbers::vector::by_value::{cross, dot};
+pub(super) use catallax_numbers::vector::by_value::{cross_ref as cross, dot_ref as dot};
 
 pub(super) type P3 = [Interval; 3];
 /// A control as (x w, y w, z w, w).

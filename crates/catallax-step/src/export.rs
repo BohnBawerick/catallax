@@ -814,8 +814,10 @@ impl<'a> Exporter<'a> {
             } else {
                 (to, from)
             };
+            let within = source.tolerance.as_ref().map(|t| t.mm());
             let trace = crate::observe("step.trace", &id.index(), self.dec, |dec| {
-                catallax_intersect::trace(self.model.geom(), source.curve, from, to, dec)
+                let geom = self.model.geom();
+                catallax_intersect::trace_within(geom, source.curve, from, to, within, dec)
             })?
             .value;
             let (fit, spans) = if capture || pipe_section {
@@ -1461,7 +1463,10 @@ impl<'a> Exporter<'a> {
             self.wall(id)?;
             return Ok(());
         }
-        if matches!(surface, Surface::BSpline(_)) {
+        if matches!(
+            surface,
+            Surface::BSpline(_) | Surface::Charted(catallax_shapes::ChartedSurface::Spline(_))
+        ) {
             self.written_envelope(id)?;
             return Ok(());
         }

@@ -5,6 +5,7 @@ use crate::{
     query,
 };
 use catallax_numbers::{Answer, Answered, Decider, Rational, Real, Refusal, Sign};
+use catallax_shapes::binary64::{Knot, Strand};
 use catallax_shapes::{BSplineCurve, CurveId, GeomStore, Point3, PointId};
 
 fn ends(
@@ -83,12 +84,72 @@ fn open_ends(
         catallax_numbers::Outcome::Refused(e) => Err(e),
     }
 }
+/// The parameter of the point of a spline nearest a corner that is off it by no more than
+/// `within`, in millimetres, as the corners of a body with tolerances are. The search is in
+/// binary64, which holds such a gap.
+fn nearest_within(
+    curve: &BSplineCurve,
+    point: &Point3,
+    within: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Real>, Refusal> {
+    let mut number = |x: &Real| -> Result<f64, Refusal> {
+        Ok(match x.as_rational() {
+            Some(q) => q.to_f64_nearest(),
+            None => dec.enclose_at(x, 64)?.mid().to_f64_nearest(),
+        })
+    };
+    let target = [number(&point.x)?, number(&point.y)?, number(&point.z)?];
+    let mut controls = Vec::with_capacity(curve.controls().len());
+    for (p, w) in curve.controls().zip(curve.weights()) {
+        let w = number(w)?;
+        controls.push([number(&p.x)? * w, number(&p.y)? * w, number(&p.z)? * w, w]);
+    }
+    let knots = curve.knots().iter().map(Rational::to_f64_nearest);
+    let (count, degree) = (controls.len(), curve.degree());
+    let Some(strand) = Strand::new(degree, knots.collect(), controls) else {
+        return Ok(None);
+    };
+    let [low, high] = strand.domain();
+    let off = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| p[i] - target[i]) };
+    let gap = |t: f64| {
+        let d = off(strand.jet(t, Knot::Ends).p);
+        d.iter().map(|x| x * x).sum::<f64>()
+    };
+    let samples = 16 * count;
+    dec.charge_work(samples as u64 / 16)?;
+    let mut best = low;
+    for k in 1..=samples {
+        let t = low + (high - low) * k as f64 / samples as f64;
+        if gap(t) < gap(best) {
+            best = t;
+        }
+    }
+    for _ in 0..32 {
+        let jet = strand.jet(best, Knot::Ends);
+        let d = off(jet.p);
+        let slope: f64 = (0..3).map(|i| d[i] * jet.d[0][i]).sum();
+        let size: f64 = (0..3).map(|i| jet.d[0][i] * jet.d[0][i]).sum();
+        let next = (best - slope / size).clamp(low, high);
+        if !(size > 0.0) || gap(next) >= gap(best) {
+            break;
+        }
+        best = next;
+    }
+    let near = gap(best).sqrt() <= within.to_f64_nearest();
+    Ok(near
+        .then(|| Rational::from_f64_exact(best))
+        .flatten()
+        .map(Real::from_rational))
+}
+
 fn spline_ranges(
     geom: &GeomStore,
     c: CurveId,
     curve: &BSplineCurve,
     from: Option<PointId>,
     to: Option<PointId>,
+    within: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<Vec<(usize, Real, Real)>, Refusal> {
     let closed = crate::curve_is_closed(geom, c, dec)?;
@@ -96,16 +157,20 @@ fn spline_ranges(
     let (a, b, whole) = match (from, to) {
         (None, None) if closed => (lo.clone(), hi.clone(), false),
         (Some(a), Some(b)) => {
-            let start = query::spline_parameter(curve, &geom.position(a), dec)?
-                .value()
-                .clone();
-            let end = if a == b {
-                start.clone()
-            } else {
-                query::spline_parameter(curve, &geom.position(b), dec)?
-                    .value()
-                    .clone()
+            let mut parameter = |id: PointId| -> Result<Real, Refusal> {
+                let point = geom.position(id);
+                if let Some(on) = curve.parameter_on(&point, dec)? {
+                    return Ok(on.value().clone());
+                }
+                if let Some(within) = within
+                    && let Some(near) = nearest_within(curve, &point, within, dec)?
+                {
+                    return Ok(near);
+                }
+                Ok(query::spline_parameter(curve, &point, dec)?.value().clone())
             };
+            let start = parameter(a)?;
+            let end = if a == b { start.clone() } else { parameter(b)? };
             let equal = sign(&(&end - &start), dec)? == Sign::Zero;
             if equal && !closed {
                 return Err(Refusal::new(
@@ -238,7 +303,7 @@ fn point_by(
 ) -> Answered<Point3> {
     let form = query::form(geom, c, dec)?;
     if let CurveForm::BSpline(curve) = &form {
-        let ranges = spline_ranges(geom, c, curve, from, to, dec)?;
+        let ranges = spline_ranges(geom, c, curve, from, to, None, dec)?;
         let (_, a, b) = ranges.first().ok_or_else(|| {
             Refusal::new(
                 "intersect.spline-arc",
@@ -293,6 +358,7 @@ pub(super) fn trace(
     c: CurveId,
     from: Option<PointId>,
     to: Option<PointId>,
+    within: Option<&Rational>,
     dec: &mut Decider,
 ) -> Answered<CurveTrace> {
     if let Some(trace) = crate::fillet_cut::trace(geom, c, from, to, dec)? {
@@ -320,7 +386,7 @@ pub(super) fn trace(
         return Ok(Answer::exact(CurveTrace { pieces }));
     }
     if let CurveForm::BSpline(curve) = &form {
-        let ranges = spline_ranges(geom, c, curve, from, to, dec)?;
+        let ranges = spline_ranges(geom, c, curve, from, to, within, dec)?;
         let mut pieces = Vec::with_capacity(ranges.len());
         for (span, from, to) in ranges {
             pieces.push(TracePiece::spline(curve, span, from, to, dec)?);

@@ -51,6 +51,9 @@ impl Written {
     }
 }
 
+/// The farthest that the end of a spline is moved onto its corner, in mm.
+const WRITTEN_TO: f64 = 1e-7;
+
 /// The arc of a turned face's profile as it is written: on the turn of its
 /// curve that starts from zero, where the curve closes and the arc is less
 /// than the whole of it. A reader that takes an arc to have two ends takes no
@@ -1990,6 +1993,32 @@ fn longest_first(solid: &Solid) -> Solid {
 
 /// A solid that is ready with its surfaces and curves as they are written, its boundaries
 /// in the order they are listed in, and the paths of their uses.
+fn ended_on(s: &Spline<3>, ends: [V; 2]) -> Option<Spline<3>> {
+    let [low, high] = s.domain();
+    let n = s.controls.len();
+    let mut controls = s.controls.clone();
+    let mut moved = false;
+    for (end, t, near) in [(ends[0], low, [0, 1]), (ends[1], high, [n - 1, n - 2])] {
+        let by = super::geom::sub(end, s.at(t).0);
+        let far = super::geom::norm(by);
+        // No more than a file is written to, and none where the spline is there.
+        if n >= 4 && far > 0.0 && far <= WRITTEN_TO {
+            // The two at the end move alike, so the end keeps its direction.
+            for k in near {
+                controls[k] = super::geom::add(controls[k], by);
+            }
+            moved = true;
+        }
+    }
+    moved.then(|| Spline {
+        degree: s.degree,
+        knots: s.knots.clone(),
+        controls,
+        weights: s.weights.clone(),
+        kept: Default::default(),
+    })
+}
+
 fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     for i in 0..solid.faces.len() {
         solid.faces[i].surface = std::sync::Arc::new(surface_written(&solid, i));
@@ -2004,6 +2033,17 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
             if from > low + near || to < high - near {
                 let own = s.stretch([from.max(low), to.min(high)]);
                 e.curve = std::sync::Arc::new(Curve::Spline(own));
+            }
+        }
+    }
+    // A spline ends on its corners. One that stops a rounding past an edge that it only
+    // touches there crosses that edge again a little way along, and a reader cuts both
+    // at the two places, into slivers that no boundary has.
+    for e in &mut solid.edges {
+        if let Curve::Spline(s) = &*e.curve {
+            let ends = e.ends.map(|v| solid.vertices[v].p);
+            if let Some(moved) = ended_on(s, ends) {
+                e.curve = std::sync::Arc::new(Curve::Spline(moved));
             }
         }
     }

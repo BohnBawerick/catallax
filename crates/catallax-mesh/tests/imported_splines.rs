@@ -183,8 +183,8 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
     let (result, work) = with_operation_budget(10, || {
         drawing::of_opened(&opened, 0, &PreviewOptions::default(), &mut dec)
     });
-    assert!(result.is_err());
-    assert!(work.exhausted && work.used <= 10);
+    assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+    assert!(work.used <= 10);
 }
 
 #[test]

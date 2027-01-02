@@ -26,11 +26,9 @@ fn open(source: &str) -> OpenedStep {
     open_within(source, 20_000_000)
 }
 
-/// Opens a file with no work left for a proof, so that its bodies stay as they were read.
+/// Opens a file and proves nothing of it, so that its bodies stay as they were read.
 fn unproved(source: &str) -> OpenedStep {
-    let whole = open(source);
-    let read = whole.read_work_used() + whole.native_admission_work_used();
-    open_within(source, read + 50)
+    open(source).unproved()
 }
 
 fn open_within(source: &str, allowance: u64) -> OpenedStep {

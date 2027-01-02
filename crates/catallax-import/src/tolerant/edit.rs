@@ -1291,16 +1291,20 @@ fn sides_as_drawn(
         as_listed: true,
         ..super::filled::Asked::READ
     };
-    let found =
-        super::filled::fill(parsed, mm_per_unit, angles, body, asked, dec).and_then(|own| {
-            let solid = taken::unsided(&own.model, own.body, dec)?;
-            let solid = solid.at_home().0;
-            let sides = sides::settle(&solid, dec)?;
-            Ok(match other_halves(&own, &solid, &sides, dec)? {
-                Some(other) => other,
-                None => sides,
-            })
-        });
+    let mut laid = super::filled::Laid::default();
+    let own = super::filled::fill_on(parsed, mm_per_unit, angles, body, asked, &mut laid, dec);
+    if own.is_ok() {
+        parsed.laid().keep(&body.name, laid);
+    }
+    let found = own.and_then(|own| {
+        let solid = taken::unsided(&own.model, own.body, dec)?;
+        let solid = solid.at_home().0;
+        let sides = sides::settle(&solid, dec)?;
+        Ok(match other_halves(&own, &solid, &sides, dec)? {
+            Some(other) => other,
+            None => sides,
+        })
+    });
     match found {
         Ok(sides) => Ok(Some(sides)),
         Err(error) if super::native::control(&error) => Err(error),

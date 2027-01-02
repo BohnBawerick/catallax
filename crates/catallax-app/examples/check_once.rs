@@ -117,7 +117,7 @@ fn reopen(label: &str, bytes: &[u8], run: usize, counted: bool) {
             "work":work.map(|w| w.used),"exhausted":work.map(|w| w.exhausted),
             "read_work":opened.read_work_used(),
             "native_admission_work":opened.native_admission_work_used(),
-            "checked_upgrade_work":opened.checked_upgrade_work_used(),
+            "write_work":opened.write_work_used(),
             "bodies":bodies,"wall_ms":wall_ms,"load_before":before,"load_after":load()})
     );
 }

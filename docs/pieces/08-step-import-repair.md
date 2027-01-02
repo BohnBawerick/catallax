@@ -161,8 +161,11 @@ Before a repair is taken, every corner of the file is measured against the one t
 `tolerant::opened::open_step` ends when every body stands. It takes one way:
 
 1. **The reader** takes each body once, in binary64, and measures how far its edges and corners are from its faces. It costs a little for each edge, whatever the shape. It sews edges the file writes apart, tells a hollow from a second solid, and leaves out a face it cannot read or that is no part of a closed shell. `BodyOutcome::changes` lists each of these, and an application must tell its user of a face that was left out. A gap is never a question: it is stated as the tolerance of the body.
-2. **The exact build** takes the body as the reader holds it and [proves it](#how-a-solid-becomes-exact), where that takes little: 100,000 units of work and 1,000 more for each edge, and 500,000 for all bodies of a file, those with the fewest edges first. That is enough for most parts.
-3. **A body that is not exact** keeps what the reader measured. It can be shown, measured, edited and written like any other. A body the reader can make neither a solid nor a sheet of stays as its readable surfaces, with the reason.
+2. **Each body is written to the model** with what the reader measured. It can be shown, measured, edited and written. A body the reader can make neither a solid nor a sheet of stays as its readable surfaces, with the reason.
+
+That is all that opening does. Whether a body is exact is worked out when something that hangs on it is first asked: `OpenedStep::exact`, the tier, a gap, a weight, an edit, an export. `OpenedStep::solid`, which a view draws, asks for no proof.
+
+**The exact build** then takes every body of the file as the reader holds it and [proves it](#how-a-solid-becomes-exact), where that takes little: 100,000 units of work and 1,000 more for each edge, and 500,000 for all bodies of a file, those with the fewest edges first. That is enough for most parts. The work is the file's own: it does not hang on what the caller has left, and the caller is not charged for it. So every answer is the same whatever is asked first. A body that the reader could make nothing of is proved at once and apart from the others, because without a proof there is no solid.
 
 Running out of work costs a body its exactness, never the body. The file is parsed once.
 
@@ -170,7 +173,7 @@ Running out of work costs a body its exactness, never the body. The file is pars
 
 ### Proving a body exact
 
-`BodyOutcome::proof_left` says that a body is not exact only because its proof was not carried to its end. `OpenedStep::prove(index, dec)` carries it there, on the caller's own allowance, and on success `OpenedStep::exact` gives the model of the body. On a refusal the body stays as it was, and `checked_refusal` says why it is not exact. Where `proof_left` still holds after a refusal, a larger allowance may do it. The proof is the user's to ask for: no drawing, edit, measurement or export needs it.
+`BodyOutcome::proof_left` says that a body is not exact only because its proof was not carried to its end. `OpenedStep::prove(index, dec)` carries it there, on the caller's own allowance, and on success `OpenedStep::exact` gives the model of the body. On a refusal the body stays as it was, and `checked_refusal` says why it is not exact. Where `proof_left` still holds after a refusal, a larger allowance may do it. This larger proof is the user's to ask for: no drawing, edit, measurement or export needs it. `OpenedStep::unproved` gives the file with no body proved.
 
 `OpenedStep::saved_controls` names the bodies proved this way, and `tolerant::opened::reopen` proves them again. One that the allowance of the reopening does not reach stays within its tolerance.
 

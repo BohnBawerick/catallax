@@ -1937,46 +1937,62 @@ fn walks(
             let n = f.surface.foot(at, None).normal;
             if f.same { n } else { mul(n, -1.0) }
         };
-        let lost = || untraced("an edge of a face has no direction at its corner", at);
-        let mut on: Vec<V> = Vec::with_capacity(leave.len());
-        for l in &leave {
-            on.push(heading(solid, n, uses[*l], false, reach).ok_or_else(lost)?);
-        }
-        let mut taken = vec![false; leave.len()];
-        for a in arrive {
-            let back = heading(solid, n, uses[a], true, reach).ok_or_else(lost)?;
-            // The face lies from the way on, anticlockwise, to the way back.
-            let mut best: Option<(f64, usize)> = None;
-            let mut second = f64::INFINITY;
-            for (k, l) in leave.iter().enumerate() {
-                let mut wide = turn(n, on[k], back).rem_euclid(full);
-                if wide <= 1e-9 || wide >= full - 1e-9 {
-                    if !both_ways(solid, uses[a], uses[*l]) {
-                        return Err(untraced(
-                            "two boundaries of a face leave a corner along each other",
-                            at,
-                        ));
-                    }
-                    // A line travelled both ways is turned back along last.
-                    wide = full;
-                }
-                match best {
-                    Some((least, _)) if wide >= least => second = second.min(wide),
-                    _ => {
-                        second = best.map_or(second, |b| b.0);
-                        best = Some((wide, k));
-                    }
-                }
-            }
-            let (least, k) = best.expect("a corner with departures");
-            if second - least <= 1e-9 || taken[k] {
-                return Err(untraced(
+        let paired = |reach: f64| -> Result<Vec<(usize, usize)>, Refusal> {
+            let lost = || untraced("an edge of a face has no direction at its corner", at);
+            let along = || {
+                untraced(
                     "two boundaries of a face leave a corner along each other",
                     at,
-                ));
+                )
+            };
+            let mut on: Vec<V> = Vec::with_capacity(leave.len());
+            for l in &leave {
+                on.push(heading(solid, n, uses[*l], false, reach).ok_or_else(lost)?);
             }
-            taken[k] = true;
-            next[a] = Some(leave[k]);
+            let mut taken = vec![false; leave.len()];
+            let mut pairs = Vec::with_capacity(arrive.len());
+            for &a in &arrive {
+                let back = heading(solid, n, uses[a], true, reach).ok_or_else(lost)?;
+                // The face lies from the way on, anticlockwise, to the way back.
+                let mut best: Option<(f64, usize)> = None;
+                let mut second = f64::INFINITY;
+                for (k, l) in leave.iter().enumerate() {
+                    let mut wide = turn(n, on[k], back).rem_euclid(full);
+                    if wide <= 1e-9 || wide >= full - 1e-9 {
+                        if !both_ways(solid, uses[a], uses[*l]) {
+                            return Err(along());
+                        }
+                        // A line travelled both ways is turned back along last.
+                        wide = full;
+                    }
+                    match best {
+                        Some((least, _)) if wide >= least => second = second.min(wide),
+                        _ => {
+                            second = best.map_or(second, |b| b.0);
+                            best = Some((wide, k));
+                        }
+                    }
+                }
+                let (least, k) = best.expect("a corner with departures");
+                if second - least <= 1e-9 || taken[k] {
+                    return Err(along());
+                }
+                taken[k] = true;
+                pairs.push((a, leave[k]));
+            }
+            Ok(pairs)
+        };
+        // An edge that bends may cross another before the reach, and the two then stand the
+        // other way round there than at the corner. Where the reach tells no order, less
+        // of each edge is looked at.
+        let pairs = paired(reach).or_else(|first| {
+            [8.0, 64.0, 512.0]
+                .into_iter()
+                .find_map(|part| paired(reach / part).ok())
+                .ok_or(first)
+        })?;
+        for (a, l) in pairs {
+            next[a] = Some(l);
         }
     }
     let mut done = vec![false; uses.len()];

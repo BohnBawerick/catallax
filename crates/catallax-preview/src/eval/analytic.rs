@@ -2,6 +2,7 @@
 #![allow(dead_code)] // The mesher consumes this module in a separate lane.
 
 #[cfg(test)]
+use catallax_shapes::binary64::vector::dot;
 use catallax_shapes::{Point3, SplineSupport, Surface, Vector3};
 
 pub const WGSL: &str = include_str!("analytic.wgsl");
@@ -184,11 +185,6 @@ fn vector(v: &Vector3) -> D3 {
 #[cfg(test)]
 fn lane([x, y, z]: D3) -> [f64; 4] {
     [x, y, z, 0.0]
-}
-
-#[cfg(test)]
-fn dot(a: D3, b: D3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[cfg(test)]

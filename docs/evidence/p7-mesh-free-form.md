@@ -11,28 +11,30 @@
 5. **First fit.** Each piece gets one bicubic spline by least squares with a small weight on bending (Eilers and Marx, 1996). It reaches a little past its borders. Knots are added only where the error asks for them, down to the mesh's own noise. Where the mesh is so coarse that its triangles lie most of the tolerance inside the surface through its corners, the face runs halfway between the two.
 6. **Edges.** The first fits say where the edges are. A sharp edge is where two faces cross. A smooth one is a calm line halfway between them. Where neither is clear, the mesh's own line serves.
 7. **Second fit.** Every face is fitted again through its edges, and along the smooth ones with the normal that both sides share. What the edges ask for fades out over a few triangles (Shepard's method with slopes; Franke and Nielson, 1980).
-8. **Checks.** Every face is measured against the mesh in each of its spans, no edges of a face may cross, and the STEP file goes through the ordinary importer. It takes no gap over 0.01 mm. The opened solid is then weighed. One that does not weigh what the mesh does, or whose inside is not sure, is not handed out. A piece that fails is cut in two, up to six times. After that the piece alone stays flat, and the reason is given.
+8. **Checks.** The distance between a face and the mesh is measured both ways, in each span of the face. A point of the mesh can be near the side of a bulge whose top is far from the mesh. From the farthest places the search goes on uphill, so the stated distance is not just that of the points picked. Every edge is followed along the way it is written too. No edges of a face may cross, and the STEP file goes through the ordinary importer. It takes no gap over 0.01 mm. The opened solid is then weighed. One that does not weigh what the mesh does, or whose inside is not sure, is not handed out. A piece that fails is cut in two, up to six times. After that the piece alone stays flat, and the reason is given.
 
-A part that simple faces say nearly all of keeps them: spline faces may add to that solid and take no simple face from it.
+Where the simple faces alone make a solid that says more than half of the mesh, spline faces may only add to it. They take no simple face from it, and the solid has to come as near to the mesh as that one does. So a small sculpted bump on a drilled plate, drawn at 0.01 mm, keeps its flat facets: they are nearer to the mesh than any smooth face.
+
+A mesh that cannot become a solid is given up early: when an area would take more than 100 pieces, when more than 40 % of many faces fail at once, or after 12 rounds. None of some 150 meshes that became solids came near these limits. They took at most 8 rounds and 32 spline faces, and at most 35 % failed at once.
 
 ## Parts with a known shape
 
-Each part was built from a recipe, meshed at 0.01 mm and fitted at 0.05 mm. "Noise" moves each vertex by up to 0.005 mm along each axis. "Off" is the largest distance of the vertices of a mesh five times as fine from the fitted faces. Times are from the shared build station with six parts at once.
+Each part was built from a recipe, meshed at 0.01 mm and fitted at 0.05 mm. "Noise" moves each vertex by up to 0.005 mm along each axis. "Off" is the largest distance of the vertices of a mesh five times as fine from the fitted faces. Times are from the shared build station with four parts at once.
 
 | Part | Triangles | Noise | Simple faces | Spline faces | Off (mm) | Volume (mm³) | True volume (mm³) | Time (s) |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Mouse shell | 25,734 | no | 1 | 4 | 0.021 | 143,153.4 | 143,154.2 | 8 |
-| | | yes | 1 | 4 | 0.020 | 143,153.7 | | 12 |
-| Grip | 30,824 | no | 1 | 4 | 0.038 | 98,192.4 | 98,195.1 | 11 |
-| | | yes | 1 | 4 | 0.024 | 98,194.2 | | 17 |
-| Bottle | 48,324 | no | 2 | 4 | 0.027 | 714,353.3 | 714,355.4 | 18 |
-| | | yes | 2 | 6 | 0.033 | 714,352.2 | | 30 |
-| Three-way joint | 48,926 | no | 2 | 8 | 0.016 | 147,519.7 | 147,520.5 | 12 |
-| | | yes | 1 | 8 | 0.027 | 147,519.6 | | 21 |
-| Saddle | 26,934 | no | 1 | 4 | 0.027 | 133,407.6 | 133,409.3 | 7 |
-| | | yes | 1 | 4 | 0.035 | 133,407.6 | | 15 |
-| Cast bracket | 39,536 | no | 11 | 5 | 0.022 | 300,112.8 | 300,114.0 | 15 |
-| | | yes | 10 | 5 | 0.035 | 300,113.3 | | 19 |
+| Mouse shell | 25,734 | no | 1 | 4 | 0.021 | 143,153.4 | 143,154.2 | 5 |
+| | | yes | 1 | 4 | 0.020 | 143,153.7 | | 8 |
+| Grip | 30,824 | no | 1 | 4 | 0.038 | 98,192.4 | 98,195.1 | 7 |
+| | | yes | 1 | 4 | 0.024 | 98,194.2 | | 12 |
+| Bottle | 48,324 | no | 2 | 4 | 0.027 | 714,353.3 | 714,355.4 | 11 |
+| | | yes | 2 | 6 | 0.033 | 714,352.2 | | 23 |
+| Three-way joint | 48,926 | no | 2 | 8 | 0.016 | 147,519.7 | 147,520.5 | 9 |
+| | | yes | 1 | 8 | 0.027 | 147,519.6 | | 16 |
+| Saddle | 26,934 | no | 1 | 4 | 0.027 | 133,407.6 | 133,409.3 | 6 |
+| | | yes | 1 | 4 | 0.035 | 133,407.6 | | 9 |
+| Cast bracket | 39,536 | no | 11 | 5 | 0.022 | 300,112.8 | 300,114.0 | 10 |
+| | | yes | 10 | 5 | 0.035 | 300,113.3 | | 13 |
 
 The bracket is the joint on a flat plate with a drilled round boss. Its plate, boss and bore come back as eight planes and two cylinders. Without noise the joint and the bracket each have one small sphere in their skin that fits there by chance.
 
@@ -42,15 +44,23 @@ A 1 or 2 mm round along the whole rim of the foot crosses the smooth edges that 
 
 OpenCASCADE 8.0.1.1 read all twelve files as one valid closed solid each (`BRepCheck_Analyzer`) that does not run through itself, with the volumes above to 0.1 mm³.
 
-The mouse shell with 185,554 triangles took 38 s on the station and came within 0.010 mm with 4 spline faces. Asked to stop after 1, 5 and 20 s, the call came back within 0.7 s.
+The mouse shell with 185,554 triangles took 23 s on the station and came within 0.010 mm with 4 spline faces. Asked to stop after 1, 5 and 20 s, the call came back within 0.7 s.
 
 ## Parts as other programs mesh them
 
 110 meshes of parts with a known shape were fitted at 0.05 mm: turned, extruded, lofted and sculpted ones, drawn finely and coarsely, with noise and without, by OpenCASCADE and by simple scripts. 99 became solids with no flat facet left. 3 more became solids with some areas flat, 7 stayed flat and one was refused because its mesh crosses itself. OpenCASCADE found all 102 solids valid and none that runs through itself, and no point of a solid was more than 0.05 mm from its mesh.
 
-The seven that stayed flat are four meshes of a knotted tube, a coarse ellipsoid, and a noisy spoon and superellipsoid. Each would have had more than 2,000 faces. On the knots and the ellipsoid the triangles lie nearly the whole tolerance off the surface they were drawn from.
+For 199 solids, these, the machined ones below and 34 fits of four asteroids at 0.7 to 3 mm, the stated distance was compared with one measured apart from the fit: OpenCASCADE laid up to 150,000 points on each and their distance from the mesh was taken. None was farther than stated and none past its tolerance.
 
-Of 74 meshes of machined parts from public STEP files, 72 give the file they gave before there were spline faces, byte for byte. One more keeps the same faces, and one that was flat throughout now has five cylinders and nine planes. Reading all 74 takes 42 s where it took 38 s. What costs more is the try on parts that stay flat, up to 2.5 times as long.
+The seven that stayed flat are four meshes of a knotted tube, a coarse ellipsoid, and a noisy spoon and superellipsoid. Their free-form faces do not come to fit together, or would be more than 2,000 with the flat rest. On the knots and the ellipsoid the triangles lie nearly the whole tolerance off the surface they were drawn from.
+
+Of 84 meshes of machined parts from public STEP files, 80 give the file they gave before there were spline faces, byte for byte. Of the other four:
+
+- One that was flat throughout has five cylinders and nine planes.
+- Two keep all their simple faces. Spline faces take the place of more than 400 flat facets in each, and the solid is as near to the mesh and nearer to the true volume.
+- One has the same faces, but an edge no longer runs 0.19 mm past its corner and back.
+
+Reading all 84 takes 51.1 s on one thread where it took 50.0 s. Meshes that stay flat cost more, up to 1.8 times as long.
 
 ## Measured and sculpted meshes
 
@@ -58,13 +68,13 @@ These come from public collections. They are not in the repository. Each was sca
 
 | Mesh | Triangles | Result at 1 mm | Result at 2 mm |
 | --- | ---: | --- | --- |
-| Asteroid Geographos | 16,380 | 9 spline faces, 0.73 mm, volume +0.13 % | 11, 0.79 mm, +0.12 % |
-| Asteroid Toutatis | 12,796 | 10, 0.80 mm, +0.14 % | 8, 0.87 mm, +0.14 % |
-| Asteroid Kleopatra | 4,092 | 12, 0.79 mm, +1.6 % | 8, 1.12 mm, +0.36 % |
+| Asteroid Geographos | 16,380 | 9 spline faces, 0.78 mm, volume +0.13 % | 11, 0.80 mm, +0.12 % |
+| Asteroid Toutatis | 12,796 | 10, 0.83 mm, +0.14 % | 8, 1.15 mm, +0.14 % |
+| Asteroid Kleopatra | 4,092 | 12, 0.80 mm, +1.6 % | 8, 1.12 mm, +0.36 % |
 | Asteroid Mithra | 5,996 | flat | 8, 1.85 mm, +0.40 % |
 | Asteroids Golevka, 1996 HW1 | 2,780 and 4,092 | flat | flat |
-| Asteroid Bennu | 49,152 | flat, out of work after 40 s | flat after 36 s |
-| Asteroid Eros, one half | 104,334 | flat after 52 s | flat after 50 s |
+| Asteroid Bennu | 49,152 | flat after 19 s | flat after 17 s |
+| Asteroid Eros, one half | 104,334 | flat after 26 s | flat after 25 s |
 | Asteroid Itokawa, one half | 100,230 | refused: the mesh crosses itself | the same |
 | Spot, a sculpted cow | 5,856 | flat | flat |
 
@@ -80,7 +90,7 @@ Sources: the asteroids are from [NASA 3D Resources](https://github.com/nasa/NASA
 - The tolerance has to be above half the chord error of the mesh, and comes out with few faces only well above it. A turned part drawn at 0.05 mm stayed flat at 0.05 mm and became nine faces at 0.1 mm.
 - What stays flat beside a smooth face keeps the mesh's own straight edges. Many such spots can still add up to more than the 2,000 faces a fitted solid may have, and then all of it stays flat.
 - The faces do not meet quite smoothly. OpenCASCADE compared their normals along every smooth edge. In the twelve parts of known shape the median turn is at most 0.03 degrees. The largest is 0.5, but for one place of 5 degrees in the noisy bracket. In the seven solids from scans the median is 0.2 to 0.4 degrees and 1 point in 20 turns by more than 3 to 14. Single places turn by 17 to 58 degrees, so a scan can show a crease there.
-- A mesh that stays flat can cost the most time, as its areas are cut and tried again. A knotted tube of 26,936 triangles took 112 s on one thread before it was given up.
+- A mesh that stays flat takes longer than it did without spline faces. An armadillo scan of 99,976 triangles took 5.9 s instead of 2.8 at 2 mm and 14.6 s instead of 3.6 at 1 mm.
 - Where knots go depends on small differences, so the number of faces changes with the last digits of a mesh.
 - A mesh of more than 200,000 triangles is refused by the mesh reader.
 

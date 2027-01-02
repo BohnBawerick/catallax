@@ -204,6 +204,22 @@ impl<'a> Shape<'a> {
             .fold(0.0, f64::max)
     }
 
+    /// The distances of that grid, each with its shares of the triangle's first two sides.
+    pub fn triangle_peak(
+        &self,
+        t: u32,
+        surface: &FittedSurface,
+        mut see: impl FnMut(f64, [f64; 2]),
+    ) {
+        let shares = (0..=SAMPLES).flat_map(|i| (0..=SAMPLES - i).map(move |j| [i, j]));
+        for (p, at) in self.grid(t).zip(shares) {
+            see(
+                surface.distance(p).abs(),
+                at.map(|k| k as f64 / SAMPLES as f64),
+            );
+        }
+    }
+
     /// The grid of points on the triangle at which it is measured.
     pub fn grid(&self, t: u32) -> impl Iterator<Item = V> {
         let [a, b, c] = self.corners(t);

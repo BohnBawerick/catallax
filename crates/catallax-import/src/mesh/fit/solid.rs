@@ -786,7 +786,7 @@ impl Solid {
             match edge.curve {
                 Curve::Traced => {}
                 Curve::Line { .. } => {
-                    let moved = |v: u32, p: V| p != shape.points[v as usize];
+                    let moved = |v: u32, p: V| norm(sub(p, shape.points[v as usize])) > 0.0;
                     if moved(edge.ends[0], from) || moved(edge.ends[1], to) {
                         [from, to]
                             .into_iter()

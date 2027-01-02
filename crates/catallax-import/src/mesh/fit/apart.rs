@@ -88,6 +88,20 @@ impl Peaks {
     }
 }
 
+impl Peaks {
+    /// The highest top that the distances of points of the mesh lead to.
+    fn highest(self, shape: &Shape, off: impl Fn(V, f64) -> f64) -> f64 {
+        let most = self.most;
+        let tops = self.tops(shape).into_iter().map(|(far, t, at)| {
+            let corners = shape.corners(t);
+            uphill((far, at), 0.25, |[s, r]| {
+                (s >= 0.0 && r >= 0.0 && s + r <= 1.0).then(|| off(on(corners, [s, r]), 0.0))
+            })
+        });
+        tops.fold(most, f64::max)
+    }
+}
+
 /// The highest value that steps of up to `side` lead to from a place.
 fn uphill(
     (mut best, mut at): (f64, [f64; 2]),
@@ -128,11 +142,12 @@ fn uphill(
 pub(super) fn apart(shape: &Shape, tree: &Bvh, region: &Region) -> f64 {
     let FittedSurface::FreeForm(face) = &region.surface else {
         // The nearest points of these run over the whole face as a point runs over the mesh.
-        return region
-            .triangles
-            .iter()
-            .map(|&t| shape.triangle_deviation(t, &region.surface))
-            .fold(0.0, f64::max);
+        let mut peaks = Peaks::default();
+        for &t in &region.triangles {
+            shape.triangle_peak(t, &region.surface, |off, at| peaks.see(off, t, at));
+        }
+        let off = |p: V, _| region.surface.distance(p).abs();
+        return peaks.highest(shape, off);
     };
     let out = from_mesh(shape, &region.triangles, face);
     out.max(from_face(shape, tree, &region.triangles, face, out))
@@ -172,14 +187,7 @@ fn from_mesh(shape: &Shape, triangles: &[u32], face: &FreeFormSurface) -> f64 {
             }
         }
     }
-    let most = peaks.most;
-    let tops = peaks.tops(shape).into_iter().map(|(off, t, at)| {
-        let corners = shape.corners(t);
-        uphill((off, at), 0.25, |[s, r]| {
-            (s >= 0.0 && r >= 0.0 && s + r <= 1.0).then(|| face.away(on(corners, [s, r]), 0.0))
-        })
-    });
-    tops.fold(most, f64::max)
+    peaks.highest(shape, |p, least| face.away(p, least))
 }
 
 /// Whether a place lies in a triangle of the plane or on its border.

@@ -1614,3 +1614,37 @@ fn the_tangent_of_a_spline_that_stands_still_is_the_way_it_goes() {
     let way = curve.tangent(0.5).unwrap();
     assert!(length(sub(way, scaled(d, 1.0 / length(d)))) < 1e-15);
 }
+
+/// A surface whose slope stands still along a border without being a pole
+/// there: the wave `(s, sin 6 s, v)` with `s = u * u`, as the cusp of an
+/// offset surface is. The point (-0.5, 0, 0.3) is nearest the border `u = 0`,
+/// half a millimetre off, and the wave has farther places where the distance
+/// also turns. Steps that start at the border stay there.
+#[test]
+fn steps_from_a_border_where_the_slope_stands_still_do_not_end_farther_off() {
+    let jet = |[u, v]: Uv| {
+        let s = u * u;
+        let (sine, cosine) = (6.0 * s).sin_cos();
+        Some(Jet {
+            p: [s, sine, v],
+            d: [[2.0 * u, 12.0 * u * cosine, 0.0], [0.0, 0.0, 1.0]],
+            dd: [
+                [2.0, 12.0 * cosine - 144.0 * s * sine, 0.0],
+                [0.0; 3],
+                [0.0; 3],
+            ],
+        })
+    };
+    let target = [-0.5, 0.0, 0.3];
+    let limits = [Some([0.0, 1.2]), Some([-1.0, 1.0])];
+    let found = climb(jet, target, [0.0, 0.3], limits, [false; 2], 1e-12).unwrap();
+    assert_eq!(found.uv, [0.0, 0.3]);
+    assert!(
+        (found.gap - 0.5).abs() < 1e-15 && found.settled,
+        "{found:?}"
+    );
+    // From the middle of the wave the steps still come down to a place where
+    // the distance turns, as before.
+    let found = climb(jet, target, [0.6, 0.0], limits, [false; 2], 1e-12).unwrap();
+    assert!(found.settled && found.gap < length(sub(target, jet([0.6, 0.0]).unwrap().p)));
+}

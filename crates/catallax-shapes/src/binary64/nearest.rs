@@ -170,6 +170,12 @@ pub fn climb(
                 let mut next = uv;
                 next[i] = low + (high - low) * (k as f64 + 0.5) / ANGLES as f64;
                 let there = jet(next)?;
+                // A pole is one point under every angle. Where a slope only
+                // stands still, as at the cusp of an offset, another value is
+                // another place, and a farther one leads away from the foot.
+                if length(sub(target, there.p)) > gap + stop {
+                    continue;
+                }
                 let after = pulls(next, &there);
                 if after.2 > least {
                     least = after.2;

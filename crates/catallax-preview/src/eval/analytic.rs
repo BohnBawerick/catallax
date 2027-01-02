@@ -2,7 +2,7 @@
 #![allow(dead_code)] // The mesher consumes this module in a separate lane.
 
 #[cfg(test)]
-use catallax_shapes::binary64::vector::dot;
+use catallax_shapes::binary64::vector::{cross, dot};
 #[cfg(test)]
 use catallax_shapes::{Point3, SplineSupport, Surface, Vector3};
 
@@ -186,11 +186,6 @@ fn vector(v: &Vector3) -> D3 {
 #[cfg(test)]
 fn lane([x, y, z]: D3) -> [f64; 4] {
     [x, y, z, 0.0]
-}
-
-#[cfg(test)]
-fn cross([x, y, z]: D3, [a, b, c]: D3) -> D3 {
-    [y * c - z * b, z * a - x * c, x * b - y * a]
 }
 
 #[cfg(test)]

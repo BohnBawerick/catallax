@@ -474,13 +474,30 @@ impl PlainCurve {
     /// The span `t` lies in, counted as the native charts are.
     pub(super) fn chart(&self, t: f64) -> usize {
         match &self.form {
-            CurveForm::Spline(strand) => {
-                let t = rules::over_the_start(strand.domain(), t);
-                strand.net().axis(0).place(t)
-            }
+            CurveForm::Spline(strand) => strand.net().axis(0).place(self.within(t)),
             CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.chart(t),
-            CurveForm::Pieces(parts) => pieces::piece_chart(parts, pieces::inside(parts, t)),
+            CurveForm::Pieces(parts) => pieces::piece_chart(parts, self.within(t)),
             _ => 0,
+        }
+    }
+    /// A parameter of a spline or of a composite that is past an end: the one that names the
+    /// same place where the curve closes, and that end where it does not. A surface turned
+    /// from an open curve has its far border a long way off, and a parameter that only a
+    /// search's error put past the near one must not land there.
+    fn within(&self, t: f64) -> f64 {
+        let [low, high] = match &self.form {
+            CurveForm::Spline(strand) => strand.domain(),
+            CurveForm::Pieces(parts) => [0.0, parts.last().map_or(0.0, |(_, on)| on.whole[1])],
+            _ => return t,
+        };
+        if (low..=high).contains(&t) {
+            return t;
+        }
+        let [from, to] = [low, high].map(|end| self.jet(end).p);
+        if norm(sub(from, to)) <= NEAR_MM {
+            rules::over_the_start([low, high], t)
+        } else {
+            rules::held(t, [low, high])
         }
     }
     /// The point and derivative at `t`, once paid for.
@@ -511,12 +528,10 @@ impl PlainCurve {
                     scale(direction(frame, second), rate * rate),
                 )
             }
-            CurveForm::Spline(strand) => {
-                strand.jet(rules::over_the_start(strand.domain(), t), AT_KNOT)
-            }
+            CurveForm::Spline(strand) => strand.jet(self.within(t), AT_KNOT),
             CurveForm::Moved(curve, motion) => motion.jet(curve.jet(t)),
             CurveForm::Pieces(parts) => {
-                let t = pieces::inside(parts, t);
+                let t = self.within(t);
                 let (curve, on) = &parts[pieces::part(parts, t)];
                 let (jet, rate) = (curve.jet(on.own(t)), on.slope());
                 along(jet.p, scale(jet.d[0], rate), scale(jet.dd[0], rate * rate))
@@ -1870,6 +1885,26 @@ impl<'a> PlainReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn arc_of(controls: [[f64; 2]; 3]) -> PlainCurve {
+        let net = controls.map(|[x, y]| [x, y, 0.0, 1.0]).to_vec();
+        let strand = Strand::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], net).unwrap();
+        PlainCurve::new(CurveForm::Spline(strand), 1.0, 8.0)
+    }
+
+    #[test]
+    fn a_parameter_past_an_end_goes_round_only_where_the_curve_closes() {
+        let mut meter = Meter::default();
+        let open = arc_of([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]);
+        assert_eq!(open.point(-1e-7, &mut meter).0, [0.0; 3]);
+        assert_eq!(open.point(1.0 + 1e-7, &mut meter).0, [1.0, 1.0, 0.0]);
+        let closed = arc_of([[0.0, 0.0], [4.0, 4.0], [0.0, 0.0]]);
+        // A quarter past the end is the place a quarter past the start.
+        assert_eq!(
+            closed.point(1.25, &mut meter).0,
+            closed.point(0.25, &mut meter).0
+        );
+    }
 
     /// Every form this reader has, on tilted placements and in inches and
     /// degrees, so that a parameter in the wrong unit shows. One placement

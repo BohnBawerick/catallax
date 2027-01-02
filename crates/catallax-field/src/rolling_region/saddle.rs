@@ -44,6 +44,7 @@ use super::revolved::{angle, basis_of, chord_cube, hull_points, root};
 use super::{BITS, gap, interval, nearest_station, q};
 use crate::geometry::{enclose, sign};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
+use catallax_shapes::binary64::vector::{add as add3, dot as dot3, sub as sub3};
 use catallax_shapes::{Isometry, Point3, Vector3};
 
 /// The support paired with the parametrizing cylinder.
@@ -930,17 +931,8 @@ impl Saddle {
     }
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
 fn scale3(t: f64, a: [f64; 3]) -> [f64; 3] {
     [t * a[0], t * a[1], t * a[2]]
-}
-fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 /// A [`Saddle`] in binary64.

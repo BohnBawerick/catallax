@@ -54,6 +54,7 @@
 use super::*;
 use crate::{gyroid::Gyroid, lattice::Lattice};
 use catallax_shapes::Surface;
+use catallax_shapes::binary64::vector::{V, add, cross, dot, length, scaled as mul, sub};
 use std::collections::HashMap;
 
 mod atom;
@@ -63,33 +64,9 @@ mod region;
 use atom::{Atom, Shape};
 use region::{Region, Repeat, Slab, Tree};
 
-type V = [f64; 3];
 type Cube = [i32; 3];
 type Fine = [i64; 3];
 type Cubes = std::collections::HashSet<Cube>;
-
-fn add(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn mul(a: V, s: f64) -> V {
-    a.map(|x| x * s)
-}
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn length(a: V) -> f64 {
-    dot(a, a).sqrt()
-}
 
 /// The least share of an edge between a crossing and a grid vertex, about.
 const CLEAR: f64 = 1.0 / 128.0;

@@ -11,12 +11,11 @@
 
 use catallax_features::hole::HoleTool;
 use catallax_numbers::{Rational, Refusal};
+use catallax_shapes::binary64::vector::{V, along, divided_by_length as unit, dot};
 use catallax_shapes::{Plane, Surface};
 
 use super::{BooleanKind, Face, Instruction, Plan};
 use crate::metric::Deterministic;
-
-type V = [f64; 3];
 
 /// A place is written to three or four decimals: this near, in millimetres, two
 /// are one.
@@ -26,16 +25,6 @@ const ON: f64 = 1e-6;
 /// How many directions round the axis are asked.
 const AROUND: usize = 16;
 
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn along(a: V, b: V, s: f64) -> V {
-    std::array::from_fn(|i| a[i] + b[i] * s)
-}
-fn unit(a: V) -> V {
-    let length = dot(a, a).sqrt();
-    a.map(|x| x / length)
-}
 fn point(p: &catallax_shapes::Point3) -> V {
     [&p.x, &p.y, &p.z].map(|x| x.approx().mid())
 }

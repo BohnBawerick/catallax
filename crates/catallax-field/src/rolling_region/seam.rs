@@ -55,6 +55,7 @@ use super::path::{Cover, Frame, Path};
 use super::{BITS, STATION, interval, nearest_station, q};
 use crate::geometry::{enclose, sign};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
+use catallax_shapes::binary64::vector::{dot as dot3, sub as sub3};
 use catallax_shapes::{Isometry, Point3, Vector3};
 
 /// The ball path over a mitre of two equal rounds: a quarter of the ellipse
@@ -298,13 +299,6 @@ impl Seam {
             (nearest - r).abs().max(f64::MIN_POSITIVE)
         }
     }
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// A [`Seam`] in binary64.

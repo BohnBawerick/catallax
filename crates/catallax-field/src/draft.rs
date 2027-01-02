@@ -13,6 +13,7 @@ use catallax_features::draft::{
 };
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{FaceRef, Origin, StepId};
+use catallax_shapes::binary64::vector::sub;
 use catallax_shapes::{Cone, Cylinder, Isometry, Plane, Point3, RPoint3, Surface, Vector3};
 use std::collections::BTreeSet;
 
@@ -127,9 +128,6 @@ fn point(p: &Point3) -> [f64; 3] {
 }
 fn vector(v: &Vector3) -> [f64; 3] {
     [v.x.to_f64(), v.y.to_f64(), v.z.to_f64()]
-}
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i] - b[i])
 }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]

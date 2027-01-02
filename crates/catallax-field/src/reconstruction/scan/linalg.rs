@@ -2,42 +2,11 @@
 //! runs in a fixed order, so equal input gives equal bits.
 
 use catallax_numbers::{Decider, Refusal};
+pub(super) use catallax_shapes::binary64::vector::{
+    add, cross, dot, length as norm, scaled as scale, sub, unit,
+};
 
 pub(super) type V3 = [f64; 3];
-
-pub(super) fn sub(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-pub(super) fn add(a: V3, b: V3) -> V3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-pub(super) fn scale(a: V3, s: f64) -> V3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-pub(super) fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(super) fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-pub(super) fn norm(a: V3) -> f64 {
-    dot(a, a).sqrt()
-}
-
-/// `a` scaled to unit length; `None` for a zero or nonfinite vector.
-pub(super) fn unit(a: V3) -> Option<V3> {
-    let n = norm(a);
-    (n > 0.0 && n.is_finite()).then(|| scale(a, 1.0 / n))
-}
 
 /// The sign that makes the largest component of a direction positive, so a
 /// line's direction has one spelling. Ties go to the lowest axis.

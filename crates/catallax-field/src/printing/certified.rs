@@ -5,6 +5,7 @@
 //! Mesh-to-surface coverage places every triangle patch between an inside box
 //! and an outside box, translated by a vector whose Euclidean length is at most the bound.
 use super::*;
+use catallax_shapes::binary64::vector::{dot, sub};
 mod refined;
 mod separation;
 
@@ -12,12 +13,6 @@ type Point = [f64; 3];
 type Triangle = [Point; 3];
 fn point(v: f64) -> Interval {
     Interval::point(v).unwrap()
-}
-fn sub(a: Point, b: Point) -> Point {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn dot(a: Point, b: Point) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
 }
 fn triangle(mesh: &Mesh, id: usize) -> Triangle {
     mesh.triangles[id].map(|v| mesh.positions[v].map(f64::from))

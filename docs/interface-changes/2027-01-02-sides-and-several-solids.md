@@ -14,7 +14,8 @@ A file can declare a `SHELL_BASED_SURFACE_MODEL` whose shell closes. Its tier wa
 already, and the body in the model (`OpenedStep::solid`) was a surface. Now that body is a
 solid too. `Declaration::declared_solid` still says what the file calls it, so an
 application can tell its user: "the file calls this a surface; it is closed, so it is shown
-as a solid".
+as a solid". A closed skin too large to be looked at when the file is opened stays a surface in
+the model, as its faces may all look into it. Its weight is given all the same.
 
 ## Several solids in one part
 
@@ -23,7 +24,8 @@ finished STEP files into one file with one product that has all their solids. Ea
 stands where its own file has it and has the name that is given. The files may be exact ones
 of `write_step` and ones within a tolerance, such as `Published::bytes`, side by side. The
 joined file states the widest tolerance of them. Opened again, every solid is a body of the
-file with its name, and all have one product.
+file with its name, and all have one product. Names may have any letters: they are written as
+Part 21 has them and read back the same.
 
 Refusals: `step.join-nothing`, `step.join-source`, `step.join-not-one-part` (an assembly, or
 a file without a product), `step.join-units`, `step.join-notes` (datums in more than one of

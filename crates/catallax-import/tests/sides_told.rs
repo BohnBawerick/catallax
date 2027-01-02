@@ -196,10 +196,14 @@ fn a_hole_of_no_width_on_the_border_puts_no_side_in_doubt() {
         let before = before.replace(top, &own);
         let opened = open(&format!("{before}CLOSED_SHELL('',(#9034,{shell}"));
         assert_eq!(opened.unsure_side(0), None);
-        assert_eq!(
-            opened.turned_faces(0).len(),
-            usize::from(mark == ".F."),
-            "{mark}"
+        // The face that fills the hole has no area, and goes with the top.
+        let turned = opened.turned_faces(0);
+        let top = turned.iter().any(|turned| turned.face == id);
+        assert_eq!(top, mark == ".F.", "{turned:?}");
+        assert!(
+            turned
+                .iter()
+                .all(|own| own.face == id || own.face == "#9034")
         );
         let dec = &mut Decider::default();
         let (weight, _) = weigh_opened(&opened, 0, 1e-6, dec).unwrap();

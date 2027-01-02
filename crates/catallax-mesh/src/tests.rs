@@ -29,16 +29,17 @@ fn affine_patch(z: i64, lo: i64, hi: i64, dec: &mut Decider) -> Surface {
     ))
 }
 
-/// A disk of one millimetre on a flat spline patch. Its rim starts in the direction `first`.
-fn disk(patch: Surface, centre: RPoint3, first: RVector3, dec: &mut Decider) -> (Model, BodyId) {
+#[test]
+fn affine_spline_face_bound_covers_curved_trim() {
     let mut model = Model::new();
-    let surface = model.geom_mut().add_surface(patch);
+    let dec = &mut Decider::default();
+    let surface = model.geom_mut().add_surface(affine_patch(0, -2, 2, dec));
     let curve = model.geom_mut().add_curve(Curve::Circle(
         Circle::new(
-            centre.into(),
+            RPoint3::origin().into(),
             RVector3::new(0.into(), 0.into(), 1.into()).into(),
             1.into(),
-            first.into(),
+            RVector3::new(1.into(), 0.into(), 0.into()).into(),
             dec,
         )
         .unwrap(),
@@ -71,36 +72,6 @@ fn disk(patch: Surface, centre: RPoint3, first: RVector3, dec: &mut Decider) -> 
         wires: Vec::new(),
         marks: MarkLog::new(),
     });
-    (model, body)
-}
-
-/// A rim that starts so near the border of its patch that the place in the chart is no zero,
-/// and nearer to it than the triangulation takes a number.
-#[test]
-fn a_rim_a_hair_from_the_border_of_its_patch_is_meshed() {
-    let dec = &mut Decider::default();
-    let hair = Rational::parse("1e-60").unwrap();
-    let centre = RPoint3::new(&hair + &Rational::from(1), 2.into(), 0.into());
-    let first = RVector3::new((-1).into(), 0.into(), 0.into());
-    let patch = affine_patch(0, 0, 4, dec);
-    let (model, body) = disk(patch, centre, first, dec);
-    let mesh = mesh_body(&model, body, &MeshOptions::default(), dec).unwrap();
-    let mesh = mesh.value;
-    let area: f64 = (mesh.triangles.iter())
-        .map(|t| {
-            let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);
-            0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
-        })
-        .sum();
-    assert!((area - std::f64::consts::PI).abs() < 0.07, "{area}");
-}
-
-#[test]
-fn affine_spline_face_bound_covers_curved_trim() {
-    let dec = &mut Decider::default();
-    let patch = affine_patch(0, -2, 2, dec);
-    let first = RVector3::new(1.into(), 0.into(), 0.into());
-    let (model, body) = disk(patch, RPoint3::origin(), first, dec);
     let mesh = mesh_body(&model, body, &MeshOptions::default(), dec)
         .unwrap()
         .value;

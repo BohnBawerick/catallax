@@ -17,6 +17,7 @@ use catallax_shapes::{
 use std::sync::Arc;
 
 mod circle_patch;
+mod shared_axis;
 mod spline_patch;
 
 #[derive(Clone, Copy)]
@@ -1699,6 +1700,10 @@ fn intersect_with(
     } else if let Some((origin, direction, torus)) = plane_torus_line(geom, c, s, dec)? {
         let equation = geom.implicit(torus).expect("a torus has an equation");
         algebraic_line(&origin, &direction, geom.surface(torus), equation, dec)?
+    } else if matches!(form, CurveForm::Branch)
+        && let Some(solutions) = shared_axis::meetings(geom, c, s, dec)?
+    {
+        solutions
     } else {
         let equations = carrier_equations(geom, c, &form, plan.as_deref(), dec)?;
         solve::intersections(&equations, implicit, dec)?

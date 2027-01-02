@@ -6,8 +6,8 @@
 //! clipped by disks. Green's theorem integrates its complete line/arc boundary.
 
 use super::{
-    Accuracy, Contribution, Options, PAIRS, Properties, RationalBox, Totals, axis_block, failure,
-    graph, q, reached, valid,
+    Accuracy, Contribution, Options, PAIRS, Properties, Totals, axis_block, failure, graph, q,
+    reached, valid,
 };
 use crate::{Instruction, Plan, geometry::Leaf, metric::Kind};
 use catallax_numbers::{Ball, Decider, Rational, Refusal};

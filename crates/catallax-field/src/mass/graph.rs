@@ -21,8 +21,7 @@
 //! contribution never widens the totals.
 
 use super::{
-    Accuracy, Cell, Contribution, Options, Properties, RationalBox, Totals, axis_block, failure, q,
-    reached,
+    Accuracy, Cell, Contribution, Options, Properties, Totals, axis_block, failure, q, reached,
 };
 use crate::{
     Instruction, Plan, geometry,

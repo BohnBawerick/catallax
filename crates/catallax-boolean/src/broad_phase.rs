@@ -1,5 +1,7 @@
 //! Conservative sweep-and-prune; unknown bounds always reach the narrow phase.
 
+#[cfg(test)]
+use catallax_numbers::Rational;
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::RationalBox;
 

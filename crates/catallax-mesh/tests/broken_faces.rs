@@ -1,5 +1,6 @@
 //! A surface body opens without the faces no one can read: one on an edge that does
-//! not close, and a speck shorter than any gap that is closed.
+//! not close, a speck shorter than any gap that is closed, and one on an edge that
+//! the file writes with no curve and no sense.
 #[path = "common/drawing.rs"]
 mod drawing;
 
@@ -12,7 +13,7 @@ fn a_surface_body_opens_without_its_broken_faces() {
     let opened = drawing::unproved(include_bytes!(
         "fixtures/sheet-with-a-broken-face-and-a-speck.step"
     ));
-    let left: Vec<&str> = opened.bodies()[0]
+    let mut left: Vec<&str> = opened.bodies()[0]
         .changes()
         .iter()
         .filter_map(|change| match change {
@@ -22,7 +23,8 @@ fn a_surface_body_opens_without_its_broken_faces() {
         .flatten()
         .map(|face| face.face.as_str())
         .collect();
-    assert_eq!(left, ["#48", "#63"]);
+    left.sort_unstable();
+    assert_eq!(left, ["#48", "#63", "#68"]);
     let preview = drawing::of_opened(
         &opened,
         0,

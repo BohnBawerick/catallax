@@ -504,6 +504,10 @@ impl<'a> Cursor<'a> {
     fn param(&mut self) -> Result<Param, ImportRefusal> {
         self.skip_space();
         match self.peek() {
+            // A value that a writer left out between two commas, or before the
+            // closing bracket. The entity that needs it is refused for it, and not
+            // the whole file.
+            Some(',' | ')') => Ok(Param::Unset),
             Some('#') => {
                 self.i += 1;
                 let start = self.i;

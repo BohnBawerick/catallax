@@ -88,6 +88,7 @@ NOT_A_DISTANCE = {
 
 KINDS = (
     "Kind: a multiple of the floor.",
+    "Kind: a length of the model.",
     "Kind: a share of a size.",
     "Kind: fixed from outside.",
 )

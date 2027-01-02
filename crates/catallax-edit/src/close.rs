@@ -1,7 +1,13 @@
 //! Distances that say how close is the same. Every such number of the editing engine and of
-//! the writer of its results is here. Each entry ends with its kind: a multiple of the floor
-//! (an absolute length that stands for rounding or for the joining distance), a share of a
-//! size, or fixed from outside.
+//! the writer of its results is here. Each entry ends with its kind:
+//!
+//! - a multiple of the floor: an absolute length that stands for rounding or for the
+//!   joining distance, a millionth of a millimetre or so. It would grow with a body larger
+//!   than ten metres, where rule T1 raises the floor;
+//! - a length of the model: an absolute length far above the floor, which says how large a
+//!   feature or a gap of a part is taken to be;
+//! - a share of a size: a factor on a wall, a radius or a span, or a limit on an angle;
+//! - fixed from outside: what a file format or another program sets.
 
 // Meetings of surfaces.
 
@@ -25,7 +31,7 @@ pub(crate) const BOUND_DIGITS: f64 = 1e-13;
 /// How far two directions or axes may differ, over the size of the place
 /// they are compared in, and count as one.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a share of a size.
 pub(crate) const SECTION_SAME: f64 = 1e-7;
 
 /// Half the least distance at which two curves that two surfaces share are
@@ -121,13 +127,13 @@ pub const FIT_STRAY: f64 = 2e-6;
 /// How far off a face a strip's border may run where it goes on past a corner,
 /// in mm.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const STRIP_SLACK: f64 = ROUND_JOINT;
 
 /// How near a place is to where two faces go on into each other to be of
 /// that, in mm: twice what two faces may part by at a smooth edge.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const CUT_BESIDE: f64 = 1e-2;
 
 /// The share of the last fit's error that halving its pieces leaves at most, unless the
@@ -141,7 +147,7 @@ pub(crate) const FIT_TORN: f64 = 0.6;
 /// How far the moved faces of two neighbours may part at their edge, in mm.
 /// Neighbours that part by less are one skin.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const SKIN_JOINED: f64 = 5e-3;
 
 /// How closely a new curve or pipe follows its definition, in mm.
@@ -165,7 +171,7 @@ pub(crate) const ANGLE_BESIDE: f64 = 1e-4;
 /// How near a point of a level is to the asked distance, and to a face, when the wall is
 /// read both ways, in millimetres.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const HOLLOW_OFF: f64 = 1e-4;
 
 /// How far a line or circle profile may be off the place of a plane, cylinder, cone, ball
@@ -219,7 +225,7 @@ pub(crate) const ROUND_BRIEF: f64 = 1e-2;
 /// How far two strips that go on smoothly may miss each other where they meet,
 /// in millimetres: half of what an imported edge may stray. The gap is stored.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const ROUND_JOINT: f64 = 5e-3;
 
 /// Two places no farther apart than this differ by their last digits, in
@@ -231,7 +237,7 @@ pub(crate) const SHEET_LEVEL: f64 = 1e-8;
 /// Two corners of a mitre no farther apart than this are one, in millimetres.
 /// The gap is stored.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const MITRE_ONE: f64 = 1e-3;
 
 /// What a fitted curve strays by.
@@ -242,7 +248,7 @@ pub(crate) const SHEET_CLOSE: f64 = 4.0 * FIT_STRAY;
 /// Two strips whose sections are no farther apart than this where they meet are
 /// one strip that goes on, in millimetres.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const STRIP_NEXT: f64 = 2e-5;
 
 /// Two directions that turn from each other by less than this go on smoothly.
@@ -281,12 +287,12 @@ pub(crate) const DRAFT_SMOOTH: f64 = 2e-2;
 
 /// How far beside a face its two sides are asked, in mm.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const DRAFT_BESIDE: f64 = 1e-3;
 
 /// How far a point is from a place of a wall at the least to be clear of it.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const DRAFT_CLEAR: f64 = 2e-4;
 
 // Holes.
@@ -305,7 +311,7 @@ pub(crate) const HOLE_NEAR: f64 = 1e-3;
 /// The least room, in millimetres, for a tool to start in the open: a height a
 /// face is bounded by may be higher than the face.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const HOLE_ROOM: f64 = 1e-3;
 
 /// A line starts this far on from the profile, in mm: a face that the profile
@@ -318,7 +324,7 @@ pub(crate) const UPTO_START: f64 = 1e-5;
 
 /// How far the sheet stands out of the face, and into it.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const MARK_ACROSS: f64 = 0.01;
 
 /// How near a face a point of the curve is to be on it: as near as the gaps
@@ -481,7 +487,7 @@ pub(crate) const CELL_BEND: f64 = 0.02;
 /// A face narrower than this, in millimetres, has no width: a micrometre. Were it marked
 /// wrongly, the boundary would stay open by its area, which goes into what a weight states.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const NO_WIDTH: f64 = 1e-3;
 
 /// How narrow a face with no width may be, as a share of its body's size: at most a
@@ -493,9 +499,10 @@ pub(crate) const NO_WIDTH: f64 = 1e-3;
 /// Kind: a share of a size.
 pub(crate) const WIDTH_SHARE: f64 = 1e-4;
 
-/// A hundredth of a millimetre.
+/// How near a point of a face is to another face of its shell to lie on it, in
+/// millimetres: a hundredth.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub(crate) const SIDES_NOTHING: f64 = 1e-2;
 
 /// The sine of the angle under which two tangent planes are one.
@@ -635,7 +642,7 @@ pub const CROSSING_LEAST: f64 = 0.25;
 /// How far from the place where two faces are nearest lines are put through
 /// them: beside a contact, and a little way off.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub const CONTACT_RINGS: [f64; 2] = [1e-3, 0.1];
 
 /// The least tolerance of a vertex or an edge, in millimetres. Exact is no tolerance,
@@ -690,7 +697,7 @@ pub const SEAM_LOOSE: f64 = 1e-5;
 
 /// A stretch of an edge this short, in millimetres, has no length to speak of.
 ///
-/// Kind: a multiple of the floor.
+/// Kind: a length of the model.
 pub const SHORT_EDGE: f64 = 1e-4;
 
 /// A path that moves no more than this between two nodes, as a share of its

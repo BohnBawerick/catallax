@@ -16,6 +16,7 @@ use crate::graph::Field;
 use crate::junction::{Neighbour, saddle_neighbour, sphere_band_neighbour};
 use crate::uv;
 use catallax_numbers::{Ball, Outcome, StrictSign};
+use catallax_shapes::RationalBox;
 use catallax_shapes::{
     BSplineSurface, ParameterTable, Point3, RollingSaddle, RollingSphere, SplineSupport,
 };
@@ -319,7 +320,7 @@ impl Exporter<'_> {
         id: FaceId,
         band: &RingBand,
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds, bool), Refusal> {
+    ) -> Result<(Id, RationalBox, bool), Refusal> {
         if let RingBand::Saddle(saddle) = band
             && matches!(
                 saddle.definition().law().ring,
@@ -404,7 +405,7 @@ impl Exporter<'_> {
         id: FaceId,
         saddle: &RollingSaddle,
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds, bool), Refusal> {
+    ) -> Result<(Id, RationalBox, bool), Refusal> {
         let [(wide, _), (narrow, _)] = saddle_rows(self.model, id).ok_or_else(unsupported)?;
         let rails = [self.edge(wide, topology)?, self.edge(narrow, topology)?];
         let surface = self.model.face(id).surface;

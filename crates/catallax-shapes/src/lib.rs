@@ -69,6 +69,8 @@ pub use charted::{
     RevolvedSurface, TorusInside,
 };
 pub use conic_arc::ConicArc;
+/// An axis-aligned box in fractions: the low and the high end along x, y and z.
+pub type RationalBox = [[catallax_numbers::Rational; 2]; 3];
 pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
 pub use hulls::clear_by;
 pub use isometry::Isometry;

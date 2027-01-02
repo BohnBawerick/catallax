@@ -91,7 +91,7 @@ pub(crate) fn curve_hulls_disjoint(
     fn control_box(
         curve: &BSplineCurve,
         dec: &mut Decider,
-    ) -> Result<Option<net::Bounds3>, Refusal> {
+    ) -> Result<Option<crate::RationalBox>, Refusal> {
         let mut controls = curve.controls();
         let Some(first) = controls
             .next()

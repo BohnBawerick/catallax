@@ -43,6 +43,7 @@
 //! answer kind and carries the `measure.accuracy-not-reached` mark when it
 //! is wider than requested.
 
+use catallax_shapes::RationalBox;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, btree_map::Entry};
 
@@ -85,9 +86,6 @@ impl Refunds {
     }
 }
 
-/// Exact lower and upper corners.
-type Corners = [[Rational; 2]; 3];
-
 /// Where a boundary sample lies against the other solid.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
@@ -114,12 +112,12 @@ struct Shell {
 /// boundary shells.
 struct Side {
     body: BodyId,
-    corners: Option<Corners>,
-    faces: Vec<(FaceId, Option<Corners>)>,
+    corners: Option<RationalBox>,
+    faces: Vec<(FaceId, Option<RationalBox>)>,
     shells: Vec<Shell>,
 }
 
-fn box_corners(b: &catallax_measure::BoundingBox) -> Corners {
+fn box_corners(b: &catallax_measure::BoundingBox) -> RationalBox {
     std::array::from_fn(|i| [b.min[i].clone(), b.max[i].clone()])
 }
 
@@ -194,14 +192,14 @@ fn enclose(point: &Point3, dec: &mut Decider) -> Result<[Ball; 3], Refusal> {
 
 /// The largest coordinate gap between a point's enclosure and a box: a
 /// lower bound of their Euclidean distance.
-fn point_gap(c: &Corners, p: &[Ball; 3]) -> Rational {
+fn point_gap(c: &RationalBox, p: &[Ball; 3]) -> Rational {
     (0..3)
         .map(|i| (&c[i][0] - &p[i].hi()).max(&p[i].lo() - &c[i][1]))
         .fold(Rational::zero(), Rational::max)
 }
 
 /// The largest coordinate gap between two boxes.
-fn box_gap(a: &Corners, b: &Corners) -> Rational {
+fn box_gap(a: &RationalBox, b: &RationalBox) -> Rational {
     (0..3)
         .map(|i| (&a[i][0] - &b[i][1]).max(&b[i][0] - &a[i][1]))
         .fold(Rational::zero(), Rational::max)
@@ -211,7 +209,7 @@ fn box_gap(a: &Corners, b: &Corners) -> Rational {
 #[derive(Default)]
 struct Faces {
     prepared: BTreeMap<FaceId, Option<PreparedFace>>,
-    charts: BTreeMap<FaceId, Option<Vec<Corners>>>,
+    charts: BTreeMap<FaceId, Option<Vec<RationalBox>>>,
 }
 
 impl Faces {
@@ -233,7 +231,7 @@ impl Faces {
         model: &Model,
         face: FaceId,
         dec: &mut Decider,
-    ) -> Result<Option<&Vec<Corners>>, Refusal> {
+    ) -> Result<Option<&Vec<RationalBox>>, Refusal> {
         if let Entry::Vacant(slot) = self.charts.entry(face) {
             let patches = match model.geom().surface(model.face(face).surface) {
                 Surface::BSpline(SplineSupport::RationalPatch(patch)) => vec![patch.clone()],
@@ -249,10 +247,10 @@ impl Faces {
                 for w in carrier.weights() {
                     positive &= dec.enclose_budgeted_at(w, BITS)?.lo().sign() == Sign::Positive;
                 }
-                let mut hull: Option<Corners> = None;
+                let mut hull: Option<RationalBox> = None;
                 for c in carrier.controls() {
                     let p = enclose(c, dec)?;
-                    let b: Corners = std::array::from_fn(|i| [p[i].lo(), p[i].hi()]);
+                    let b: RationalBox = std::array::from_fn(|i| [p[i].lo(), p[i].hi()]);
                     hull = Some(match hull {
                         None => b,
                         Some(h) => std::array::from_fn(|i| {
@@ -310,8 +308,8 @@ impl Faces {
     fn charts_apart(
         &mut self,
         model: &Model,
-        (f, fb): (FaceId, &Option<Corners>),
-        (g, gb): (FaceId, &Option<Corners>),
+        (f, fb): (FaceId, &Option<RationalBox>),
+        (g, gb): (FaceId, &Option<RationalBox>),
         dec: &mut Decider,
     ) -> Result<Option<Rational>, Refusal> {
         let a = self

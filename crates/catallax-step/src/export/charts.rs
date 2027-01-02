@@ -2,6 +2,7 @@ use super::*;
 use crate::{fit, pcurve, uv, wire::Side};
 use catallax_intersect::CurveTrace;
 use catallax_numbers::Ball;
+use catallax_shapes::RationalBox;
 use catallax_topology::CoedgeId;
 use std::collections::BTreeSet;
 
@@ -49,7 +50,7 @@ impl Geometry {
 pub(super) struct EdgeInput<'a> {
     pub curve: Id,
     pub geometry: &'a Geometry,
-    pub bounds: &'a Bounds,
+    pub bounds: &'a RationalBox,
     pub error: &'a Rational,
     pub same: bool,
     /// A further pcurve this edge owes a face outside the chart plan.
@@ -374,7 +375,7 @@ impl Exporter<'_> {
             )?),
             _ => None,
         };
-        let bounds: Bounds = std::array::from_fn(|i| {
+        let bounds: RationalBox = std::array::from_fn(|i| {
             [
                 &input.bounds[i][0] - input.error,
                 &input.bounds[i][1] + input.error,

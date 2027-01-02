@@ -3,13 +3,12 @@
 use crate::{Instruction, Plan, geometry::Leaf};
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
 use catallax_recipe::BooleanKind;
-
-type Box3 = [[Rational; 2]; 3];
+use catallax_shapes::RationalBox;
 
 #[derive(Clone)]
 struct Cover {
     empty: bool,
-    bounds: Option<Box3>,
+    bounds: Option<RationalBox>,
 }
 impl Cover {
     const EMPTY: Self = Self {
@@ -21,7 +20,7 @@ impl Cover {
         bounds: None,
     };
 
-    fn finite(bounds: Box3) -> Self {
+    fn finite(bounds: RationalBox) -> Self {
         Self {
             empty: false,
             bounds: Some(bounds),
@@ -56,7 +55,7 @@ impl Cover {
                     (None, _) => b.clone(),
                     (_, None) => a.clone(),
                     (Some(a), Some(b)) => {
-                        let bounds: Box3 = std::array::from_fn(|i| {
+                        let bounds: RationalBox = std::array::from_fn(|i| {
                             [
                                 a[i][0].clone().max(b[i][0].clone()),
                                 a[i][1].clone().min(b[i][1].clone()),

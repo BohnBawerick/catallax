@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::graph::Field;
+use catallax_shapes::RationalBox;
 use catallax_shapes::{
     BSplineSurface, CutCurve, RationalPatch, SplineBoundary, SplineFillet, SplineSupport,
 };
@@ -112,7 +113,7 @@ struct WrittenControls {
     points: Vec<Point>,
     weights: Vec<String>,
     error: Rational,
-    bounds: Bounds,
+    bounds: RationalBox,
 }
 
 /// A face's one-span patch, from a patch or a one-chart atlas.
@@ -503,7 +504,7 @@ impl Exporter<'_> {
             include_bounds(&mut bounds, &point_bounds(point));
             bounds
         });
-        let hull: Bounds = hull.ok_or_else(unsupported)?;
+        let hull: RationalBox = hull.ok_or_else(unsupported)?;
         let size = (0..3).fold(Rational::zero(), |sum, i| sum + (&hull[i][1] - &hull[i][0]));
         let speeds = chart_speeds(
             parameters.degrees,
@@ -649,7 +650,7 @@ impl Exporter<'_> {
             points.push(point);
             weights.push(weight.text);
         }
-        let bounds: Bounds = bounds.ok_or_else(unsupported)?;
+        let bounds: RationalBox = bounds.ok_or_else(unsupported)?;
         let diameter = (0..3).fold(Rational::zero(), |sum, i| {
             sum + (&bounds[i][1] - &bounds[i][0])
         });
@@ -726,7 +727,7 @@ impl Exporter<'_> {
         patch_surface: SurfaceId,
         forward: bool,
         vertices: [&Vertex; 2],
-    ) -> Result<(Id, bool, Bounds), Refusal> {
+    ) -> Result<(Id, bool, RationalBox), Refusal> {
         let model = self.model;
         let fillet = fillet_of(model, fillet_surface).expect("a fillet");
         let patch = patch_of(model, patch_surface).expect("a patch");
@@ -833,7 +834,7 @@ impl Exporter<'_> {
         curve: &CutCurve,
         forward: bool,
         vertices: [&Vertex; 2],
-    ) -> Result<(Id, bool, Bounds), Refusal> {
+    ) -> Result<(Id, bool, RationalBox), Refusal> {
         let model = self.model;
         let fillet = fillet_of(model, fillet_surface).expect("a fillet");
         let written = self.written_envelope(fillet_surface)?;
@@ -898,7 +899,7 @@ impl Exporter<'_> {
         at: &Rational,
         ends: &[Rational; 2],
         vertices: [&Vertex; 2],
-    ) -> Result<(Id, bool, Bounds), Refusal> {
+    ) -> Result<(Id, bool, RationalBox), Refusal> {
         let model = self.model;
         let patch = patch_of(model, patch_surface).expect("a patch");
         let free = 1 - fixed;

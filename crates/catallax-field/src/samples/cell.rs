@@ -4,9 +4,10 @@
 //! supply the curved candidates. Neither construction asserts surviving trim
 //! membership, absence, nearest distance or complete geometric coverage.
 
-use super::{Bounds, circle, fraction, placement_error};
+use super::{circle, fraction, placement_error};
 use crate::{FaceId, Plan, geometry::Leaf};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_shapes::RationalBox;
 use catallax_shapes::{RPoint3, RVector3, Surface, Vector3};
 use std::collections::BTreeSet;
 
@@ -61,7 +62,7 @@ impl Halfspace {
 }
 
 struct Emitter<'a> {
-    bounds: &'a Bounds,
+    bounds: &'a RationalBox,
     seen: BTreeSet<[Rational; 3]>,
     callback: &'a mut dyn FnMut(RPoint3) -> bool,
     dec: Decider,
@@ -88,7 +89,7 @@ impl Emitter<'_> {
     }
 }
 
-fn box_planes(bounds: &Bounds) -> Vec<Halfspace> {
+fn box_planes(bounds: &RationalBox) -> Vec<Halfspace> {
     let mut planes = Vec::new();
     for (axis, [lo, hi]) in bounds.iter().enumerate() {
         for (sign, d) in [(-1, -lo), (1, hi.clone())] {
@@ -106,7 +107,7 @@ fn planar(
     face: &Halfspace,
     constraints: &[Halfspace],
     seeds: &[RPoint3],
-    bounds: &Bounds,
+    bounds: &RationalBox,
     divisions: u32,
     emit: &mut Emitter<'_>,
 ) -> Result<bool, Refusal> {
@@ -186,7 +187,7 @@ fn angles(divisions: u32) -> Vec<[Rational; 2]> {
 fn axial_samples(
     origin: &RPoint3,
     axis: &RVector3,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     anchors: &[Halfspace],
     divisions: u32,
     ray: bool,
@@ -231,7 +232,7 @@ fn axial_samples(
 
 fn curved(
     surface: &Surface,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     anchors: &[Halfspace],
     divisions: u32,
     emit: &mut Emitter<'_>,
@@ -346,7 +347,7 @@ fn curved(
 pub(super) fn visit(
     plan: &Plan,
     divisions: u32,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     visit: &mut dyn FnMut(RPoint3, FaceId) -> bool,
 ) -> Result<bool, Refusal> {
     if !plan.faces.iter().any(|face| {

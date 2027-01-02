@@ -1,14 +1,15 @@
-use super::{Box3, Budget, Model, Support, overlaps};
+use super::{Budget, Model, Support, overlaps};
 use crate::Instruction;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::BooleanKind;
+use catallax_shapes::RationalBox;
 
 fn intersections(
-    a: &[Box3],
-    b: Option<&[Box3]>,
+    a: &[RationalBox],
+    b: Option<&[RationalBox]>,
     budget: &mut Budget<'_>,
     dec: &mut Decider,
-) -> Result<Vec<Box3>, Refusal> {
+) -> Result<Vec<RationalBox>, Refusal> {
     let Some(b) = b else {
         budget.visit_many(a.len(), dec)?;
         return Ok(a.to_vec());
@@ -39,8 +40,9 @@ pub(super) fn leaf_regions(
     model: &Model<'_>,
     budget: &mut Budget<'_>,
     dec: &mut Decider,
-) -> Result<Vec<Vec<Box3>>, Refusal> {
-    let mut finite: Vec<Option<Vec<Box3>>> = Vec::with_capacity(model.plan.instructions.len());
+) -> Result<Vec<Vec<RationalBox>>, Refusal> {
+    let mut finite: Vec<Option<Vec<RationalBox>>> =
+        Vec::with_capacity(model.plan.instructions.len());
     for instruction in &model.plan.instructions {
         let bound = match *instruction {
             Instruction::Empty => Some(vec![]),

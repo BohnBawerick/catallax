@@ -6,6 +6,7 @@
 use super::*;
 use crate::graph::Field;
 use catallax_shapes::BoundaryRow;
+use catallax_shapes::RationalBox;
 use catallax_topology::LinearFilletBand;
 
 #[derive(Clone, Copy)]
@@ -152,7 +153,7 @@ impl Exporter<'_> {
         rail: EdgeId,
         end: usize,
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds), Refusal> {
+    ) -> Result<(Id, RationalBox), Refusal> {
         let plan = self.linear_rows[&rail];
         let written = self.written_envelope(plan.surface)?;
         let source = self.model.edge(rail);
@@ -195,7 +196,7 @@ impl Exporter<'_> {
         &mut self,
         rows: [Option<EdgeId>; 4],
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds), Refusal> {
+    ) -> Result<(Id, RationalBox), Refusal> {
         let mut uses = [None; 4];
         let mut bounds = None;
         for (index, id) in rows.into_iter().enumerate() {

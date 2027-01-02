@@ -8,6 +8,7 @@ use crate::{Plan, geometry, lattice::BoxState, metric::Kind, printing::Classifie
 use catallax_features::stand_in::{MassTarget, StandInBodies};
 use catallax_measure::{Accuracy as QuantityAccuracy, Enclosure};
 use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
+use catallax_shapes::RationalBox;
 use catallax_shapes::Surface;
 use std::{
     cmp::Ordering,
@@ -24,7 +25,6 @@ pub use revolved::properties as revolved_properties;
 mod prismatic;
 pub use prismatic::properties as prismatic_properties;
 
-type Bounds = [[Rational; 2]; 3];
 pub(crate) const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
 
 /// Requested widths, in the units of each measured quantity.
@@ -260,7 +260,7 @@ pub fn check_region_envelope(plan: &Plan) -> Result<(), Refusal> {
 
 #[derive(Clone)]
 struct Cell {
-    bounds: Bounds,
+    bounds: RationalBox,
     volume: Rational,
     priority: Rational,
     serial: u64,
@@ -290,7 +290,7 @@ struct Contribution {
 }
 impl Contribution {
     fn new(cell: &Cell, anchor: &[Rational; 3], inside: bool) -> Self {
-        let local: Bounds = std::array::from_fn(|i| {
+        let local: RationalBox = std::array::from_fn(|i| {
             [
                 &cell.bounds[i][0] - &anchor[i],
                 &cell.bounds[i][1] - &anchor[i],
@@ -486,7 +486,7 @@ impl Totals {
         })
     }
 }
-pub(crate) fn axis_block(primitive: &geometry::Primitive) -> Option<Bounds> {
+pub(crate) fn axis_block(primitive: &geometry::Primitive) -> Option<RationalBox> {
     if primitive.kind != Kind::Block {
         return None;
     }
@@ -494,7 +494,7 @@ pub(crate) fn axis_block(primitive: &geometry::Primitive) -> Option<Bounds> {
     let matrix = map.rational_matrix()?;
     let translation = map.translation.as_rational()?;
     let offset = [translation.x, translation.y, translation.z];
-    let mut result: Bounds = std::array::from_fn(|_| [q(0), q(0)]);
+    let mut result: RationalBox = std::array::from_fn(|_| [q(0), q(0)]);
     let mut used = [false; 3];
     for (i, row) in matrix.iter().enumerate() {
         let axis = row.iter().position(|n| !n.is_zero())?;
@@ -517,7 +517,7 @@ pub(crate) fn axis_block(primitive: &geometry::Primitive) -> Option<Bounds> {
     }
     Some(result)
 }
-fn closed_box(cell: &Bounds, solid: &Bounds) -> Option<BoxState> {
+fn closed_box(cell: &RationalBox, solid: &RationalBox) -> Option<BoxState> {
     if (0..3).any(|i| cell[i][1] <= solid[i][0] || cell[i][0] >= solid[i][1]) {
         Some(BoxState::Outside)
     } else if (0..3).all(|i| cell[i][0] >= solid[i][0] && cell[i][1] <= solid[i][1]) {
@@ -528,7 +528,7 @@ fn closed_box(cell: &Bounds, solid: &Bounds) -> Option<BoxState> {
 }
 struct Integration<'a> {
     classifier: Classifier<'a>,
-    exact_boxes: Vec<Option<Bounds>>,
+    exact_boxes: Vec<Option<RationalBox>>,
     anchor: [Rational; 3],
     totals: Totals,
     pending: BinaryHeap<Cell>,
@@ -537,7 +537,7 @@ struct Integration<'a> {
     max_cells: usize,
 }
 impl Integration<'_> {
-    fn admit(&mut self, bounds: Bounds, dec: &mut Decider) -> Result<(), Refusal> {
+    fn admit(&mut self, bounds: RationalBox, dec: &mut Decider) -> Result<(), Refusal> {
         if self.cells == self.max_cells {
             return Err(failure(
                 "field.mass-budget",

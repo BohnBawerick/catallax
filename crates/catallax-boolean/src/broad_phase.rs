@@ -1,11 +1,10 @@
 //! Conservative sweep-and-prune; unknown bounds always reach the narrow phase.
 
 use catallax_numbers::{Decider, Rational, Refusal};
-
-pub(crate) type Box3 = [[Rational; 2]; 3];
+use catallax_shapes::RationalBox;
 
 pub(crate) fn pairs(
-    bounds: &[Option<Box3>],
+    bounds: &[Option<RationalBox>],
     dec: &mut Decider,
     mut visit: impl FnMut(usize, usize, &mut Decider) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {

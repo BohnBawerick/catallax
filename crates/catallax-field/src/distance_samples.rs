@@ -2,12 +2,13 @@
 
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
 use catallax_recipe::BooleanKind;
+use catallax_shapes::RationalBox;
 use catallax_shapes::{Point3, RPoint3, RVector3, Surface, Vector3};
 
 use crate::{
     FaceId, Instruction, Plan,
     geometry::Leaf,
-    samples::{Bounds, circle, fraction, placement_error},
+    samples::{circle, fraction, placement_error},
 };
 
 fn real_bound(value: &catallax_numbers::Real, dec: &mut Decider) -> Result<[Rational; 2], Refusal> {
@@ -17,8 +18,8 @@ fn real_bound(value: &catallax_numbers::Real, dec: &mut Decider) -> Result<[Rati
     let b = dec.enclose_budgeted_at(value, 128)?;
     Ok([b.lo(), b.hi()])
 }
-fn points_bound(points: &[Point3], dec: &mut Decider) -> Result<Option<Bounds>, Refusal> {
-    let mut bounds: Option<Bounds> = None;
+fn points_bound(points: &[Point3], dec: &mut Decider) -> Result<Option<RationalBox>, Refusal> {
+    let mut bounds: Option<RationalBox> = None;
     for p in points {
         let coordinate = [
             real_bound(&p.x, dec)?,
@@ -36,7 +37,7 @@ fn points_bound(points: &[Point3], dec: &mut Decider) -> Result<Option<Bounds>, 
     }
     Ok(bounds)
 }
-fn leaf_bound(leaf: &Leaf, dec: &mut Decider) -> Result<Option<Bounds>, Refusal> {
+fn leaf_bound(leaf: &Leaf, dec: &mut Decider) -> Result<Option<RationalBox>, Refusal> {
     match leaf {
         Leaf::Primitive(p) => return p.sample_bounds().map(Some),
         Leaf::Feature(f) => return f.sample_bounds(),
@@ -125,7 +126,11 @@ fn leaf_bound(leaf: &Leaf, dec: &mut Decider) -> Result<Option<Bounds>, Refusal>
     };
     cell.sample_bounds()
 }
-fn combine(kind: BooleanKind, a: &Option<Bounds>, b: &Option<Bounds>) -> Option<Bounds> {
+fn combine(
+    kind: BooleanKind,
+    a: &Option<RationalBox>,
+    b: &Option<RationalBox>,
+) -> Option<RationalBox> {
     match kind {
         BooleanKind::Subtract => a.clone(),
         BooleanKind::Union => match (a, b) {
@@ -163,7 +168,7 @@ fn frame(axis: &Vector3, reference: &Vector3) -> Result<[RVector3; 3], Refusal> 
     let reference = reference.scaled(&u.recip().unwrap());
     Ok([reference.clone(), axis.cross(&reference), axis])
 }
-fn within(p: &RPoint3, bounds: &Bounds) -> bool {
+fn within(p: &RPoint3, bounds: &RationalBox) -> bool {
     [&p.x, &p.y, &p.z]
         .iter()
         .enumerate()
@@ -202,7 +207,7 @@ fn roots(a: &Rational, b: &Rational, c: &Rational, cuts: &mut Vec<Rational>) {
 }
 fn cylinder_candidates(
     surface: &catallax_shapes::Cylinder,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     n: u32,
     visit: &mut impl FnMut(RPoint3) -> bool,
 ) -> Result<bool, Refusal> {
@@ -275,7 +280,7 @@ fn cylinder_candidates(
 
 pub(crate) fn cone_candidates(
     surface: &catallax_shapes::Cone,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     leaves: &[Leaf],
     active: &[Option<usize>],
     n: u32,
@@ -444,7 +449,7 @@ fn algebraic_quadratic_cuts(
 fn plane_polar_candidates(
     plan: &Plan,
     plane: &catallax_shapes::Plane,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     n: u32,
     dec: &mut Decider,
     visit: &mut impl FnMut(RPoint3) -> bool,
@@ -645,7 +650,7 @@ fn torus_meridian_cuts(
 pub(super) fn torus_candidates(
     plan: &Plan,
     torus: &catallax_shapes::Torus,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     n: u32,
     dec: &mut Decider,
     visit: &mut impl FnMut(RPoint3) -> bool,
@@ -720,7 +725,7 @@ impl Plan {
             return Ok(true);
         }
         let mut dec = Decider::default();
-        let mut bounds: Vec<Option<Bounds>> = Vec::with_capacity(self.instructions.len());
+        let mut bounds: Vec<Option<RationalBox>> = Vec::with_capacity(self.instructions.len());
         for instruction in &self.instructions {
             let b = match *instruction {
                 Instruction::Empty => Some(std::array::from_fn(|_| {

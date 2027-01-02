@@ -1,8 +1,7 @@
 //! Complete control-hull extrema with actual subdivision corners as witnesses.
 
 use super::*;
-
-type Box3 = [[Rational; 2]; 3];
+use crate::RationalBox;
 
 struct Net {
     count: [usize; 2],
@@ -53,7 +52,7 @@ impl Net {
 
 struct Cell {
     net: Net,
-    bounds: Box3,
+    bounds: RationalBox,
     low_witness: [Rational; 3],
     high_witness: [Rational; 3],
     rounding: Rational,
@@ -218,7 +217,7 @@ impl RationalPatch {
         for cell in &open {
             witnesses(cell, &mut low, &mut high);
         }
-        let mut accepted = None::<Box3>;
+        let mut accepted = None::<RationalBox>;
         let mut created = open.len();
         while !open.is_empty() {
             let mut next = Vec::new();

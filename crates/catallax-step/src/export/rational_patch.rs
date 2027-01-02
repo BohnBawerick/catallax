@@ -3,6 +3,7 @@
 use super::*;
 use crate::graph::Field;
 use catallax_numbers::Integer;
+use catallax_shapes::RationalBox;
 use catallax_shapes::{BSplineSurface, BoundaryRow, Curve, RationalPatch, SplineBoundary};
 use catallax_topology::RationalPatchFace;
 use std::collections::BTreeSet;
@@ -488,7 +489,7 @@ impl Exporter<'_> {
         &mut self,
         rows: [Row; 4],
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds), Refusal> {
+    ) -> Result<(Id, RationalBox), Refusal> {
         let mut uses = [None; 4];
         let mut bounds = None;
         for (walk, index) in [0, 3, 1, 2].into_iter().enumerate() {

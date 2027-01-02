@@ -10,12 +10,12 @@
 use crate::{Location, Plan, Workspace, lattice::BoxState, mass, printing};
 use catallax_measure::Enclosure;
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
+use catallax_shapes::RationalBox;
 use catallax_shapes::{Pose, RPoint3};
 use std::ops::ControlFlow;
 
 mod ahead;
 
-type Box3 = [[Rational; 2]; 3];
 type Point = [Rational; 3];
 
 /// A field with an additional rigid placement (recipe placements apply first).
@@ -160,7 +160,7 @@ pub fn prismatic_uniform_mass(
     })
 }
 
-fn middle(b: &Box3) -> Point {
+fn middle(b: &RationalBox) -> Point {
     std::array::from_fn(|i| (&b[i][0] + &b[i][1]).mul_pow2(-1))
 }
 fn point(p: &Point) -> RPoint3 {
@@ -182,7 +182,7 @@ fn square_distance(a: &Point, b: &Point) -> Rational {
 }
 // Closest points of two closed boxes; their distance is a GLOBAL lower bound
 // for the corresponding subset of solid x solid, never an upper bound by itself.
-fn closest(a: &Box3, b: &Box3) -> (Point, Point) {
+fn closest(a: &RationalBox, b: &RationalBox) -> (Point, Point) {
     let pairs: [(Rational, Rational); 3] = std::array::from_fn(|i| {
         if a[i][1] < b[i][0] {
             (a[i][1].clone(), b[i][0].clone())
@@ -199,13 +199,13 @@ fn closest(a: &Box3, b: &Box3) -> (Point, Point) {
 // One pending subset of solid x solid. `order` breaks ties in creation order,
 // so the search visits pairs in the same sequence at every thread count.
 struct Pair {
-    a: Box3,
-    b: Box3,
+    a: RationalBox,
+    b: RationalBox,
     lower: Rational,
     order: u64,
 }
 impl Pair {
-    fn new(a: Box3, b: Box3, order: &mut u64) -> Self {
+    fn new(a: RationalBox, b: RationalBox, order: &mut u64) -> Self {
         let (p, q) = closest(&a, &b);
         *order += 1;
         Self {
@@ -250,14 +250,14 @@ fn root(value: &Rational) -> Enclosure {
         hi: hi.expect("positive upper endpoint").hi(),
     }
 }
-fn outside(plan: &Plan, b: &Box3, dec: &mut Decider) -> Result<bool, Refusal> {
+fn outside(plan: &Plan, b: &RationalBox, dec: &mut Decider) -> Result<bool, Refusal> {
     let lo = b.clone().map(|v| v[0].clone());
     let hi = b.clone().map(|v| v[1].clone());
     Ok(printing::classify_box(plan, &lo, &hi, dec)? == BoxState::Outside)
 }
 // Preserve exact axis-box endpoints instead of introducing a ball-width gap
 // between a rational boundary and the proposed boundary witness.
-fn bounds(plan: &Plan, dec: &mut Decider) -> Result<Box3, Refusal> {
+fn bounds(plan: &Plan, dec: &mut Decider) -> Result<RationalBox, Refusal> {
     if let crate::Instruction::Leaf(id) = plan.instructions[plan.root]
         && let crate::geometry::Leaf::Primitive(primitive) = &plan.leaves[id]
         && let Some(bounds) = mass::axis_block(primitive)
@@ -268,7 +268,7 @@ fn bounds(plan: &Plan, dec: &mut Decider) -> Result<Box3, Refusal> {
 }
 // Keep top-level union pieces separate: their bounding-box hull would fill
 // arbitrary voids and make the global product bound needlessly weak.
-fn cover(plan: &Plan, limit: usize, dec: &mut Decider) -> Result<Vec<Box3>, Refusal> {
+fn cover(plan: &Plan, limit: usize, dec: &mut Decider) -> Result<Vec<RationalBox>, Refusal> {
     let mut nodes = vec![plan.root];
     let mut result = Vec::new();
     let mut seen = std::collections::BTreeSet::new();

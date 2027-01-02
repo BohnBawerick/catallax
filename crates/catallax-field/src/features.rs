@@ -2153,7 +2153,7 @@ impl Feature {
         bounds
     }
 
-    pub(crate) fn sample_bounds(&self) -> Result<Option<crate::samples::Bounds>, Refusal> {
+    pub(crate) fn sample_bounds(&self) -> Result<Option<catallax_shapes::RationalBox>, Refusal> {
         if self.algebraic_end.is_some() {
             return Ok(self
                 .algebraic_display_box(&mut Decider::default())?
@@ -2203,7 +2203,7 @@ impl Feature {
         &self,
         role: &Role,
         n: u32,
-        result: &crate::samples::Bounds,
+        result: &catallax_shapes::RationalBox,
         visit: &mut impl FnMut(RPoint3) -> bool,
     ) -> Result<bool, Refusal> {
         let mut role = role;

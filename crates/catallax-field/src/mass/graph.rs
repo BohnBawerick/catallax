@@ -21,7 +21,7 @@
 //! contribution never widens the totals.
 
 use super::{
-    Accuracy, Bounds, Cell, Contribution, Options, Properties, Totals, axis_block, failure, q,
+    Accuracy, Cell, Contribution, Options, Properties, RationalBox, Totals, axis_block, failure, q,
     reached,
 };
 use crate::{
@@ -31,6 +31,7 @@ use crate::{
     lattice::{BoxState, Lattice, LinePiece},
 };
 use catallax_numbers::{Decider, Integer, Interval, Rational, Refusal, Sign};
+use catallax_shapes::RationalBox;
 use std::{cmp::Ordering, collections::BinaryHeap};
 
 /// Fixed-point fraction bits of the moment sums.
@@ -107,10 +108,10 @@ fn rational_moments(contribution: &Contribution) -> Option<Moments> {
     }
     Some(moments)
 }
-fn volume(bounds: &Bounds) -> Rational {
+fn volume(bounds: &RationalBox) -> Rational {
     (0..3).fold(q(1), |v, i| &v * &(&bounds[i][1] - &bounds[i][0]))
 }
-fn box_moments(bounds: &Bounds, anchor: &[Rational; 3], inside: bool) -> Contribution {
+fn box_moments(bounds: &RationalBox, anchor: &[Rational; 3], inside: bool) -> Contribution {
     Contribution::new(
         &Cell {
             bounds: bounds.clone(),
@@ -142,7 +143,7 @@ impl Smooth<'_> {
             Self::Lattice(lattice) => lattice.box_state(world, dec),
         }
     }
-    fn piece(self, bounds: &Bounds) -> Option<Piece> {
+    fn piece(self, bounds: &RationalBox) -> Option<Piece> {
         match self {
             Self::Gyroid(gyroid) => gyroid.level_piece(bounds).map(Piece::Gyroid),
             Self::Lattice(lattice) => lattice.line_piece(bounds).map(Piece::Line),
@@ -184,7 +185,7 @@ enum Kind {
     },
 }
 struct Item {
-    bounds: Bounds,
+    bounds: RationalBox,
     kind: Kind,
     moments: Moments,
     priority: i128,
@@ -217,12 +218,12 @@ enum Column {
     /// Enclosed moments and the cross axis whose refinement shrinks them most.
     Graph(Box<[Interval; 10]>, usize),
     /// The column part certain to be material, and the uncertain slab beside it.
-    Kink(Box<[Bounds; 2]>),
+    Kink(Box<[RationalBox; 2]>),
 }
 
 struct Model<'a> {
     smooth: Smooth<'a>,
-    region: Bounds,
+    region: RationalBox,
     anchor: [Rational; 3],
     centre: [Interval; 3],
 }
@@ -231,7 +232,7 @@ struct Model<'a> {
 pub(crate) fn prism(
     feature: &crate::features::Feature,
     dec: &mut Decider,
-) -> Result<Option<Bounds>, Refusal> {
+) -> Result<Option<RationalBox>, Refusal> {
     let Some(planes) = feature.convex_planes(dec)? else {
         return Ok(None);
     };
@@ -239,7 +240,7 @@ pub(crate) fn prism(
 }
 
 /// Complete planar halfspaces, not an enclosing-box approximation.
-pub(super) fn axis_planes(planes: Vec<catallax_shapes::Plane>) -> Option<Bounds> {
+pub(super) fn axis_planes(planes: Vec<catallax_shapes::Plane>) -> Option<RationalBox> {
     let mut lower: [Option<Rational>; 3] = [None, None, None];
     let mut upper: [Option<Rational>; 3] = [None, None, None];
     for plane in planes {
@@ -266,7 +267,7 @@ pub(super) fn axis_planes(planes: Vec<catallax_shapes::Plane>) -> Option<Bounds>
         };
         *side = Some(tighter);
     }
-    let mut bounds: Bounds = std::array::from_fn(|_| [q(0), q(0)]);
+    let mut bounds: RationalBox = std::array::from_fn(|_| [q(0), q(0)]);
     for i in 0..3 {
         let (Some(lo), Some(hi)) = (lower[i].take(), upper[i].take()) else {
             return None;
@@ -296,7 +297,7 @@ impl<'a> Model<'a> {
         leaves.sort_unstable();
         leaves.dedup();
         let mut smooth = None;
-        let mut region: Option<Bounds> = None;
+        let mut region: Option<RationalBox> = None;
         for leaf in leaves {
             let bounds = match &plan.leaves[leaf] {
                 geometry::Leaf::Gyroid(gyroid) => {
@@ -344,7 +345,7 @@ impl<'a> Model<'a> {
         }))
     }
 
-    fn world(bounds: &Bounds) -> [Interval; 3] {
+    fn world(bounds: &RationalBox) -> [Interval; 3] {
         bounds.each_ref().map(enclose)
     }
 
@@ -366,7 +367,7 @@ impl<'a> Model<'a> {
 
     fn column(
         &self,
-        bounds: &Bounds,
+        bounds: &RationalBox,
         piece: &Piece,
         d: usize,
         rising: bool,
@@ -551,7 +552,7 @@ impl<'a> Model<'a> {
     /// Brackets the root over a cell whose root leaves the column somewhere.
     fn kink(
         &self,
-        bounds: &Bounds,
+        bounds: &RationalBox,
         piece: &Piece,
         d: usize,
         rising: bool,
@@ -647,7 +648,7 @@ impl Integration<'_> {
 
     fn admit(
         &mut self,
-        bounds: Bounds,
+        bounds: RationalBox,
         column: Option<(Piece, usize, bool)>,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
@@ -689,7 +690,7 @@ impl Integration<'_> {
                 longest,
             ),
             Some((piece, axis, rising)) => {
-                let cross = |bounds: &Bounds| {
+                let cross = |bounds: &RationalBox| {
                     [(axis + 1) % 3, (axis + 2) % 3]
                         .into_iter()
                         .max_by(|&a, &b| {

@@ -8,6 +8,7 @@ use super::*;
 use crate::graph::Field;
 use crate::junction::EnvelopeEdge;
 use catallax_numbers::Ball;
+use catallax_shapes::RationalBox;
 use catallax_shapes::{
     BSplineSurface, BoundaryRow, ParameterTable, RollingEnvelope, SplineSupport,
 };
@@ -304,7 +305,7 @@ impl Exporter<'_> {
             weight_values.push(weight.value.clone());
             weights.push(weight.text);
         }
-        let bounds: Bounds = bounds.ok_or_else(unsupported)?;
+        let bounds: RationalBox = bounds.ok_or_else(unsupported)?;
         // Positive weights make each surface point a convex combination of
         // its controls, so a control move adds directly and a relative weight
         // change e moves the combination by at most 2e/(1-e) times the hull

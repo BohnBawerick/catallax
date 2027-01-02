@@ -9,11 +9,12 @@
 //! a material-density enclosure instead of assuming a topology.
 
 use super::{
-    Accuracy, Bounds, Cell, Contribution, Options, Properties, Totals, axis_block, failure, q,
+    Accuracy, Cell, Contribution, Options, Properties, RationalBox, Totals, axis_block, failure, q,
     reached,
 };
 use crate::{Instruction, Plan, geometry, metric::Kind};
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
+use catallax_shapes::RationalBox;
 use std::{
     cmp::Ordering,
     collections::{BTreeSet, BinaryHeap},
@@ -145,7 +146,7 @@ fn constant(curves: &mut Vec<Curve>, value: &Rational) -> usize {
 #[derive(Clone)]
 enum Definition {
     Empty,
-    Box(Bounds),
+    Box(RationalBox),
     Cylinder {
         center: [Rational; 2],
         radius: Rational,
@@ -159,7 +160,7 @@ struct Model<'a> {
     grid: [Rational; 3],
     size: Rational,
     radius: Rational,
-    bounds: Bounds,
+    bounds: RationalBox,
     anchor: [Rational; 3],
     z_nodes: Vec<Rational>,
 }
@@ -188,7 +189,7 @@ fn cylinder(primitive: &geometry::Primitive) -> Option<Definition> {
     })
 }
 impl<'a> Model<'a> {
-    fn new(plan: &'a Plan, bounds: &Bounds) -> Option<Self> {
+    fn new(plan: &'a Plan, bounds: &RationalBox) -> Option<Self> {
         let mut grid = None;
         let mut definitions = Vec::with_capacity(plan.leaves.len());
         for (i, leaf) in plan.leaves.iter().enumerate() {
@@ -763,7 +764,7 @@ impl Integration<'_> {
 
 pub(super) fn properties(
     plan: &Plan,
-    bounds: &Bounds,
+    bounds: &RationalBox,
     accuracy: &Accuracy,
     options: &Options,
     dec: &mut Decider,

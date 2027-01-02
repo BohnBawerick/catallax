@@ -6,14 +6,13 @@ use crate::{
 };
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{BooleanKind, Origin};
+use catallax_shapes::RationalBox;
 use catallax_shapes::{Isometry, Point3, RPoint3, RVector3, Vector3};
 
 mod cell;
 
-pub(crate) type Bounds = [[Rational; 2]; 3];
-
-pub(crate) fn transform(bounds: &Bounds, pose: &Isometry) -> Result<Bounds, Refusal> {
-    let mut result: Option<Bounds> = None;
+pub(crate) fn transform(bounds: &RationalBox, pose: &Isometry) -> Result<RationalBox, Refusal> {
+    let mut result: Option<RationalBox> = None;
     for corner in 0..8 {
         let [x, y, z] = std::array::from_fn(|i| bounds[i][(corner >> i) & 1].clone());
         let p = pose
@@ -92,7 +91,7 @@ impl Plan {
         if self.is_proven_empty() {
             return Ok(true);
         }
-        let mut bounds: Vec<Option<Bounds>> = Vec::with_capacity(if has_derived {
+        let mut bounds: Vec<Option<RationalBox>> = Vec::with_capacity(if has_derived {
             self.instructions.len()
         } else {
             0

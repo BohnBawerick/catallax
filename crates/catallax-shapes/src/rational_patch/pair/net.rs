@@ -3,6 +3,7 @@
 //! work before it runs.
 
 use super::*;
+use crate::RationalBox;
 use std::sync::OnceLock;
 
 mod admission;
@@ -578,9 +579,6 @@ fn values_range<'a>(
     Ok(range)
 }
 
-/// Closed boxes, one interval per axis.
-pub(super) type Bounds3 = [[Rational; 2]; 3];
-
 /// The tangent and normal nets of one cell and their ranges. On an offset
 /// cell, `tu` and `tv` hold `p1` of each offset tangent `L p1 + p0` (times
 /// `W^2 L^3`), and `p0` holds the rest.
@@ -592,9 +590,9 @@ pub(super) struct Derived {
     p0: Option<[[Grid; 3]; 2]>,
     /// Ranges of the homogeneous tangent and normal components; on an
     /// offset cell, of the offset's tangents times `W^2 L^3` and of `N`.
-    pub(super) tu_range: Bounds3,
-    pub(super) tv_range: Bounds3,
-    pub(super) normal_range: Bounds3,
+    pub(super) tu_range: RationalBox,
+    pub(super) tv_range: RationalBox,
+    pub(super) normal_range: RationalBox,
     /// Whether the surface is proved regular over the cell with normal a
     /// positive multiple of `normal`: always for a patch, by the triple
     /// product of the tangents with `N` for an offset.
@@ -610,7 +608,7 @@ impl Derived {
         length: Option<&[Rational; 2]>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let ranges = |grids: &[Grid; 3], dec: &mut Decider| -> Result<Bounds3, Refusal> {
+        let ranges = |grids: &[Grid; 3], dec: &mut Decider| -> Result<RationalBox, Refusal> {
             Ok([
                 grids[0].range(dec)?,
                 grids[1].range(dec)?,
@@ -631,7 +629,7 @@ impl Derived {
             let cross: Vec<[Rational; 2]> = (0..3)
                 .map(|component| interval_cross(&tu_range, &tv_range, component, dec))
                 .collect::<Result<_, _>>()?;
-            let cross: Bounds3 = cross.try_into().expect("three components");
+            let cross: RationalBox = cross.try_into().expect("three components");
             regular = interval_dot(&cross, &normal_range, dec)?[0].sign() == Sign::Positive;
         }
         Ok(Self {
@@ -712,15 +710,15 @@ pub(super) struct Cell {
     h: [Grid; 4],
     /// Box round the patch over the cell, from outward boxes round its
     /// controls.
-    pub(super) bbox: Bounds3,
+    pub(super) bbox: RationalBox,
     /// Boxes round the four border curves: low u, high u, low v, high v.
-    pub(super) edges: [Bounds3; 4],
+    pub(super) edges: [RationalBox; 4],
     /// Projected controls, `points[i * (degree[1] + 1) + j]`.
     points: Vec<[Rational; 3]>,
     /// Outward dyadic boxes round them.
     coarse: Vec<[[Rational; 2]; 3]>,
     /// The exact box of the controls, for the touch proof only.
-    exact_box: OnceLock<Bounds3>,
+    exact_box: OnceLock<RationalBox>,
     degree: [usize; 2],
     /// A small integer direction near the cell's normal, from its corner
     /// controls. Slabs along any direction keep exclusion sound; this one is
@@ -878,7 +876,7 @@ impl Cell {
         };
         let box_of = |indices: &mut dyn Iterator<Item = usize>,
                       dec: &mut Decider|
-         -> Result<Bounds3, Refusal> { box_over(&coarse, indices, dec) };
+         -> Result<RationalBox, Refusal> { box_over(&coarse, indices, dec) };
         let stride = nv + 1;
         let bbox = box_of(&mut (0..points.len()), dec)?;
         let edges = [
@@ -1001,7 +999,7 @@ impl Cell {
 
     /// The exact box of the controls. Only the request's own thread asks,
     /// during cover refinement, so its one charge falls in a fixed order.
-    pub(super) fn exact_box(&self, dec: &mut Decider) -> Result<&Bounds3, Refusal> {
+    pub(super) fn exact_box(&self, dec: &mut Decider) -> Result<&RationalBox, Refusal> {
         if let Some(found) = self.exact_box.get() {
             return Ok(found);
         }
@@ -1010,7 +1008,7 @@ impl Cell {
         for axis in 0..3 {
             out.push(values_range(self.points.iter().map(|p| &p[axis]), dec)?);
         }
-        let out: Bounds3 = out.try_into().expect("three axes");
+        let out: RationalBox = out.try_into().expect("three axes");
         Ok(self.exact_box.get_or_init(|| out))
     }
 
@@ -1299,7 +1297,7 @@ fn box_over(
     coarse: &[[[Rational; 2]; 3]],
     indices: &mut dyn Iterator<Item = usize>,
     dec: &mut Decider,
-) -> Result<Bounds3, Refusal> {
+) -> Result<RationalBox, Refusal> {
     let chosen: Vec<usize> = indices.collect();
     let mut out: Vec<[Rational; 2]> = Vec::with_capacity(3);
     for (axis, first) in coarse[chosen[0]].iter().enumerate() {
@@ -1393,7 +1391,7 @@ pub(super) struct Root {
     pub(super) weights: Vec<Rational>,
     degree: [usize; 2],
     coarse: Vec<[[Rational; 2]; 3]>,
-    pub(super) bbox: Bounds3,
+    pub(super) bbox: RationalBox,
 }
 
 pub(super) struct RootSlabs {
@@ -1534,7 +1532,11 @@ fn slab_of(
 }
 
 /// Whether two closed boxes are disjoint, with charged comparisons.
-pub(super) fn disjoint(a: &Bounds3, b: &Bounds3, dec: &mut Decider) -> Result<bool, Refusal> {
+pub(super) fn disjoint(
+    a: &RationalBox,
+    b: &RationalBox,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
     for axis in 0..3 {
         if less(&a[axis][1], &b[axis][0], dec)? || less(&b[axis][1], &a[axis][0], dec)? {
             return Ok(true);
@@ -1568,8 +1570,8 @@ pub(super) fn interval_add(
 
 /// An interval round the dot product of two boxed vectors.
 pub(super) fn interval_dot(
-    a: &Bounds3,
-    b: &Bounds3,
+    a: &RationalBox,
+    b: &RationalBox,
     dec: &mut Decider,
 ) -> Result<[Rational; 2], Refusal> {
     let mut total = interval_mul(&a[0], &b[0], dec)?;
@@ -1582,8 +1584,8 @@ pub(super) fn interval_dot(
 
 /// An interval round one component of the cross product of two boxed vectors.
 pub(super) fn interval_cross(
-    a: &Bounds3,
-    b: &Bounds3,
+    a: &RationalBox,
+    b: &RationalBox,
     component: usize,
     dec: &mut Decider,
 ) -> Result<[Rational; 2], Refusal> {
@@ -1642,7 +1644,7 @@ fn offset_shift(
     distance: &Rational,
     grids: &[Grid],
     dec: &mut Decider,
-) -> Result<(Bounds3, [Rational; 2]), Refusal> {
+) -> Result<(RationalBox, [Rational; 2]), Refusal> {
     let length = root_range(&grids[3].range(dec)?, dec)?;
     let one = Rational::one();
     let mut shift: Vec<[Rational; 2]> = Vec::with_capacity(3);

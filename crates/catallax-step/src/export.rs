@@ -1,3 +1,4 @@
+use catallax_shapes::RationalBox;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -38,8 +39,6 @@ mod spline_fillet;
 #[path = "export/spline_wall.rs"]
 mod spline_wall;
 
-type Bounds = [[Rational; 2]; 3];
-
 struct Vertex {
     id: Id,
     point: Point,
@@ -49,7 +48,7 @@ struct Edge {
     id: Id,
     /// The second half of an edge written as two, from start to end.
     rest: Option<Id>,
-    bounds: Bounds,
+    bounds: RationalBox,
 }
 
 #[derive(Default)]
@@ -64,7 +63,7 @@ struct Curve {
     id: Id,
     error: Rational,
     line_origin: Option<[Rational; 3]>,
-    bounds: Option<Bounds>,
+    bounds: Option<RationalBox>,
     // Semi-axis ratio bounds the inverse parameter map of an ellipse.
     aspect: Rational,
     diameter: Rational,
@@ -86,7 +85,7 @@ struct Placement {
 
 struct SurfaceGeometry {
     id: Id,
-    origin: Bounds,
+    origin: RationalBox,
     base_error: Rational,
     extent_error: Rational,
 }
@@ -988,7 +987,7 @@ impl<'a> Exporter<'a> {
         )
     }
 
-    fn surface_error(&self, id: SurfaceId, bounds: &Bounds) -> Rational {
+    fn surface_error(&self, id: SurfaceId, bounds: &RationalBox) -> Rational {
         let surface = &self.surfaces[&id];
         let extent = (0..3).fold(Rational::zero(), |sum, i| {
             sum + (&bounds[i][0] - &surface.origin[i][1])
@@ -1092,7 +1091,7 @@ impl<'a> Exporter<'a> {
     fn ring_curve(
         &mut self,
         curve: Id,
-        bounds: &Bounds,
+        bounds: &RationalBox,
         ring: &crate::band::Ring,
         error: Rational,
     ) -> Result<Id, Refusal> {
@@ -1147,7 +1146,7 @@ impl<'a> Exporter<'a> {
         &mut self,
         band: &crate::band::Band,
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds), Refusal> {
+    ) -> Result<(Id, RationalBox), Refusal> {
         let mut rings = Vec::with_capacity(band.edges.len());
         for edge in &band.edges {
             rings.push(self.edge(*edge, topology)?);
@@ -1736,7 +1735,7 @@ impl<'a> Exporter<'a> {
             .map(|axis| [axis.clone(), ball.axis.clone()])
     }
 
-    fn origin_bounds(&mut self, point: &Point3) -> Result<Bounds, Refusal> {
+    fn origin_bounds(&mut self, point: &Point3) -> Result<RationalBox, Refusal> {
         let mut result = std::array::from_fn(|_| [Rational::zero(), Rational::zero()]);
         for (output, value) in result.iter_mut().zip([&point.x, &point.y, &point.z]) {
             if let Some(value) = value.rational_ref() {
@@ -1782,7 +1781,7 @@ impl<'a> Exporter<'a> {
     ) -> Result<Id, Refusal> {
         let face = self.model.face(id).clone();
         let mut bounds = Vec::new();
-        let mut boundary_extent: Option<Bounds> = None;
+        let mut boundary_extent: Option<RationalBox> = None;
         let partial_pipe_same = self.partial_pipe_sense(id)?;
         let mut pipe_same = partial_pipe_same.map(|same| same != reverse);
         if let Some(pipe) = self
@@ -2364,20 +2363,20 @@ fn unsupported() -> Refusal {
     )
 }
 
-fn point_bounds(point: &Point) -> Bounds {
+fn point_bounds(point: &Point) -> RationalBox {
     point
         .xyz
         .each_ref()
         .map(|n| [&n.value - &n.error, &n.value + &n.error])
 }
 
-fn endpoint_bounds(start: &Point, end: &Point) -> Bounds {
+fn endpoint_bounds(start: &Point, end: &Point) -> RationalBox {
     let mut bounds = Some(point_bounds(start));
     include_bounds(&mut bounds, &point_bounds(end));
     bounds.unwrap()
 }
 
-fn include_bounds(bounds: &mut Option<Bounds>, other: &Bounds) {
+fn include_bounds(bounds: &mut Option<RationalBox>, other: &RationalBox) {
     if let Some(bounds) = bounds {
         for i in 0..3 {
             bounds[i][0] = bounds[i][0].clone().min(other[i][0].clone());

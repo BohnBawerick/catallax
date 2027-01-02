@@ -12,15 +12,15 @@ use super::{Options, bounds, q, refusal};
 use crate::{Instruction, Plan, geometry::Leaf, metric::Kind};
 use catallax_numbers::{Decider, Interval, Rational, Refusal};
 use catallax_recipe::BooleanKind;
+use catallax_shapes::RationalBox;
 
 mod polygons;
 
 type Point = [Rational; 3];
-type Box3 = [[Rational; 2]; 3];
 type Range = [Interval; 3];
 
 enum Support {
-    Block(Box3),
+    Block(RationalBox),
     Cylinder {
         centre: Point,
         radius: Rational,
@@ -72,7 +72,7 @@ struct Model<'a> {
     plan: &'a Plan,
     supports: Vec<Option<Support>>,
     pitch: Rational,
-    domain: Box3,
+    domain: RationalBox,
     displacement: Rational,
     encoding_reserve: Rational,
 }
@@ -296,7 +296,7 @@ fn operand_value(tape: &[Jet], index: usize, reversed: bool) -> Interval {
     if reversed { negative(value) } else { value }
 }
 
-fn join_blocks(a: &Box3, b: &Box3) -> Option<Box3> {
+fn join_blocks(a: &RationalBox, b: &RationalBox) -> Option<RationalBox> {
     let axis = (0..3).find(|&axis| a[axis] != b[axis])?;
     if (0..3).any(|i| i != axis && a[i] != b[i])
         || (a[axis][1] != b[axis][0] && b[axis][1] != a[axis][0])
@@ -501,7 +501,7 @@ fn separates(branches: &[Branch], distance: Interval, dec: &mut Decider) -> Resu
 
 impl Model<'_> {
     fn joined_blocks(&self) -> Vec<Option<Prepared>> {
-        let mut boxes: Vec<Option<Box3>> = Vec::with_capacity(self.plan.instructions.len());
+        let mut boxes: Vec<Option<RationalBox>> = Vec::with_capacity(self.plan.instructions.len());
         let mut prepared = Vec::with_capacity(self.plan.instructions.len());
         for instruction in &self.plan.instructions {
             let joined = match *instruction {

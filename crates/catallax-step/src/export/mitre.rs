@@ -15,6 +15,7 @@
 use super::*;
 use crate::graph::Field;
 use catallax_numbers::Ball;
+use catallax_shapes::RationalBox;
 use catallax_shapes::{BoundaryRow, SplineSupport};
 use catallax_topology::RollingMitreBand;
 
@@ -402,7 +403,7 @@ impl Exporter<'_> {
         &mut self,
         rail: EdgeId,
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds), Refusal> {
+    ) -> Result<(Id, RationalBox), Refusal> {
         let plan = self.mitre_rows[&rail];
         let written = self.written_envelope(plan.surface)?;
         let source = self.model.edge(rail);
@@ -439,7 +440,7 @@ impl Exporter<'_> {
         &mut self,
         id: EdgeId,
         along: bool,
-        bounds: &mut Option<Bounds>,
+        bounds: &mut Option<RationalBox>,
         topology: &mut Topology,
     ) -> Result<Id, Refusal> {
         let forward = self.mitre_rows[&id].forward;
@@ -454,7 +455,7 @@ impl Exporter<'_> {
         &mut self,
         [rail, mouth, section]: [EdgeId; 3],
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds), Refusal> {
+    ) -> Result<(Id, RationalBox), Refusal> {
         let mut bounds = None;
         let mut uses = Vec::with_capacity(4);
         uses.push(self.mitre_use(rail, true, &mut bounds, topology)?);

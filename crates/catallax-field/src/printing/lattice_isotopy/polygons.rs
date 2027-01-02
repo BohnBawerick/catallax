@@ -3,11 +3,12 @@
 //! https://dev.opencascade.org/doc/overview/html/occt_user_guides__mesh.html
 //! https://github.com/NVIDIA-Omniverse/usd-brep/blob/main/.agents/operations/tessellation.md
 
-use super::{Box3, Budget, Model, Point, Support, q, refusal};
+use super::{Budget, Model, Point, Support, q, refusal};
 use crate::Instruction;
 use catallax_numbers::vector::{cross, dot, sub as difference};
 use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
 use catallax_recipe::BooleanKind;
+use catallax_shapes::RationalBox;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod regions;
@@ -18,7 +19,7 @@ type Triangles = (Vec<Point>, Vec<[usize; 3]>);
 fn nonzero(p: &Point) -> bool {
     p.iter().any(|v| !v.is_zero())
 }
-fn box_of<'a>(points: impl Iterator<Item = &'a Point>) -> Box3 {
+fn box_of<'a>(points: impl Iterator<Item = &'a Point>) -> RationalBox {
     let mut points = points;
     let first = points.next().expect("nonempty polygon");
     let mut bounds = first.clone().map(|x| [x.clone(), x]);
@@ -34,7 +35,7 @@ fn box_of<'a>(points: impl Iterator<Item = &'a Point>) -> Box3 {
     }
     bounds
 }
-fn overlaps(a: &Box3, b: &Box3) -> bool {
+fn overlaps(a: &RationalBox, b: &RationalBox) -> bool {
     (0..3).all(|i| a[i][0] <= b[i][1] && b[i][0] <= a[i][1])
 }
 
@@ -79,12 +80,12 @@ impl Plane {
 struct Face {
     polygon: Polygon,
     plane: Plane,
-    clipping_bounds: Option<Box3>,
+    clipping_bounds: Option<RationalBox>,
 }
 
 struct Solid {
     leaf: usize,
-    bounds: Box3,
+    bounds: RationalBox,
     faces: Vec<Face>,
 }
 impl Solid {
@@ -104,7 +105,7 @@ impl Solid {
             faces,
         }
     }
-    fn block(leaf: usize, bounds: &Box3) -> Self {
+    fn block(leaf: usize, bounds: &RationalBox) -> Self {
         let points: [Point; 8] =
             std::array::from_fn(|bits| std::array::from_fn(|i| bounds[i][(bits >> i) & 1].clone()));
         let faces = (0..3)
@@ -235,7 +236,7 @@ fn ring(
 }
 fn supports(
     model: &Model<'_>,
-    regions: &[Vec<Box3>],
+    regions: &[Vec<RationalBox>],
     budget: &mut Budget<'_>,
     dec: &mut Decider,
 ) -> Result<Vec<Solid>, Refusal> {

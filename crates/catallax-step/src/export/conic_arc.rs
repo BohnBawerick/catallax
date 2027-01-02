@@ -10,12 +10,13 @@
 
 use super::*;
 use catallax_intersect::sharp_corner;
+use catallax_shapes::RationalBox;
 use catallax_shapes::{ConicArc, RPoint3};
 
 /// An edge curve that is written with the edge.
 pub(super) struct Part {
     pub id: Id,
-    pub bounds: Bounds,
+    pub bounds: RationalBox,
     pub error: Rational,
     pub geometry: Option<charts::Geometry>,
 }
@@ -25,14 +26,14 @@ fn read_error(size: &Rational) -> Rational {
     size.mul_pow2(-52)
 }
 
-fn size(bounds: &Bounds) -> Rational {
+fn size(bounds: &RationalBox) -> Rational {
     bounds.iter().fold(Rational::zero(), |sum, [low, high]| {
         sum + low.abs().max(high.abs())
     })
 }
 
 /// The longest side of a box.
-fn longest(bounds: &Bounds) -> Rational {
+fn longest(bounds: &RationalBox) -> Rational {
     bounds
         .iter()
         .fold(Rational::zero(), |most, [low, high]| most.max(high - low))
@@ -180,7 +181,7 @@ impl Exporter<'_> {
         &mut self,
         arc: &ConicArc,
         within: &Rational,
-        bounds: &Bounds,
+        bounds: &RationalBox,
     ) -> Result<Option<Rational>, Refusal> {
         if within.is_zero() {
             return Ok(None);
@@ -279,7 +280,7 @@ impl Exporter<'_> {
         &mut self,
         [a, b]: [&Point; 2],
         bend: &Rational,
-        bounds: Bounds,
+        bounds: RationalBox,
         capture: bool,
     ) -> Result<Part, Refusal> {
         let origin = exact(a);
@@ -314,7 +315,7 @@ impl Exporter<'_> {
         &mut self,
         arc: &ConicArc,
         [a, b]: [&Point; 2],
-        bounds: Bounds,
+        bounds: RationalBox,
         capture: bool,
     ) -> Result<Option<Part>, Refusal> {
         let corner = number::point(&arc.corner(), self.digits(), self.dec)?;

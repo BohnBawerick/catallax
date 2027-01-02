@@ -6,12 +6,13 @@
 //! clipped by disks. Green's theorem integrates its complete line/arc boundary.
 
 use super::{
-    Accuracy, Bounds, Contribution, Options, PAIRS, Properties, Totals, axis_block, failure, graph,
-    q, reached, valid,
+    Accuracy, Contribution, Options, PAIRS, Properties, RationalBox, Totals, axis_block, failure,
+    graph, q, reached, valid,
 };
 use crate::{Instruction, Plan, geometry::Leaf, metric::Kind};
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
 use catallax_recipe::BooleanKind;
+use catallax_shapes::RationalBox;
 use catallax_shapes::{RPoint3, Vector3};
 use std::collections::BTreeMap;
 
@@ -25,7 +26,7 @@ struct Circle {
 }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Shape {
-    bounds: Bounds,
+    bounds: RationalBox,
     circles: Vec<Circle>,
 }
 type Polynomial = BTreeMap<Shape, Rational>;
@@ -129,7 +130,7 @@ fn leaf(leaf: &Leaf, dec: &mut Decider) -> Result<Shape, Refusal> {
 
 impl Shape {
     fn intersection(&self, other: &Self) -> Option<Self> {
-        let bounds: Bounds = std::array::from_fn(|i| {
+        let bounds: RationalBox = std::array::from_fn(|i| {
             [
                 self.bounds[i][0].clone().max(other.bounds[i][0].clone()),
                 self.bounds[i][1].clone().min(other.bounds[i][1].clone()),

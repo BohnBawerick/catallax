@@ -12,7 +12,7 @@ use catallax_recipe::{Origin, Recipe};
 use catallax_shapes::RPoint3;
 
 /// Exact axis intervals in millimetres.
-pub type Bounds = [[Rational; 2]; 3];
+pub use catallax_shapes::RationalBox as Bounds;
 fn q(n: i64) -> Rational {
     Rational::from(n)
 }

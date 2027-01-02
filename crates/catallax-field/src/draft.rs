@@ -120,7 +120,7 @@ pub(crate) struct Region {
     pub(crate) imported_patches: Option<Box<catallax_features::draft::arrangement::Skin>>,
     edges: Vec<(usize, usize)>,
     fast: Fast,
-    bounds: Option<crate::samples::Bounds>,
+    bounds: Option<catallax_shapes::RationalBox>,
 }
 
 fn point(p: &Point3) -> [f64; 3] {
@@ -600,7 +600,7 @@ impl Region {
                 sum + b.lo().abs().max(b.hi().abs())
             }))
     }
-    pub(crate) fn sample_bounds(&self) -> Result<crate::samples::Bounds, Refusal> {
+    pub(crate) fn sample_bounds(&self) -> Result<catallax_shapes::RationalBox, Refusal> {
         self.bounds
             .clone()
             .ok_or_else(crate::samples::placement_error)

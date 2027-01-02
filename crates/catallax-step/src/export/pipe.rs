@@ -27,6 +27,7 @@
 use super::*;
 use crate::graph::Field;
 use catallax_numbers::{Ball, Outcome, StrictSign};
+use catallax_shapes::RationalBox;
 use catallax_shapes::{RollingPipe, SplineSupport};
 use catallax_topology::{pipe_outward, pipe_rows};
 
@@ -404,7 +405,7 @@ impl Exporter<'_> {
         id: FaceId,
         pipe: &RollingPipe,
         topology: &mut Topology,
-    ) -> Result<(Id, Bounds, bool), Refusal> {
+    ) -> Result<(Id, RationalBox, bool), Refusal> {
         if self.chart_state.is_none() {
             return Err(Refusal::new(
                 "step.unsupported-geometry",

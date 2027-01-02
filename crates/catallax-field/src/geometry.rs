@@ -1395,7 +1395,7 @@ impl Primitive {
         Ok(true)
     }
 
-    pub(crate) fn sample_bounds(&self) -> Result<crate::samples::Bounds, Refusal> {
+    pub(crate) fn sample_bounds(&self) -> Result<catallax_shapes::RationalBox, Refusal> {
         let zero = Rational::zero();
         let p = &self.parameters;
         let local = match self.kind {
@@ -1598,7 +1598,7 @@ impl Cell {
             .iter()
             .position(|c| c.polynomial.same_definition(polynomial))
     }
-    pub(crate) fn sample_bounds(&self) -> Result<Option<crate::samples::Bounds>, Refusal> {
+    pub(crate) fn sample_bounds(&self) -> Result<Option<catallax_shapes::RationalBox>, Refusal> {
         let Some(radius) = &self.radius else {
             return Ok(None);
         };

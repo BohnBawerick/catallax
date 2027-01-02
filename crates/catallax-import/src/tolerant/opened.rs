@@ -1087,6 +1087,68 @@ mod tests {
         assert_eq!(again.unwrap().saved_controls(), controls);
     }
 
+    /// The one body of a file whose sides were too much to look at: the body and the marks
+    /// are both those of the file.
+    fn unread(text: &str, declared_solid: bool) -> OpenedStep {
+        let dec = &mut Decider::default();
+        let parsed = ParsedStep::from_graph(crate::part21::parse(text.as_bytes()).unwrap());
+        let (mm_per_unit, declarations, _) = parsed.native_inventory(dec).unwrap();
+        let id = declarations[0].entity;
+        assert!(parsed.sides_unread(id));
+        let angles = parsed.retained_body(id, &mm_per_unit).angles().unwrap();
+        let body = Declaration {
+            name: format!("#{id}"),
+            declared_solid,
+            source: parsed.retained_body(id, &mm_per_unit),
+        };
+        let source = DeclaredFile {
+            source_sha256: String::new(),
+            mm_per_unit,
+            options: ToleranceOptions::default(),
+            bodies: vec![body],
+        };
+        let file = FileSource {
+            parsed: Arc::new(parsed),
+            declared: Arc::new(source),
+            angles,
+        };
+        let step = StepId::new("source").unwrap();
+        open_prepared(&step, file, 0, dec).unwrap()
+    }
+
+    /// A closed skin that the file calls a surface is a solid once its sides are known.
+    /// Before that its faces may all look into it, and a solid of them has no volume to draw.
+    #[test]
+    fn a_closed_surface_that_nothing_has_looked_at_stays_a_surface() {
+        let text = box_step(BoxFixture::new(["2", "3", "4"]));
+        let (start, _) = text.match_indices("MANIFOLD_SOLID_BREP(").next().unwrap();
+        let (own, rest) = text[start..].split_once(';').unwrap();
+        let (_, shell) = own.trim_end_matches(')').rsplit_once(',').unwrap();
+        let head = &text[..start];
+        let skin = format!("{head}SHELL_BASED_SURFACE_MODEL('',({shell}));{rest}");
+        let inward: String = skin
+            .lines()
+            .map(|line| match line.contains("ADVANCED_FACE(") {
+                true if line.ends_with(".T.);") => line.replace(".T.);", ".F.);\n"),
+                true => line.replace(".F.);", ".T.);\n"),
+                false => format!("{line}\n"),
+            })
+            .collect();
+        for text in [&skin, &inward] {
+            let opened = unread(text, false);
+            let dec = &mut Decider::default();
+            let held = opened.solid(0, dec).unwrap();
+            assert_eq!(held.model.body(held.body).kind, BodyKind::Surface);
+            // Whoever asks for its weight has the sides found out.
+            let (weight, _) = crate::tolerant::edit::weigh_opened(&opened, 0, 1e-9, dec).unwrap();
+            assert!((weight.volume.value - 24.0).abs() < 1e-6, "{weight:?}");
+            // Opened in full, it is a solid that looks out.
+            let whole = open(text, n::DEFAULT_WORK);
+            let held = whole.solid(0, dec).unwrap();
+            assert_eq!(held.model.body(held.body).kind, BodyKind::Solid);
+        }
+    }
+
     /// What was too much to look at while the file opened is looked at before a proof,
     /// so a body with a wrong mark is not proved as it is marked.
     #[test]
@@ -1096,34 +1158,9 @@ mod tests {
         let end = start + text[start..].find(';').unwrap() - 4;
         let other = [".T.", ".F."][usize::from(&text[end..end + 3] == ".T.")];
         let wrong = format!("{}{other}{}", &text[..end], &text[end + 3..]);
-        // The body and the marks are both those of the one file, as they are when it was
-        // too much to look at.
         let proved = |text: &str| {
             let dec = &mut Decider::default();
-            let parsed = ParsedStep::from_graph(crate::part21::parse(text.as_bytes()).unwrap());
-            let (mm_per_unit, declarations, _) = parsed.native_inventory(dec).unwrap();
-            let id = declarations[0].entity;
-            assert!(parsed.sides_unread(id));
-            let angles = parsed.retained_body(id, &mm_per_unit).angles().unwrap();
-            let options = ToleranceOptions::default();
-            let body = Declaration {
-                name: format!("#{id}"),
-                declared_solid: true,
-                source: parsed.retained_body(id, &mm_per_unit),
-            };
-            let source = DeclaredFile {
-                source_sha256: String::new(),
-                mm_per_unit,
-                options,
-                bodies: vec![body],
-            };
-            let file = FileSource {
-                parsed: Arc::new(parsed),
-                declared: Arc::new(source),
-                angles,
-            };
-            let step = StepId::new("source").unwrap();
-            let mut opened = open_prepared(&step, file, 0, dec).unwrap();
+            let mut opened = unread(text, true);
             let answer = opened.prove(0, dec);
             assert!(!opened.bodies()[0].proof_left());
             // A weight puts the marks right itself.

@@ -128,3 +128,45 @@ fn what_is_no_one_part_is_refused() {
     );
     assert_eq!(refused(&[loose.as_bytes()], dec), "step.join-not-one-part");
 }
+
+/// A name is said in the letters of the file, whatever letters it has itself, and read back
+/// it is the same.
+#[test]
+fn names_of_any_letters_come_back_as_they_were_given() {
+    let dec = &mut Decider::default();
+    let [case, rod] = files(dec);
+    let names = ["Gehäuse d'été", "a\\X2\\00E9\\X0\\b", "蓋 😀"];
+    let written = [
+        "Geh\\X2\\00E4\\X0\\use d''\\X2\\00E9\\X0\\t\\X2\\00E9\\X0\\",
+        "a\\\\X2\\\\00E9\\\\X0\\\\b",
+        "\\X2\\84CB\\X0\\ \\X4\\0001F600\\X0\\",
+    ];
+    for (product, own) in names.into_iter().zip(written) {
+        let solids = names.map(|name| PartFile { name, step: &case });
+        let part = join_step_solids(product, &solids, dec).unwrap();
+        let text = std::str::from_utf8(&part).unwrap();
+        assert!(text.is_ascii());
+        assert_eq!(
+            text.matches(&format!("=PRODUCT('{own}','{own}'")).count(),
+            1
+        );
+        for name in written {
+            let solid = format!("=MANIFOLD_SOLID_BREP('{name}'");
+            assert_eq!(text.matches(&solid).count(), 1, "{name}");
+        }
+        // The name that is read is what the next file is given.
+        let bytes = write_opened(&open(&part, dec), 0, dec)
+            .unwrap()
+            .bytes
+            .clone();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains(&format!("=PRODUCT('{own}','{own}'")), "{own}");
+        // Joined again under no name, a solid keeps the one it has.
+        let again = [&part, &rod].map(|step| PartFile { name: "", step });
+        let again = join_step_solids("", &again, dec).unwrap();
+        let text = std::str::from_utf8(&again).unwrap();
+        for name in written {
+            assert!(text.contains(&format!("=MANIFOLD_SOLID_BREP('{name}'")));
+        }
+    }
+}

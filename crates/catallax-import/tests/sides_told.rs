@@ -152,3 +152,57 @@ fn a_closed_surface_model_is_a_solid_everywhere() {
         weight.volume.value
     );
 }
+
+/// A top face with a hole between two edges that lie on each other, half way along its own
+/// border. The hole takes nothing away, so what is known of the box stays known: here that
+/// the face has one mark wrong.
+#[test]
+fn a_hole_of_no_width_on_the_border_puts_no_side_in_doubt() {
+    let text = box_step(BoxFixture::new(["2", "3", "4"]));
+    let top = text
+        .lines()
+        .rfind(|line| line.contains("ADVANCED_FACE("))
+        .unwrap();
+    let (id, rest) = top.split_once("=ADVANCED_FACE('',(").unwrap();
+    let (bound, rest) = rest.split_once("),").unwrap();
+    let plane = rest.trim_end_matches(",.T.);");
+    assert_ne!(plane, rest, "{top}");
+    let mut more = String::from(
+        "#9000=CARTESIAN_POINT('',(0.5,0.,4.));\n#9001=CARTESIAN_POINT('',(1.,0.,4.));\n\
+         #9002=VERTEX_POINT('',#9000);\n#9003=VERTEX_POINT('',#9001);\n\
+         #9004=DIRECTION('',(1.,0.,0.));\n#9005=VECTOR('',#9004,1.);\n",
+    );
+    for k in [0, 10] {
+        more.push_str(&format!(
+            "#{}=LINE('',#9000,#9005);\n#{}=EDGE_CURVE('',#9002,#9003,#{},.T.);\n\
+             #{}=ORIENTED_EDGE('',*,*,#{},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{},.F.);\n",
+            9010 + k,
+            9011 + k,
+            9010 + k,
+            9012 + k,
+            9011 + k,
+            9013 + k,
+            9011 + k,
+        ));
+    }
+    more.push_str(&format!(
+        "#9030=EDGE_LOOP('',(#9012,#9023));\n#9031=FACE_BOUND('',#9030,.T.);\n\
+         #9032=EDGE_LOOP('',(#9022,#9013));\n#9033=FACE_OUTER_BOUND('',#9032,.T.);\n\
+         #9034=ADVANCED_FACE('',(#9033),{plane},.T.);\n"
+    ));
+    let (before, shell) = text.split_once("CLOSED_SHELL('',(").unwrap();
+    for mark in [".T.", ".F."] {
+        let own = format!("{more}{id}=ADVANCED_FACE('',({bound},#9031),{plane},{mark});");
+        let before = before.replace(top, &own);
+        let opened = open(&format!("{before}CLOSED_SHELL('',(#9034,{shell}"));
+        assert_eq!(opened.unsure_side(0), None);
+        assert_eq!(
+            opened.turned_faces(0).len(),
+            usize::from(mark == ".F."),
+            "{mark}"
+        );
+        let dec = &mut Decider::default();
+        let (weight, _) = weigh_opened(&opened, 0, 1e-6, dec).unwrap();
+        assert!((weight.volume.value - 24.0).abs() < 1e-6, "{weight:?}");
+    }
+}

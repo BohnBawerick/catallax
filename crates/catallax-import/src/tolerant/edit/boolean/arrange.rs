@@ -9,8 +9,12 @@
 //! nothing. A part that should not have stayed, or one that is missing, leaves
 //! edges without a second face, and that is refused.
 
+use std::ops::ControlFlow;
+
+use catallax_numbers::scoped_offered;
+
 use super::super::geom::Part;
-use super::super::section::sections_in;
+use super::super::section::{Shared, sections_in};
 use super::*;
 
 /// What is known of two faces that go on into each other and also cross.
@@ -57,9 +61,109 @@ struct Net<'a> {
     paves: Vec<Vec<(f64, usize)>>,
     /// Faces whose surface each edge lies in, and the stretch that does.
     lies: Vec<Vec<Lie>>,
+    /// The vertices made or widened since this list was last emptied.
+    touched: Vec<usize>,
+}
+
+/// Two faces that may share a curve.
+struct Pair<'a> {
+    faces: [usize; 2],
+    surfaces: [&'a Surface; 2],
+    /// Where their boxes overlap.
+    common: Bounds,
+    joins: Option<&'a Known>,
+    /// Whether they are in one surface.
+    one: bool,
+    /// The corners on both before any pair was searched.
+    known: Vec<V>,
+}
+
+impl Pair<'_> {
+    /// Whether a vertex is near enough to both to be asked whether it is on them.
+    fn near(&self, v: &Vertex) -> bool {
+        self.common.grown(JOIN + v.tol).holds(v.p)
+    }
+    fn bounds(&self) -> Bounds {
+        self.common.grown(1e-3 + 1e-3 * self.common.size())
+    }
+    /// The curves the two surfaces share, through the corners `known`.
+    fn search(&self, known: &[V], dec: &mut Decider) -> Result<Shared, Refusal> {
+        let [s, t] = self.surfaces;
+        let open = self.joins.and_then(|known| known.open.as_ref());
+        sections_in(s, t, &self.bounds(), known, CONTACT, open, dec)
+    }
 }
 
 impl Net<'_> {
+    /// The corners that are on both surfaces of a pair.
+    fn corners_on(&self, pair: &Pair<'_>) -> Vec<V> {
+        let both = |v: &Vertex| {
+            pair.near(v)
+                && pair
+                    .surfaces
+                    .iter()
+                    .all(|s| s.foot(v.p, None).signed.abs() <= 2.0 * JOIN + v.tol)
+        };
+        let joined = |p: V| pair.joins.is_some_and(|known| known.joins(&self.read, p));
+        self.vertices
+            .iter()
+            .filter(|v| both(v) && !joined(v.p))
+            .map(|v| v.p)
+            .collect()
+    }
+
+    /// Takes the curves a pair shares: its corners, and its curves into `all`.
+    /// `found` is what was searched for from the corners known before any pair,
+    /// and the pair is searched again where a contact has changed them since.
+    fn meet(
+        &mut self,
+        pair: &Pair<'_>,
+        found: &mut dyn FnMut(&mut Decider) -> Option<Result<Shared, Refusal>>,
+        all: &mut Vec<Shares>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        dec.charge_work(10)?;
+        if pair.one {
+            return Ok(());
+        }
+        let touched = self.touched.iter().any(|v| pair.near(&self.vertices[*v]));
+        let now = touched
+            .then(|| self.corners_on(pair))
+            .filter(|now| *now != pair.known);
+        let mut shared = match now {
+            Some(known) => pair.search(&known, dec)?,
+            None => found(dec).expect("a pair of two surfaces is searched")?,
+        };
+        let [a, b] = pair.faces;
+        if let Some(known) = pair.joins {
+            let bounds = pair.bounds();
+            let along = |own: &Section| known.runs(&self.read, &own.curve, own.range, &bounds);
+            shared.curves.retain(|own| !along(own));
+            shared.corners.retain(|p| !known.joins(&self.read, *p));
+        }
+        for p in shared.corners {
+            if [a, b].iter().all(|f| self.within(*f, p, JOIN)) {
+                self.contact_at(p, pair.surfaces);
+            }
+        }
+        for section in shared.curves {
+            let edge = Edge {
+                curve: Arc::new(section.curve),
+                range: section.range,
+                ends: [0, 0],
+                tol: 0.0,
+            };
+            let chords = Chords::of(&edge, self.read.chords.first().map_or(1e-3, |c| c.sag));
+            all.push(Shares {
+                faces: [a, b],
+                edge,
+                chords,
+                closed: section.closed,
+            });
+        }
+        Ok(())
+    }
+
     /// The vertex at a point: one already there, or a new one.
     fn vertex_at(&mut self, p: V, tol: f64) -> usize {
         let near = self
@@ -71,9 +175,11 @@ impl Net<'_> {
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((gap, v)) = near {
             self.vertices[v].tol = self.vertices[v].tol.max(gap);
+            self.touched.push(v);
             return v;
         }
         self.vertices.push(Vertex { p, tol });
+        self.touched.push(self.vertices.len() - 1);
         self.vertices.len() - 1
     }
 
@@ -100,6 +206,7 @@ impl Net<'_> {
         match near {
             Some((gap, v)) => {
                 self.vertices[v].tol = self.vertices[v].tol.max(gap);
+                self.touched.push(v);
                 v
             }
             None => self.vertex_at(p, 0.0),
@@ -165,6 +272,39 @@ pub(in crate::tolerant::edit) struct Arranged {
     pub round: Solid,
 }
 
+/// The corners on a curve, with the curve and the count of vertices made or
+/// widened when they were read.
+type OnCurve = ((usize, usize), Vec<(f64, usize)>);
+
+/// Items too few to be worth starting threads for.
+const FEW: usize = 32;
+
+/// Works `count` items out on every core and takes them in order. `take` is handed
+/// a way to have each item's value, which charges what working it out here would.
+fn each<T: Send>(
+    count: usize,
+    work: impl Fn(usize, &mut Decider) -> T + Sync,
+    dec: &mut Decider,
+    mut take: impl FnMut(usize, &mut dyn FnMut(&mut Decider) -> T, &mut Decider) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    if count < FEW {
+        for i in 0..count {
+            take(i, &mut |dec| work(i, dec), dec)?;
+        }
+        return Ok(());
+    }
+    let ended = scoped_offered(count, work, dec, |i, value, dec| {
+        match take(i, value, dec) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(refusal) => ControlFlow::Break(refusal),
+        }
+    });
+    match ended {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(refusal) => Err(refusal),
+    }
+}
+
 /// Cuts faces along each other and joins the parts that `keep` keeps into a
 /// closed solid. `apart` tells pairs that are proved not to cross, `beside` what
 /// is known of pairs that go on into each other and cross elsewhere, and `laid`
@@ -196,6 +336,7 @@ pub(in crate::tolerant::edit) fn arrange(
             .map(|e| vec![(e.range[0], e.ends[0]), (e.range[1], e.ends[1])])
             .collect(),
         lies: vec![Vec::new(); sheets.edges.len()],
+        touched: Vec::new(),
     };
     // Edges that lie in one face cross each other there.
     for (i, &(a, face)) in laid.iter().enumerate() {
@@ -312,117 +453,114 @@ pub(in crate::tolerant::edit) fn arrange(
             net.pave(crossed, near.t, v);
         }
     }
-    // The curves that pairs of faces share.
-    let mut all: Vec<Shares> = Vec::new();
+    // The curves that pairs of faces share. The pairs are searched on every core,
+    // from the corners known now, and taken in order.
+    let mut pairs = Vec::new();
     for a in 0..count {
         for b in a + 1..count {
             if apart(a, b) || !net.read.boxes[a].grown(JOIN).meets(&net.read.boxes[b]) {
                 continue;
             }
-            dec.charge_work(10)?;
+            // What is read of a pair here is not charged, and a stop is asked for.
+            dec.charge_traversal(0)?;
             let common = net.read.boxes[a].overlap(&net.read.boxes[b]);
             let (s, t) = (&*sheets.faces[a].surface, &*sheets.faces[b].surface);
             // Two faces in one surface share no curve. Their boundaries, which
             // other faces cut, are what parts them.
-            if Arc::ptr_eq(&sheets.faces[a].surface, &sheets.faces[b].surface)
-                || s.same_over(t, &common.grown(JOIN), CONTACT) == Some(true)
-            {
-                continue;
-            }
-            let both = |v: &Vertex| {
-                common.grown(JOIN + v.tol).holds(v.p)
-                    && [s, t]
-                        .iter()
-                        .all(|s| s.foot(v.p, None).signed.abs() <= 2.0 * JOIN + v.tol)
+            let one = Arc::ptr_eq(&sheets.faces[a].surface, &sheets.faces[b].surface)
+                || s.same_over(t, &common.grown(JOIN), CONTACT) == Some(true);
+            let mut pair = Pair {
+                faces: [a, b],
+                surfaces: [s, t],
+                common,
+                joins: known_of(a, b),
+                one,
+                known: Vec::new(),
             };
-            let joins = known_of(a, b);
-            let joined = |p: V| joins.is_some_and(|known| known.joins(&net.read, p));
-            let known: Vec<V> = net
-                .vertices
-                .iter()
-                .filter(|v| both(v) && !joined(v.p))
-                .map(|v| v.p)
-                .collect();
-            let bounds = common.grown(1e-3 + 1e-3 * common.size());
-            let open = joins.and_then(|known| known.open.as_ref());
-            let mut shared = sections_in(s, t, &bounds, &known, CONTACT, open, dec)?;
-            if let Some(known) = joins {
-                let along = |own: &Section| known.runs(&net.read, &own.curve, own.range, &bounds);
-                shared.curves.retain(|own| !along(own));
-                shared.corners.retain(|p| !known.joins(&net.read, *p));
+            if !one {
+                pair.known = net.corners_on(&pair);
             }
-            for p in shared.corners {
-                if [a, b].iter().all(|f| net.within(*f, p, JOIN)) {
-                    net.contact_at(p, [s, t]);
-                }
-            }
-            for section in shared.curves {
-                let edge = Edge {
-                    curve: Arc::new(section.curve),
-                    range: section.range,
-                    ends: [0, 0],
-                    tol: 0.0,
-                };
-                let chords = Chords::of(&edge, net.read.chords.first().map_or(1e-3, |c| c.sag));
-                all.push(Shares {
-                    faces: [a, b],
-                    edge,
-                    chords,
-                    closed: section.closed,
-                });
-            }
+            pairs.push(pair);
         }
     }
+    net.touched.clear();
+    let mut all: Vec<Shares> = Vec::new();
+    let search = |i: usize, dec: &mut Decider| {
+        let pair: &Pair<'_> = &pairs[i];
+        (!pair.one).then(|| pair.search(&pair.known, dec))
+    };
+    each(pairs.len(), search, dec, |i, found, dec| {
+        net.meet(&pairs[i], found, &mut all, dec)
+    })?;
     // Where a third face goes through a shared curve, three curves meet.
-    for shares in &all {
+    let mut through = Vec::new();
+    for (k, shares) in all.iter().enumerate() {
         let [a, b] = shares.faces;
-        let e = &shares.edge;
         for face in (0..count).filter(|f| *f != a && *f != b) {
-            if !shares
+            if shares
                 .chords
                 .bounds
                 .grown(CONTACT)
                 .meets(&net.read.boxes[face])
-                || apart(a, face)
-                || apart(b, face)
+                && !apart(a, face)
+                && !apart(b, face)
             {
-                continue;
-            }
-            dec.charge_work(1)?;
-            let surface = Arc::clone(&sheets.faces[face].surface);
-            for hit in roots::crossings(&e.curve, e.range, &surface, CONTACT, dec)? {
-                let ends = if lying(&e.curve, hit.over, &surface, CONTACT) {
-                    hit.over.to_vec()
-                } else {
-                    vec![hit.t]
-                };
-                for t in ends {
-                    // The curve and the surface go on far past the faces, and
-                    // most of their meetings are nobody's corner.
-                    let p = e.curve.point(t);
-                    let near = |f: &usize| net.read.boxes[*f].grown(0.1).holds(p);
-                    if ![a, b, face].iter().all(near) {
-                        continue;
-                    }
-                    let known = on_curve(&net, shares);
-                    if hit.t.total_cmp(&t).is_eq()
-                        && grazes(&e.curve, t, &known, &surface, CONTACT, dec)?
-                    {
-                        continue;
-                    }
-                    let off = aside_at(sheets, [a, b], &e.curve, p)
-                        .max(aside_at(sheets, [a, face], &e.curve, p))
-                        .max(aside_at(sheets, [b, face], &e.curve, p));
-                    if [a, b, face]
-                        .iter()
-                        .all(|f| net.within(*f, p, CONTACT + off))
-                    {
-                        net.vertex_at(p, off);
-                    }
-                }
+                through.push((k, face));
             }
         }
     }
+    let search = |i: usize, dec: &mut Decider| {
+        let (k, face): (usize, usize) = through[i];
+        let e = &all[k].edge;
+        roots::crossings(&e.curve, e.range, &sheets.faces[face].surface, CONTACT, dec)
+    };
+    let mut on: Option<OnCurve> = None;
+    each(through.len(), search, dec, |i, found, dec| {
+        let (k, face) = through[i];
+        let shares = &all[k];
+        let [a, b] = shares.faces;
+        let e = &shares.edge;
+        dec.charge_work(1)?;
+        let surface = Arc::clone(&sheets.faces[face].surface);
+        for hit in found(dec)? {
+            let ends = if lying(&e.curve, hit.over, &surface, CONTACT) {
+                hit.over.to_vec()
+            } else {
+                vec![hit.t]
+            };
+            for t in ends {
+                // The curve and the surface go on far past the faces, and
+                // most of their meetings are nobody's corner.
+                let p = e.curve.point(t);
+                let near = |f: &usize| net.read.boxes[*f].grown(0.1).holds(p);
+                if ![a, b, face].iter().all(near) {
+                    continue;
+                }
+                if hit.t.total_cmp(&t).is_eq() {
+                    // The corners on the curve are read from every vertex,
+                    // and stay until a vertex is made or widened.
+                    let as_now = (k, net.touched.len());
+                    if on.as_ref().is_none_or(|(at, _)| *at != as_now) {
+                        on = Some((as_now, on_curve(&net, shares)));
+                    }
+                    let known = &on.as_ref().expect("just read").1;
+                    if grazes(&e.curve, t, known, &surface, CONTACT, dec)? {
+                        continue;
+                    }
+                }
+                let off = aside_at(sheets, [a, b], &e.curve, p)
+                    .max(aside_at(sheets, [a, face], &e.curve, p))
+                    .max(aside_at(sheets, [b, face], &e.curve, p));
+                if [a, b, face]
+                    .iter()
+                    .all(|f| net.within(*f, p, CONTACT + off))
+                {
+                    net.vertex_at(p, off);
+                }
+            }
+        }
+        Ok(())
+    })?;
     // Every corner is known. The edges are cut, then the shared curves.
     let mut pieces: Vec<Piece> = Vec::new();
     let mut parts: Vec<Vec<usize>> = Vec::new();
@@ -484,7 +622,10 @@ pub(in crate::tolerant::edit) fn arrange(
     };
     // The faces of the solid, and what is left round it beside the outer faces.
     let (mut sources, mut rims) = (Vec::new(), Vec::new());
+    // The parts of each face. A face that fails is refused at its turn below.
+    let mut cut_faces = Vec::with_capacity(inner.len());
     for (face, cuts) in inner.iter().enumerate() {
+        dec.charge_traversal(0)?;
         let f = &sheets.faces[face];
         let rows: Vec<Vec<Dart>> = f
             .loops
@@ -495,7 +636,6 @@ pub(in crate::tolerant::edit) fn arrange(
         // A piece of the face's own boundary cuts nothing.
         let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
         let cuts: Vec<usize> = cuts.difference(&own).copied().collect();
-        dec.charge_work(1 + 4 * cuts.len() as u64)?;
         let found = regions(
             &net.read,
             0,
@@ -507,10 +647,37 @@ pub(in crate::tolerant::edit) fn arrange(
             &net.vertices,
             &f.points,
             true,
-        )?;
+        );
+        cut_faces.push((cuts, found));
+    }
+    // Points inside each part that was cut are found on every core: this takes
+    // most of the stage. It charges nothing, and each part asks for a stop.
+    let charted: Vec<&Region> = cut_faces
+        .iter()
+        .flat_map(|(_, found)| found.iter().flatten())
+        .filter(|region| region.chart.is_some())
+        .collect();
+    let mut found_inside = Vec::with_capacity(charted.len());
+    let search = |i: usize, dec: &mut Decider| {
+        dec.charge_traversal(0)?;
+        Ok::<_, Refusal>(chart_points(charted[i]))
+    };
+    each(charted.len(), search, dec, |_, found, dec| {
+        found_inside.push(found(dec)?);
+        Ok(())
+    })?;
+    let mut found_inside = found_inside.into_iter();
+    for (face, (cuts, found)) in cut_faces.into_iter().enumerate() {
+        let f = &sheets.faces[face];
+        dec.charge_work(1 + 4 * cuts.len() as u64)?;
+        let found = found?;
         let mut own: Vec<(Stay, Face)> = Vec::new();
         for region in found {
-            let inside = points_in(&net.read, &region);
+            let inside = if region.chart.is_some() {
+                found_inside.next().expect("a part of each was found")
+            } else {
+                points_in(&net.read, &region)
+            };
             if inside.is_empty() {
                 return Err(refuse(
                     "tolerant.side",

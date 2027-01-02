@@ -450,7 +450,14 @@ impl<'a> Work<'a> {
                     let hits =
                         roots::crossings_known_to(&e.curve, e.range, surface, reach, known, dec)?;
                     // An edge lies in a face where one stretch covers all of it.
-                    if hits.iter().any(|hit| hit.covers(e.range)) {
+                    // One no longer than the reach keeps within it of any face
+                    // it has an end on, and that says nothing: of such an edge
+                    // its own middle is asked.
+                    let small = e.ends[0] != e.ends[1] && short(&e.curve, e.range, reach);
+                    let all = |hit: &roots::Hit| {
+                        hit.covers(e.range) && (!small || lying(&e.curve, e.range, surface, reach))
+                    };
+                    if hits.iter().any(all) {
                         self.lies[side][edge].push((face, e.range));
                         continue;
                     }
@@ -762,6 +769,13 @@ fn lying(curve: &Curve, [from, to]: [f64; 2], surface: &Surface, reach: f64) -> 
             let foot = surface.foot(curve.point(from + s * (to - from)), None);
             foot.signed.abs() <= reach / 16.0
         })
+}
+
+/// Whether a stretch of a curve is no longer than a distance: every point of it
+/// is within that of its start.
+fn short(curve: &Curve, [from, to]: [f64; 2], reach: f64) -> bool {
+    let start = curve.point(from);
+    (1..=8).all(|k| dist(curve.point(from + f64::from(k) / 8.0 * (to - from)), start) <= reach)
 }
 
 /// Whether a curve stays near something from one parameter to another. A curve

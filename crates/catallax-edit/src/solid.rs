@@ -1035,9 +1035,12 @@ impl Solid {
     }
 
     /// Makes one corner of the two ends of an edge that is no longer than their
-    /// tolerances and `join` together, and drops the edge. An edge longer than
-    /// `join` that one of the bodies `before` had is no such edge: where a file
-    /// has a loose corner, its own short edges are as short as that.
+    /// tolerances and `join` together, and drops the edge. An edge that one of
+    /// the bodies `before` had, whole, is no such edge, however short: where a
+    /// file has a loose corner its own short edges are as short as that, and a
+    /// hole that all but closes has edges shorter than `join` all round it.
+    /// Dropping some of those left the rest between corners they did not end
+    /// at, and their faces could not be drawn.
     pub fn join_corners(&mut self, join: f64, before: &[&Self]) {
         let had = |e: &Edge| {
             let range = |e: &Edge| e.range.map(f64::to_bits);
@@ -1061,7 +1064,7 @@ impl Solid {
                 .iter()
                 .flat_map(|f| &f.loops)
                 .any(|row| row.len() < 2 && row.iter().any(|u| u.edge == i));
-            if a == b || far > reach || alone || far > join && had(e) {
+            if a == b || far > reach || alone || had(e) {
                 continue;
             }
             self.vertices_mut()[a].tol = self.vertices()[a].tol.max(far + self.vertices()[b].tol);
@@ -1760,6 +1763,19 @@ mod tests {
         // The same edges are slivers where the operation made them.
         let mut made = before;
         made.join_corners(1e-6, &[]);
+        assert_eq!(made.faces()[0].loops[0].len(), 2);
+    }
+
+    /// Its own edges stay also where they are shorter than corners are joined
+    /// at, as the edges round a hole that all but closes are.
+    #[test]
+    fn a_body_keeps_its_own_edges_shorter_than_corners_are_joined_at() {
+        let before = loose();
+        let mut kept = before.clone();
+        kept.join_corners(2.0, &[&before]);
+        assert_eq!(kept.faces()[0].loops[0].len(), 4);
+        let mut made = before;
+        made.join_corners(2.0, &[]);
         assert_eq!(made.faces()[0].loops[0].len(), 2);
     }
 }

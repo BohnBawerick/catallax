@@ -402,7 +402,10 @@ pub(crate) fn arrange(
                 if hit.over.iter().any(leaves) {
                     continue;
                 }
-                if hit.covers(e.range) || lying(&e.curve, hit.over, surface, reach) {
+                // As where two bodies are cut: that an edge no longer than the
+                // reach is covered says nothing.
+                let small = e.ends[0] != e.ends[1] && short(&e.curve, e.range, reach);
+                if hit.covers(e.range) && !small || lying(&e.curve, hit.over, surface, reach) {
                     net.lies[edge].push((face, hit.over));
                     found.extend(hit.over.map(|t| (f64::INFINITY, edge, face, t)));
                     continue;

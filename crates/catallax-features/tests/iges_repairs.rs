@@ -113,6 +113,58 @@ fn drilled_ring_turned_spline_and_cone_save_and_reopen_exactly() {
     );
 }
 
+/// A turned shaft with a groove all round and a keyway cut into one end, which is an
+/// ordinary part, saves to both formats and reopens with its volume.
+#[test]
+fn a_turned_shaft_with_a_groove_and_a_keyway_saves_and_reopens() {
+    let still = json!({"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]});
+    let rectangle = |x0: &str, x1: &str, y0: &str, y1: &str| {
+        json!([[
+            {"kind": "line", "id": "a", "to": [x1, y0]},
+            {"kind": "line", "id": "b", "to": [x1, y1]},
+            {"kind": "line", "id": "c", "to": [x0, y1]},
+            {"kind": "line", "id": "d", "to": [x0, y0]},
+        ]])
+    };
+    // The profiles stand in the XZ plane and turn about Z.
+    let upright = json!({"rotation": ["1", "1", "0", "0"], "translation": ["0", "0", "0"]});
+    let turned = |id: &str, profile: &str| {
+        json!({"id": id, "op": "revolve", "profile": profile, "angle": "360",
+            "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]}})
+    };
+    let cut = |id: &str, target: &str, tool: &str| json!({"id": id, "op": "boolean", "kind": "subtract", "target": target, "tool": tool});
+    let recipe = json!({
+        "format": FORMAT_V6,
+        "name": "shaft",
+        "steps": [
+            {"id": "section", "op": "sketch", "plane": upright.clone(),
+                "loops": rectangle("0", "20", "0", "80")},
+            turned("shaft", "section"),
+            {"id": "neck", "op": "sketch", "plane": upright,
+                "loops": rectangle("18", "20", "48", "52")},
+            turned("ring", "neck"),
+            cut("grooved", "shaft", "ring"),
+            {"id": "key", "op": "block", "size": ["3", "6", "28"],
+                "pose": {"rotation": still["rotation"], "translation": ["17", "-3", "0"]}},
+            cut("keyed", "grooved", "key"),
+        ],
+        "result": "keyed",
+    })
+    .to_string();
+    let recipe = Recipe::parse(&recipe).unwrap();
+    let built = catallax_numbers::with_operation_budget(100_000_000, || {
+        evaluate_with_files(&recipe, &ImportFiles::new(), &mut Decider::default())
+    })
+    .0
+    .unwrap_or_else(|error| panic!("shaft: exact build refused: {error:?}"));
+    saves_and_reopens(
+        "shaft",
+        &built.model,
+        built.result,
+        &[SourceFormat::Step, SourceFormat::Iges],
+    );
+}
+
 /// Saves one body as IGES and as STEP and reopens both with the same volume.
 fn saves_and_reopens(name: &str, model: &Model, body: BodyId, formats: &[SourceFormat]) {
     let before = first_volume(model, body);

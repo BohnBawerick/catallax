@@ -2858,11 +2858,9 @@ fn meet_again(
     // Whether they have been off each other past the corner, and on which
     // hand of the second the first was then.
     let mut parted: Option<bool> = None;
-    // Curves that leave a corner along each other are within a hair beside it, as any two
-    // that touch there are. So lying on each other counts from this far out, in mm.
-    const LAIN: f64 = 1e-2;
-    // Whether they have lain on each other anywhere past the corner.
-    let mut lain = false;
+    // Whether they have been apart anywhere on the way by more than that reader can tell.
+    // Two that never are lie on each other to it, for however far.
+    let mut told_apart = false;
     while s <= 0.5 {
         let uv = a(s);
         let (t, gap) = nearest(uv, guess);
@@ -2878,7 +2876,6 @@ fn meet_again(
             let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= ON;
             let on = gap.abs() <= ON && (near(STEP) || near(1.0 / STEP));
             let left = gap > 0.0;
-            lain |= gap.abs() <= ON && dist(p, corner) > LAIN;
             // Together again: on each other after they have parted, or on
             // the other hand of each other.
             let again = match parted {
@@ -2888,13 +2885,14 @@ fn meet_again(
             if again {
                 let straight =
                     bow(space(a(0.5 * s)), p) <= STRAIGHT && bow(space(b(0.5 * t)), q) <= STRAIGHT;
-                // A crossing of two curves that have kept off each other is what that
-                // reader repairs before it checks. Curves that have lain on each other
-                // on the way are kept refused: measured, its check does not take them.
-                if (on && closed_form) || (!straight && (lain || !repaired(s, t))) {
+                // A crossing of two curves that it has told apart is what that reader
+                // repairs before it checks. Two that lay on each other all the way are
+                // kept refused: measured, its check does not take them.
+                if (on && closed_form) || (!straight && (on || !told_apart || !repaired(s, t))) {
                     return (true, Some(p));
                 }
             }
+            told_apart |= dist(p, space(b(t))) > CORNER;
             // A place that is forgiven is as the corner: they part anew.
             parted = (!on).then_some(left);
             if dist(p, q) > TOLD {

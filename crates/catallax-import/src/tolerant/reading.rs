@@ -147,14 +147,16 @@ impl FileSource {
         fill(&self.parsed, scale, &self.angles, draft, asked, dec)
     }
 
-    /// Whether a body is a solid in the model: every shell closes, and nothing leaves it
-    /// open on which side of its faces the material is.
-    pub(super) fn encloses(&self, index: usize, found: &Found) -> bool {
-        let id = self.declared.bodies[index].name().strip_prefix('#');
+    /// Whether the file calls a body a surface that is a solid: every shell closes, and
+    /// nothing leaves it open on which side of its faces the material is. `None` where the
+    /// body is in the model what its file calls it.
+    pub(super) fn encloses(&self, index: usize, found: &Found) -> Option<bool> {
+        let declared = &self.declared.bodies[index];
+        let id = declared.name().strip_prefix('#');
         let id = id.and_then(|id| id.parse().ok());
-        found.closed
-            && !matches!(found.sided, Some(Err(_)))
-            && id.is_none_or(|id| self.parsed.unsure_side(id).is_none())
+        let sure = !matches!(found.sided, Some(Err(_)))
+            && id.is_none_or(|id| self.parsed.unsure_side(id).is_none());
+        (!declared.declared_solid() && found.closed && sure).then_some(true)
     }
 
     /// [`Self::fill`] with what was stored of the body when its sides were looked at.

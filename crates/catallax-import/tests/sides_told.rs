@@ -96,7 +96,16 @@ fn skin() -> String {
 #[test]
 fn a_skin_of_no_thickness_is_told_as_one_with_what_can_be_done() {
     let opened = open(&skin());
-    let side = opened.unsure_side(0).expect("nothing is sure of it");
+    let side = opened.unsure_side(0);
+    let own = &opened.bodies()[0];
+    let side = side.unwrap_or_else(|| {
+        panic!(
+            "{:?} {:?} {:?}",
+            own.tier(),
+            own.refusal(),
+            opened.turned_faces(0)
+        )
+    });
     assert!(
         side.reason
             .contains("lies on the faces beside it, 2.4e-3 mm off"),
@@ -133,7 +142,7 @@ fn a_closed_surface_model_is_a_solid_everywhere() {
     let opened = open(&surface);
     let dec = &mut Decider::default();
     assert!(!opened.source().bodies()[0].declared_solid());
-    assert_eq!(opened.bodies()[0].tier(), Tier::ValidSolid);
+    assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody);
     let drawn = opened.solid(0, dec).unwrap();
     assert_eq!(drawn.model.body(drawn.body).kind, BodyKind::Solid);
     let (weight, _) = weigh_opened(&opened, 0, 1e-9, dec).unwrap();

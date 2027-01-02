@@ -165,10 +165,11 @@ type Looked = (tolerant::draft::Draft, Option<edit::sides::Sides>);
 /// reading a file costs the same whatever the request has. What does not fit is looked at
 /// when the body is weighed or edited.
 pub(crate) const WORK: u64 = n::DEFAULT_WORK / 40;
-/// What a file of many faces may take for each of them, which is twice what a face takes,
-/// and for all of them.
-const FACE_WORK: u64 = 1_000;
-const MOST_WORK: u64 = n::DEFAULT_WORK / 8;
+/// What a file of many faces may take for each of them, and for all of them.
+const FACE_WORK: u64 = 2_000;
+const MOST_WORK: u64 = n::DEFAULT_WORK / 10;
+/// What a face of a large body takes: a body that would run out is not begun.
+const FACE_TAKES: u64 = 500;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -224,6 +225,35 @@ impl ParsedStep {
     /// solid only with each drawn from corner to corner.
     pub(crate) fn lines_cross(&self, solid: EntityId) -> bool {
         self.source.marks.straight.contains(&solid)
+    }
+
+    /// How many faces a body has.
+    fn faces_of(&self, body: EntityId) -> u64 {
+        fn references(value: &crate::part21::Param, out: &mut Vec<EntityId>) {
+            match value {
+                crate::part21::Param::Ref(id) => out.push(*id),
+                value => {
+                    for value in value.inner().unwrap_or_default() {
+                        references(value, out);
+                    }
+                }
+            }
+        }
+        let (mut seen, mut left) = (BTreeSet::new(), vec![body]);
+        let mut faces = 0;
+        while let Some(id) = left.pop() {
+            let Some(entity) = self.graph.get(&id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            if entity.type_name().ends_with("_FACE") || entity.type_name() == "FACE_SURFACE" {
+                faces += 1;
+                continue;
+            }
+            for (_, values) in &entity.parts {
+                values.iter().for_each(|value| references(value, &mut left));
+            }
+        }
+        faces
     }
 
     fn too_much(&self, solid: EntityId) -> bool {
@@ -297,7 +327,10 @@ impl ParsedStep {
                     .map(|model| (model.entity, model.kind == ModelDeclarationKind::Solid));
                 let (asked, others): (Vec<_>, Vec<_>) =
                     bodies.partition(|(id, _)| only.is_none_or(|own| own == *id));
+                // One that is too large to be looked at is not begun.
                 let own = asked.first();
+                let own =
+                    own.filter(|(id, _)| self.faces_of(*id).saturating_mul(FACE_TAKES) <= work);
                 let own = own.map(|body| self.sides_at_home(*body, &scale, far.as_ref(), dec));
                 (scale, far, asked, others, own)
             }))
@@ -321,11 +354,16 @@ impl ParsedStep {
         for (id, solid) in asked {
             // One that is too much stops the looking, so that it is paid for once.
             let spent = current_operation_work().used.saturating_sub(start);
+            let left = work.saturating_sub(spent);
+            if first.is_none() && !stopped && self.faces_of(id).saturating_mul(FACE_TAKES) > left {
+                marks.unread.insert(id);
+                continue;
+            }
             let looked = (!stopped).then(|| {
                 first.take().map_or_else(
                     || {
                         capped_attempt(|| {
-                            cap_attempt(work.saturating_sub(spent));
+                            cap_attempt(left);
                             Ok(self.sides_at_home((id, solid), &scale, far.as_ref(), dec))
                         })
                     },

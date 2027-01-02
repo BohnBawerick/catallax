@@ -650,10 +650,7 @@ impl OpenedStep {
         let stated = self.file.stated();
         let asked = Asked {
             stated: stated.as_ref(),
-            solid: body
-                .found
-                .as_ref()
-                .map(|own| self.file.encloses(index, own)),
+            solid: (body.found.as_ref()).and_then(|own| self.file.encloses(index, own)),
             ..OPENED
         };
         let made = if body.found.is_some() {
@@ -893,7 +890,7 @@ fn write_solids(
         }
         // What closes is a solid, whatever the file calls it.
         let asked = Asked {
-            solid: Some(file.encloses(part.index, &part.found)),
+            solid: file.encloses(part.index, &part.found),
             ..asked
         };
         if let Ok(solid) = file.fill_laid(&part.draft, asked, dec) {

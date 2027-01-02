@@ -4,14 +4,14 @@
 //! exactly, directions and angles are not scaled. Anything outside the subset is
 //! refused with its entity name and STEP type.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
 use catallax_topology::numerical::joined_by_edges;
 
 use crate::geometry_source::rules;
-use crate::part21::{Entity, Graph, Param, parse};
+use crate::part21::{Entity, Graph, Holding, Param, parse};
 use crate::{ImportRefusal, SourceFormat};
 
 #[path = "spline.rs"]
@@ -1330,41 +1330,46 @@ fn is_45_degrees(p: Option<&Param>, degrees: bool) -> bool {
     degrees && p.and_then(|p| number(p).ok()) == Some(Rational::from_i64(45))
 }
 
+/// The contexts of each item that a representation holds, and those of space.
+fn holding(entities: &BTreeMap<u64, Entity>) -> Holding {
+    let mut holding = Holding::default();
+    for (&id, e) in entities {
+        for (kind, args) in &e.parts {
+            if kind.ends_with("REPRESENTATION")
+                && let (Some(Param::List(items)), Some(Param::Ref(context))) =
+                    (args.get(1), args.get(2))
+            {
+                for item in items {
+                    if let Param::Ref(item) = item {
+                        holding.contexts.entry(*item).or_default().insert(*context);
+                    }
+                }
+            }
+        }
+        let dimension = e
+            .part("GEOMETRIC_REPRESENTATION_CONTEXT")
+            .and_then(|a| a.last())
+            .and_then(|p| number(p).ok());
+        if dimension == Some(Rational::from_i64(3)) {
+            holding.spatial.insert(id);
+        }
+    }
+    holding
+}
+
 /// Whether `body` writes plane angles in degrees. The unit is the one assigned by
 /// the context of each representation that holds the body. A body that no
 /// representation holds reads the units of the 3D geometric contexts instead. A
 /// degree unit that only a measure uses, such as a PMI angle, does not count.
 pub(crate) fn degree_context(g: &Graph, body: Option<u64>) -> Result<bool, ImportRefusal> {
-    let mut contexts = BTreeSet::new();
-    if let Some(body) = body {
-        for e in g.values() {
-            for (kind, args) in &e.parts {
-                if kind.ends_with("REPRESENTATION")
-                    && let (Some(Param::List(items)), Some(Param::Ref(context))) =
-                        (args.get(1), args.get(2))
-                    && items.contains(&Param::Ref(body))
-                {
-                    contexts.insert(*context);
-                }
-            }
-        }
-    }
-    if contexts.is_empty() {
-        contexts = g
-            .iter()
-            .filter(|(_, e)| {
-                e.part("GEOMETRIC_REPRESENTATION_CONTEXT")
-                    .and_then(|a| a.last())
-                    .and_then(|p| number(p).ok())
-                    == Some(Rational::from_i64(3))
-            })
-            .map(|(id, _)| *id)
-            .collect();
-    }
+    // A file of thousands of bodies asks this for each angle it writes.
+    let holding = g.holding(holding);
+    let contexts = body.and_then(|body| holding.contexts.get(&body));
+    let contexts = contexts.unwrap_or(&holding.spatial);
     let mut degrees = BTreeSet::new();
     for context in contexts {
         let Some(Param::List(units)) = g
-            .get(&context)
+            .get(context)
             .and_then(|e| e.part("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
             .and_then(|a| a.last())
         else {

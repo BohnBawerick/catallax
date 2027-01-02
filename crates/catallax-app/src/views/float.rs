@@ -94,8 +94,10 @@ pub(super) fn conic_point(
 }
 
 /// Binary64 knots of an exact clamped B-spline, moved exactly so that its
-/// domain starts at zero; `None` when two distinct knots still round to one
-/// binary64 value, or a knot overflows.
+/// domain starts at zero; `None` when two distinct knots round to one binary64
+/// value and the curve between them has a length, or a knot overflows. A fitted
+/// curve may end in a stretch of its parameter that no two binary64 numbers
+/// part, where it does not move: such a stretch draws nothing either way.
 ///
 /// A binary64 number keeps 53 significant bits of its own size, not of the
 /// knots' spacing: on the exact domain `[10^16, 10^16 + 1]` both ends round
@@ -107,8 +109,27 @@ pub(super) fn shifted_knots(spline: &BSplineCurve) -> Option<Vec<f64>> {
     let exact = spline.knots();
     let start = spline.domain()[0];
     let knots: Vec<f64> = exact.iter().map(|k| (k - start).to_f64_nearest()).collect();
-    let merged = (1..knots.len()).any(|i| exact[i] > exact[i - 1] && knots[i] <= knots[i - 1]);
-    (knots.iter().all(|k| k.is_finite()) && !merged).then_some(knots)
+    let lost = (1..knots.len())
+        .filter(|&i| exact[i] > exact[i - 1] && knots[i] <= knots[i - 1])
+        .any(|i| !stays(spline, [&exact[i - 1], &exact[i]]));
+    (knots.iter().all(|k| k.is_finite()) && !lost).then_some(knots)
+}
+
+/// Whether the curve is at one place, to binary64's sight, at two parameters
+/// that round to one number.
+fn stays(spline: &BSplineCurve, ends: [&Rational; 2]) -> bool {
+    let dec = &mut Decider::default();
+    let [a, b] = ends.map(|t| {
+        // A clamped curve ends at its last control. Beside a sliver the sum
+        // for the place there divides by next to nothing.
+        let at = if t == spline.domain()[1] {
+            spline.control(spline.control_count() - 1).clone()
+        } else {
+            spline.point_at(&Real::from(t.clone()), dec).ok()?
+        };
+        Some([at.x, at.y, at.z].map(|x| x.approx().mid()))
+    });
+    matches!((a, b), (Some(a), Some(b)) if (0..3).all(|k| (a[k] - b[k]).abs() <= 1e-9))
 }
 
 /// The exact parameter of `spline` at the binary64 parameter `t` of its
@@ -171,4 +192,36 @@ pub(super) fn unit_direction(
     Ok(unit(
         [x, y, z].map(|q| q.mul_pow2(-exponent).to_f64_nearest()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line whose last stretch of parameter is too short for binary64 to part. Where the
+    /// curve does not move over it, it can be drawn; where it does, it cannot.
+    #[test]
+    fn a_knot_sliver_that_has_no_length_is_drawn() {
+        let one = Rational::one();
+        let sliver = &one + &Rational::from_ratio(1, 1 << 62).unwrap();
+        let curve = |last: i64| {
+            let point =
+                |x: i64| Point3::new(Real::from_i64(x), Real::from_i64(0), Real::from_i64(0));
+            let knots = vec![
+                Rational::zero(),
+                Rational::zero(),
+                one.clone(),
+                sliver.clone(),
+                sliver.clone(),
+            ];
+            let controls = vec![point(0), point(3), point(last)];
+            let weights = vec![Real::from_i64(1); 3];
+            BSplineCurve::new(1, knots, controls, weights, &mut Decider::default()).unwrap()
+        };
+        assert_eq!(
+            shifted_knots(&curve(3)),
+            Some(vec![0.0, 0.0, 1.0, 1.0, 1.0])
+        );
+        assert_eq!(shifted_knots(&curve(4)), None);
+    }
 }

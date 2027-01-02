@@ -456,13 +456,6 @@ impl PlainCurve {
     }
 }
 
-/// A parameter of the whole that an edge over the start of a closed composite
-/// gives past its end.
-pub(super) fn inside(parts: &[(PlainCurve, Stretch)], t: f64) -> f64 {
-    parts
-        .last()
-        .map_or(t, |(_, on)| rules::over_the_start([0.0, on.whole[1]], t))
-}
 /// The part holding a parameter of the whole: at a joint, the one before.
 pub(super) fn part(parts: &[(PlainCurve, Stretch)], t: f64) -> usize {
     parts

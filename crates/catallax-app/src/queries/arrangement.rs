@@ -358,9 +358,7 @@ fn carrier_floor(
     p: &[Ball; 3],
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
-    fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
-        &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-    }
+    use catallax_numbers::vector::dot;
     fn minus(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
         std::array::from_fn(|i| &a[i] - &b[i])
     }

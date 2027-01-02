@@ -102,7 +102,7 @@ pub(super) fn written(kind: &str, value: &Vec3) -> Entity {
     }
 }
 
-pub(crate) use crate::tolerant::edit::close::FAR_MM;
+use crate::tolerant::edit::close::FAR_MM;
 
 /// What is taken off a far body is a whole number of these, in millimetres, so that bodies
 /// that stand together are brought home together.

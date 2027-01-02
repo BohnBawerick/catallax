@@ -25,7 +25,7 @@ pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
 pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
-pub(crate) use placed::{FAR_MM, Holders, reaches_far, way_home};
+pub(crate) use placed::{Holders, reaches_far, way_home};
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use sided::{WORK, face_name};
 pub(crate) use tolerant_step::{

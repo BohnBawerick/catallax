@@ -380,7 +380,7 @@ impl OpenedStep {
         }
     }
     /// A body that stands so far off that binary64 cannot hold what is asked of it
-    /// ([`crate::geometry_source::FAR_MM`]), brought home: what was taken off it, in
+    /// ([`crate::tolerant::edit::close::FAR_MM`]), brought home: what was taken off it, in
     /// millimetres, and a file of that body alone as it opens there. Moved on its own
     /// numbers by a whole number of millimetres, it is the same body, and all that is read
     /// of it there is read as near the origin. `None` for a body that stands near it.

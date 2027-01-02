@@ -5,12 +5,13 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 use catallax_topology::Model;
 
+use super::close::CLOSE;
 use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, sub};
 use super::model::{Added, Drawn, add};
 use super::outline::reaches_tip;
 use super::solid::{Read, Solid};
 use super::taken::seams;
-use super::write::{CLOSE, longer_or_own, paths, ready, surface_written};
+use super::write::{longer_or_own, paths, ready, surface_written};
 
 /// Adds the solid to a model as a body that the IGES writer writes.
 pub(super) fn body(model: &mut Model, solid: &Solid, dec: &mut Decider) -> Result<Added, Refusal> {

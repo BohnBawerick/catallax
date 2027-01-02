@@ -4,7 +4,7 @@
 
 | Before | Now |
 | --- | --- |
-| in a file of more than about a thousand faces, a face that was marked the wrong way round stayed so, and the body had no weight: `measure.side-not-sure` | the marks are put right when the file is opened, for bodies of up to some four thousand faces. In a larger one they are put right when the body is weighed or edited |
+| in a file of more than about a thousand faces, a face that was marked the wrong way round stayed so, and the body had no weight: `measure.side-not-sure` | the marks are put right when the file is opened, for bodies of up to some three thousand faces. In a larger one they are put right when the body is weighed or edited |
 | `UnsureSide` has `reason` | it has `advice` too, which says what a person can do. The detail of `measure.side-not-sure` and `tolerant.side-not-sure` and `BodyOutcome::refusal` end with it |
 | a body whose faces lie on each other was "no line goes through its shell cleanly" | the reason says how far apart the faces are, and the advice that the body encloses nothing |
 

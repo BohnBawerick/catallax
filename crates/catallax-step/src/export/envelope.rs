@@ -248,6 +248,13 @@ impl Exporter<'_> {
                 fillet.carrier().clone(),
                 fillet.enclosed_controls(self.dec)?,
             ),
+            // Trims that are not chart rows are written on the same surface, their
+            // edges with no curve in its parameters, as a cut patch face is.
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas))
+                if self.options.seams != crate::Seams::Required =>
+            {
+                atlas.piecewise_carrier(self.dec)?.ok_or_else(unsupported)?
+            }
             _ => return Err(unsupported()),
         };
         let (closed_u, closed_v) = match self.model.geom().surface(id) {

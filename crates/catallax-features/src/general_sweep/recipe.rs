@@ -15,6 +15,8 @@ pub struct RecipeCandidate {
     recipe: Recipe,
     options: NumericalOptions,
     checks: BTreeMap<StepId, SweepChecks>,
+    /// The body that a step within a tolerance made, which is admitted as it is.
+    within: Option<ModelBody>,
 }
 
 /// An ordinary saved recipe with an admitted numerical sweep result.
@@ -47,6 +49,16 @@ impl RecipeCandidate {
     /// `prepare_recipe` and this call; neither stage resets it.
     pub fn admit(self, dec: &mut Decider) -> Result<(RecipeSwept, (Model, BodyId)), Refusal> {
         require_budget()?;
+        if let Some(body) = self.within {
+            return Ok((
+                RecipeSwept {
+                    face_origins: body.face_origins(),
+                    body,
+                    checks: self.checks,
+                },
+                (self.model, self.body),
+            ));
+        }
         let within = &self.options.tolerance_mm;
         let (edit, shells) =
             crate::numerical_embedding::embedded(&self.model, self.body, within, dec)?;
@@ -179,22 +191,43 @@ pub fn prepare_recipe_with_files(
         tolerance: options.tolerance_mm.clone(),
         checks: BTreeMap::new(),
     };
-    let (mut model, body) =
-        crate::evaluate::numerical_sweep_impl(recipe, files, &mut context, dec)?;
-    // A boss wall around a thread has no single sheet of parameters; cut it
-    // before the numerical embedding lays its trims out.
-    let body = super::meridians::split(&mut model, body, dec).map_err(|refusal| {
-        crate::BuildError::Geometry {
-            step: recipe.result.clone(),
-            refusal,
-        }
-    })?;
+    let refused = |refusal| crate::BuildError::Geometry {
+        step: recipe.result.clone(),
+        refusal,
+    };
+    let (model, body, within) =
+        match crate::evaluate::numerical_sweep_impl(recipe, files, &mut context, dec)? {
+            // A boss wall around a thread has no single sheet of parameters;
+            // cut it before the numerical embedding lays its trims out.
+            crate::evaluate::Prepared::Exact(mut model, body) => {
+                let body = super::meridians::split(&mut model, body, dec).map_err(refused)?;
+                (*model, body, None)
+            }
+            crate::evaluate::Prepared::Within(within) => {
+                let (model, body) = match (within.model(), within.body(), within.opened()) {
+                    (Some(model), Some(body), _) => (model.clone(), body),
+                    (_, _, Some(part)) => {
+                        use catallax_import::tolerant::edit::EditSolid;
+                        // Every solid of the result, as one body.
+                        EditSolid::of_opened(part, &recipe.result, None, dec)
+                            .and_then(|solid| solid.to_model(dec))
+                            .map_err(refused)?
+                    }
+                    _ => {
+                        let told = "the step holds no body of a model";
+                        return Err(refused(Refusal::new("features.unsupported", told)));
+                    }
+                };
+                (model, body, Some(*within))
+            }
+        };
     Ok(RecipeCandidate {
         model,
         body,
         recipe: recipe.clone(),
         options,
         checks: context.checks,
+        within,
     })
 }
 

@@ -4,7 +4,7 @@
 
 {"part":"nir-067","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["1.255562","2.363768","-0.187617"]}],"depth":"through","diameter":"0.047","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":61.30563908634806,"within":6.130563908634807e-08,"file":61.30563909},"truth":61.30563909,"truth_by":"occt"}
 
-{"part":"nir-067","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#72"}},"step":"part"}}],"thickness":"0.19"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":25.790788650717246,"within":3.0549342359975454e-05,"file":25.79078865},"truth":25.79078865,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
+{"part":"nir-067","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#72"}},"step":"part"}}],"thickness":"0.19"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":25.7907886507172,"within":3.054934239412849e-05,"work":66836,"file":25.79078865},"truth":25.79078865,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
 
 {"part":"nir-067","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":61.31257886451984,"within":6.131257886451984e-08,"file":61.31257886},"truth":61.31257886,"truth_by":"occt"}
 

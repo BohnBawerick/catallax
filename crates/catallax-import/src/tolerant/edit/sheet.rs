@@ -1065,6 +1065,8 @@ pub(super) struct Ball {
     centre: V,
     faces: [Support; 3],
     ball: f64,
+    /// The radius of the ball at this corner.
+    radius: f64,
     /// The fullness of the patch that closes the corner where it is not the
     /// ball's own sphere.
     smooth: Option<f64>,
@@ -1083,7 +1085,7 @@ impl Ball {
         blend: Blend,
         step: &StepId,
     ) -> Option<Self> {
-        let radius = blend.ball()?;
+        blend.ball()?;
         let solid = supports.read.solid;
         let mut faces: Vec<usize> = edges.iter().flat_map(|(_, faces)| *faces).collect();
         faces.sort_unstable();
@@ -1098,6 +1100,8 @@ impl Ball {
             return None;
         }
         let p = solid.vertices[vertex].p;
+        // The radius that the rounds have at this corner.
+        let radius = sides[0].radius_at(p)?;
         let on = faces.map(|face| supports.of(face));
         let mut c = p;
         for _ in 0..60 {
@@ -1145,6 +1149,7 @@ impl Ball {
             centre: c,
             faces: on,
             ball,
+            radius,
             smooth,
             sections: <[_; 3]>::try_from(sections).ok()?,
             origins,
@@ -1155,7 +1160,7 @@ impl Ball {
     /// ball's own, or the patch that the recipe defines for strips of
     /// continuous curvature.
     pub fn sheet(&self, body: &Solid, blend: Blend) -> Option<Sheet> {
-        let radius = blend.reach();
+        let radius = self.radius;
         let mut solid = Solid::default();
         // The ball touches each face in one point.
         for on in &self.faces {
@@ -2616,14 +2621,16 @@ pub(super) fn shared(
     Ok(best.map(|(_, curve, range, turned)| (curve, range, turned)))
 }
 
-/// The curve a fitted strip shares with the face at its end, read along the
-/// strip at each place across it.
+/// The curve a fitted strip shares with the face at its end, from one point to
+/// another, read along the strip at each place across it between them. A strip
+/// that ends on two faces has such a curve on each, over a part of its width.
 fn across(strip: &Patch, end: &Surface, ends: [V; 2]) -> Option<(Curve, [f64; 2])> {
     let [[low, high], _] = strip.domain();
-    let first = Surface::Patch(strip.clone()).foot(ends[0], None).uv[0];
-    let last = Surface::Patch(strip.clone()).foot(ends[1], None).uv[0];
-    let at = |v: f64| -> Option<Node<3>> {
-        let mut t = first + v * (last - first);
+    let surface = Surface::Patch(strip.clone());
+    let [[first, from], [last, to]] = ends.map(|p| surface.foot(p, None).uv);
+    let at = |s: f64| -> Option<Node<3>> {
+        let v = from + s * (to - from);
+        let mut t = first + s * (last - first);
         for _ in 0..40 {
             let (p, dt, _) = strip.at([t, v]);
             let foot = end.foot(p, None);
@@ -2644,8 +2651,8 @@ fn across(strip: &Patch, end: &Surface, ends: [V; 2]) -> Option<(Curve, [f64; 2]
             return None;
         }
         let run = -dot(foot.normal, dv) / dot(foot.normal, dt);
-        let d = add(mul(dt, run), dv);
-        Some(Node { t: v, p, d: [d, d] })
+        let d = mul(add(mul(dt, run), dv), to - from);
+        Some(Node { t: s, p, d: [d, d] })
     };
     let mut nodes = (0..=4)
         .map(|k| at(f64::from(k) / 4.0))

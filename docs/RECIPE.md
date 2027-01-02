@@ -639,6 +639,8 @@ Standard 118-degree blind drill points and 82- and 100-degree countersinks build
 
 **Impossible.** Only a result that touches itself (section 1.5).
 
+**Hair gaps.** A union of exact bodies that leaves them apart by more than nothing and less than the 1 nm modelling tolerance gives the two bodies as they are, marked `boolean.hair-gap` with the gap. Flat faces that close are joined instead, marked `boolean.sub-tolerance-merge`.
+
 - **One tool per step.** Each step is then exactly one set operation. The alternative is a list of tools. That is shorter for many unions, but the step's naming would need a rule for the order of its tools.
 
 **On a body that is not exact.** Where the target or the tool has fitted faces or stored tolerances, or where the exact cut refuses, the Boolean runs within a tolerance by the rules of [section 4.18.3](#4183-steps-after-a-part-that-is-not-exact) and gives `EvaluationOutcome::Tolerant`. All three kinds take any two solids, whatever step made them. There is one such cut for every body. An empty tool takes nothing and adds nothing.

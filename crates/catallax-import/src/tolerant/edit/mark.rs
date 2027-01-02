@@ -16,8 +16,11 @@ use super::{EditSolid, taken};
 
 /// How far the sheet stands out of the face, and into it.
 const ACROSS: f64 = 0.01;
-/// How near a face a point of the curve is to be on it.
-const ON: f64 = 1e-6;
+/// How near a face a point of the curve is to be on it: as near as the gaps
+/// that opening a file joins. A path is given in numbers as a person reads them
+/// off a part, which on a slanted face are a micrometre or so off it. The cut
+/// follows the path square onto the face, so the marks lie on the face.
+const ON: f64 = 0.01;
 
 impl EditSolid {
     /// The body with its faces cut along the curves of a wire that lies on them.
@@ -28,15 +31,73 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let read = Read::new(&self.solid, dec)?;
+        // The nearest of the faces that the point is on.
         let on = |p: V| {
-            (0..self.solid.faces.len()).find(|&f| {
-                let face = &self.solid.faces[f];
-                face.surface.foot(p, None).signed.abs() <= ON && read.beside(f, p, ON) != Place::Out
-            })
+            let near = (0..self.solid.faces.len()).filter_map(|f| {
+                let off = self.solid.faces[f].surface.foot(p, None).signed.abs();
+                (off <= ON && read.beside(f, p, ON) != Place::Out).then_some((f, off))
+            });
+            near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(f, _)| f)
         };
         let mut sheet = Solid::default();
         let mut touched = BTreeSet::new();
-        for (curve, [from, to]) in taken::wire(model, wire, dec)? {
+        let mut pieces = taken::wire(model, wire, dec)?;
+        // Where the path turns from one face onto another, as typed it is a little
+        // inside one of them and short of the edge between them. It turns on the edge.
+        let faces: Vec<Option<usize>> = pieces
+            .iter()
+            .map(|(curve, [from, to])| on(curve.point(0.5 * (from + to))))
+            .collect();
+        let mut turns = Vec::new();
+        for (i, (curve, range)) in pieces.iter().enumerate() {
+            for (end, t) in range.iter().enumerate() {
+                let p = curve.point(*t);
+                let other = pieces.iter().enumerate().find_map(|(j, (curve, range))| {
+                    let meets = j != i && range.iter().any(|t| dist(curve.point(*t), p) <= 1e-6);
+                    meets.then_some(faces[j])
+                });
+                let (Some(f), Some(Some(g))) = (faces[i], other) else {
+                    continue;
+                };
+                if f == g {
+                    continue;
+                }
+                dec.charge_work(8)?;
+                let of = |face: usize| self.solid.faces[face].loops.iter().flatten();
+                let shared = of(f).filter(|x| of(g).any(|y| y.edge == x.edge));
+                let near = shared.map(|x| (x.edge, read.nearest_on(x.edge, p)));
+                let near = near.filter(|(_, near)| near.gap <= ON);
+                if let Some((edge, near)) = near.min_by(|a, b| a.1.gap.total_cmp(&b.1.gap)) {
+                    turns.push((i, end, self.solid.edges[edge].curve.point(near.t)));
+                }
+            }
+        }
+        for (i, end, q) in turns {
+            let (curve, range) = &mut pieces[i];
+            match curve {
+                Curve::Line { .. } => {
+                    let mut at = range.map(|t| curve.point(t));
+                    at[end] = q;
+                    if let Some(way) = unit(sub(at[1], at[0])) {
+                        *curve = Curve::Line { o: at[0], d: way };
+                        *range = [0.0, dist(at[0], at[1])];
+                    }
+                }
+                Curve::Spline(s) if s.weights.is_none() => {
+                    let last = s.controls.len() - 1;
+                    s.controls[if end == 0 { 0 } else { last }] = q;
+                    s.kept = Default::default();
+                }
+                _ => {}
+            }
+        }
+        let ends: Vec<V> = pieces
+            .iter()
+            .flat_map(|(curve, range)| range.map(|t| curve.point(t)))
+            .collect();
+        // Whether the path stops at a point, rather than going on from it.
+        let stops = |p: V| ends.iter().filter(|end| dist(**end, p) <= 1e-6).count() < 2;
+        for (curve, [from, to]) in pieces {
             const SAMPLES: u32 = 96;
             let at = |k: f64| from + (to - from) * k / f64::from(SAMPLES);
             let face = |t: f64| on(curve.point(t));
@@ -69,8 +130,22 @@ impl EditSolid {
                     end = high;
                 }
                 if let Some(f) = here {
-                    let a = start - if entered { past(start) } else { 0.0 };
-                    let b = end + if next.is_some() { past(end) } else { 0.0 };
+                    // A path that stops beside the face's border crosses it: as
+                    // typed, its end is a little short of the border or past it.
+                    let short = |t: f64| {
+                        let p = curve.point(t);
+                        stops(p) && matches!(read.beside(f, p, ON), Place::On(_))
+                    };
+                    let a = match entered {
+                        true => start - past(start),
+                        false if short(start) => start - 2.0 * past(start),
+                        false => start,
+                    };
+                    let b = match next {
+                        Some(_) => end + past(end),
+                        None if short(end) => end + 2.0 * past(end),
+                        None => end,
+                    };
                     runs.push((f, a, b));
                 }
                 if let Some(next) = next {

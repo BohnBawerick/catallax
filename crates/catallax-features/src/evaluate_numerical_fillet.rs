@@ -93,6 +93,8 @@ pub(super) struct Context {
     /// The last step and its recipe, where that step's body is the recipe's answer. No
     /// step reads it, so it is written there and then.
     pub(super) answer: Option<(StepId, Arc<Recipe>)>,
+    /// The only steps that may go on within a tolerance, where not every step may.
+    pub(super) only: Option<BTreeSet<StepId>>,
 }
 impl Context {
     /// Refuses a step that reads a body with tolerant entities and is about

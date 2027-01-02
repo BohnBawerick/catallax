@@ -591,13 +591,22 @@ fn trace(
                 }
             }
         }
-        go_on(ends[0], first)
+        first
     };
     let beside = |t: f64, seed: Uv| -> Uv {
         let p = e.curve.point(inside(t));
         near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
     };
     let read = |t: f64, seed: Uv| go_on(t, beside(t, seed));
+    // Where a surface folds, a search with nothing to start from can stop short
+    // of the nearest place. The first point is read again from where it was
+    // found, and so is as close as every other.
+    let first = {
+        let p = e.curve.point(inside(ends[0]));
+        let again = beside(ends[0], first);
+        let closer = dist(surface.point(again), p) + 1e-9 < dist(surface.point(first), p);
+        go_on(ends[0], if closer { again } else { first })
+    };
     // Follow the path in steps small enough to keep to one sheet. An edge may go
     // round its face many times, as the edge of a thread does, and a step over
     // whole turns looks like none. So a step counts only where two places inside

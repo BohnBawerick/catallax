@@ -3,40 +3,14 @@
 //! coefficients, and the quotient of two is nowhere outside the range of the
 //! coefficient quotients where the lower ones are positive.
 
+pub(super) use catallax_shapes::binary64::vector::{
+    V, add, cross, dot, length as norm, scaled as mul, sub, unit_above_tiny as unit,
+};
 use catallax_shapes::binary64::{UNIT_ROUNDOFF, roundings};
-
-pub(super) type V = [f64; 3];
 
 /// How far directions may be out of one plane. The surface about a pole whose
 /// directions are that far out may fold within the wall times this of it.
 const LEVEL: f64 = 1e-6;
-
-pub(super) fn add(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-pub(super) fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-pub(super) fn mul(a: V, s: f64) -> V {
-    a.map(|x| x * s)
-}
-pub(super) fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-pub(super) fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-pub(super) fn norm(a: V) -> f64 {
-    dot(a, a).sqrt()
-}
-pub(super) fn unit(a: V) -> Option<V> {
-    let n = norm(a);
-    (n > 1e-300 && n.is_finite()).then(|| mul(a, 1.0 / n))
-}
 
 /// The binomial coefficients of one degree.
 pub(super) fn choose(n: usize) -> Vec<f64> {

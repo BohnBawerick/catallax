@@ -225,6 +225,26 @@ fn a_noisy_sculpted_part_keeps_its_few_smooth_faces() {
     near(weight.volume.value, cubic_mm(&part), 3e-3);
 }
 
+/// Noise turns the slivers along a foot any way. They still belong to the foot, and do not
+/// cut the skin above it into many faces.
+#[test]
+fn a_noisy_foot_takes_its_slivers_back() {
+    let cage = include_str!("../../catallax-features/tests/fixtures/forms/mouse.json");
+    let cage: Value = serde_json::from_str(cage).unwrap();
+    let steps = [
+        json!({"id": "form", "op": "form", "cage": cage}),
+        block("under", ["400", "400", "300"], at("-200", "-200", "-300")),
+        boolean("part", "subtract", "form", "under"),
+    ];
+    let part = evaluated(&steps, &ImportFiles::new(), &OpenedFiles::new());
+    let mesh = drawn(&part, "0.02", 0.005);
+    let solid = fitted(&mesh, fine(0.05), &mut Decider::default()).unwrap();
+    all_fitted(&solid);
+    assert_eq!(kinds(&solid, "plane"), 1);
+    assert!(solid.faces.len() <= 7, "{}", solid.faces.len());
+    near(cubic_mm_of(&solid), cubic_mm(&part), 1e-3);
+}
+
 /// A pebble cast onto a drilled plate: the plate and its bore are as they were.
 #[test]
 fn flat_and_round_faces_beside_a_sculpted_one_stay_what_they_are() {

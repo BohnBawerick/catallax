@@ -851,6 +851,23 @@ impl GeomStore {
         Ok(cell.get_or_init(|| form).as_ref())
     }
 
+    /// This store with binary64 forms of its own, none of them read yet. A form that is
+    /// searched keeps what the search found out about it, which over a spline is large,
+    /// for as long as the form lives. One who searches forms once reads them here, and
+    /// drops them with this store.
+    #[must_use]
+    pub fn with_forms_apart(&self) -> Self {
+        let mut store = self.clone();
+        store.forms = FormCells::default();
+        for _ in 0..self.forms.curves.len() {
+            store.forms.curves.push(CurveCell::default());
+        }
+        for _ in 0..self.forms.surfaces.len() {
+            store.forms.surfaces.push(SurfaceCell::default());
+        }
+        store
+    }
+
     /// The binary64 form of a surface. Points of it prove nothing.
     pub fn surface_form(&self, s: SurfaceId, dec: &mut Decider) -> Result<&SurfaceForm, Refusal> {
         let surface = self.surface(s);

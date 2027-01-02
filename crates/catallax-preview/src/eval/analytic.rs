@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 use catallax_shapes::binary64::vector::dot;
+#[cfg(test)]
 use catallax_shapes::{Point3, SplineSupport, Surface, Vector3};
 
 pub const WGSL: &str = include_str!("analytic.wgsl");

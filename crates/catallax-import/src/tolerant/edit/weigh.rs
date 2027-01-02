@@ -141,7 +141,7 @@ impl Solid {
 
     fn boundary(&self) -> Boundary<'_> {
         let mut out = Boundary::default();
-        for edge in &self.edges {
+        for edge in self.edges() {
             out.edges.push(weigh::Edge {
                 path: Box::new(Along(&edge.curve)),
                 range: edge.range,
@@ -149,7 +149,7 @@ impl Solid {
                 tolerance: edge.tol,
             });
         }
-        for face in &self.faces {
+        for face in self.faces() {
             let surface: Box<dyn Carrier + '_> = match face.surface.formula() {
                 Some((frame, round)) => Box::new(RoundSkin { frame, round }),
                 None => Box::new(Skin::new(&face.surface)),
@@ -197,7 +197,7 @@ mod tests {
         let mut rod = solid([1.0, 2.0, 3.0], [0.0, 0.0, 1.0], &[band]).expect("a rod");
         rod.check_volume(dec).unwrap();
         gate::written(&rod, dec).unwrap();
-        for face in &mut rod.faces {
+        for face in rod.faces_mut() {
             face.turn_over();
         }
         assert_eq!(rod.check_volume(dec).unwrap_err().code, NO_VOLUME);

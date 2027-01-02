@@ -21,15 +21,15 @@ pub(super) fn body(model: &mut Model, solid: &Solid, dec: &mut Decider) -> Resul
 /// The solid with the boundaries and paths of its STEP file, on the surfaces IGES has.
 fn drawn(solid: &Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     let mut solid = solid.clone();
-    for i in 0..solid.faces.len() {
+    for i in 0..solid.faces().len() {
         if let Surface::Revolution { curve, f, range } = surface_written(&solid, i) {
             let patch = Surface::Patch(turned(&curve.spline(range), &f));
-            solid.faces[i].surface = Arc::new(patch);
+            solid.faces_mut()[i].surface = Arc::new(patch);
         }
         // OpenCASCADE takes both copies of a seam for one where a spline surface closes
         // in its second parameter, or its face looks against it. So each is written
         // closing in its first, and looking out.
-        let face = &mut solid.faces[i];
+        let face = &mut solid.faces_mut()[i];
         let Surface::Patch(patch) = &*face.surface else {
             continue;
         };
@@ -50,11 +50,11 @@ fn drawn(solid: &Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     // the face of a cone that goes up to the tip is left as it is, with no path: no
     // path ends for sure where such an edge does, and every reader knows the tip.
     let mut solid = ready(&solid, false, dec)?.0;
-    for i in 0..solid.faces.len() {
-        solid.faces[i].surface = Arc::new(surface_written(&solid, i));
+    for i in 0..solid.faces().len() {
+        solid.faces_mut()[i].surface = Arc::new(surface_written(&solid, i));
     }
     // A path is over the parameters of its edge's curve as that is written.
-    for e in &mut solid.edges {
+    for e in solid.edges_mut() {
         let same = matches!(&*e.curve, Curve::Line { .. } | Curve::Spline(_));
         if !same && e.curve.radius().is_none() {
             e.curve = Arc::new(Curve::Spline(e.curve.spline(e.range)));
@@ -63,8 +63,8 @@ fn drawn(solid: &Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     // Shells or boundaries that touch at a corner have one each in the one solid.
     solid.part_rounds();
     let read = Read::new(&solid, dec)?;
-    let mut found = Vec::with_capacity(solid.faces.len());
-    for (i, face) in solid.faces.iter().enumerate() {
+    let mut found = Vec::with_capacity(solid.faces().len());
+    for (i, face) in solid.faces().iter().enumerate() {
         let bare = matches!(*face.surface, Surface::Plane(_)) || reaches_tip(&solid, i);
         found.push(if bare {
             None
@@ -210,7 +210,7 @@ mod tests {
             end: Vec::new(),
         };
         let mut rod = solid([0.0; 3], [0.0, 0.0, 1.0], &[band]).unwrap();
-        rod.vertices[0].p = along(rod.vertices[0].p, [0.0, 0.0, 1.0], -0.003);
+        rod.vertices_mut()[0].p = along(rod.vertices()[0].p, [0.0, 0.0, 1.0], -0.003);
         assert_eq!(rod.tolerance(), 0.0);
         let mut model = Model::new();
         let body = body(&mut model, &rod, &mut Decider::default())

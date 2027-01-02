@@ -273,7 +273,7 @@ impl Stand {
         }
         let blend = supports.blend;
         let side = Side::new(supports, link.edge, link.faces, blend)?;
-        let e = &supports.read.solid.edges[link.edge];
+        let e = &supports.read.solid.edges()[link.edge];
         [0.5, 0.25, 0.75, 0.1, 0.9].into_iter().find_map(|share| {
             let t = e.range[0] + share * (e.range[1] - e.range[0]);
             let (faces, start) = side.rests(t, None)?;
@@ -313,7 +313,7 @@ impl<'a, 'r> Roll<'a, 'r> {
         let long: f64 = links
             .iter()
             .map(|link| {
-                let e = &supports.read.solid.edges[run.links[*link].edge];
+                let e = &supports.read.solid.edges()[run.links[*link].edge];
                 e.curve.length(e.range)
             })
             .sum();
@@ -488,7 +488,7 @@ impl<'a, 'r> Roll<'a, 'r> {
         // The farthest that the edges are from the way.
         let mut wide = 0.0f64;
         for link in &self.links {
-            let e = &read.solid.edges[self.run.links[*link].edge];
+            let e = &read.solid.edges()[self.run.links[*link].edge];
             for t in e.curve.samples(e.range) {
                 let p = e.curve.point(t);
                 let near = all.iter().map(|c| dist(*c, p)).fold(f64::MAX, f64::min);
@@ -519,7 +519,7 @@ impl<'a, 'r> Roll<'a, 'r> {
             let link = self.links.iter().copied().min_by(|a, b| {
                 let rank = |link: &usize| {
                     let own = &self.run.links[*link];
-                    let e = &read.solid.edges[own.edge];
+                    let e = &read.solid.edges()[own.edge];
                     let far = e
                         .curve
                         .samples(e.range)

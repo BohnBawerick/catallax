@@ -89,18 +89,18 @@ impl Wall<'_> {
     fn near(&self, read: &Read<'_>) -> Near {
         let solid = read.solid;
         let corners = |face: usize| -> BTreeSet<usize> {
-            let uses = solid.faces[face].loops.iter().flatten();
-            uses.flat_map(|u| solid.edges[u.edge].ends).collect()
+            let uses = solid.faces()[face].loops.iter().flatten();
+            uses.flat_map(|u| solid.edges()[u.edge].ends).collect()
         };
         // A face that only shares a corner with the wall may come to share an edge.
         let next = |face: usize| -> BTreeSet<usize> {
             let own = corners(face);
-            (0..solid.faces.len())
+            (0..solid.faces().len())
                 .filter(|other| *other != face && !own.is_disjoint(&corners(*other)))
                 .collect()
         };
         let passed = |face: usize| {
-            let uses = solid.faces[face].loops.iter().flatten();
+            let uses = solid.faces()[face].loops.iter().flatten();
             let mut points: Vec<V> = uses
                 .flat_map(|u| read.chords[u.edge].p.iter().copied())
                 .collect();
@@ -121,9 +121,9 @@ impl Wall<'_> {
             }
         }
         let mut ends: Vec<(usize, bool)> = Vec::new();
-        for u in solid.faces[self.face].loops.iter().flatten() {
+        for u in solid.faces()[self.face].loops.iter().flatten() {
             for &(face, forward) in &read.users[u.edge] {
-                let e = &solid.edges[u.edge];
+                let e = &solid.edges()[u.edge];
                 let p = e.curve.point(e.middle());
                 let Some(way) = e.curve.tangent(e.middle()).and_then(unit) else {
                     continue;
@@ -147,12 +147,12 @@ impl Wall<'_> {
             .map(|(face, _)| *face)
             .collect();
         // Nor does one that the wall goes on past, as the side of a rib on it.
-        let uses = solid.faces[self.face].loops.iter().flatten();
+        let uses = solid.faces()[self.face].loops.iter().flatten();
         let own: Vec<V> = uses
             .flat_map(|u| read.chords[u.edge].p.iter().copied())
             .collect();
         ends.retain(|(face, outside)| {
-            let other = &solid.faces[*face];
+            let other = &solid.faces()[*face];
             let there = Wall {
                 face: *face,
                 places: [(&*other.surface, other.same); 2],
@@ -195,9 +195,9 @@ pub(super) fn missed(
     let reads = [Read::new(before, dec)?, Read::new(after, dec)?];
     let beside: Vec<Near> = walls.iter().map(|wall| wall.near(&reads[0])).collect();
     let marks = [before, after]
-        .map(|solid| -> BTreeSet<_> { (0..solid.faces.len()).map(|f| mark(solid, f)).collect() });
+        .map(|solid| -> BTreeSet<_> { (0..solid.faces().len()).map(|f| mark(solid, f)).collect() });
     for k in 0..2 {
-        for face in 0..reads[k].solid.faces.len() {
+        for face in 0..reads[k].solid.faces().len() {
             if marks[1 - k].contains(&mark(reads[k].solid, face)) {
                 continue;
             }
@@ -251,7 +251,7 @@ fn wrong(
     // Whether the way from the wall to the point goes over a face beside the wall,
     // carried on, where it is before or after the draft.
     let out = |face: usize, p: V| {
-        let own = &reads[0].solid.faces[face];
+        let own = &reads[0].solid.faces()[face];
         let stays = Wall {
             face,
             places: [(&*own.surface, own.same); 2],
@@ -341,9 +341,9 @@ fn bounded(
             Err(_) => continue,
         };
         let own = Read::new(&part, dec)?;
-        let caps: Vec<usize> = (0..part.faces.len())
+        let caps: Vec<usize> = (0..part.faces().len())
             .filter(|f| {
-                part.faces[*f].surface.plane_frame().is_some_and(|frame| {
+                part.faces()[*f].surface.plane_frame().is_some_and(|frame| {
                     norm(cross(frame.z, normal)) <= 1e-9
                         && dot(sub(frame.o, x), normal).abs() <= 1e-7
                 })
@@ -354,7 +354,7 @@ fn bounded(
             .iter()
             .flat_map(|cap| {
                 let outer = outer_loop(&part, *cap);
-                (0..part.faces[*cap].loops.len()).map(move |r| (*cap, r, outer == Some(r)))
+                (0..part.faces()[*cap].loops.len()).map(move |r| (*cap, r, outer == Some(r)))
             })
             .collect();
         let Some([a, b]) = unit(cross(normal, [0.36, 0.48, 0.8])).map(|a| [a, cross(normal, a)])
@@ -364,7 +364,7 @@ fn bounded(
         let flat = |p: V| [dot(p, a), dot(p, b)];
         let outline = |(cap, r, _): &(usize, usize, bool)| -> Vec<[f64; 2]> {
             let mut out = Vec::new();
-            for u in &part.faces[*cap].loops[*r] {
+            for u in &part.faces()[*cap].loops[*r] {
                 let mut points: Vec<_> = own.chords[u.edge].p.iter().map(|p| flat(*p)).collect();
                 if !u.forward {
                     points.reverse();
@@ -402,16 +402,16 @@ fn bounded(
         };
         let edges = round.iter().flat_map(|i| {
             let (cap, r, _) = rows[*i];
-            part.faces[cap].loops[r].iter().map(|u| u.edge)
+            part.faces()[cap].loops[r].iter().map(|u| u.edge)
         });
         let mut places = edges.flat_map(|edge| {
-            let e = &part.edges[edge];
+            let e = &part.edges()[edge];
             [0.1, 0.3, 0.5, 0.7, 0.9]
                 .map(|s| e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
         });
         let on = |face: usize, p: V| {
             read.boxes[face].grown(1e-5).holds(p)
-                && read.solid.faces[face].surface.foot(p, None).signed.abs() <= 1e-5
+                && read.solid.faces()[face].surface.foot(p, None).signed.abs() <= 1e-5
                 && read.beside(face, p, 1e-5) != Place::Out
         };
         return Ok(places.any(|p| {
@@ -441,7 +441,7 @@ fn seen(
         }
     }
     for face in faces {
-        let own = &read.solid.faces[face];
+        let own = &read.solid.faces()[face];
         // Where the plane goes over the face's boundary.
         let mut ends: Vec<V> = Vec::new();
         for u in own.loops.iter().flatten() {

@@ -130,6 +130,8 @@ General spline trims and unproved supports remain unsupported certification cove
 
 An opened body is a body of the one solid model, whether or not it is exact. `OpenedStep::solid(index, dec)` gives it as a `tolerant::Filled`: the model, the body, and its faces and edges by their names in the file. `OpenedStep::followed` gives the same body with a copy of each edge on its faces, for an edit. Both read the file's own geometry and move nothing but what a repair says it moved.
 
+Inside a step, an edit within a tolerance works on a copy of the body in binary64 numbers: its corners, edges and faces as lists (`tolerant/edit/lists.rs`). The copy is made when the step starts and is gone when it ends, and between steps only the model holds the body. It stays because an edit changes corners, edges and faces many times before they fit together, which a model that only grows is not made for; reading the body in and writing it back changes no number and takes about one and a half percent of the time of a build.
+
 Each corner and edge has a tolerance of its own, in millimetres: the widest gap that was measured there. Exact and within a tolerance are properties of the body and not two kinds of it. `OpenedStep::exact` gives the model a body was proved exactly in.
 
 A side of a face where its surface runs to one point is a corner of the body and no edge, whether or not the file writes an edge there.

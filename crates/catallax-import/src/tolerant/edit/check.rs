@@ -23,12 +23,12 @@ pub(super) const TRIES: usize = 4;
 
 /// How far along its line a pass may be off.
 fn slack(read: &Read<'_>, pass: &Pass) -> f64 {
-    let faces = &read.solid.faces[pass.face];
+    let faces = &read.solid.faces()[pass.face];
     let loose = faces
         .loops
         .iter()
         .flatten()
-        .map(|u| read.solid.edges[u.edge].tol)
+        .map(|u| read.solid.edges()[u.edge].tol)
         .fold(faces.tol, f64::max);
     (4.0 * JOIN + 2.0 * loose) / pass.lean.abs().max(1e-9)
 }
@@ -198,7 +198,7 @@ fn spots([a, b]: [&Read<'_>; 2]) -> Vec<V> {
     let mut out = Vec::new();
     for (own, other) in [(a, b), (b, a)] {
         let near = other.bounds.grown(JOIN);
-        for (face, f) in own.solid.faces.iter().enumerate() {
+        for (face, f) in own.solid.faces().iter().enumerate() {
             if !own.boxes[face].meets(&near) {
                 continue;
             }
@@ -293,18 +293,18 @@ mod tests {
     /// boundaries that touch.
     fn pinched(solid: &Solid) -> Option<String> {
         let read = Read::new(solid, &mut Decider::default()).unwrap();
-        for (i, face) in solid.faces.iter().enumerate() {
+        for (i, face) in solid.faces().iter().enumerate() {
             let uses: Vec<usize> = face.loops.iter().flatten().map(|u| u.edge).collect();
             for (k, &a) in uses.iter().enumerate() {
                 for &b in uses[k + 1..].iter().filter(|b| **b != a) {
-                    let (e, other) = (&solid.edges[a], &solid.edges[b]);
+                    let (e, other) = (&solid.edges()[a], &solid.edges()[b]);
                     // The two sides of a face that is cut open along a line.
                     let range = (0..2).all(|k| e.range[k].total_cmp(&other.range[k]).is_eq());
                     if e.curve == other.curve && range {
                         continue;
                     }
                     let shared = e.ends.iter().filter(|v| other.ends.contains(v));
-                    let shared: Vec<V> = shared.map(|v| solid.vertices[*v].p).collect();
+                    let shared: Vec<V> = shared.map(|v| solid.vertices()[*v].p).collect();
                     for n in 0..=2000 {
                         let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(n) / 2000.0;
                         let p = e.curve.point(t);
@@ -344,12 +344,12 @@ mod tests {
                 crate::tolerant::edit::geom::dist(v.p, [0.0, 0.0, z]) < 1e-7
             };
             let near: Vec<f64> = cut
-                .vertices
+                .vertices()
                 .iter()
                 .map(|v| crate::tolerant::edit::geom::dist(v.p, [0.0, 0.0, z]))
                 .filter(|far| *far < 0.5)
                 .collect();
-            assert_eq!(cut.vertices.iter().filter(at).count(), 1, "{z}: {near:?}");
+            assert_eq!(cut.vertices().iter().filter(at).count(), 1, "{z}: {near:?}");
         }
         // Two that touch along the line where the wall of the first is sewn,
         // and a bore that touches the wall of the disc from inside.
@@ -360,11 +360,11 @@ mod tests {
         // leaves it one boundary that goes along both, and no boundary of
         // those two alone.
         let later = boolean(&pair, &bore(-12.0, 5.0, 2.0), Kind::Subtract, dec).unwrap();
-        for face in &later.faces {
+        for face in later.faces() {
             for row in &face.loops {
                 let lines = |u: &&crate::tolerant::edit::solid::Use| {
                     matches!(
-                        *later.edges[u.edge].curve,
+                        *later.edges()[u.edge].curve,
                         crate::tolerant::edit::geom::Curve::Line { .. }
                     )
                 };
@@ -459,7 +459,7 @@ mod tests {
         let [post, bore, bored, short] = &reads;
         let mut parts: Vec<Mark> = Vec::new();
         for (body, read) in [post, bore].into_iter().enumerate() {
-            for face in 0..read.solid.faces.len() {
+            for face in 0..read.solid.faces().len() {
                 parts.push((Box::new(move || read.points_in(face)), Some([body, face])));
             }
         }

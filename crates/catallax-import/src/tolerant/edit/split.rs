@@ -52,16 +52,12 @@ impl EditSheet {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let own = &body.solid;
-        let mut solid = Solid {
-            vertices: own.vertices.clone(),
-            edges: own.edges.clone(),
-            ..Solid::default()
-        };
+        let mut solid = Solid::of(own.vertices().to_vec(), own.edges().to_vec(), Vec::new());
         for face in chosen(&Read::new(own, dec)?, faces)? {
-            let mut face = own.faces[face].clone();
+            let mut face = own.faces()[face].clone();
             face.origins = cut.to_vec();
             face.body = 0;
-            solid.faces.push(face);
+            solid.faces_mut().push(face);
         }
         solid.compact();
         Ok(Self { solid })
@@ -101,7 +97,7 @@ pub(super) fn half_space(
     ];
     let ends = [0.0, high].map(|h| outline.iter().map(|q| at(*q, h)).collect());
     let mut block = prism(&ends).ok_or_else(zero)?;
-    block.faces[0].origins = cut.to_vec();
+    block.faces_mut()[0].origins = cut.to_vec();
     Ok(block)
 }
 
@@ -143,7 +139,7 @@ impl EditSolid {
     ) -> Result<Self, Refusal> {
         let [front, back] = halves(&self.solid, &sheet.solid, dec)?;
         let (mut solid, other) = if above { (front, back) } else { (back, front) };
-        if solid.faces.is_empty() {
+        if solid.faces().is_empty() {
             return Err(refuse(
                 "tolerant.empty",
                 "nothing of the body is on that side of the sheet",
@@ -178,7 +174,7 @@ mod tests {
     /// A sheet square to x, wider than the bodies here.
     fn sheet(x: f64) -> Solid {
         let mut sheet = rod([x, 0.0, 0.0], [1.0, 0.0, 0.0], 50.0, 1.0);
-        sheet.faces.truncate(1);
+        sheet.faces_mut().truncate(1);
         sheet.compact();
         sheet
     }
@@ -199,9 +195,9 @@ mod tests {
         assert!(right.is_ok(), "{right:?}");
         let mut filled = front.clone();
         let hollow = filled.shells().into_iter().min_by_key(Vec::len).unwrap();
-        let mut at = 0..filled.faces.len();
+        let mut at = 0..filled.faces().len();
         filled
-            .faces
+            .faces_mut()
             .retain(|_| !hollow.contains(&at.next().unwrap()));
         filled.compact();
         let [short, _] = halves(&body, &sheet(-0.01), dec).unwrap();

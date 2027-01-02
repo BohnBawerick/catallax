@@ -82,13 +82,13 @@ pub(in crate::tolerant::edit) fn halves(
     for lump in super::super::write::parts(body, dec)? {
         let own = halves_of_lump(&lump, sheet, &mut near, dec)?;
         for (all, own) in out.iter_mut().zip(own) {
-            if !own.faces.is_empty() {
+            if !own.faces().is_empty() {
                 all.append(&own);
             }
         }
     }
     for half in &mut out {
-        if !half.faces.is_empty() {
+        if !half.faces().is_empty() {
             touching(half, near.clone(), dec)?;
         }
     }
@@ -205,14 +205,14 @@ fn halves_of_lump(
     hollows(&cuts, &old, &new, &group, &mut side, dec)?;
     let mut out = [cuts.edges(), cuts.edges()];
     for (region, group) in old.iter().zip(&group) {
-        out[side[group]].faces.push(cuts.face(region));
+        out[side[group]].faces_mut().push(cuts.face(region));
     }
     for region in new.drain(..) {
         let face = cuts.face(&region);
         let mut turned = face.clone();
         turned.turn_over();
-        out[0].faces.push(turned);
-        out[1].faces.push(face);
+        out[0].faces_mut().push(turned);
+        out[1].faces_mut().push(face);
     }
     for half in &mut out {
         finish(half, &[body, sheet], dec)?;

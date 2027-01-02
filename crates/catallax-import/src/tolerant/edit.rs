@@ -44,6 +44,7 @@ pub(super) mod geom;
 mod halve;
 mod iges;
 mod level;
+mod lists;
 mod mark;
 mod model;
 mod outline;
@@ -199,7 +200,7 @@ impl EditSolid {
                 solid.append(&own);
             }
         }
-        if solid.faces.is_empty() {
+        if solid.faces().is_empty() {
             return Err(refuse("tolerant.open", "the file holds no solid"));
         }
         // A face with a pole is written in two, along lines through its
@@ -224,7 +225,7 @@ impl EditSolid {
         within: f64,
     ) -> bool {
         let mut found = BTreeSet::new();
-        for face in &self.solid.faces {
+        for face in self.solid.faces() {
             for origin in &face.origins {
                 let Role::Imported { key } = &origin.role else {
                     continue;
@@ -329,7 +330,7 @@ impl EditSolid {
         start: &[Origin],
     ) -> Option<Self> {
         let mut solid = drill::solid(point, direction, bands)?;
-        solid.faces[0].origins = start.to_vec();
+        solid.faces_mut()[0].origins = start.to_vec();
         Some(Self {
             solid,
             kept: None,
@@ -342,8 +343,8 @@ impl EditSolid {
     /// plane, against its normal.
     pub fn name_sides(&mut self, point: [f64; 3], normal: [f64; 3], names: &[Origin; 2]) {
         let Some(n) = geom::unit(normal) else { return };
-        let solid = &mut self.solid;
-        for face in &mut solid.faces {
+        let (_, edges, faces) = self.solid.lists_mut();
+        for face in faces {
             if !names.iter().all(|name| face.origins.contains(name)) {
                 continue;
             }
@@ -351,7 +352,7 @@ impl EditSolid {
             let mut room = 1e-6f64;
             let mut reach = [f64::INFINITY, f64::NEG_INFINITY];
             for u in face.loops.iter().flatten() {
-                let e = &solid.edges[u.edge];
+                let e = &edges[u.edge];
                 room = room.max(e.tol);
                 for t in e.curve.samples(e.range) {
                     let h = geom::dot(geom::sub(e.curve.point(t), point), n);
@@ -376,7 +377,7 @@ impl EditSolid {
     ) -> Self {
         let map = geom::Map { rows, shift };
         let mut solid = self.solid.placed(&map);
-        for face in &mut solid.faces {
+        for face in solid.faces_mut() {
             for own in &mut face.origins {
                 *own = origin(own);
             }
@@ -617,7 +618,7 @@ impl EditSolid {
         let only: Vec<_> = faces
             .iter()
             .map(|&f| {
-                let face = &self.solid.faces[f];
+                let face = &self.solid.faces()[f];
                 (std::sync::Arc::as_ptr(&face.surface), face.origins.clone())
             })
             .collect();
@@ -626,7 +627,7 @@ impl EditSolid {
 
     /// A point of each flat face, and the way out of the body there.
     pub fn flat_faces(&self) -> impl Iterator<Item = PointAndWay> + '_ {
-        self.solid.faces.iter().filter_map(|face| {
+        self.solid.faces().iter().filter_map(|face| {
             let (point, out) = flat(&face.surface)?;
             Some((point, if face.same { out } else { out.map(|x| -x) }))
         })
@@ -635,7 +636,7 @@ impl EditSolid {
     /// A point of the one flat face that a pattern names, and the way out of the body
     /// there. `None` where that face is not flat.
     pub fn flat_face(&self, pattern: &OriginPattern) -> Result<Option<PointAndWay>, Refusal> {
-        let mut named = self.solid.faces.iter().filter(|face| {
+        let mut named = self.solid.faces().iter().filter(|face| {
             let origins = face.origins.iter();
             origins.into_iter().any(|origin| pattern.matches(origin))
         });
@@ -742,17 +743,17 @@ impl EditSolid {
         let own = level::unseamed(&given);
         let read = solid::Read::new(&own, dec)?;
         let open = level::chosen(&read, open)?;
-        if open.len() == own.faces.len() {
+        if open.len() == own.faces().len() {
             return Err(refuse(
                 "tolerant.empty",
                 "every face is open, so no wall is left",
             ));
         }
-        let kept = (0..own.faces.len()).map(|f| !open.contains(&f));
+        let kept = (0..own.faces().len()).map(|f| !open.contains(&f));
         let [hollow, mut round] = level::Level {
             kept: kept.collect(),
             read: &read,
-            given: &given.faces,
+            given: given.faces(),
             by: -wall,
             step,
             keeps: false,
@@ -781,9 +782,9 @@ impl EditSolid {
         let own = level::unseamed(&given);
         let read = solid::Read::new(&own, dec)?;
         let [mut solid, _] = level::Level {
-            kept: vec![true; own.faces.len()],
+            kept: vec![true; own.faces().len()],
             read: &read,
-            given: &given.faces,
+            given: given.faces(),
             by,
             step,
             keeps: true,
@@ -854,7 +855,7 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<(Self, Vec<Vec<Origin>>), Refusal> {
-        let faces = &self.solid.faces;
+        let faces = self.solid.faces();
         let face = faces
             .iter()
             .position(|face| face.origins.iter().any(own))
@@ -891,7 +892,7 @@ impl EditSolid {
         })?;
         let changed = push::changed(&self.solid, &built.solid)
             .into_iter()
-            .map(|face| built.solid.faces[face].origins.clone())
+            .map(|face| built.solid.faces()[face].origins.clone())
             .collect();
         Ok((built, changed))
     }
@@ -908,7 +909,7 @@ impl EditSolid {
         result: &Self,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let mut faces = self.solid.faces.iter();
+        let mut faces = self.solid.faces().iter();
         let face = faces
             .position(|face| face.origins.iter().any(own))
             .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
@@ -974,7 +975,10 @@ impl EditSolid {
 
     /// The origins of each face.
     pub fn origins(&self) -> impl Iterator<Item = &[Origin]> {
-        self.solid.faces.iter().map(|face| face.origins.as_slice())
+        self.solid
+            .faces()
+            .iter()
+            .map(|face| face.origins.as_slice())
     }
 
     /// The body as it is written, opened from the written bytes. The result of a step
@@ -990,7 +994,7 @@ impl EditSolid {
         };
         let faces = kept.faces.iter();
         let origins = faces
-            .map(|(id, face)| (format!("#{id}"), self.solid.faces[*face].origins.clone()))
+            .map(|(id, face)| (format!("#{id}"), self.solid.faces()[*face].origins.clone()))
             .collect();
         Ok(Published {
             opened: std::sync::Arc::clone(&kept.opened),
@@ -1185,8 +1189,8 @@ pub fn face_normals(
     let faces = shells.flat_map(|shell| model.shell(*shell).faces.iter().copied());
     Ok(FaceNormals(
         faces
-            .zip(solid.faces)
-            .map(|(id, face)| (id, (face.surface, face.same)))
+            .zip(solid.faces())
+            .map(|(id, face)| (id, (face.surface.clone(), face.same)))
             .collect(),
     ))
 }
@@ -1256,7 +1260,7 @@ fn weigh_body(
             // How far repair took an edge is no gap any more, and counts still.
             let repaired = |gap: &EdgeGap| found.repaired.get(&gap.edge).copied();
             let floor = n::tolerance::floor_minimum_mm().to_f64_nearest();
-            for (edge, source) in solid.edges.iter_mut().zip(sources) {
+            for (edge, source) in solid.edges_mut().iter_mut().zip(sources) {
                 // A corner that is off counts at the corner.
                 let Some(own) = own.get(&Some(source)) else {
                     continue;
@@ -1369,11 +1373,11 @@ fn other_halves(
         Ok(half.is_some())
     });
     let halved = halved.collect::<Result<Vec<bool>, Refusal>>()?;
-    if !halved.contains(&true) || halved.len() != solid.faces.len() {
+    if !halved.contains(&true) || halved.len() != solid.faces().len() {
         return Ok(None);
     }
     let mut other = solid.clone();
-    for (face, halved) in other.faces.iter_mut().zip(&halved) {
+    for (face, halved) in other.faces_mut().iter_mut().zip(&halved) {
         face.same ^= halved;
     }
     let mut found = sides::settle(&other, dec)?;
@@ -1448,7 +1452,7 @@ fn body_of(
     let (mut solid, sources) = taken::taken_named(&filled.model, filled.body, sheet, &named, dec)?;
     let faces = filled.faces.iter().map(|(_, face)| *face);
     let moved: BTreeMap<FaceId, f64> = faces.zip(filled.moved.iter().copied()).collect();
-    for (face, id) in solid.faces.iter_mut().zip(order.into_inner()) {
+    for (face, id) in solid.faces_mut().iter_mut().zip(order.into_inner()) {
         face.moved = moved[&id];
     }
     if sheet {

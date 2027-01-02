@@ -187,7 +187,7 @@ pub(super) fn open(
         surface: aligned(read, face),
     });
     let sides = faces.map(|face| {
-        if read.solid.faces[face].same {
+        if read.solid.faces()[face].same {
             1.0
         } else {
             -1.0
@@ -511,15 +511,15 @@ fn left_over(
     near: &Bounds,
     dec: &mut Decider,
 ) -> Result<Option<Vec<Part>>, Refusal> {
-    let own = &first.0.solid.faces[first.1];
+    let own = &first.0.solid.faces()[first.1];
     let Some(equation) = Equation::of(&own.surface) else {
         return Ok(None);
     };
     let surface = &cut.surface;
     let sag = 0.25 * border.wide;
     let mut lines: Vec<[V; 2]> = Vec::new();
-    for u in cut.read.solid.faces[cut.face].loops.iter().flatten() {
-        let all = Chords::of(&cut.read.solid.edges[u.edge], sag).p;
+    for u in cut.read.solid.faces()[cut.face].loops.iter().flatten() {
+        let all = Chords::of(&cut.read.solid.edges()[u.edge], sag).p;
         lines.extend(all.windows(2).map(|w| [w[0], w[1]]));
     }
     // How far a point is from one of the lines.
@@ -631,7 +631,7 @@ impl Cut<'_> {
 
     /// Whether the face's boundary comes within a reach of a point.
     fn beside(&self, p: V, reach: f64) -> bool {
-        let mut edges = self.read.solid.faces[self.face].loops.iter().flatten();
+        let mut edges = self.read.solid.faces()[self.face].loops.iter().flatten();
         edges.any(|u| {
             let chords = &self.read.chords[u.edge];
             if !chords.bounds.grown(reach).holds(p) {
@@ -647,8 +647,8 @@ impl Cut<'_> {
     /// Points whose hull holds the face's edges inside a ball.
     fn edges(&self, middle: V, reach: f64) -> Option<Vec<V>> {
         let mut out = Vec::new();
-        for u in self.read.solid.faces[self.face].loops.iter().flatten() {
-            let e = &self.read.solid.edges[u.edge];
+        for u in self.read.solid.faces()[self.face].loops.iter().flatten() {
+            let e = &self.read.solid.edges()[u.edge];
             if !self.read.chords[u.edge].bounds.grown(reach).holds(middle) {
                 continue;
             }
@@ -757,10 +757,10 @@ impl Cut<'_> {
 /// A face's surface, a plane with an axis along the face's longest straight
 /// edge.
 fn aligned(read: &Read<'_>, face: usize) -> Arc<Surface> {
-    let own = &read.solid.faces[face];
+    let own = &read.solid.faces()[face];
     if let Surface::Plane(f) = &*own.surface {
         let lines = own.loops.iter().flatten().filter_map(|u| {
-            let e = &read.solid.edges[u.edge];
+            let e = &read.solid.edges()[u.edge];
             let ends = e.range.map(|t| e.curve.point(t));
             matches!(&*e.curve, Curve::Line { .. }).then(|| sub(ends[1], ends[0]))
         });
@@ -778,10 +778,10 @@ fn aligned(read: &Read<'_>, face: usize) -> Arc<Surface> {
 fn extent(read: &Read<'_>, face: usize, surface: &Surface) -> Part {
     let along = |o: V, axis: V| -> [f64; 2] {
         let mut out = [f64::INFINITY, f64::NEG_INFINITY];
-        for u in read.solid.faces[face].loops.iter().flatten() {
+        for u in read.solid.faces()[face].loops.iter().flatten() {
             let chords = &read.chords[u.edge];
             let [low, high] = range(&chords.p, o, axis);
-            let [low, high] = match &*read.solid.edges[u.edge].curve {
+            let [low, high] = match &*read.solid.edges()[u.edge].curve {
                 Curve::Line { .. } => [low, high],
                 Curve::Ellipse { f, a, b } => {
                     let middle = dot(sub(f.o, o), axis);
@@ -794,7 +794,7 @@ fn extent(read: &Read<'_>, face: usize, surface: &Surface) -> Part {
                 curve => {
                     // The controls of a spline hold it, and those of a round
                     // one lie level with it.
-                    let e = &read.solid.edges[u.edge];
+                    let e = &read.solid.edges()[u.edge];
                     let all = pieces(curve, e.range).into_iter().flatten().flatten();
                     let held: Vec<V> = all.map(|c| [c[0], c[1], c[2]].map(|x| x / c[3])).collect();
                     let [from, to] = if held.is_empty() {
@@ -816,7 +816,7 @@ fn extent(read: &Read<'_>, face: usize, surface: &Surface) -> Part {
     let own = match surface {
         Surface::Plane(f) => [along(f.o, f.x), along(f.o, f.y)],
         Surface::Cylinder { f, .. } | Surface::Cone { f, .. } => [whole, along(f.o, f.z)],
-        Surface::Patch(p) => patch_range(read.solid, &read.chords, &read.solid.faces[face], p),
+        Surface::Patch(p) => patch_range(read.solid, &read.chords, &read.solid.faces()[face], p),
         _ => [whole; 2],
     };
     own.map(|[low, high]| if low > high { whole } else { [low, high] })
@@ -837,7 +837,7 @@ pub(super) fn meeting(
         return kept(reads, faces, None, MOST, dec);
     };
     // A point of the second tells which side to try first.
-    let first = &reads[0].solid.faces[faces[0]].surface;
+    let first = &reads[0].solid.faces()[faces[0]].surface;
     let points = reads[1].points_in(faces[1]).into_iter();
     let offs = points.map(|p| first.foot(p, None).signed);
     let off = offs.fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
@@ -1049,10 +1049,11 @@ mod tests {
 
     /// A face over its corners in order, with an edge from each to the next.
     fn face(surface: Surface, corners: [V; 4], curves: [(Curve, [f64; 2]); 4]) -> Solid {
-        let mut solid = Solid {
-            vertices: corners.map(|p| Vertex { p, tol: 0.0 }).to_vec(),
-            ..Solid::default()
-        };
+        let mut solid = Solid::of(
+            corners.map(|p| Vertex { p, tol: 0.0 }).to_vec(),
+            Vec::new(),
+            Vec::new(),
+        );
         let mut row = Vec::new();
         for (i, (curve, range)) in curves.into_iter().enumerate() {
             let forward = dist(curve.point(range[0]), corners[i]) < 1e-9;
@@ -1061,7 +1062,7 @@ mod tests {
             } else {
                 [(i + 1) % 4, i]
             };
-            solid.edges.push(Edge {
+            solid.edges_mut().push(Edge {
                 curve: Arc::new(curve),
                 range,
                 ends,
@@ -1069,7 +1070,7 @@ mod tests {
             });
             row.push(Use { edge: i, forward });
         }
-        solid.faces.push(Face {
+        solid.faces_mut().push(Face {
             surface: Arc::new(surface),
             same: true,
             loops: vec![row],

@@ -76,13 +76,13 @@ pub fn halve(
     let (after, after_edges) = taken::taken_named(&result, left, false, &|_| Vec::new(), dec)?;
     let read = solid::Read::new(&held.solid, dec)?;
     let mut edges: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
-    for (edge, id) in after.edges.iter().zip(after_edges) {
+    for (edge, id) in after.edges().iter().zip(after_edges) {
         dec.check_deadline()?;
         let [low, high] = edge.range;
         let places = [0.25, 0.5, 0.75].map(|share| edge.curve.point(low + share * (high - low)));
         let list = edges.entry(id).or_default();
         for (source, original) in sources.iter().enumerate() {
-            let near = edge.tol + held.solid.edges[source].tol + 1e-6;
+            let near = edge.tol + held.solid.edges()[source].tol + 1e-6;
             if places
                 .iter()
                 .all(|&p| read.nearest_on(source, p).gap <= near)

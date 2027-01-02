@@ -41,7 +41,56 @@ impl EditSolid {
         };
         let mut sheet = Solid::default();
         let mut touched = BTreeSet::new();
-        let pieces = taken::wire(model, wire, dec)?;
+        let mut pieces = taken::wire(model, wire, dec)?;
+        // Where the path turns from one face onto another, as typed it is a little
+        // inside one of them and short of the edge between them. It turns on the edge.
+        let faces: Vec<Option<usize>> = pieces
+            .iter()
+            .map(|(curve, [from, to])| on(curve.point(0.5 * (from + to))))
+            .collect();
+        let mut turns = Vec::new();
+        for (i, (curve, range)) in pieces.iter().enumerate() {
+            for (end, t) in range.iter().enumerate() {
+                let p = curve.point(*t);
+                let other = pieces.iter().enumerate().find_map(|(j, (curve, range))| {
+                    let meets = j != i && range.iter().any(|t| dist(curve.point(*t), p) <= 1e-6);
+                    meets.then_some(faces[j])
+                });
+                let (Some(f), Some(Some(g))) = (faces[i], other) else {
+                    continue;
+                };
+                if f == g {
+                    continue;
+                }
+                dec.charge_work(8)?;
+                let of = |face: usize| self.solid.faces[face].loops.iter().flatten();
+                let shared = of(f).filter(|x| of(g).any(|y| y.edge == x.edge));
+                let near = shared.map(|x| (x.edge, read.nearest_on(x.edge, p)));
+                let near = near.filter(|(_, near)| near.gap <= ON);
+                if let Some((edge, near)) = near.min_by(|a, b| a.1.gap.total_cmp(&b.1.gap)) {
+                    turns.push((i, end, self.solid.edges[edge].curve.point(near.t)));
+                }
+            }
+        }
+        for (i, end, q) in turns {
+            let (curve, range) = &mut pieces[i];
+            match curve {
+                Curve::Line { .. } => {
+                    let mut at = range.map(|t| curve.point(t));
+                    at[end] = q;
+                    if let Some(way) = unit(sub(at[1], at[0])) {
+                        *curve = Curve::Line { o: at[0], d: way };
+                        *range = [0.0, dist(at[0], at[1])];
+                    }
+                }
+                Curve::Spline(s) if s.weights.is_none() => {
+                    let last = s.controls.len() - 1;
+                    s.controls[if end == 0 { 0 } else { last }] = q;
+                    s.kept = Default::default();
+                }
+                _ => {}
+            }
+        }
         let ends: Vec<V> = pieces
             .iter()
             .flat_map(|(curve, range)| range.map(|t| curve.point(t)))

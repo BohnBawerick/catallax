@@ -272,6 +272,10 @@ pub(in crate::tolerant::edit) struct Arranged {
     pub round: Solid,
 }
 
+/// The corners on a curve, with the curve and the count of vertices made or
+/// widened when they were read.
+type OnCurve = ((usize, usize), Vec<(f64, usize)>);
+
 /// Items too few to be worth starting threads for.
 const FEW: usize = 32;
 
@@ -508,7 +512,7 @@ pub(in crate::tolerant::edit) fn arrange(
         let e = &all[k].edge;
         roots::crossings(&e.curve, e.range, &sheets.faces[face].surface, CONTACT, dec)
     };
-    let mut on: Option<((usize, usize), Vec<(f64, usize)>)> = None;
+    let mut on: Option<OnCurve> = None;
     each(through.len(), search, dec, |i, found, dec| {
         let (k, face) = through[i];
         let shares = &all[k];

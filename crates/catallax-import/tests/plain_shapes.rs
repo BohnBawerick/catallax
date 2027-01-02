@@ -81,6 +81,15 @@ fn a_spline_part_of_a_cylinder_a_kilometre_off_is_made_exact() {
 }
 
 #[test]
+fn a_turned_part_of_a_ring_stored_as_spline_faces_is_made_exact() {
+    // Its end circles lie on the ring only after the exact build has moved the
+    // surfaces, and it then finds a point of the ring in fractions.
+    let bytes = include_bytes!("fixtures/plain/spline-parttorus-turned.step");
+    let pi = std::f64::consts::PI;
+    proved_at(bytes, 375.0 * pi * pi);
+}
+
+#[test]
 fn a_body_built_off_its_spline_faces_is_not_called_exact() {
     // A cone 10 m high. The build meets it to its rim by a slope that is good to
     // a nanometre, which is 2e-7 mm off the file's face at that size.

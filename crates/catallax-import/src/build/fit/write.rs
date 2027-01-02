@@ -181,6 +181,33 @@ fn placed(old: &Placement, origin: Vec3, axis: Vec3) -> Placement {
     }
 }
 
+/// The faces with each ring's reference the exact unit direction nearest it, or
+/// `None` where no ring's changes. A fitted reference has a length that need not be
+/// a fraction, and a point of a ring in fractions is found only from one of length 1.
+pub(in crate::build) fn with_unit_seams(faces: &[Face]) -> Option<Vec<Face>> {
+    let mut changed = false;
+    let mut out = faces.to_vec();
+    for face in &mut out {
+        let (Surface::Torus(placement, ..) | Surface::TorusSheet(placement, ..)) =
+            &mut face.surface
+        else {
+            continue;
+        };
+        if !is_unit(&placement.axis) {
+            continue;
+        }
+        let [u, v] = frame(&placement.axis);
+        let toward = near(&placement.ref_dir);
+        let [c, s] = circle(dot64(toward, near(&u)), dot64(toward, near(&v)));
+        let unit = sum(&scaled(&u, &c), &scaled(&v, &s));
+        if unit != placement.ref_dir {
+            placement.ref_dir = unit;
+            changed = true;
+        }
+    }
+    changed.then_some(out)
+}
+
 fn surface(old: &Surface, new: &Fitted) -> Option<Surface> {
     let place = |p: &Placement| placed(p, new.o.clone(), new.a.clone());
     Some(match old {

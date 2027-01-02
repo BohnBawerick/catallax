@@ -30,6 +30,7 @@ mod write;
 pub(crate) use directions::turn;
 pub(super) use relations::Written;
 pub(super) use stands::{plain, stands};
+pub(super) use write::with_unit_seams;
 
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 

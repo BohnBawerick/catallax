@@ -66,7 +66,9 @@ pub struct Sides {
 /// A face of which nothing sure can be said.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsure {
+    /// The face, by its place in the body.
     pub face: usize,
+    /// Why nothing sure can be said of it.
     pub why: String,
     /// Whether the faces bound a solid, or more than one, and only the marks do not say
     /// which. Else no choice of sides makes one of them.

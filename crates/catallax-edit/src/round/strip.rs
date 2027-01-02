@@ -34,11 +34,13 @@ pub(crate) const SMOOTH: f64 = 2e-3;
 /// A face that carries one side of a strip.
 #[derive(Clone, Debug)]
 pub struct Support {
+    /// The face that carries the strip.
     pub face: usize,
     /// The face's own surface.
     pub own: Arc<Surface>,
     /// The same, carried on past its borders.
     pub surface: Arc<Surface>,
+    /// Whether the face's outward normal is the surface's own.
     pub same: bool,
 }
 
@@ -124,7 +126,9 @@ impl Support {
 
 /// The faces of a body as supports, each carried on once.
 pub struct Supports<'a> {
+    /// The body whose faces carry the strips.
     pub read: &'a Read<'a>,
+    /// The kind and size of the round or bevel.
     pub blend: Blend,
     /// The corners that each edge's round runs into.
     pub ramps: BTreeMap<usize, Vec<Ramp>>,
@@ -137,6 +141,7 @@ pub struct Supports<'a> {
 }
 
 impl<'a> Supports<'a> {
+    /// The supports of a body for one round or bevel, before any face is carried on.
     pub fn new(read: &'a Read<'a>, blend: &Blend) -> Self {
         Self {
             read,
@@ -276,7 +281,9 @@ pub(crate) fn rolls_on([c, way]: [V; 2], [next, then]: [V; 2], radius: f64) -> b
 /// An edge with the faces its strip rests on.
 #[derive(Clone)]
 pub struct Side<'a> {
+    /// The supports of the faces beside the edge.
     pub supports: &'a Supports<'a>,
+    /// The edge that the strip replaces.
     pub edge: usize,
     /// The edge's own faces, the first taking the first setback.
     pub own: [Support; 2],
@@ -284,6 +291,7 @@ pub struct Side<'a> {
     pub on: [Support; 2],
     /// 1 where the first or second face lies to the left of the edge.
     into: [f64; 2],
+    /// The kind and size of the round or bevel.
     pub blend: Blend,
     /// The side of both faces the ball is on: -1 inside the material.
     pub ball: f64,
@@ -307,6 +315,7 @@ pub struct Side<'a> {
 /// spare. Planes square to the centre's own way never do.
 #[derive(Clone)]
 pub struct Path {
+    /// The curve that the sections are square to.
     pub curve: Arc<Curve>,
     /// The farthest that the edges it stands for are from it.
     pub wide: f64,
@@ -353,6 +362,7 @@ pub struct Wedge {
 }
 
 impl Wedge {
+    /// The wedge of a side over a range of its edge.
     pub fn of(side: &Side<'_>, range: [f64; 2]) -> Self {
         let wide = side.path.as_ref().map_or(0.0, |path| path.wide);
         let size = side.blend.ball().unwrap_or(0.0);
@@ -757,6 +767,7 @@ pub struct Law {
 }
 
 impl Law {
+    /// The radius along an edge from one end to the other, in step with the length along it.
     pub fn new(curve: Arc<Curve>, range: [f64; 2], forward: bool, radii: [f64; 2]) -> Self {
         const SPANS: u32 = 128;
         let speed = |t: f64| norm(spine(&curve, t).1);
@@ -840,7 +851,9 @@ impl Law {
 /// from it the section is still not the ball's arc.
 #[derive(Clone, Copy)]
 pub struct Ramp {
+    /// The edge's vertex at the corner.
     pub vertex: V,
+    /// How far from the vertex the section is not yet the arc of the ball.
     pub setback: f64,
 }
 
@@ -1106,6 +1119,7 @@ impl<'a> Side<'a> {
         }
     }
 
+    /// The section of the round or bevel at a parameter of the edge, where one is found.
     pub fn section(&self, t: f64) -> Option<Section> {
         self.bed().section(t)
     }

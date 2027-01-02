@@ -1200,6 +1200,7 @@ fn follow(
 
 /// The curve of an edge where two surfaces meet, as [`edge`] found it.
 pub struct EdgeCurve {
+    /// The curve of the edge.
     pub curve: Curve,
     /// The stretch of the curve that is the edge, where the edge was walked:
     /// all of the curve. A line or a conic is the whole of its kind, and the

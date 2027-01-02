@@ -36,7 +36,9 @@ use crate::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, tu
 /// parameter that is fixed there and its value.
 #[derive(Clone, Debug)]
 pub struct Shape {
+    /// The period of each parameter that comes back to its start.
     pub periods: [Option<f64>; 2],
+    /// The points that whole sides shrink to, each with the fixed parameter and its value.
     pub poles: Vec<(V, usize, f64)>,
 }
 
@@ -69,6 +71,7 @@ pub(crate) fn collapsed(patch: &Patch) -> Vec<(V, usize, f64)> {
 }
 
 impl Shape {
+    /// How the parameters of a surface close.
     pub fn of(surface: &Surface) -> Self {
         let turn = std::f64::consts::TAU;
         let quarter = std::f64::consts::FRAC_PI_2;
@@ -131,6 +134,7 @@ impl Shape {
         (0..2).all(|way| self.periods[way].is_some() || tips(way) == 2)
     }
 
+    /// The fixed parameter and its value for the pole at a point, where there is one.
     pub fn pole_at(&self, p: V) -> Option<(usize, f64)> {
         self.poles
             .iter()
@@ -156,9 +160,11 @@ impl Shape {
 /// One point of a boundary in the parameters of its surface.
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
+    /// The parameters of the point.
     pub uv: Uv,
     /// The place of its use in the boundary, and the parameter on the edge.
     pub at: usize,
+    /// The parameter on the edge.
     pub t: f64,
 }
 
@@ -166,6 +172,7 @@ pub struct Sample {
 /// parameter that closes goes on past its period.
 #[derive(Clone, Debug)]
 pub struct Flat {
+    /// The points of the path.
     pub samples: Vec<Sample>,
     /// How far the end of the path is from its start, in each parameter.
     pub gap: Uv,

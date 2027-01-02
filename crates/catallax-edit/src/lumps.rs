@@ -51,6 +51,7 @@ pub fn surface_of(solid: &Solid, face: usize) -> Surface {
     framed_at(solid, face, CLEAR)
 }
 
+/// [`surface_of`] with the least sine that a ball's pole must keep from the face's edges given by the caller.
 pub fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
     let f = &solid.faces()[face];
     let uses: Vec<Use> = f.loops.iter().flatten().copied().collect();

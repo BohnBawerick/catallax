@@ -20,6 +20,7 @@ pub struct DrillBand {
     pub end: Vec<Origin>,
 }
 
+/// The solid of a drill with these bands, from a point along a direction. `None` where the bands have no length.
 pub fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Solid> {
     let f = Frame::new(o, z, None)?;
     let mut out = Solid::default();

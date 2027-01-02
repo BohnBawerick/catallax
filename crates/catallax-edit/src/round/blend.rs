@@ -113,8 +113,11 @@ pub struct RadiusAsk {
 
 /// What a round has beside its size.
 pub enum Extra<'a> {
+    /// A round or bevel of its size and nothing more.
     Plain,
+    /// A round with a corner of the shape named.
     Corner(Corner),
+    /// A round whose radius follows a law along its edges.
     Laws(&'a [RadiusAsk]),
 }
 

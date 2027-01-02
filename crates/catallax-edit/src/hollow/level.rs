@@ -684,12 +684,16 @@ fn root(
 /// A body's faces, some of them kept, and the distance the level is at: out of
 /// the material where it is positive.
 pub struct Level<'a> {
+    /// The body whose faces are moved or kept.
     pub read: &'a Read<'a>,
     /// The faces as they were given, for what is left round a hollow. The body
     /// that is read has the same in the same order, without their seams.
     pub given: &'a [Face],
+    /// Whether each face is kept, by its place in the body.
     pub kept: Vec<bool>,
+    /// How far the level is from the faces, positive out of the material.
     pub by: f64,
+    /// The step that names the faces of the result.
     pub step: &'a StepId,
     /// Whether a moved face keeps the name of its face.
     pub keeps: bool,

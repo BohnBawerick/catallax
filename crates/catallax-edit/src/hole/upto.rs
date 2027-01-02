@@ -51,7 +51,9 @@ fn missed(p: V) -> Refusal {
 
 /// The lines of a sweep and the faces that end them.
 pub struct Lines<'a> {
+    /// The body whose faces end the lines.
     pub body: &'a Read<'a>,
+    /// The chosen faces of that body.
     pub faces: Vec<usize>,
     /// The sweep as long as it was given.
     pub sweep: &'a Read<'a>,
@@ -59,6 +61,7 @@ pub struct Lines<'a> {
     pub starts: Vec<usize>,
     /// A point and the normal of that plane.
     pub plane: (V, V),
+    /// The direction of the lines.
     pub way: V,
     /// The widest gap at a border of the chosen faces.
     pub loose: f64,

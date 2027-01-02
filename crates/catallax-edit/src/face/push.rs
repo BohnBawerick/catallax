@@ -3441,6 +3441,7 @@ pub struct Given<'a> {
 }
 
 impl<'a> Given<'a> {
+    /// Takes the lump of a body that has the face to move, with its seams joined, and sets the other lumps aside.
     pub fn new(
         source: &'a Solid,
         face: usize,

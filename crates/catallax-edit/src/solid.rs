@@ -34,9 +34,12 @@ impl Gap {
     }
 }
 
+/// A corner of the solid.
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
+    /// The place of the corner.
     pub p: V,
+    /// How far the corner may be from what ends at it.
     pub tol: f64,
 }
 
@@ -44,12 +47,17 @@ pub struct Vertex {
 /// two ends; a closed edge has one vertex twice.
 #[derive(Clone, Debug)]
 pub struct Edge {
+    /// The curve that the edge is a stretch of.
     pub curve: Arc<Curve>,
+    /// The parameters of the ends on the curve.
     pub range: [f64; 2],
+    /// The vertices at the two ends.
     pub ends: [usize; 2],
+    /// How far the edge may be from its faces.
     pub tol: f64,
 }
 impl Edge {
+    /// The parameter at the middle of the range.
     pub fn middle(&self) -> f64 {
         0.5 * (self.range[0] + self.range[1])
     }
@@ -68,9 +76,12 @@ impl Edge {
     }
 }
 
+/// One pass of a loop along an edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Use {
+    /// The edge, by its place in the solid.
     pub edge: usize,
+    /// Whether the loop goes the way of the edge's parameter.
     pub forward: bool,
 }
 
@@ -78,13 +89,17 @@ pub struct Use {
 /// the face is on the left.
 #[derive(Clone, Debug)]
 pub struct Face {
+    /// The surface that the face lies on.
     pub surface: Arc<Surface>,
     /// Whether the face's outward normal is the surface's own.
     pub same: bool,
+    /// The loops that bound the face, each a run of edge uses.
     pub loops: Vec<Vec<Use>>,
     /// Loops of one point: the apex of a cone.
     pub points: Vec<usize>,
+    /// The steps and roles that the face comes from.
     pub origins: Vec<Origin>,
+    /// How far the face may be from what it stands for.
     pub tol: f64,
     /// How far repair moved a corner of it, or of the face it was made from. The face
     /// may be that far from the part's own, and its edges are as close to it as "tol"
@@ -112,7 +127,9 @@ impl Face {
 /// Either is empty where nothing gives it one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Name {
+    /// The name of the solid.
     pub solid: String,
+    /// The name of the product.
     pub product: String,
 }
 
@@ -125,6 +142,7 @@ impl Name {
         }
     }
 
+    /// Whether neither name is given.
     pub fn is_empty(&self) -> bool {
         self.solid.is_empty() && self.product.is_empty()
     }
@@ -133,12 +151,15 @@ impl Name {
 /// Where a point is on a face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
+    /// Inside the face.
     In,
+    /// Outside the face.
     Out,
     /// On the boundary, next to this edge.
     On(usize),
 }
 
+/// A refusal with a code and what it says.
 pub fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal::new(code, detail)
 }
@@ -146,7 +167,9 @@ pub fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
 /// The nearest points of an edge.
 #[derive(Clone, Copy, Debug)]
 pub struct Near {
+    /// The parameter of the nearest point on the edge.
     pub t: f64,
+    /// The distance to it.
     pub gap: f64,
     /// Whether the nearest point is an end of the edge's range.
     pub end: Option<usize>,
@@ -155,9 +178,13 @@ pub struct Near {
 /// An edge's chords.
 #[derive(Clone, Debug)]
 pub struct Chords {
+    /// The parameters of the chords' ends.
     pub t: Vec<f64>,
+    /// The points of the chords' ends.
     pub p: Vec<V>,
+    /// The box of those points.
     pub bounds: Bounds,
+    /// The sag that the chords were made to.
     pub sag: f64,
     /// The box of each stretch of [`Self::STRETCH`] chords: a point that is
     /// farther from a box than from a chord already read is no nearer to
@@ -169,6 +196,7 @@ impl Chords {
     /// How many chords have one box.
     const STRETCH: usize = 8;
 
+    /// The chords of an edge to a sag.
     pub fn of(edge: &Edge, sag: f64) -> Self {
         let t = edge.curve.stations(edge.range, sag);
         let p: Vec<V> = t.iter().map(|t| edge.curve.point(*t)).collect();
@@ -235,12 +263,15 @@ impl Chords {
 
 /// A solid with the tables its decisions read.
 pub struct Read<'a> {
+    /// The solid that is read.
     pub solid: &'a Solid,
+    /// The chords of each edge.
     pub chords: Vec<Chords>,
     /// Each face's box.
     pub boxes: Vec<Bounds>,
     /// The faces that use each edge, once for each use.
     pub users: Vec<Vec<(usize, bool)>>,
+    /// The box of the whole solid.
     pub bounds: Bounds,
     charts: Vec<OnceCell<Chart>>,
     /// The chords of boundaries read by questions that have no budget at
@@ -249,6 +280,7 @@ pub struct Read<'a> {
 }
 
 impl<'a> Read<'a> {
+    /// Makes the tables of a solid's chords, boxes and edge users.
     pub fn new(solid: &'a Solid, dec: &mut Decider) -> Result<Self, Refusal> {
         let mut bounds = Bounds::EMPTY;
         for v in solid.vertices() {
@@ -315,6 +347,7 @@ impl<'a> Read<'a> {
         self.users[edge].iter().filter(|(f, _)| *f == face).count() > 1
     }
 
+    /// The point of an edge that is nearest to a point.
     pub fn nearest_on(&self, edge: usize, q: V) -> Near {
         let e = &self.solid.edges()[edge];
         let (_, start) = self.chords[edge].nearest(q);
@@ -730,7 +763,9 @@ impl<'a> Read<'a> {
 /// A line going through a face.
 #[derive(Clone, Copy, Debug)]
 pub struct Pass {
+    /// The parameter of the line where it goes through.
     pub t: f64,
+    /// The face, by its place in the solid.
     pub face: usize,
     /// The cosine between the line and the outward normal: positive where the
     /// line leaves the material.

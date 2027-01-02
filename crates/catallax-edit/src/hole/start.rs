@@ -375,6 +375,7 @@ fn between(top: f64, front: f64) -> Option<HoleStart> {
     (front - top > ROOM).then_some(HoleStart::Height(0.5 * (top + front)))
 }
 
+/// Where a hole of radius `r` starts when it is drilled from a point along a direction.
 pub fn find(solid: &Solid, p: V, w: V, r: f64, dec: &mut Decider) -> Result<HoleStart, Refusal> {
     let Some(w) = unit(w) else {
         return Err(refuse(

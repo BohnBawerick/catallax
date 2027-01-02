@@ -172,6 +172,7 @@ pub(crate) fn fitted(at: &dyn Fn(f64) -> [f64; 6], dec: &mut Decider) -> Result<
     }
 }
 
+/// The solid of a sketch wrapped onto a cylinder or cone face, between two distances off that face.
 pub fn pad(
     read: &Read<'_>,
     index: usize,

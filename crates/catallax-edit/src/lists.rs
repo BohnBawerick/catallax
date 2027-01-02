@@ -36,14 +36,17 @@ impl Solid {
         }
     }
 
+    /// The corners of the solid.
     pub fn vertices(&self) -> &[Vertex] {
         &self.vertices
     }
 
+    /// The edges of the solid.
     pub fn edges(&self) -> &[Edge] {
         &self.edges
     }
 
+    /// The faces of the solid.
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }
@@ -53,14 +56,17 @@ impl Solid {
         (&mut self.vertices, &mut self.edges, &mut self.faces)
     }
 
+    /// The corners, to be changed.
     pub fn vertices_mut(&mut self) -> &mut Vec<Vertex> {
         &mut self.vertices
     }
 
+    /// The edges, to be changed.
     pub fn edges_mut(&mut self) -> &mut Vec<Edge> {
         &mut self.edges
     }
 
+    /// The faces, to be changed.
     pub fn faces_mut(&mut self) -> &mut Vec<Face> {
         &mut self.faces
     }

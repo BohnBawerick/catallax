@@ -13,24 +13,32 @@ use catallax_numbers::count_uncharged_work;
 
 pub use crate::profile::Profile;
 
+/// A point or a direction in space, as three coordinates.
 pub type V = [f64; 3];
+/// A place on a surface, as its two parameters.
 pub type Uv = [f64; 2];
 
+/// The sum of two vectors.
 pub fn add(a: V, b: V) -> V {
     std::array::from_fn(|i| a[i] + b[i])
 }
+/// The first vector less the second.
 pub fn sub(a: V, b: V) -> V {
     std::array::from_fn(|i| a[i] - b[i])
 }
+/// The vector scaled by a number.
 pub fn mul(a: V, s: f64) -> V {
     a.map(|x| x * s)
 }
+/// The point `s` steps of `d` from `a`.
 pub fn along(a: V, d: V, s: f64) -> V {
     std::array::from_fn(|i| a[i] + d[i] * s)
 }
+/// The dot product of two vectors.
 pub fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+/// The cross product of two vectors.
 pub fn cross(a: V, b: V) -> V {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -38,16 +46,20 @@ pub fn cross(a: V, b: V) -> V {
         a[0] * b[1] - a[1] * b[0],
     ]
 }
+/// The length of a vector.
 pub fn norm(a: V) -> f64 {
     dot(a, a).sqrt()
 }
+/// The distance between two points.
 pub fn dist(a: V, b: V) -> f64 {
     norm(sub(a, b))
 }
+/// The vector at length one, where it has a length that can be divided by.
 pub fn unit(a: V) -> Option<V> {
     let n = norm(a);
     (n.is_finite() && n > 1e-300).then(|| mul(a, 1.0 / n))
 }
+/// The point halfway between two points.
 pub fn mid(a: V, b: V) -> V {
     std::array::from_fn(|i| 0.5 * (a[i] + b[i]))
 }
@@ -64,26 +76,32 @@ pub fn square_to(z: V) -> V {
 /// An axis-aligned box.
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
+    /// The corner with the least coordinates.
     pub low: V,
+    /// The corner with the greatest coordinates.
     pub high: V,
 }
 impl Bounds {
+    /// The box that holds nothing, from which boxes are grown.
     pub const EMPTY: Self = Self {
         low: [f64::INFINITY; 3],
         high: [f64::NEG_INFINITY; 3],
     };
+    /// Grows the box to hold a point.
     pub fn take(&mut self, p: V) {
         for i in 0..3 {
             self.low[i] = self.low[i].min(p[i]);
             self.high[i] = self.high[i].max(p[i]);
         }
     }
+    /// Grows the box to hold another box.
     pub fn join(&mut self, other: &Self) {
         if other.low[0] <= other.high[0] {
             self.take(other.low);
             self.take(other.high);
         }
     }
+    /// The box widened by a distance on every side.
     pub fn grown(mut self, by: f64) -> Self {
         for i in 0..3 {
             self.low[i] -= by;
@@ -91,15 +109,18 @@ impl Bounds {
         }
         self
     }
+    /// Whether two boxes have a point in common.
     pub fn meets(&self, other: &Self) -> bool {
         (0..3).all(|i| self.low[i] <= other.high[i] && other.low[i] <= self.high[i])
     }
+    /// The part that two boxes have in common.
     pub fn overlap(&self, other: &Self) -> Self {
         Self {
             low: std::array::from_fn(|i| self.low[i].max(other.low[i])),
             high: std::array::from_fn(|i| self.high[i].min(other.high[i])),
         }
     }
+    /// The eight corners of the box.
     pub fn corners(&self) -> [V; 8] {
         std::array::from_fn(|i| {
             std::array::from_fn(|k| {
@@ -117,9 +138,11 @@ impl Bounds {
             (self.low[i] - p[i]).max(p[i] - self.high[i]).max(0.0)
         }))
     }
+    /// Whether the point is inside the box or on it.
     pub fn holds(&self, p: V) -> bool {
         (0..3).all(|i| p[i] >= self.low[i] && p[i] <= self.high[i])
     }
+    /// The length of the diagonal, and zero for an empty box.
     pub fn size(&self) -> f64 {
         if self.low[0] > self.high[0] {
             0.0
@@ -146,11 +169,16 @@ impl Bounds {
     }
 }
 
+/// A placement in space: an origin and three unit axes square to each other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
+    /// The origin.
     pub o: V,
+    /// The first axis.
     pub x: V,
+    /// The second axis.
     pub y: V,
+    /// The third axis.
     pub z: V,
 }
 impl Frame {
@@ -167,13 +195,16 @@ impl Frame {
             z,
         })
     }
+    /// The coordinates of a point in the frame's axes, from its origin.
     pub fn local(&self, p: V) -> V {
         let d = sub(p, self.o);
         [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
     }
+    /// The point in space that has these coordinates in the frame.
     pub fn point(&self, l: V) -> V {
         add(self.o, self.vector(l))
     }
+    /// The vector in space that has these coordinates along the frame's axes.
     pub fn vector(&self, l: V) -> V {
         std::array::from_fn(|i| l[0] * self.x[i] + l[1] * self.y[i] + l[2] * self.z[i])
     }
@@ -192,8 +223,11 @@ pub(crate) fn grain(p: V) -> f64 {
 /// A point a fitted curve goes through, with its derivatives before and after.
 #[derive(Clone, Copy, Debug)]
 pub struct Node<const D: usize> {
+    /// The parameter at the point.
     pub t: f64,
+    /// The point itself.
     pub p: [f64; D],
+    /// The derivative before the point and the derivative after it.
     pub d: [[f64; D]; 2],
 }
 
@@ -228,19 +262,26 @@ const STANDS: f64 = 1e-6;
 /// A spline curve with controls of `D` coordinates and a full knot vector.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spline<const D: usize> {
+    /// The degree of the polynomial pieces.
     pub degree: usize,
+    /// The full knot vector.
     pub knots: Vec<f64>,
+    /// The control points.
     pub controls: Vec<[f64; D]>,
+    /// The weight of each control point, where the spline is rational.
     pub weights: Option<Vec<f64>>,
+    /// What searches for nearest points have made from the curve.
     pub kept: Kept,
 }
 impl<const D: usize> Spline<D> {
+    /// The parameters over which the curve is defined.
     pub fn domain(&self) -> [f64; 2] {
         [self.knots[self.degree], self.knots[self.controls.len()]]
     }
     fn axis(&self) -> Axis<'_> {
         Axis::taken(self.degree, &self.knots, &[], self.controls.len())
     }
+    /// The point and the first derivative at a parameter.
     pub fn at(&self, t: f64) -> ([f64; D], [f64; D]) {
         let [p, d] = self.jet(t);
         (p, d)
@@ -485,16 +526,47 @@ pub fn summed<const N: usize>(
     sum
 }
 
+/// The curve of an edge in binary64.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Curve {
-    Line { o: V, d: V },
-    Ellipse { f: Frame, a: f64, b: f64 },
-    Hyperbola { f: Frame, a: f64, b: f64 },
-    Parabola { f: Frame, focal: f64 },
+    /// A straight line.
+    Line {
+        /// The point at parameter zero.
+        o: V,
+        /// The way one unit of the parameter goes.
+        d: V,
+    },
+    /// An ellipse or a circle.
+    Ellipse {
+        /// The placement of the plane and of the axes of the curve.
+        f: Frame,
+        /// The half axis along x.
+        a: f64,
+        /// The half axis along y.
+        b: f64,
+    },
+    /// One branch of a hyperbola.
+    Hyperbola {
+        /// The placement of the plane and of the axes of the curve.
+        f: Frame,
+        /// The half axis along x.
+        a: f64,
+        /// The half axis along y.
+        b: f64,
+    },
+    /// A parabola.
+    Parabola {
+        /// The placement of the plane and of the axes of the curve.
+        f: Frame,
+        /// The distance from the vertex to the focus.
+        focal: f64,
+    },
+    /// A spline curve.
     Spline(Spline<3>),
 }
 
 impl Curve {
+    /// A circle of radius `r` about the z axis of a frame.
     pub fn circle(f: Frame, r: f64) -> Self {
         Self::Ellipse { f, a: r, b: r }
     }
@@ -542,6 +614,7 @@ impl Curve {
             _ => 1.0,
         }
     }
+    /// The radius, where the curve is a circle.
     pub fn radius(&self) -> Option<f64> {
         match self {
             // The two may differ by the rounding of whoever wrote them.
@@ -625,6 +698,7 @@ impl Curve {
         let from = if after == 0 { low } else { inner[after - 1] };
         conic.between([from, inner.get(after).copied().unwrap_or(high)], x)
     }
+    /// The point at a parameter.
     pub fn point(&self, t: f64) -> V {
         match self {
             Self::Spline(s) if (s.domain()[0]..=s.domain()[1]).contains(&t) => {
@@ -654,6 +728,7 @@ impl Curve {
         let [from, to] = ends.map(|t| self.point(t));
         unit(sub(to, from)).or_else(|| unit(d))
     }
+    /// The turn after which the parameter comes back to its start, for an ellipse or a circle.
     pub fn period(&self) -> Option<f64> {
         matches!(self, Self::Ellipse { .. }).then_some(TAU)
     }
@@ -891,10 +966,15 @@ fn ends_at_controls(degree: usize, knots: &[f64], count: usize) -> bool {
 /// A tensor product spline with full knot vectors and u-major controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Patch {
+    /// The degree in u and in v.
     pub degree: [usize; 2],
+    /// The full knot vector in u and in v.
     pub knots: [Vec<f64>; 2],
+    /// The control points, one row for each index in u.
     pub controls: Vec<Vec<V>>,
+    /// The weights of the control points, where the patch is rational.
     pub weights: Option<Vec<Vec<f64>>>,
+    /// What has been read of the patch for searches on it.
     pub samples: Samples,
 }
 
@@ -925,6 +1005,7 @@ impl PartialEq for Samples {
 }
 
 impl Patch {
+    /// The parameters over which the patch is defined.
     pub fn domain(&self) -> [[f64; 2]; 2] {
         let count = [self.controls.len(), self.controls[0].len()];
         std::array::from_fn(|i| [self.knots[i][self.degree[i]], self.knots[i][count[i]]])
@@ -951,6 +1032,7 @@ impl Patch {
         let _ = self.samples.net.set(std::sync::Arc::new(net));
         Some(self)
     }
+    /// The point and the derivatives along u and v.
     pub fn at(&self, uv: Uv) -> (V, V, V) {
         let Jet { p, d: [du, dv], .. } = self.net().slopes(uv, Knot::Starts);
         (p, du, dv)
@@ -1596,33 +1678,52 @@ impl Patch {
     }
 }
 
+/// A surface of a face in binary64.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Surface {
+    /// The plane through the origin of the frame, square to its z axis.
     Plane(Frame),
+    /// A cylinder about the z axis of a frame.
     Cylinder {
+        /// The placement of the cylinder.
         f: Frame,
+        /// The radius.
         r: f64,
     },
     /// The radius at the frame's origin and the tangent of the half angle.
     Cone {
+        /// The placement of the cone.
         f: Frame,
+        /// The radius at the origin of the frame.
         r: f64,
+        /// The tangent of the half angle.
         slope: f64,
     },
+    /// A ball about the origin of a frame.
     Sphere {
+        /// The placement of the ball.
         f: Frame,
+        /// The radius.
         r: f64,
     },
+    /// A ring about the z axis of a frame.
     Torus {
+        /// The placement of the ring.
         f: Frame,
+        /// The radius of the circle that the tube follows.
         major: f64,
+        /// The radius of the tube.
         minor: f64,
     },
+    /// A spline surface.
     Patch(Patch),
     /// `u` is the angle about `f.z` and `v` the curve's parameter.
     Revolution {
+        /// The curve that is turned.
         curve: Profile,
+        /// The placement of the axis, which is its z axis.
         f: Frame,
+        /// The parameters of the curve that are turned.
         range: [f64; 2],
     },
 }
@@ -1630,6 +1731,7 @@ pub enum Surface {
 /// A foot of a point on a surface.
 #[derive(Clone, Copy, Debug)]
 pub struct Foot {
+    /// The parameters of the foot on the surface.
     pub uv: Uv,
     /// The distance, positive on the side of the surface's own normal.
     pub signed: f64,
@@ -1668,6 +1770,7 @@ fn normal_of(du: V, dv: V) -> Option<V> {
 }
 
 impl Surface {
+    /// The frame of the surface, where it is a plane.
     pub fn plane_frame(&self) -> Option<&Frame> {
         match self {
             Self::Plane(f) => Some(f),
@@ -1847,6 +1950,7 @@ impl Surface {
             _ => return None,
         })
     }
+    /// The period of each parameter, where it comes back to its start.
     pub fn periods(&self) -> [Option<f64>; 2] {
         match self {
             Self::Plane(_) | Self::Patch(_) => [None, None],
@@ -2017,6 +2121,7 @@ impl Surface {
     pub fn formula(&self) -> Option<(binary64::Frame, Round)> {
         self.round().map(|(f, round)| (f.own(), round))
     }
+    /// The point at a pair of parameters.
     pub fn point(&self, uv: Uv) -> V {
         match (self, self.round()) {
             (_, Some((f, round))) => round.point(&f.own(), uv).0,
@@ -3390,13 +3495,17 @@ pub fn on_axis(curve: &Curve, f: &Frame, v: f64) -> bool {
 /// A placement: a rotation, a turn or a reflection, and a shift.
 #[derive(Clone, Copy, Debug)]
 pub struct Map {
+    /// The rows of the matrix that turns or reflects.
     pub rows: [V; 3],
+    /// The shift added after the rows.
     pub shift: V,
 }
 impl Map {
+    /// A vector under the rows alone, without the shift.
     pub fn vector(&self, v: V) -> V {
         self.rows.map(|r| dot(r, v))
     }
+    /// A point under the rows and the shift.
     pub fn point(&self, p: V) -> V {
         add(self.vector(p), self.shift)
     }

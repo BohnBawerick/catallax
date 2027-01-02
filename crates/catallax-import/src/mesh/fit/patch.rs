@@ -55,6 +55,8 @@ pub(super) struct Tie {
 pub(super) struct Goal {
     /// How far a sample may lie from the surface.
     pub near: f64,
+    /// How far one may at worst, where finer knots bring it no nearer.
+    pub enough: f64,
     /// How far a tie may.
     pub tied: f64,
     /// How far the normal at a tie may turn from the one asked for, as a sine. Knots
@@ -89,6 +91,9 @@ impl Frame {
         )
     }
 }
+
+/// How wide the span over a place of the plane is, each way.
+pub(super) type Spans<'a> = &'a dyn Fn([f64; 2]) -> [f64; 2];
 
 impl FreeFormSurface {
     pub(super) fn frame(&self) -> Frame {
@@ -168,17 +173,20 @@ impl FreeFormSurface {
     /// Fits a surface to the first samples and through the ties, with no more knots
     /// than it takes to come as near to the second ones as the goal asks. The inner
     /// error is how far off the last one stays.
+    ///
+    /// With a surface to start from, the samples are what the function beside it gives for
+    /// the spans of each round.
     pub(super) fn fit(
         frame: Frame,
         [all, judged]: [&[Sample]; 2],
         ties: &[Tie],
-        start: Option<&Self>,
+        start: Option<(&Self, &dyn Fn(Spans) -> Vec<Sample>)>,
         goal: Goal,
         dec: &mut Decider,
     ) -> Result<Result<Self, f64>, Refusal> {
         let mut samples = all.to_vec();
         let mut knots = match start {
-            Some(s) => {
+            Some((s, _)) => {
                 let mut knots = s.heights.knots().clone();
                 for (i, k) in knots.iter_mut().enumerate() {
                     widen(k, range(all, ties, i));
@@ -196,6 +204,8 @@ impl FreeFormSurface {
         };
         let mut last = f64::INFINITY;
         let mut kept: Option<(f64, Self)> = None;
+        let mut nearest: Option<(f64, Self)> = None;
+        let mut seen: Option<Self> = None; // TRACE
         // How dear the bending is, and how fine a span may be, in the mesh's edges.
         // Where the mesh is rough or its triangles are uneven, both give way.
         let (mut calm, mut least) = (CALM, FINEST);
@@ -205,6 +215,9 @@ impl FreeFormSurface {
             };
             if cells.count().iter().product::<usize>() > MAX_CELLS {
                 break;
+            }
+            if let Some((_, places)) = start {
+                samples = places(&|at| cells.sides(cells.cell(at)));
             }
             let [rows, row] = cells.controls();
             let band = 3 * row + 4;
@@ -216,7 +229,7 @@ impl FreeFormSurface {
                 ties,
                 goal.edge,
                 calm * goal.edge.powi(4),
-                start,
+                start.map(|s| s.0),
             );
             let Some(heights) = values.and_then(|values| Heights::new(knots.clone(), values))
             else {
@@ -246,6 +259,12 @@ impl FreeFormSurface {
                 kept = Some((usual, surface.clone()));
             }
             last = worst;
+            if std::env::var_os("FIT_TRACE").is_some() {
+                seen = Some(surface.clone());
+            } // TRACE
+            if !close && worst <= nearest.as_ref().map_or(goal.enough, |n| n.0) {
+                nearest = Some((worst, surface.clone()));
+            }
             // Only a miss that is too large asks for spans as fine as the mesh.
             let finest = if close { 2.0 } else { least };
             let finer = surface.finer(&bad, finest * goal.edge);
@@ -269,7 +288,146 @@ impl FreeFormSurface {
             }
             knots = finer;
         }
-        Ok(kept.map(|k| k.1).ok_or(last))
+        if kept.is_none()
+            && nearest.is_none()
+            && start.is_some()
+            && std::env::var_os("FIT_TRACE").is_some()
+        {
+            if let Some(s) = &seen {
+                let far = |p: V| {
+                    let (z, [dx, dy]) = s.heights.jet([p[0], p[1]]);
+                    (p[2] - z) / (1.0 + dx * dx + dy * dy).sqrt()
+                };
+                let t = ties.iter().max_by(|a, b| {
+                    (far(a.at).abs() / a.within.unwrap_or(goal.tied))
+                        .total_cmp(&(far(b.at).abs() / b.within.unwrap_or(goal.tied)))
+                });
+                let m = judged
+                    .iter()
+                    .filter(|s| !s.beyond)
+                    .max_by(|a, b| far(a.at).abs().total_cmp(&far(b.at).abs()));
+                let first = start.unwrap().0;
+                if let Some(path) =
+                    std::env::var_os("FIT_DUMP").filter(|p| !std::path::Path::new(p).exists())
+                {
+                    use std::fmt::Write as _;
+                    let mut out = String::new();
+                    let _ = writeln!(out, "{:?}", s.heights.knots());
+                    let _ = writeln!(
+                        out,
+                        "{:?}",
+                        s.heights
+                            .controls()
+                            .concat()
+                            .iter()
+                            .map(|c| c[2])
+                            .collect::<Vec<_>>()
+                    );
+                    let _ = writeln!(out, "{:?}", first.heights.knots());
+                    let _ = writeln!(
+                        out,
+                        "{:?}",
+                        first
+                            .heights
+                            .controls()
+                            .concat()
+                            .iter()
+                            .map(|c| c[2])
+                            .collect::<Vec<_>>()
+                    );
+                    let _ = writeln!(
+                        out,
+                        "{:?}",
+                        samples
+                            .iter()
+                            .map(|s| [s.at[0], s.at[1], s.at[2], s.weight])
+                            .collect::<Vec<_>>()
+                    );
+                    let _ = writeln!(
+                        out,
+                        "{:?}",
+                        ties.iter()
+                            .map(|t| {
+                                let x = t.slope.unwrap_or([1e9; 2]);
+                                [t.at[0], t.at[1], t.at[2], x[0], x[1]]
+                            })
+                            .collect::<Vec<_>>()
+                    );
+                    let _ = writeln!(
+                        out,
+                        "{:?}",
+                        judged
+                            .iter()
+                            .filter(|s| !s.beyond)
+                            .map(|s| s.at)
+                            .collect::<Vec<_>>()
+                    );
+                    let _ = writeln!(out, "[{}, {}]", goal.edge, calm);
+                    let _ = std::fs::write(path, out);
+                }
+                if let Some(m) = m {
+                    let d = |p: &V| ((p[0] - m.at[0]).powi(2) + (p[1] - m.at[1]).powi(2)).sqrt();
+                    let mut near: Vec<&Tie> = ties.iter().collect();
+                    near.sort_by(|a, b| d(&a.at).total_cmp(&d(&b.at)));
+                    let c = s.heights.cells();
+                    let fc = first.heights.cells();
+                    let q = [m.at[0], m.at[1]];
+                    eprintln!(
+                        "DUMP at {:.3?} world {:.3?} slope {:?} own {:?} cell {:?} firstcell {:?} calm {calm} least {least}",
+                        m.at,
+                        frame.world(m.at),
+                        s.slope(q),
+                        first.slope(q),
+                        c.sides(c.cell(q)),
+                        fc.sides(fc.cell(q))
+                    );
+                    for t in near.iter().take(9) {
+                        let own = first.slope([t.at[0], t.at[1]]);
+                        eprintln!(
+                            "DUMP  tie d {:.3} at {:.3?} off {:.5} left {:.5} turn {:.3?} own {:.3?}",
+                            d(&t.at),
+                            [t.at[0], t.at[1]],
+                            t.at[2] - first.height([t.at[0], t.at[1]]),
+                            t.at[2] - s.height([t.at[0], t.at[1]]),
+                            t.slope.map(|x| [x[0] - own[0], x[1] - own[1]]),
+                            own
+                        );
+                    }
+                    let mut near: Vec<&Sample> = samples.iter().collect();
+                    near.sort_by(|a, b| d(&a.at).total_cmp(&d(&b.at)));
+                    for t in near.iter().take(9) {
+                        eprintln!(
+                            "DUMP  cover d {:.3} at {:.3?} off {:.5} left {:.5}",
+                            d(&t.at),
+                            [t.at[0], t.at[1]],
+                            t.at[2] - first.height([t.at[0], t.at[1]]),
+                            t.at[2] - s.height([t.at[0], t.at[1]])
+                        );
+                    }
+                }
+                let ft = |p: V| {
+                    let (z, [dx, dy]) = first.heights.jet([p[0], p[1]]);
+                    (p[2] - z) / (1.0 + dx * dx + dy * dy).sqrt()
+                };
+                eprintln!(
+                    "TRACE fit cells {:?} size {:?} edge {:.3} ties {} tie {:?} sample {:?}",
+                    s.spans(),
+                    s.heights.cells().size(),
+                    goal.edge,
+                    ties.len(),
+                    t.map(|t| (
+                        far(t.at),
+                        ft(t.at),
+                        t.within,
+                        t.slope,
+                        s.slope([t.at[0], t.at[1]]),
+                        frame.world(t.at)
+                    )),
+                    m.map(|m| (far(m.at), ft(m.at), frame.world(m.at)))
+                );
+            }
+        } // TRACE
+        Ok(kept.or(nearest).map(|k| k.1).ok_or(last))
     }
 
     /// How far a point is off, by the height over its place.
@@ -441,7 +599,7 @@ fn solved(
     for t in ties {
         let (cell, [height, across, along]) = cells.row_and_slopes([t.at[0], t.at[1]]);
         // Far above the slopes: an edge that is missed is a gap.
-        put(cell, &height, 1e7, t.at[2]);
+        put(cell, &height, 1e5, t.at[2]);
         if let Some(slope) = t.slope {
             let w = 3e2 * edge * edge;
             put(cell, &across, w, slope[0]);
@@ -484,6 +642,7 @@ mod tests {
     fn a_cubic_surface_comes_back_and_a_wave_takes_more_knots() {
         let goal = Goal {
             near: 1e-3,
+            enough: 0.0,
             tied: 1e-4,
             edge: 1.0,
             turn: 1e-3,
@@ -509,6 +668,7 @@ mod tests {
     fn ties_hold_where_the_samples_say_otherwise() {
         let goal = Goal {
             near: 0.05,
+            enough: 0.0,
             tied: 1e-4,
             edge: 1.0,
             turn: 1e-3,

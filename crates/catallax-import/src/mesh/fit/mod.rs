@@ -415,7 +415,16 @@ fn placed(
 ) -> Result<Result<FittedSolid, Refusal>, Refusal> {
     let Some((pose, rows)) = own_frame(shape, &regions, limits) else {
         let free = free.unwrap_or_default();
-        return assemble(shape, regions, free, Pose::identity(), limits, dec);
+        let out = assemble(shape, regions, free, Pose::identity(), limits, dec)?;
+        trace(|| {
+            format!(
+                "placed: {:?}",
+                out.as_ref()
+                    .map(|s| s.faces.len())
+                    .map_err(|e| e.detail.clone())
+            )
+        }); // TRACE
+        return Ok(out);
     };
     let turned = shape.turned(rows);
     let passes = segment::PASSES[usize::from(noisy && free.as_ref().is_some_and(|f| f.all))];
@@ -424,7 +433,16 @@ fn placed(
         Some(before) => free::areas(&turned, &regions, limits, before.all, dec)?,
         None => Free::default(),
     };
-    assemble(&turned, regions, free, pose, limits, dec)
+    let out = assemble(&turned, regions, free, pose, limits, dec)?;
+    trace(|| {
+        format!(
+            "placed: {:?}",
+            out.as_ref()
+                .map(|s| s.faces.len())
+                .map_err(|e| e.detail.clone())
+        )
+    }); // TRACE
+    Ok(out)
 }
 
 /// The turn that squares the part to its two main directions, unless it is
@@ -619,12 +637,13 @@ const MAX_HALVED: u32 = 6;
 
 /// The regions of a solid as they are settled, and what was given up on the way.
 struct Draft<'a> {
+    /// The mesh without its noise, which the free-form faces are fitted to.
     shape: &'a Shape<'a>,
+    /// The mesh as it came.
+    raw: &'a Shape<'a>,
     regions: Vec<Region>,
     unfitted: Vec<Unfitted>,
     limits: Limits,
-    /// What simple surfaces are held to.
-    simple: Limits,
     /// How many free-form areas there have been.
     areas: usize,
 }
@@ -643,7 +662,7 @@ impl Draft<'_> {
         for members in areas.whole() {
             self.areas += 1;
             dec.charge_work(4 * members.len() as u64 + 64)?;
-            if let Some(region) = free::single(self.shape, &members, self.simple) {
+            if let Some(region) = free::single(self.shape, &members, self.limits) {
                 self.regions.push(region);
                 continue;
             }
@@ -673,7 +692,7 @@ impl Draft<'_> {
             let off = match seams::soften(self.shape, areas, &piece, self.limits.whole, of, dec)? {
                 Ok(region) => {
                     dec.charge_work(piece.triangles.len() as u64)?;
-                    let off = deviation(self.shape, &region);
+                    let off = deviation(self.raw, &region);
                     if off <= self.limits.whole {
                         self.regions.push(region);
                         continue;
@@ -816,7 +835,7 @@ impl Draft<'_> {
             && !flat(region)
             && region.soft.is_none()
             && !self.free_beside(region).is_empty()
-            && free::by_chance(self.shape, &self.regions, r, self.simple)
+            && free::by_chance(self.shape, &self.regions, r, self.limits)
     }
 
     /// The mesh's vertices on the borders between flat facets and free-form faces. Each
@@ -936,8 +955,8 @@ fn assemble(
     // Settling compares every region with the directions known so far.
     dec.charge_work((shape.normals.len() + regions.len().pow(2) / 64) as u64)?;
     snap::settle(shape, &mut regions, limits);
-    // A scan's vertices lie a little in and out. That noise is taken out first, by
-    // less than the tolerance, and the faces get what is left of it.
+    // A scan's vertices lie a little in and out. That noise is taken out before the faces
+    // are fitted. What is measured is how far they lie from the mesh as it came.
     // What a clean mesh has of it is how coarse the mesh is, and stays.
     let rough = free::roughness(shape, &free.triangles).unwrap_or(0.0);
     let calmed = (rough > 0.02 * limits.whole).then(|| {
@@ -949,21 +968,15 @@ fn assemble(
         shape.calmed(&inside, &sharp, CALMED * limits.whole)
     });
     // Less than a tenth of the tolerance is not worth what taking it out costs.
-    let calmed = calmed.filter(|(_, noise, _)| *noise > 0.1 * limits.whole);
-    let simple = limits;
-    let (shape, limits, moved) = match &calmed {
-        Some((calm, _, far)) => {
-            let whole = limits.whole - far;
-            (calm, Limits { whole, ..limits }, *far)
-        }
-        None => (shape, limits, 0.0),
-    };
+    let calmed = calmed.filter(|(_, noise)| *noise > 0.1 * limits.whole);
+    let raw = shape;
+    let shape = calmed.as_ref().map_or(raw, |(calm, _)| calm);
     let mut draft = Draft {
         shape,
+        raw,
         regions,
         unfitted,
         limits,
-        simple,
         areas: 0,
     };
     if !free.triangles.is_empty() {
@@ -973,12 +986,12 @@ fn assemble(
     }
     let areas_left = draft.unfitted.len();
     let mut corners: BTreeSet<u32> = BTreeSet::new();
-    let tree = back::tree(shape);
+    let tree = back::tree(raw);
     // Settling may not cost the stated tolerance.
     let mut lost = BTreeMap::new();
     for (r, region) in draft.regions.iter().enumerate() {
         dec.charge_work(region.triangles.len() as u64)?;
-        if !region.facet && deviation(shape, region) > limits.whole {
+        if !region.facet && deviation(raw, region) > limits.whole {
             let reason = format!("its {} is too far from the mesh", region.surface.kind());
             lost.insert(r, reason);
         }
@@ -999,7 +1012,7 @@ fn assemble(
         }
         corners.extend(draft.facet_corners());
         let topology = solid::topology(shape, &draft.regions, &corners);
-        let solid = match solid::build(shape, &draft.regions, topology, limits, dec)? {
+        let solid = match solid::build([shape, raw], &draft.regions, topology, limits, dec)? {
             Ok(solid) => solid,
             Err(problems) => {
                 let mut lost: BTreeMap<usize, String> = BTreeMap::new();
@@ -1018,7 +1031,7 @@ fn assemble(
                 continue;
             }
         };
-        let back = back::check(shape, &tree, &solid.regions, &solid, limits, dec)?;
+        let back = back::check(raw, &tree, &solid.regions, &solid, limits, dec)?;
         if !back.lost.is_empty() {
             draft.give_up(back.lost, dec)?;
             continue;
@@ -1031,13 +1044,13 @@ fn assemble(
             Err(why) => return Ok(Err(refuse("mesh-fit.not-solid", why))),
         };
         let soft = regions.iter().any(|r| r.soft.is_some());
-        if let Some(why) = unsound(shape, &admitted.opened, soft.then_some(limits.whole), dec)? {
+        if let Some(why) = unsound(raw, &admitted.opened, soft.then_some(limits.whole), dec)? {
             return Ok(Err(refuse("mesh-fit.not-solid", why)));
         }
-        let mut largest = solid.edge_deviation + moved;
+        let mut largest = solid.edge_deviation;
         let mut faces = Vec::new();
         for (r, region) in regions.iter().enumerate() {
-            let worst = back.deviations[r] + if region.soft.is_some() { moved } else { 0.0 };
+            let worst = back.deviations[r];
             largest = largest.max(worst);
             faces.push(FittedFace {
                 key: keys[r].clone(),

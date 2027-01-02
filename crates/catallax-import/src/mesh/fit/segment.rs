@@ -111,10 +111,10 @@ impl<'a> Shape<'a> {
     }
 
     /// The same mesh with the noise of its vertices taken out where `inside` says,
-    /// without shrinking it (Taubin, 1995), and how far that moved them usually and at most.
+    /// without shrinking it (Taubin, 1995), and how far that moved them usually.
     /// None moves farther than `most`, and one on a sharp edge moves along it only
     /// with the others there. The borders of the area stay.
-    pub fn calmed(&self, inside: &[bool], sharp: &[[bool; 3]], most: f64) -> (Self, f64, f64) {
+    pub fn calmed(&self, inside: &[bool], sharp: &[[bool; 3]], most: f64) -> (Self, f64) {
         let count = self.points.len();
         let mut held = vec![false; count];
         let mut used = vec![false; count];
@@ -175,7 +175,7 @@ impl<'a> Shape<'a> {
             extent: self.extent,
             turn_cos: self.turn_cos,
         };
-        let (mut sum, mut all, mut far) = (0.0, 0.0, 0.0f64);
+        let (mut sum, mut all) = (0.0, 0.0);
         for t in (0..inside.len()).filter(|&t| inside[t]) {
             let [a, b, c] = shape.corners(t as u32);
             let n = cross(sub(b, a), sub(c, a));
@@ -185,13 +185,12 @@ impl<'a> Shape<'a> {
             for v in self.mesh.triangles()[t] {
                 // Along the surface is no noise.
                 let moved = sub(shape.points[v as usize], self.points[v as usize]);
-                far = far.max(norm(moved));
                 let d = dot(moved, n);
                 sum += d * d;
                 all += 1.0;
             }
         }
-        (shape, (sum / f64::max(all, 1.0)).sqrt(), far)
+        (shape, (sum / f64::max(all, 1.0)).sqrt())
     }
 
     pub fn corners(&self, t: u32) -> [V; 3] {

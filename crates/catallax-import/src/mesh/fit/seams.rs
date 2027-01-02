@@ -13,7 +13,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::curves::{Spline, onto};
 use super::linalg::{V, add, cross, dot, mul, norm, perpendicular, solve, sub, unit};
-use super::patch::{FreeFormSurface, Goal, Sample, Tie};
+use super::patch::{FreeFormSurface, Goal, Sample, Spans, Tie};
 use super::pieces::{Areas, Piece, STEEP};
 use super::segment::{Region, Shape};
 use super::surface::FittedSurface;
@@ -23,6 +23,9 @@ use catallax_shapes::binary64::{Axis, Knot};
 const TIED: f64 = 0.002;
 /// Faces that meet at less than this angle (as a sine) run on smoothly.
 const SMOOTH: f64 = 0.17;
+
+/// How near a face is to come to the mesh's corners at first, as a share of the tolerance.
+const NEAR: f64 = 0.3;
 
 /// What a free-form face is fitted to.
 #[derive(Debug)]
@@ -34,10 +37,62 @@ pub(super) struct Soft {
     /// The length of a usual edge of the mesh there.
     pub edge: f64,
     samples: Vec<Sample>,
-    /// Places all over the piece and a little past it, over its plane, close enough
-    /// together for the finest knots.
-    cover: Vec<[f64; 2]>,
+    /// The triangles of the piece and of a little past it, over its plane.
+    cover: Vec<[[f64; 2]; 3]>,
     goal: Goal,
+}
+
+/// How far the mesh's triangles reach across their longest sides, as most of its area has
+/// it. Long strips along a part that bends across them say where it is that closely.
+fn across(shape: &Shape, triangles: &[u32], total: f64) -> f64 {
+    let mut heights: Vec<(f64, f64)> = triangles
+        .iter()
+        .map(|&t| {
+            let [a, b, c] = shape.corners(t);
+            let long = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
+            let area = shape.areas[t as usize];
+            (2.0 * area / long, area)
+        })
+        .collect();
+    heights.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut sum = 0.0;
+    let half = heights.iter().find(|(_, area)| {
+        sum += area;
+        sum >= 0.5 * total
+    });
+    half.map_or(f64::INFINITY, |h| h.0)
+}
+
+/// How much higher each of these corners of the mesh should count for a surface halfway
+/// between the corners and the middles of the triangles, where a surface through the
+/// corners leaves one of them by more than `most`: the mesh is that coarse there.
+fn sags(
+    shape: &Shape,
+    piece: &Piece,
+    surface: &FreeFormSurface,
+    beyond: &[u32],
+    corners: &[u32],
+    most: f64,
+) -> Option<Vec<f64>> {
+    let mut worst = 0.0f64;
+    let mut at: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
+    for (k, &t) in piece.triangles.iter().chain(beyond).enumerate() {
+        let off = shape
+            .grid(t)
+            .map(|p| surface.distance(p))
+            .fold(0.0, |m: f64, d| if d.abs() > m.abs() { d } else { m });
+        if k < piece.triangles.len() {
+            worst = worst.max(off.abs());
+        }
+        let up = dot(shape.normals[t as usize], piece.frame.axes[2]).max(STEEP);
+        for v in shape.mesh.triangles()[t as usize] {
+            let slot = at.entry(v).or_default();
+            slot.0 += 0.5 * off / up;
+            slot.1 += 1.0;
+        }
+    }
+    let shift = |v: &u32| at.get(v).map_or(0.0, |(sum, count)| sum / count);
+    (worst > most).then(|| corners.iter().map(shift).collect())
 }
 
 /// Fits a piece by itself. The inner error is how far off it stays.
@@ -55,8 +110,9 @@ pub(super) fn soften(
         .iter()
         .map(|&t| shape.areas[t as usize])
         .sum();
-    let edge = (2.0 * total / piece.triangles.len() as f64).sqrt();
-    let reach = (4.0 * edge).max(0.06 * total.sqrt());
+    let side = (2.0 * total / piece.triangles.len() as f64).sqrt();
+    let edge = side.min(1.5 * across(shape, &piece.triangles, total));
+    let reach = (4.0 * side).max(0.06 * total.sqrt());
     let beyond = areas.beyond(piece, reach);
     dec.charge_work((piece.triangles.len() + beyond.len()) as u64)?;
     let mut weights: std::collections::BTreeMap<u32, (f64, bool)> = Default::default();
@@ -72,9 +128,10 @@ pub(super) fn soften(
     }
     // The mesh has small triangles where it bends. Their corners count too.
     let least = 0.2 * weights.values().map(|w| w.0).sum::<f64>() / weights.len() as f64;
+    weights.retain(|_, (w, _)| *w > 0.0);
+    let corners: Vec<u32> = weights.keys().copied().collect();
     let mut samples: Vec<Sample> = weights
         .into_iter()
-        .filter(|(_, (w, _))| *w > 0.0)
         .map(|(v, (weight, beyond))| Sample {
             at: piece.frame.local(shape.points[v as usize]),
             weight: weight.max(least),
@@ -88,7 +145,7 @@ pub(super) fn soften(
         let corners = shape.corners(t).map(|p| piece.frame.local(p));
         for slot in 0..3 {
             let (a, b) = (corners[slot], corners[(slot + 1) % 3]);
-            let count = (norm(sub(b, a)) / (2.0 * edge)) as usize;
+            let count = (norm(sub(b, a)) / (2.0 * side)) as usize;
             if count > 1 && t < shape.mesh.twin(t, slot) {
                 samples.extend((1..count).map(|k| Sample {
                     at: add(a, mul(sub(b, a), k as f64 / count as f64)),
@@ -98,27 +155,38 @@ pub(super) fn soften(
             }
         }
     }
-    let mut cover = Vec::new();
-    for &t in piece.triangles.iter().chain(&beyond) {
-        let [a, b, c] = shape.corners(t).map(|p| piece.frame.local(p));
-        let long = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
-        let n = ((long / (0.7 * edge)).ceil() as usize).clamp(1, 64);
-        for i in 0..n {
-            for j in 0..n - i {
-                let [s, r] = [i, j].map(|k| (k as f64 + 1.0 / 3.0) / n as f64);
-                cover.push([0, 1].map(|k| a[k] + s * (b[k] - a[k]) + r * (c[k] - a[k])));
-            }
-        }
-    }
+    let cover: Vec<[[f64; 2]; 3]> = piece
+        .triangles
+        .iter()
+        .chain(&beyond)
+        .map(|&t| {
+            shape.corners(t).map(|p| {
+                let [x, y, _] = piece.frame.local(p);
+                [x, y]
+            })
+        })
+        .collect();
     dec.charge_work(cover.len() as u64 / 8)?;
     let goal = Goal {
-        near: 0.3 * whole,
+        near: NEAR * whole,
+        enough: 0.7 * whole,
         tied: (whole / 40.0).clamp(TIED, 4.0 * TIED).min(whole / 10.0),
         edge,
         turn: 1e-3,
         usual: 0.02 * whole,
     };
-    let fitted = FreeFormSurface::fit(piece.frame, [&samples; 2], &[], None, goal, dec)?;
+    let mut fitted = FreeFormSurface::fit(piece.frame, [&samples; 2], &[], None, goal, dec)?;
+    if let Ok(surface) = &fitted
+        && let Some(shift) = sags(shape, piece, surface, &beyond, &corners, 0.7 * whole)
+    {
+        for (s, by) in samples.iter_mut().zip(shift) {
+            s.at[2] += by;
+        }
+        let between = FreeFormSurface::fit(piece.frame, [&samples; 2], &[], None, goal, dec)?;
+        if between.is_ok() {
+            fitted = between;
+        }
+    }
     Ok(fitted.map(|surface| Region {
         triangles: piece.triangles.clone(),
         surface: FittedSurface::FreeForm(Arc::new(surface)),
@@ -195,11 +263,14 @@ pub(super) fn square(surfaces: &[&FittedSurface], p: V) -> Option<V> {
         .collect();
     let sum = normals.iter().fold([0.0; 3], |s, n| add(s, *n));
     let n = unit(sum)?;
-    let apart = |m: V| norm(super::linalg::cross(n, m));
-    if normals
-        .iter()
-        .any(|m| dot(n, *m) < 0.0 || apart(*m) > SMOOTH)
-    {
+    let apart = |m: V| norm(cross(n, m));
+    // A crease lies half its turn from the normal between its sides.
+    let turned = |(i, a): (usize, &V)| {
+        normals[i + 1..]
+            .iter()
+            .any(|b| dot(*a, *b) < 0.0 || norm(cross(*a, *b)) > SMOOTH)
+    };
+    if normals.iter().enumerate().any(turned) {
         return None;
     }
     let simple = surfaces.iter().filter(|s| !free(s)).map(|s| s.gradient(p));
@@ -351,10 +422,12 @@ pub(super) struct Seam {
 const FACET: f64 = 7e-3;
 
 /// The straight side of a flat facet.
-pub(super) fn straight(from: V, to: V) -> Option<Seam> {
-    const PARTS: usize = 6;
-    let points: Vec<V> = (0..=PARTS)
-        .map(|i| add(from, mul(sub(to, from), i as f64 / PARTS as f64)))
+pub(super) fn straight(from: V, to: V, edge: f64) -> Option<Seam> {
+    // Closer together than the knots of a face may get.
+    let long = norm(sub(to, from));
+    let parts = ((5.0 * long / edge).ceil() as usize).clamp(6, 400);
+    let points: Vec<V> = (0..=parts)
+        .map(|i| add(from, mul(sub(to, from), i as f64 / parts as f64)))
         .collect();
     let (spline, _) = Spline::through(&points)?;
     Some(Seam { spline, points })
@@ -375,7 +448,7 @@ pub(super) fn seam(
     // A free-form face is fitted again through its edges, so an edge need only lie
     // near its first fit. Where the mesh is rough the edge does not follow all of it.
     let loose = 0.1 * within;
-    let tight = (0.004 * within).max(2e-4);
+    let tight = 0.02 * within;
     let hard: Vec<&FittedSurface> = sides
         .into_iter()
         .filter(|s| !matches!(s, FittedSurface::FreeForm(_)))
@@ -562,6 +635,8 @@ struct Asked {
     off: f64,
     /// How much steeper the face is to be there.
     turn: [f64; 2],
+    /// How far in that reaches.
+    reach: f64,
 }
 
 /// How far a face gives way to its edges: at an edge by what the edge is off the
@@ -574,19 +649,34 @@ struct Give {
     asked: BTreeMap<[i64; 2], Vec<Asked>>,
 }
 
+/// A turn of one over a reach of one lifts the face by this at most.
+const LIFT: f64 = 2.0 / 27.0;
+
 impl Give {
-    fn new(first: &FreeFormSurface, ties: &[Tie], reach: f64) -> Self {
+    /// Asks less of the face where the normal at an edge would have to turn so far that
+    /// the face left the mesh beside it by more than `most`: that turn is done closer to
+    /// the edge, and no closer than `edge` as a whole.
+    fn new(first: &FreeFormSurface, ties: &mut [Tie], [reach, edge, most]: [f64; 3]) -> Self {
         let mut asked: BTreeMap<_, Vec<Asked>> = BTreeMap::new();
         for t in ties {
             let at = [t.at[0], t.at[1]];
             let own = first.slope(at);
-            let turn = t.slope.map_or([0.0; 2], |s| [s[0] - own[0], s[1] - own[1]]);
+            let mut turn = t.slope.map_or([0.0; 2], |s| [s[0] - own[0], s[1] - own[1]]);
+            let steep = (1.0 + own[0].powi(2) + own[1].powi(2)).sqrt();
+            let mut near = most * steep / (LIFT * turn[0].hypot(turn[1])).max(1e-12);
+            if near < edge {
+                turn = turn.map(|x| x * near / edge);
+                t.slope = Some([0, 1].map(|i| own[i] + turn[i]));
+                near = edge;
+            }
             let square = at.map(|x| (x / reach).floor() as i64);
             let off = t.at[2] - first.height(at);
-            asked
-                .entry(square)
-                .or_default()
-                .push(Asked { at, off, turn });
+            asked.entry(square).or_default().push(Asked {
+                at,
+                off,
+                turn,
+                reach: near.min(reach),
+            });
         }
         Self { reach, asked }
     }
@@ -595,7 +685,13 @@ impl Give {
         let [x, y] = p.map(|x| (x / self.reach).floor() as i64);
         let (mut shift, mut lift, mut weights, mut nearest) = (0.0, 0.0, 0.0, f64::INFINITY);
         for square in (-1..=1).flat_map(|i| (-1..=1).map(move |j| [x + i, y + j])) {
-            for Asked { at, off, turn } in self.asked.get(&square).into_iter().flatten() {
+            for Asked {
+                at,
+                off,
+                turn,
+                reach,
+            } in self.asked.get(&square).into_iter().flatten()
+            {
                 let d = [p[0] - at[0], p[1] - at[1]];
                 let far = d[0].hypot(d[1]).max(1e-9);
                 if far >= self.reach {
@@ -603,7 +699,8 @@ impl Give {
                 }
                 let weight = ((self.reach - far) / (self.reach * far)).powi(4);
                 shift += weight * off;
-                lift += weight * (turn[0] * d[0] + turn[1] * d[1]);
+                let short = (1.0 - 2.0 * far / reach).max(0.0).powi(2);
+                lift += weight * short * (turn[0] * d[0] + turn[1] * d[1]);
                 weights += weight;
                 nearest = nearest.min(far);
             }
@@ -614,9 +711,41 @@ impl Give {
         // What a turn lifts the face by grows with the way in, so it ends sooner.
         let x = nearest / self.reach;
         let calm = (1.0 - x).powi(2) * (1.0 + 2.0 * x);
-        let short = (1.0 - 2.0 * x).max(0.0).powi(2);
-        (shift * calm + lift * short) / weights
+        (shift * calm + lift) / weights
     }
+}
+
+/// Places all over some triangles, close enough together that each span of a surface has
+/// some of them: one without any would follow nothing.
+fn places(span: Spans, triangles: &[[[f64; 2]; 3]]) -> Vec<[f64; 2]> {
+    const STEP: f64 = 0.4;
+    let mut out = Vec::new();
+    for p in triangles {
+        let middle = [0, 1].map(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0);
+        let spans = [middle, p[0], p[1], p[2]].map(span);
+        let span = [0, 1].map(|i| spans.iter().map(|s| s[i]).fold(f64::INFINITY, f64::min));
+        let sides = [0, 1, 2].map(|k| {
+            let (a, b) = (p[k], p[(k + 1) % 3]);
+            ((b[0] - a[0]) / span[0]).hypot((b[1] - a[1]) / span[1])
+        });
+        let slot = (0..3).max_by(|&i, &j| sides[i].total_cmp(&sides[j]));
+        let slot = slot.expect("a triangle has three sides");
+        let [a, b, c] = [0, 1, 2].map(|i| p[(slot + i) % 3]);
+        let twice = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+        let high = twice / (span[0] * span[1] * sides[slot]).max(1e-12);
+        let count = |long: f64| ((long / STEP).ceil() as usize).clamp(1, 64);
+        // In rows along its longest side.
+        let rows = count(high);
+        for i in 0..rows {
+            let r = (i as f64 + 1.0 / 3.0) / rows as f64;
+            let along = count((1.0 - r) * sides[slot]);
+            for j in 0..along {
+                let s = (1.0 - r) * (j as f64 + 0.5) / along as f64;
+                out.push([0, 1].map(|k| a[k] + s * (b[k] - a[k]) + r * (c[k] - a[k])));
+            }
+        }
+    }
+    out
 }
 
 /// Fits a free-form face again through all of its edges.
@@ -677,27 +806,32 @@ pub(super) fn tie(
     // neighbours has room.
     let goal = Goal {
         near: 2.7 * soft.goal.near,
+        enough: 0.0,
         usual: f64::INFINITY,
         ..soft.goal
     };
     // It follows the first fit, which says where the surface is between the mesh's
     // corners too, moved by what the edges ask for. The mesh is there to judge it.
-    let give = Give::new(first, &ties, 6.0 * soft.edge);
-    dec.charge_work(soft.cover.len() as u64 * 4)?;
-    let cover: Vec<Sample> = soft
-        .cover
-        .iter()
-        .map(|&at| Sample {
+    let whole = soft.goal.near / NEAR;
+    let give = Give::new(
+        first,
+        &mut ties,
+        [6.0 * soft.edge, 1.5 * soft.edge, 0.3 * whole],
+    );
+    let cover = |span: Spans| -> Vec<Sample> {
+        let all = places(span, &soft.cover).into_iter();
+        all.map(|at| Sample {
             at: [at[0], at[1], first.height(at) + give.at(at)],
             weight: 1.0,
             beyond: true,
         })
-        .collect();
+        .collect()
+    };
     let fitted = FreeFormSurface::fit(
         frame,
-        [&cover, &soft.samples],
+        [&soft.samples; 2],
         &ties,
-        Some(first),
+        Some((first, &cover)),
         goal,
         dec,
     )?;

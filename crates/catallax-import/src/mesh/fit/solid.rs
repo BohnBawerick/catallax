@@ -262,7 +262,7 @@ fn spread(
 /// Finds every edge's curve and every corner's position, or says which region
 /// stands in the way.
 pub(super) fn build(
-    shape: &Shape,
+    [shape, raw]: [&Shape; 2],
     regions: &[Region],
     topology: Topology,
     limits: Limits,
@@ -513,6 +513,10 @@ pub(super) fn build(
     }
     for (chain, edge) in topology.chains.iter().zip(&mut edges) {
         let [a, b] = chain.sides;
+        let usual = [a, b]
+            .iter()
+            .filter_map(|&r| Some(regions[r as usize].soft.as_ref()?.edge))
+            .fold(f64::INFINITY, f64::min);
         if let (true, [v, w]) = (facet(a) || facet(b), &chain.vertices[..])
             && (soft(a) || soft(b))
         {
@@ -520,7 +524,7 @@ pub(super) fn build(
             let (from, to) = (corners[v], corners[w]);
             if let Some(dir) = unit(sub(to, from)) {
                 edge.curve = Curve::Line { origin: from, dir };
-                edge.points = seams::straight(from, to);
+                edge.points = seams::straight(from, to, usual);
                 continue;
             }
         }
@@ -552,10 +556,6 @@ pub(super) fn build(
                 let inner = k > 1 && k <= last;
                 !inner || ends.iter().all(|&(q, near)| norm(sub(p, q)) > 0.5 * near)
             });
-            let usual = [a, b]
-                .iter()
-                .filter_map(|&r| Some(regions[r as usize].soft.as_ref()?.edge))
-                .fold(f64::INFINITY, f64::min);
             let long = chain
                 .vertices
                 .iter()
@@ -645,7 +645,7 @@ pub(super) fn build(
             }
             Ok(tied) => {
                 dec.charge_work(tied.triangles.len() as u64)?;
-                let off = super::deviation(shape, &tied);
+                let off = super::deviation(raw, &tied);
                 if off <= limits.whole {
                     last.push(tied);
                     continue;

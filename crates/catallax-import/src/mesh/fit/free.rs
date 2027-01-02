@@ -334,7 +334,8 @@ pub(super) fn areas(
             && regions[r].triangles.iter().all(|&t| {
                 let [a, b, c] = shape.corners(t);
                 let long = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
-                shape.areas[t as usize] <= limits.vertex.min(0.1 * long) * long
+                shape.areas[t as usize]
+                    <= (0.1 * limits.whole).max(limits.vertex).min(0.1 * long) * long
             })
     };
     if all {
@@ -345,6 +346,7 @@ pub(super) fn areas(
             }
         }
     }
+    let loose = loose.max(gone.iter().map(|&r| meeting.size(r)).sum());
     let usual = {
         let size: f64 = gone.iter().map(|&r| meeting.size(r)).sum();
         (25.0 * size / gone.len().max(1) as f64).max(0.003 * size)
@@ -477,7 +479,7 @@ pub(super) fn areas(
             }
             next += 1;
         }
-        if members.len() < FEWEST {
+        if members.len() < if all { FEWEST / 6 } else { FEWEST } {
             left.extend(members);
         }
     }

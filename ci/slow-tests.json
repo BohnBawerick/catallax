@@ -31,6 +31,7 @@
   "catallax-app free_form_solids::flat_and_round_faces_beside_a_sculpted_one_stay_what_they_are": 4.2,
   "catallax-app free_form_solids::flat_faces_of_a_noisy_part_are_planes": 3.1,
   "catallax-app free_form_solids::meshes_of_another_program_become_smooth_solids": 8.5,
+  "catallax-app free_form_solids::spline_faces_only_add_to_a_part_of_simple_ones": 11.1,
   "catallax-app free_form_solids::two_bodies_of_one_mesh_are_both_fitted": 2.3,
   "catallax-app generator_fillet_display::a_loop_boss_stays_closed_at_every_viewport_level": 20.6,
   "catallax-app generator_fillet_display::a_loop_lens_stays_closed_at_every_viewport_level": 12.9,

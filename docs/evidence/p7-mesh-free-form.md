@@ -50,7 +50,7 @@ The mouse shell with 185,554 triangles took 23 s on the station and came within 
 
 110 meshes of parts with a known shape were fitted at 0.05 mm: turned, extruded, lofted and sculpted ones, drawn finely and coarsely, with noise and without, by OpenCASCADE and by simple scripts. 99 became solids with no flat facet left. 3 more became solids with some areas flat, 7 stayed flat and one was refused because its mesh crosses itself. OpenCASCADE found all 102 solids valid and none that runs through itself, and no point of a solid was more than 0.05 mm from its mesh.
 
-For 199 solids, these, the machined ones below and 34 fits of four asteroids at 0.7 to 3 mm, the stated distance was compared with one measured apart from the fit: OpenCASCADE laid up to 150,000 points on each and their distance from the mesh was taken. None was farther than stated and none past its tolerance.
+For 213 solids, these, the recipe parts above, most of the machined ones below and 34 fits of four asteroids at 0.7 to 3 mm, the stated distance was compared with one measured apart from the fit: OpenCASCADE laid up to 150,000 points on each and their distance from the mesh was taken. None was farther than stated and none past its tolerance.
 
 The seven that stayed flat are four meshes of a knotted tube, a coarse ellipsoid, and a noisy spoon and superellipsoid. Their free-form faces do not come to fit together, or would be more than 2,000 with the flat rest. On the knots and the ellipsoid the triangles lie nearly the whole tolerance off the surface they were drawn from.
 

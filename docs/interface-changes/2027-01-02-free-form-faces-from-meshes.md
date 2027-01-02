@@ -2,11 +2,11 @@
 
 Pieces: catallax-shapes (binary64), catallax-app (scene), 8 (import), SolidDraft's scene import
 
-Change: `solid_from_mesh` gives areas that no plane, cylinder, cone, sphere or torus fits spline faces that share their edges. `FitOptions` has a new field, `free_form`, which is on by default. `FittedSurface` has a new variant, `FreeForm(Arc<FreeFormSurface>)`, whose `kind()` is `"spline"`, and is no longer `Copy`. `FreeFormSurface` gives its `knots()`, `controls()` and `spans()`; it is cubic both ways and not rational. A fit may spend 1,000 work units for each triangle beside the 20 million, unless the caller holds an allowance. `catallax_shapes::binary64` has two new types for it: `Heights`, a bicubic height over a plane, and `Cells`, the rows with which a fit finds one.
+Change: `solid_from_mesh` gives areas that no plane, cylinder, cone, sphere or torus fits spline faces that share their edges. `FitOptions` has a new field, `free_form`, which is on by default. `FittedSurface` has a new variant, `FreeForm(Arc<FreeFormSurface>)`, whose `kind()` is `"spline"`, and is no longer `Copy`. `FreeFormSurface` gives its `knots()`, `controls()` and `spans()`; it is cubic both ways and not rational. `deviation_mm` is measured both ways now, and along every edge, so it can be larger than before for the same solid. Where the simple faces alone make a solid that says more than half of the mesh, spline faces only add to it and the result lies no farther from the mesh. A fit may spend 1,000 work units for each triangle beside the 20 million, unless the caller holds an allowance. `catallax_shapes::binary64` has two new types for it: `Heights`, a bicubic height over a plane, and `Cells`, the rows with which a fit finds one.
 
 Why: a scanned or sculpted part came back as flat facets, so nobody could pick a face of it or round an edge.
 
-Migration: a caller that builds `FitOptions` field by field adds `free_form`. One that matches `FittedSurface` handles `FreeForm`. One that copied a `FittedSurface` clones it. `free_form: false` gives an answer without spline faces: of 74 meshes of machined parts 73 give the same file as before, and one that stayed flat becomes a solid.
+Migration: a caller that builds `FitOptions` field by field adds `free_form`. One that matches `FittedSurface` handles `FreeForm`. One that copied a `FittedSurface` clones it. `free_form: false` gives an answer without spline faces.
 
 ### Calling it from SolidDraft
 

@@ -512,7 +512,13 @@ pub(in crate::tolerant::edit) fn arrange(
     let search = |i: usize, dec: &mut Decider| {
         let (k, face): (usize, usize) = through[i];
         let e = &all[k].edge;
-        roots::crossings(&e.curve, e.range, &sheets.faces[face].surface, CONTACT, dec)
+        roots::crossings(
+            &e.curve,
+            e.range,
+            &sheets.faces()[face].surface,
+            CONTACT,
+            dec,
+        )
     };
     let mut on: Option<OnCurve> = None;
     each(through.len(), search, dec, |i, found, dec| {
@@ -521,7 +527,7 @@ pub(in crate::tolerant::edit) fn arrange(
         let [a, b] = shares.faces;
         let e = &shares.edge;
         dec.charge_work(1)?;
-        let surface = Arc::clone(&sheets.faces[face].surface);
+        let surface = Arc::clone(&sheets.faces()[face].surface);
         for hit in found(dec)? {
             let ends = if lying(&e.curve, hit.over, &surface, CONTACT) {
                 hit.over.to_vec()
@@ -668,7 +674,7 @@ pub(in crate::tolerant::edit) fn arrange(
     })?;
     let mut found_inside = found_inside.into_iter();
     for (face, (cuts, found)) in cut_faces.into_iter().enumerate() {
-        let f = &sheets.faces[face];
+        let f = &sheets.faces()[face];
         dec.charge_work(1 + 4 * cuts.len() as u64)?;
         let found = found?;
         let mut own: Vec<(Stay, Face)> = Vec::new();

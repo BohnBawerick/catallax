@@ -225,7 +225,7 @@ impl EditSolid {
         within: f64,
     ) -> bool {
         let mut found = BTreeSet::new();
-        for face in &self.solid.faces {
+        for face in self.solid.faces() {
             for origin in &face.origins {
                 let Role::Imported { key } = &origin.role else {
                     continue;

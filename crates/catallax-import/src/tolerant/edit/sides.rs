@@ -499,7 +499,11 @@ fn thickness(read: &Read<'_>, first: usize, shell: &[usize]) -> Option<f64> {
         for p in points {
             let others = shell.iter().filter(|other| *other != face);
             let near = others.filter_map(|other| {
-                let off = read.solid.faces[*other].surface.foot(p, None).signed.abs();
+                let off = read.solid.faces()[*other]
+                    .surface
+                    .foot(p, None)
+                    .signed
+                    .abs();
                 let on_it = off <= NOTHING && read.beside(*other, p, 2.0 * NOTHING) == Place::In;
                 on_it.then_some(off)
             });
@@ -512,7 +516,7 @@ fn thickness(read: &Read<'_>, first: usize, shell: &[usize]) -> Option<f64> {
 /// Turns the faces of a solid and their loops as it was found that they have to be.
 pub(super) fn put_right(solid: &mut Solid, turns: &[Turn]) {
     for (face, turn) in turns.iter().enumerate() {
-        solid.faces[face].same ^= turn.normal;
+        solid.faces_mut()[face].same ^= turn.normal;
         turned(solid, face, turn.loops.iter().copied());
     }
 }

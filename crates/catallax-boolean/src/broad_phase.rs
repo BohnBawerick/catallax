@@ -1,6 +1,6 @@
 //! Conservative sweep-and-prune; unknown bounds always reach the narrow phase.
 
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::RationalBox;
 
 pub(crate) fn pairs(

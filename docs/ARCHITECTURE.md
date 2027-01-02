@@ -8,11 +8,37 @@ A [recipe](RECIPE.md) is the part's feature tree and source of truth. The bounda
 | --- | --- |
 | Numbers and proof | `catallax-numbers` owns exact and enclosed arithmetic, work accounting, and [decisions](pieces/01-numbers-and-decisions.md). |
 | Geometry and topology | `catallax-shapes` stores [geometry definitions](pieces/02-shapes.md). `catallax-topology` stores and [checks faces, loops and bodies](pieces/03-topology.md). |
-| Construction | `catallax-intersect` [finds meetings](pieces/04-intersections.md). `catallax-boolean` [imprints and joins or cuts solids](pieces/05-boolean-engine.md). `catallax-features` evaluates the B-rep recipe. |
-| Queries and exchange | `catallax-measure` owns [B-rep measurements](pieces/06-measurement.md). `catallax-import` [admits and repairs STEP geometry](pieces/08-step-import-repair.md). `catallax-step` [writes STEP](pieces/07-step-export.md). |
+| Construction | `catallax-intersect` [finds meetings](pieces/04-intersections.md), with candidates from the tracer `catallax-trace`. `catallax-boolean` [imprints and joins or cuts exact solids](pieces/05-boolean-engine.md). `catallax-edit` [edits a solid within its tolerances](pieces/10-editing-engine.md). `catallax-features` evaluates the B-rep recipe. The table [below](#where-each-operation-is-built) names the place of each operation. |
+| Queries and exchange | `catallax-measure` owns [B-rep measurements](pieces/06-measurement.md). `catallax-import` [admits and repairs STEP geometry](pieces/08-step-import-repair.md). `catallax-step` [writes STEP](pieces/07-step-export.md), and `catallax-iges` reads and writes IGES. |
 | Field and comparison | `catallax-field` implements [field queries and output](FIELD.md). `catallax-compare` checks [agreement in the requested scope](COMPARE.md). |
-| Display and app | `catallax-mesh` builds display meshes with source-face IDs. `catallax-app` maps those IDs to recipe names and manages revision-bound preview and build results. |
+| Display and app | `catallax-mesh` builds display meshes with source-face IDs. `catallax-preview` evaluates display descriptions for the graphics card. `catallax-app` maps those IDs to recipe names and manages revision-bound preview and build results. |
 | Recipe and CLI | `catallax-recipe` validates and serializes recipe data without evaluating geometry. `catallax-cli` exposes the [legacy exchange](JUDGE-INTERFACE.md) and [deterministic verification exchange](VERIFY-INTERFACE.md). |
+
+## Where each operation is built
+
+A step is built exactly where the exact construction has a form for it, and within a tolerance elsewhere ([which is which](EXACT-OR-FITTED.md)). This table names the code of both for every operation, so that a change to "the cut" or "the round" is made in every place that builds it. `tools/checks/test_one_home.py` fails when a place named here is gone or an operation has no row.
+
+| Operation | Exact | Within a tolerance |
+| --- | --- | --- |
+| `block`, `cylinder`, `sphere`, `cone`, `torus` | `crates/catallax-features/src/stock.rs` | never |
+| `extrude`, `extrude_tapered`, `extrude_on_face` | `crates/catallax-features/src/extrude.rs`, `crates/catallax-features/src/tapered_extrude.rs` | the same sweep, joined to its body by the cut within a tolerance |
+| `extrude_through`, `extrude_from`, `extrude_to`, `extrude_next` | `crates/catallax-features/src/end_condition.rs` | `crates/catallax-edit/src/hole/upto.rs` |
+| `revolve`, `sweep`, `loft` | `crates/catallax-features/src/revolve.rs`, `crates/catallax-features/src/sweep.rs`, `crates/catallax-features/src/general_sweep.rs`, `crates/catallax-features/src/loft.rs` | never |
+| `boolean` | `crates/catallax-boolean/src` | `crates/catallax-edit/src/cut/boolean.rs` |
+| `imprint`, `split` | `crates/catallax-boolean/src`, called from `crates/catallax-features/src/evaluate_step.rs` | `crates/catallax-edit/src/face/mark.rs`, `crates/catallax-edit/src/face/split.rs` |
+| `hole` | `crates/catallax-features/src/hole.rs` and the exact cut | `crates/catallax-edit/src/hole/drill.rs`, `crates/catallax-edit/src/hole/start.rs` and the cut within a tolerance |
+| `fillet`, `fillet_variable`, `fillet_g2` | `crates/catallax-features/src/fillet_build.rs`, `crates/catallax-features/src/fillet_variable.rs`, `crates/catallax-features/src/fillet_g2.rs`, with the rolling surfaces of `crates/catallax-shapes/src` | `crates/catallax-edit/src/round` |
+| `chamfer` | `crates/catallax-features/src/chamfer_build.rs` | `crates/catallax-edit/src/round/blend.rs` |
+| `shell`, `offset`, `thicken` | `crates/catallax-features/src/distance_build.rs` | `crates/catallax-edit/src/hollow/level.rs`, `crates/catallax-edit/src/hollow/thicken.rs` |
+| `draft` | `crates/catallax-features/src/draft_build.rs` | `crates/catallax-edit/src/draft.rs` |
+| `wrap` | `crates/catallax-features/src/wrap.rs` | `crates/catallax-edit/src/face/unroll.rs` |
+| `fill` | `crates/catallax-features/src/fill.rs` | the same, on the body's own model |
+| `pattern`, `mirror` | copies joined by the exact cut, in `crates/catallax-features/src/evaluate_step.rs` | copies joined by the cut within a tolerance, in `crates/catallax-features/src/evaluate_tolerant.rs` |
+| `twist`, `bend` | never | `crates/catallax-features/src/deform.rs` |
+| `form` | never | `crates/catallax-features/src/form.rs` |
+| `import_step` | on request, `crates/catallax-import/src/tolerant/opened/proof.rs` | `crates/catallax-import/src/tolerant/opened.rs` |
+
+There are two cuts, and they stay two. The exact cut decides coincidence and tangency by exact signs and needs no tolerance. The cut within a tolerance decides by bounds and by what two bodies are known to. Every result within a tolerance is written, read again and judged by `crates/catallax-import/src/tolerant/edit/gate.rs`, which trusts nothing of what built it.
 
 ## Geometry by definition
 

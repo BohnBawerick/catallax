@@ -1,6 +1,7 @@
 //! Binary64 helpers shared by the fitted contour generators, the
 //! hidden-line views and the drawing curves.
 
+pub(super) use catallax_shapes::binary64::vector::{cross, divided_by_length as unit, dot};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use catallax_numbers::{Decider, Integer, Rational, Real, Refusal, Sign};
@@ -143,23 +144,6 @@ pub(super) fn native_parameter(spline: &BSplineCurve, t: f64) -> Result<Rational
 /// `a > b`; false when either is NaN, so a negated test also catches NaN.
 pub(super) fn above(a: f64, b: f64) -> bool {
     a > b
-}
-
-pub(super) fn unit(v: [f64; 3]) -> [f64; 3] {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    [v[0] / n, v[1] / n, v[2] / n]
-}
-
-pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// The unit binary64 direction of a nonzero exact vector at any scale.

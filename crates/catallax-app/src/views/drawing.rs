@@ -23,6 +23,7 @@
 //! in `ApproxInt`). Such a curve carries a [`ContourFit`] and the answer a
 //! [`DRAWING_FIT_MARK`] mark: decision Q14 marks it approximate.
 
+use catallax_shapes::binary64::vector::{add, scaled as scale, sub};
 use std::cell::RefCell;
 
 use catallax_intersect::{CurveForm, TracePiece, arc_point, curve_form, curve_is_closed, trace};
@@ -220,18 +221,6 @@ fn direction(v: &Vector3, dec: &mut Decider) -> Result<[f64; 3], Refusal> {
         return unit_direction(v, &tolerance::floor_minimum_mm(), dec);
     }
     Ok(unit([out(&v.x, dec)?, out(&v.y, dec)?, out(&v.z, dec)?]))
-}
-
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
 }
 
 /// The sweep of an arc from `a` to `b` about its centre, counter-clockwise

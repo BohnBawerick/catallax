@@ -8,6 +8,8 @@
 //! (Piegl and Tiller, "The NURBS Book", 2nd ed., algorithm A5.6) and keep
 //! their knot parameter.
 
+pub(super) use catallax_shapes::binary64::vector::distance;
+use catallax_shapes::binary64::vector::{add, scaled as scale, sub};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use catallax_shapes::binary64::{Conic, Strand, bezier};
@@ -15,23 +17,6 @@ use catallax_shapes::binary64::{Conic, Strand, bezier};
 use super::super::float::{above, dot, unit};
 
 pub(in crate::views) type V3 = [f64; 3];
-
-fn add(a: V3, b: V3) -> V3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn sub(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn scale(a: V3, s: f64) -> V3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-pub(super) fn distance(a: V3, b: V3) -> f64 {
-    let d = sub(a, b);
-    dot(d, d).sqrt()
-}
 
 /// One Bezier span of a B-spline, over the knot interval `[lo, hi]`, with
 /// homogeneous controls `(w x, w y, w z, w)`.

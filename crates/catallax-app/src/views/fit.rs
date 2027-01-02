@@ -24,6 +24,7 @@
 //! count.
 
 use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::vector::length;
 use catallax_topology::numerical::gap::PieceShape;
 
 /// A point of the true generator and its first derivative in the fit
@@ -189,10 +190,6 @@ fn brent_maximum(mut f: impl FnMut(f64) -> f64) -> (f64, u64) {
         }
     }
     (-fx, evaluations)
-}
-
-fn length(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn axpy(p: [f64; 3], s: f64, d: [f64; 3]) -> [f64; 3] {

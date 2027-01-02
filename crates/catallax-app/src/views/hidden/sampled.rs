@@ -6,6 +6,9 @@
 //! The answer carries [`VIEW_SAMPLED_MARK`] with the chord it was sampled to. Nothing is
 //! proved.
 
+use catallax_shapes::binary64::vector::{
+    V, add, cross, distance as far, dot, scaled as times, sub,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use catallax_import::tolerant::edit::{FaceNormals, face_normals};
@@ -37,27 +40,6 @@ const SMOOTH: f64 = 0.999_848;
 /// A contour shorter than this share of the body's size is noise of the mesh.
 const NOISE: f64 = 5e-3;
 
-type V = [f64; 3];
-
-fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn add(a: V, b: V) -> V {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-fn times(a: V, s: f64) -> V {
-    a.map(|x| x * s)
-}
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
 fn unit(a: V) -> V {
     let long = dot(a, a).sqrt();
     if long > 0.0 {
@@ -65,10 +47,6 @@ fn unit(a: V) -> V {
     } else {
         [0.0; 3]
     }
-}
-fn far(a: V, b: V) -> f64 {
-    let d = sub(a, b);
-    dot(d, d).sqrt()
 }
 
 /// Whether the body is drawn from its mesh: one that is not exact. It has stored

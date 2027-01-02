@@ -4,6 +4,7 @@
 //! introduce a dependency cycle. Numbers enter through their shortest binary64
 //! round-trip decimal, then all geometric arithmetic uses exact rationals.
 
+use catallax_shapes::binary64::vector::{cross, dot, length_libm as norm};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -271,19 +272,6 @@ fn positive(x: f64, step: &str) -> Result<Number> {
         return Err(invalid(Some(step), "parameter must be positive"));
     }
     number(x)
-}
-fn norm(v: [f64; 3]) -> f64 {
-    libm::sqrt(v.iter().map(|x| x * x).sum::<f64>())
-}
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
-}
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 fn named_plane(base: NamedPlane, origin: [f64; 3]) -> Result<Pose> {
     let q = match base {

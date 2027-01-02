@@ -33,6 +33,9 @@
 //! the same, within a thousandth of the radius; parts of a wall that nothing
 //! joins, within a hundredth.
 
+use catallax_shapes::binary64::vector::{
+    add, cross, dot, length_libm as norm, scaled as scale, sub,
+};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
@@ -146,30 +149,6 @@ const STRAIGHT_ON: f64 = 0.05;
 /// pins, pipes and tools close by 1 to 17 degrees, countersinks and centre
 /// drills by 60 and more. This is 45, between the two.
 const TAPER: f64 = 0.414;
-
-fn sub(a: Xyz, b: Xyz) -> Xyz {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-fn add(a: Xyz, b: Xyz) -> Xyz {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-
-fn scale(a: Xyz, by: f64) -> Xyz {
-    a.map(|x| x * by)
-}
-
-fn dot(a: Xyz, b: Xyz) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: Xyz, b: Xyz) -> Xyz {
-    std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
-}
-
-fn norm(a: Xyz) -> f64 {
-    libm::sqrt(dot(a, a))
-}
 
 /// The unit vector, or zero for one of no length.
 fn unit(a: Xyz) -> Xyz {

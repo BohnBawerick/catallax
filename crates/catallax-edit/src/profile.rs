@@ -197,7 +197,7 @@ impl Profile {
             return found;
         }
         let made = self.curve.strand(range).map(|part| {
-            let flat = part.half_plane(&f.own()).map(Arc::new);
+            let flat = part.half_plane(f).map(Arc::new);
             (part, flat)
         });
         if let Ok(mut all) = self.parts.write()
@@ -226,7 +226,7 @@ impl Profile {
             Some(flat) => flat.nearest_in(own, [out, up, 0.0], None, || true),
             None => {
                 let target = f.point([out, 0.0, up]);
-                part.nearest_turned(own, target, &f.own(), false, || true)
+                part.nearest_turned(own, target, f, false, || true)
             }
         }
         .expect("a search that is paid for finds a place");
@@ -239,7 +239,7 @@ impl Profile {
     pub fn feet(&self, f: &Frame, range: [f64; 2], [out, up]: [f64; 2]) -> Vec<f64> {
         let cells = self.cells(f, range);
         let own = cells.iter().flat_map(|cells| cells.iter());
-        let (frame, target) = (f.own(), [out, up, 0.0]);
+        let (frame, target) = (*f, [out, up, 0.0]);
         let stop = grain(f.o).max(grain(target));
         own.map(|cell| {
             let middle = 0.5 * (cell.span[0] + cell.span[1]);

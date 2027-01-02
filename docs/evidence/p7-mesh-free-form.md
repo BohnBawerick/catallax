@@ -46,7 +46,7 @@ The mouse shell with 185,554 triangles took 38 s on the station and came within 
 
 ## Parts as other programs mesh them
 
-110 meshes of parts with a known shape were fitted at 0.05 mm: turned, extruded, lofted and sculpted ones, drawn finely and coarsely, with noise and without, by OpenCASCADE and by simple scripts. 99 became solids with no flat facet left. 3 more became solids with one or two areas flat, 7 stayed flat and one was refused because its mesh crosses itself. OpenCASCADE found all 102 solids valid and none that runs through itself, and no point of a solid was more than 0.05 mm from its mesh.
+110 meshes of parts with a known shape were fitted at 0.05 mm: turned, extruded, lofted and sculpted ones, drawn finely and coarsely, with noise and without, by OpenCASCADE and by simple scripts. 99 became solids with no flat facet left. 3 more became solids with some areas flat, 7 stayed flat and one was refused because its mesh crosses itself. OpenCASCADE found all 102 solids valid and none that runs through itself, and no point of a solid was more than 0.05 mm from its mesh.
 
 The seven that stayed flat are four meshes of a knotted tube, a coarse ellipsoid, and a noisy spoon and superellipsoid. Each would have had more than 2,000 faces. On the knots and the ellipsoid the triangles lie nearly the whole tolerance off the surface they were drawn from.
 
@@ -58,16 +58,17 @@ These come from public collections. They are not in the repository. Each was sca
 
 | Mesh | Triangles | Result at 1 mm | Result at 2 mm |
 | --- | ---: | --- | --- |
-| Asteroid Geographos | 16,380 | 8 spline faces, 0.77 mm, volume +0.13 % | 9, 0.99 mm, +0.15 % |
-| Asteroid Toutatis | 12,796 | 16, 0.97 mm, +0.13 % | 8, 1.31 mm, +0.16 % |
-| Asteroid Kleopatra | 4,092 | 29, 0.95 mm, +1.6 % | 8, 1.80 mm, +0.25 % |
-| Asteroids Mithra, Golevka, 1996 HW1 | 2,780 to 5,996 | flat | flat |
-| Asteroid Bennu | 49,152 | flat, out of work after 120 s | flat, out of work after 82 s |
-| Asteroid Eros, one half | 104,334 | flat, out of work after 136 s | not tried |
-| Asteroid Itokawa, one half | 100,230 | refused: the mesh crosses itself | not tried |
+| Asteroid Geographos | 16,380 | 9 spline faces, 0.73 mm, volume +0.13 % | 11, 0.79 mm, +0.12 % |
+| Asteroid Toutatis | 12,796 | 10, 0.80 mm, +0.14 % | 8, 0.87 mm, +0.14 % |
+| Asteroid Kleopatra | 4,092 | 12, 0.79 mm, +1.6 % | 8, 1.12 mm, +0.36 % |
+| Asteroid Mithra | 5,996 | flat | 8, 1.85 mm, +0.40 % |
+| Asteroids Golevka, 1996 HW1 | 2,780 and 4,092 | flat | flat |
+| Asteroid Bennu | 49,152 | flat, out of work after 40 s | flat after 36 s |
+| Asteroid Eros, one half | 104,334 | flat after 52 s | flat after 50 s |
+| Asteroid Itokawa, one half | 100,230 | refused: the mesh crosses itself | the same |
 | Spot, a sculpted cow | 5,856 | flat | flat |
 
-The three that became solids took a cut and a hole, and OpenCASCADE read all six files as valid. At 0.5 mm only Geographos became one, with 25 spline faces, and at 0.3 mm none of the seven tried did.
+The seven solids each took a cut and a hole, and OpenCASCADE read all seven files as valid. At 0.5 mm none of these meshes became one.
 
 Three more meshes could not be fitted at all. A sculpted ogre and the meteorite Block Island have open edges, and the asteroid Vesta has 398,174 triangles.
 
@@ -75,10 +76,11 @@ Sources: the asteroids are from [NASA 3D Resources](https://github.com/nasa/NASA
 
 ## Limits
 
-- A mesh whose skin is rough at the size of its own triangles stays flat, unless the tolerance is well above that roughness. Mithra, Golevka, 1996 HW1 and Spot stayed flat at 2 mm.
+- A mesh whose skin is rough at the size of its own triangles stays flat, unless the tolerance is well above that roughness. Golevka, 1996 HW1 and Spot stayed flat at 2 mm.
 - The tolerance has to be above half the chord error of the mesh, and comes out with few faces only well above it. A turned part drawn at 0.05 mm stayed flat at 0.05 mm and became nine faces at 0.1 mm.
 - What stays flat beside a smooth face keeps the mesh's own straight edges. Many such spots can still add up to more than the 2,000 faces a fitted solid may have, and then all of it stays flat.
-- The faces do not meet quite smoothly. OpenCASCADE compared their normals at 201 points of every smooth edge. In the twelve parts of known shape the median turn is at most 0.03 degrees and the largest 1.1. In the six solids from scans the median is 0.5 to 0.9 degrees and 1 point in 20 turns by more than 3 to 7. Single places turn by 15 to 87 degrees, so a scan can show a crease there.
+- The faces do not meet quite smoothly. OpenCASCADE compared their normals along every smooth edge. In the twelve parts of known shape the median turn is at most 0.03 degrees. The largest is 0.5, but for one place of 5 degrees in the noisy bracket. In the seven solids from scans the median is 0.2 to 0.4 degrees and 1 point in 20 turns by more than 3 to 14. Single places turn by 17 to 58 degrees, so a scan can show a crease there.
+- A mesh that stays flat can cost the most time, as its areas are cut and tried again. A knotted tube of 26,936 triangles took 112 s on one thread before it was given up.
 - Where knots go depends on small differences, so the number of faces changes with the last digits of a mesh.
 - A mesh of more than 200,000 triangles is refused by the mesh reader.
 

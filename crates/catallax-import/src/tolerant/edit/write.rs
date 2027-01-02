@@ -2025,8 +2025,8 @@ fn longest_first(solid: &Solid) -> Solid {
     solid
 }
 
-/// A solid that is ready with its surfaces and curves as they are written, its boundaries
-/// in the order they are listed in, and the paths of their uses.
+/// A spline with its ends moved onto `ends`, where they are a hair off and the spline
+/// leaves along one of the directions in `along`. `None` where nothing moves.
 fn ended_on(s: &Spline<3>, ends: [V; 2], along: [&[V]; 2]) -> Option<Spline<3>> {
     let [low, high] = s.domain();
     let n = s.controls.len();
@@ -2062,6 +2062,8 @@ fn ended_on(s: &Spline<3>, ends: [V; 2], along: [&[V]; 2]) -> Option<Spline<3>> 
     })
 }
 
+/// A solid that is ready with its surfaces and curves as they are written, its boundaries
+/// in the order they are listed in, and the paths of their uses.
 fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     for i in 0..solid.faces().len() {
         solid.faces_mut()[i].surface = std::sync::Arc::new(surface_written(&solid, i));

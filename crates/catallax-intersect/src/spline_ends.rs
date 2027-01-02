@@ -24,6 +24,7 @@
 //! line's, a line in that plane, against the base row by the side of each
 //! control.
 
+use catallax_numbers::vector::{cross, dot, sub};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, CurveId, GeomStore, Point3, SplineSupport, Surface,
@@ -150,22 +151,6 @@ fn boxes_apart(a: &Piece, b: &Piece) -> bool {
         };
         high(a) < low(b) || high(b) < low(a)
     })
-}
-
-fn sub(a: &P, b: &P) -> P {
-    std::array::from_fn(|k| &a[k] - &b[k])
-}
-
-fn dot(a: &P, b: &P) -> Rational {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
-
-fn cross(a: &P, b: &P) -> P {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
 }
 
 /// The homogeneous point `h` moved along `along`, a nonzero vector, into

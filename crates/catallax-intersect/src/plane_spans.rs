@@ -12,6 +12,7 @@
 //! parametric curves and surfaces", 1984). Descartes' rule isolates the roots.
 
 use crate::Contact;
+use catallax_numbers::vector::{cross2 as cross, dot, sub};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign, UPoly, UnitRoot, UnitRoots};
 
 /// A point of the plane.
@@ -41,15 +42,6 @@ pub struct SpanMeetings {
     pub points: Vec<SpanMeeting>,
 }
 
-fn sub(a: &PlanePoint, b: &PlanePoint) -> PlanePoint {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-fn dot(a: &PlanePoint, b: &PlanePoint) -> Rational {
-    &(&a[0] * &b[0]) + &(&a[1] * &b[1])
-}
-fn cross(a: &PlanePoint, b: &PlanePoint) -> Rational {
-    &(&a[0] * &b[1]) - &(&a[1] * &b[0])
-}
 fn constant(value: &Rational) -> UPoly {
     UPoly::constant(value.clone())
 }

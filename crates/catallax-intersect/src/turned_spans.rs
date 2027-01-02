@@ -14,6 +14,7 @@
 use crate::Contact;
 use crate::math::sign;
 use crate::plane_spans::{SpanMeeting, SpanMeetings};
+use catallax_numbers::vector::{cross2 as cross, dot, sub};
 use catallax_numbers::{Decider, Interval, Rational, Real, RealPoly, Refusal, Sign};
 
 /// A point of the plane.
@@ -21,15 +22,6 @@ pub(crate) type TurnedPoint = [Real; 2];
 
 fn unproved(detail: &'static str) -> Refusal {
     Refusal::new("intersect.plane-spans", detail)
-}
-fn sub(a: &TurnedPoint, b: &TurnedPoint) -> TurnedPoint {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-fn dot(a: &TurnedPoint, b: &TurnedPoint) -> Real {
-    &(&a[0] * &b[0]) + &(&a[1] * &b[1])
-}
-fn cross(a: &TurnedPoint, b: &TurnedPoint) -> Real {
-    &(&a[0] * &b[1]) - &(&a[1] * &b[0])
 }
 fn constant(value: &Real) -> RealPoly {
     RealPoly::constant(1, value.clone())

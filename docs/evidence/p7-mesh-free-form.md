@@ -21,28 +21,36 @@ Each part was built from a recipe, meshed at 0.01 mm and fitted at 0.05 mm. "Noi
 
 | Part | Triangles | Noise | Simple faces | Spline faces | Off (mm) | Volume (mm³) | True volume (mm³) | Time (s) |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Mouse shell | 25,734 | no | 1 | 4 | 0.031 | 143,153.2 | 143,154.2 | 9 |
-| | | yes | 1 | 4 | 0.026 | 143,153.5 | | 8 |
-| Grip | 30,824 | no | 1 | 5 | 0.039 | 98,194.4 | 98,195.2 | 11 |
-| | | yes | 1 | 5 | 0.033 | 98,194.2 | | 11 |
-| Bottle | 48,324 | no | 2 | 6 | 0.037 | 714,353.7 | 714,355.4 | 20 |
-| | | yes | 2 | 4 | 0.037 | 714,351.2 | | 14 |
-| Three-way joint | 48,926 | no | 1 | 9 | 0.033 | 147,520.0 | 147,520.5 | 18 |
-| | | yes | 1 | 8 | 0.039 | 147,519.7 | | 15 |
-| Saddle | 26,934 | no | 2 | 8 | 0.041 | 133,408.6 | 133,409.3 | 10 |
-| | | yes | 1 | 5 | 0.037 | 133,408.2 | | 11 |
-| Cast bracket | 39,536 | no | 12 | 6 | 0.036 | 300,117.0 | 300,114.0 | 21 |
-| | | yes | 11 | 4 | 0.033 | 300,112.0 | | 12 |
+| Mouse shell | 25,734 | no | 1 | 4 | 0.021 | 143,153.4 | 143,154.2 | 8 |
+| | | yes | 1 | 4 | 0.020 | 143,153.7 | | 12 |
+| Grip | 30,824 | no | 1 | 4 | 0.038 | 98,192.4 | 98,195.1 | 11 |
+| | | yes | 1 | 4 | 0.024 | 98,194.2 | | 17 |
+| Bottle | 48,324 | no | 2 | 4 | 0.027 | 714,353.3 | 714,355.4 | 18 |
+| | | yes | 2 | 6 | 0.033 | 714,352.2 | | 30 |
+| Three-way joint | 48,926 | no | 2 | 8 | 0.016 | 147,519.7 | 147,520.5 | 12 |
+| | | yes | 1 | 8 | 0.027 | 147,519.6 | | 21 |
+| Saddle | 26,934 | no | 1 | 4 | 0.027 | 133,407.6 | 133,409.3 | 7 |
+| | | yes | 1 | 4 | 0.035 | 133,407.6 | | 15 |
+| Cast bracket | 39,536 | no | 11 | 5 | 0.022 | 300,112.8 | 300,114.0 | 15 |
+| | | yes | 10 | 5 | 0.035 | 300,113.3 | | 19 |
 
-The bracket is the joint on a flat plate with a drilled round boss. Its plate, boss and bore come back as eight planes and two cylinders. One or two small spheres are chance fits in its skin. So is one torus of the saddle.
+The bracket is the joint on a flat plate with a drilled round boss. Its plate, boss and bore come back as eight planes and two cylinders. Without noise the joint and the bracket each have one small sphere in their skin that fits there by chance.
 
-All twelve solids took a through hole. All but the mouse shells, where it was not tried, also took a 1 or 2 mm round at its mouth. All but the grips, where it was not tried, were cut in half. The hole in the grip and in the joint came within 1 mm³ of the same hole in the true part.
+All twelve solids took a through hole. All but the mouse shells, where it was not tried, also took a 1 or 2 mm round at its mouth. All but the grips, where it was not tried, were cut in half.
 
-A 1 or 2 mm round along the whole rim of the foot crosses the smooth edges that end there. It was tried on all but the brackets and built on seven of ten. Both joints and the noisy saddle refuse it and name the place.
+A 1 or 2 mm round along the whole rim of the foot crosses the smooth edges that end there. It was tried on all but the brackets and built on six of ten. Both bottles, the noisy mouse shell and the joint without noise refuse it and name the place.
 
-OpenCASCADE 8.0.1.1 read all twelve files as one valid closed solid each (`BRepCheck_Analyzer`), with the volumes above to 0.1 mm³.
+OpenCASCADE 8.0.1.1 read all twelve files as one valid closed solid each (`BRepCheck_Analyzer`) that does not run through itself, with the volumes above to 0.1 mm³.
 
-The mouse shell with 193,060 triangles took 39 s alone on the station and came within 0.018 mm with 4 spline faces. Asked to stop after 1 to 20 s, the call came back within 1.1 s.
+The mouse shell with 185,554 triangles took 38 s on the station and came within 0.010 mm with 4 spline faces. Asked to stop after 1, 5 and 20 s, the call came back within 0.7 s.
+
+## Parts as other programs mesh them
+
+110 meshes of parts with a known shape were fitted at 0.05 mm: turned, extruded, lofted and sculpted ones, drawn finely and coarsely, with noise and without, by OpenCASCADE and by simple scripts. 99 became solids with no flat facet left. 3 more became solids with one or two areas flat, 7 stayed flat and one was refused because its mesh crosses itself. OpenCASCADE found all 102 solids valid and none that runs through itself, and no point of a solid was more than 0.05 mm from its mesh.
+
+The seven that stayed flat are four meshes of a knotted tube, a coarse ellipsoid, and a noisy spoon and superellipsoid. Each would have had more than 2,000 faces. On the knots and the ellipsoid the triangles lie nearly the whole tolerance off the surface they were drawn from.
+
+Of 74 meshes of machined parts from public STEP files, 72 give the file they gave before there were spline faces, byte for byte. One more keeps the same faces, and one that was flat throughout now has five cylinders and nine planes. Reading all 74 takes 42 s where it took 38 s. What costs more is the try on parts that stay flat, up to 2.5 times as long.
 
 ## Measured and sculpted meshes
 

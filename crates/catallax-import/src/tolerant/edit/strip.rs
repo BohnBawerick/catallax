@@ -1007,7 +1007,7 @@ impl<'a> Side<'a> {
         }
         let own = faces.map(|face| supports.of(face));
         let law = {
-            let e = &supports.read.solid.edges[edge];
+            let e = &supports.read.solid.edges()[edge];
             let (p, within) = (e.curve.point(e.middle()), e.tol.max(1e-6));
             let mut laws = supports.laws.iter();
             laws.find(|law| law.through(p, within)).cloned()

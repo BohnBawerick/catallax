@@ -63,12 +63,12 @@ impl EditSolid {
                     continue;
                 }
                 dec.charge_work(8)?;
-                let of = |face: usize| self.solid.faces[face].loops.iter().flatten();
+                let of = |face: usize| self.solid.faces()[face].loops.iter().flatten();
                 let shared = of(f).filter(|x| of(g).any(|y| y.edge == x.edge));
                 let near = shared.map(|x| (x.edge, read.nearest_on(x.edge, p)));
                 let near = near.filter(|(_, near)| near.gap <= ON);
                 if let Some((edge, near)) = near.min_by(|a, b| a.1.gap.total_cmp(&b.1.gap)) {
-                    turns.push((i, end, self.solid.edges[edge].curve.point(near.t)));
+                    turns.push((i, end, self.solid.edges()[edge].curve.point(near.t)));
                 }
             }
         }

@@ -510,7 +510,7 @@ const TUCKED: f64 = 2e-9;
 /// has such a hole where one touches an edge.
 pub(super) fn tucked(solid: &mut Solid) {
     let mut moves: Vec<(usize, V)> = Vec::new();
-    for f in &solid.faces {
+    for f in &solid.faces() {
         if f.loops.len() < 2 || f.surface.plane_frame().is_none() {
             continue;
         }
@@ -532,14 +532,14 @@ pub(super) fn tucked(solid: &mut Solid) {
     }
     let mut moved: Vec<usize> = Vec::new();
     for (edge, by) in moves {
-        let e = &mut solid.edges[edge];
+        let e = &mut solid.edges_mut()[edge];
         let Curve::Line { o, d } = *e.curve else {
             continue;
         };
         e.curve = Arc::new(Curve::Line { o: add(o, by), d });
         for v in e.ends {
             if !moved.contains(&v) {
-                solid.vertices[v].p = add(solid.vertices[v].p, by);
+                solid.vertices_mut()[v].p = add(solid.vertices()[v].p, by);
                 moved.push(v);
             }
         }
@@ -741,14 +741,14 @@ impl Plan {
 /// they may come out as one that passes the corner twice.
 fn through_touch(solid: &Solid, paths: &[(usize, Flat)], found: &[Crossing]) -> bool {
     found.iter().any(|c| {
-        let on = || solid.edges[c.edge].curve.point(c.t);
-        let p = c.corner.map_or_else(on, |v| solid.vertices[v].p);
+        let on = || solid.edges()[c.edge].curve.point(c.t);
+        let p = c.corner.map_or_else(on, |v| solid.vertices()[v].p);
         let rows = paths.iter().filter(|(row, path)| {
             path.samples.iter().any(|s| {
-                let edge = &solid.edges[solid.faces_use(*row, s.at).edge];
+                let edge = &solid.edges()[solid.faces_use(*row, s.at).edge];
                 edge.ends
                     .iter()
-                    .any(|v| dist(solid.vertices[*v].p, p) <= 1e-6)
+                    .any(|v| dist(solid.vertices()[*v].p, p) <= 1e-6)
             })
         });
         rows.count() > 1

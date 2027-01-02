@@ -201,7 +201,7 @@ fn carried_on(source: &Solid, chosen: &mut Vec<Chosen>, mut laws: Vec<Arc<Law>>)
         return laws;
     }
     let law_of = |laws: &[Arc<Law>], e: usize| {
-        let edge = &source.edges[e];
+        let edge = &source.edges()[e];
         let p = edge.curve.point(edge.middle());
         laws.iter()
             .find(|law| law.through(p, edge.tol.max(1e-6)))
@@ -213,8 +213,8 @@ fn carried_on(source: &Solid, chosen: &mut Vec<Chosen>, mut laws: Vec<Arc<Law>>)
     for &(e, _) in chosen.iter() {
         match law_of(&laws, e) {
             Some(law) => {
-                for v in source.edges[e].ends {
-                    at.insert(v, law.radius(source.vertices[v].p));
+                for v in source.edges()[e].ends {
+                    at.insert(v, law.radius(source.vertices()[v].p));
                 }
             }
             None => bare.push(e),
@@ -223,10 +223,10 @@ fn carried_on(source: &Solid, chosen: &mut Vec<Chosen>, mut laws: Vec<Arc<Law>>)
     let mut none = BTreeSet::new();
     while let Some(k) = bare
         .iter()
-        .position(|e| source.edges[*e].ends.iter().any(|v| at.contains_key(v)))
+        .position(|e| source.edges()[*e].ends.iter().any(|v| at.contains_key(v)))
     {
         let e = bare.remove(k);
-        let edge = &source.edges[e];
+        let edge = &source.edges()[e];
         let [a, b] = edge.ends.map(|v| at.get(&v).copied());
         let radii = [a.or(b).unwrap_or(0.0), b.or(a).unwrap_or(0.0)];
         // Law::radius is never quite nothing.

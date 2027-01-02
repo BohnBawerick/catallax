@@ -1335,7 +1335,7 @@ fn off_the_corner(face: &mut Face) {
 
 /// Whether a boundary of a face passes one place twice, away from its seams.
 fn pinched(solid: &Solid) -> bool {
-    solid.faces.iter().any(|face| {
+    solid.faces().iter().any(|face| {
         let uses = face.loops.iter().flatten();
         let seam = |edge: usize| uses.clone().filter(|u| u.edge == edge).count() > 1;
         face.loops.iter().any(|row| {
@@ -1344,7 +1344,7 @@ fn pinched(solid: &Solid) -> bool {
                 if seam(u.edge) || seam(row[(k + row.len() - 1) % row.len()].edge) {
                     return false;
                 }
-                let p = solid.vertices[solid.run(*u)[0]].p;
+                let p = solid.vertices()[solid.run(*u)[0]].p;
                 let again = seen.iter().any(|q| dist(*q, p) <= JOIN);
                 seen.push(p);
                 again
@@ -2086,17 +2086,17 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
     // touches there crosses that edge again a little way along, and a reader cuts both
     // at the two places, into slivers that no boundary has.
     // The ways of the lines and conics at each corner.
-    let mut ways = vec![Vec::new(); solid.vertices.len()];
-    for e in &solid.edges {
+    let mut ways = vec![Vec::new(); solid.vertices().len()];
+    for e in &solid.edges() {
         if !matches!(*e.curve, Curve::Spline(_)) {
             for (v, t) in e.ends.into_iter().zip(e.range) {
                 ways[v].extend(e.curve.tangent(t));
             }
         }
     }
-    for e in &mut solid.edges {
+    for e in &mut solid.edges_mut() {
         if let Curve::Spline(s) = &*e.curve {
-            let ends = e.ends.map(|v| solid.vertices[v].p);
+            let ends = e.ends.map(|v| solid.vertices()[v].p);
             let along = e.ends.map(|v| ways[v].as_slice());
             if let Some(moved) = ended_on(s, ends, along) {
                 e.curve = std::sync::Arc::new(Curve::Spline(moved));

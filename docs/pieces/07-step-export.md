@@ -95,6 +95,27 @@ or one with no `ADVANCED_FACE`, refuses rather than passing.
 The [original fixture results](../archive/interface-changes/2026-11-11-step-seam-contract.md)
 record which legacy encodings failed this check.
 
+### Where a seam is laid
+
+The chart encoder cuts a face of a cylinder, cone, sphere or torus along one
+meridian. It tries the direction in which the surface's own angle begins, then
+the opposite one, the two across, and then directions that lean away from
+these. A direction is taken where every boundary crosses the cut plainly, with
+no tangency, and where every two crossings that follow each other along the cut
+are farther apart than twice what a reader resolves: its floor of 1e-7 mm, or
+the file's curve tolerance where that is wider. Two crossings closer than that
+are two boundaries that pass each other within a hair, as a hole does that a
+rod leaves just under a rim. A cut through such a place has a piece, or a gap,
+that a reader takes for a point, and the chart with it is not written. Before
+this rule the face was then written with no seam. A reader that lays its own
+seam lays it where the surface's angle begins, which is the same place:
+OpenCASCADE 8 read a cylinder with such a hole as two shells with a negative
+volume. With the seam written a quarter turn on, it reads one valid solid.
+
+After eight directions whose crossings crowd, the first of them is kept, as it
+always was: a face smaller than a reader resolves has no clear cut, and what
+becomes of it is for the rule of short edges to say.
+
 ### Affine chart boundaries
 
 When the written axis and curve frame make the inverse chart affine, the

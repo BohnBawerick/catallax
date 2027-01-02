@@ -385,6 +385,72 @@ fn a_form_is_hollowed_where_two_cuts_touch_beside_a_short_edge() {
     assert!(uneven.abs() < 0.02 * (per[0] - per[2]), "{per:?}");
 }
 
+/// A block 30 by 12 by 10 with a round notch of radius 5 in the middle of one
+/// long side, which leaves a neck of 7 under the notch.
+fn notched() -> [Value; 2] {
+    let line = |id: &str, to: [&str; 2]| json!({"kind": "line", "id": id, "to": to});
+    let sketch = json!({"id": "s", "op": "sketch", "plane": pose([0.0; 3]), "loops": [[
+        line("a", ["30", "0"]), line("b", ["30", "12"]), line("c", ["20", "12"]),
+        {"kind": "arc", "id": "d", "centre": ["15", "12"], "to": ["10", "12"], "turn": "cw"},
+        line("e", ["0", "12"]), line("f", ["0", "0"])]]});
+    let part = json!({"id": "part", "op": "extrude", "profile": "s",
+        "direction": ["0", "0", "1"], "distance": "10"});
+    [sketch, part]
+}
+
+/// The volume of that block's wall of a thickness, all round or open at one
+/// end: the block less what is farther than the wall from every face, which is
+/// a rectangle less the notch's circle grown by the wall, as high as is left.
+fn notched_wall(wall: f64, open_end: bool) -> f64 {
+    // What of a circle lies farther than `d` to one side of its centre.
+    let beyond = |r: f64, d: f64| {
+        if d < r {
+            r * r * (d / r).acos() - d * (r * r - d * d).sqrt()
+        } else {
+            0.0
+        }
+    };
+    let grown = 5.0 + wall;
+    let inside = (30.0 - 2.0 * wall) * (12.0 - 2.0 * wall)
+        - (beyond(grown, wall) - beyond(grown, 12.0 - wall));
+    let high = 10.0 - if open_end { wall } else { 2.0 * wall };
+    (360.0 - 12.5 * PI) * 10.0 - inside * high
+}
+
+/// With a wall of half the neck the inner faces under the notch touch along a
+/// line. With a wall 1e-7 mm thicker the grown notch goes 2e-7 mm through the
+/// moved side, over 0.0037 mm: two true crossings, deeper than the two faces
+/// are known to, as two bodies that are cut would have them. The hollow then
+/// has two corners there and the hollow's two halves end apart. It was refused,
+/// the search taking any dip that comes back for one touch.
+#[test]
+fn walls_that_go_through_each_other_by_a_hair_have_two_corners() {
+    let [sketch, part] = notched();
+    let end = json!([{"face": {"step": "part", "role": "end"}}]);
+    let mut off = Vec::new();
+    for wall in ["3.4999999", "3.5", "3.5000001", "3.501"] {
+        for (open, open_end) in [(json!([]), false), (end.clone(), true)] {
+            let shell = json!({"id": "wall", "op": "shell", "body": "part", "open": open,
+                "thickness": wall});
+            let expected = notched_wall(wall.parse().unwrap(), open_end);
+            match built(&[sketch.clone(), part.clone(), shell]) {
+                Ok(done) => {
+                    let opened = done.opened().unwrap();
+                    let dec = &mut Decider::default();
+                    let volume = weigh_opened(opened, 0, 1e-9, dec).unwrap().0.volume.value;
+                    if opened.bodies().len() != 1 || (volume - expected).abs() > 1e-8 * expected {
+                        off.push(format!(
+                            "{wall}, open end {open_end}: {volume} for {expected}"
+                        ));
+                    }
+                }
+                Err(refusal) => off.push(format!("{wall}, open end {open_end}: {refusal:?}")),
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
 /// A wall that has no room is refused with the place and the largest that has:
 /// where a shape is curved too tightly, and where nothing is left inside.
 #[test]

@@ -71,6 +71,8 @@ struct Pair<'a> {
     joins: Option<&'a Known>,
     /// Whether they are in one surface.
     one: bool,
+    /// How deep one goes into the other before they share a curve.
+    least: f64,
     /// The corners on both before any pair was searched.
     known: Vec<V>,
 }
@@ -87,7 +89,7 @@ impl Pair<'_> {
     fn search(&self, known: &[V], dec: &mut Decider) -> Result<Shared, Refusal> {
         let [s, t] = self.surfaces;
         let open = self.joins.and_then(|known| known.open.as_ref());
-        sections_in(s, t, &self.bounds(), known, CONTACT, open, dec)
+        sections_in(s, t, &self.bounds(), known, self.least, open, dec)
     }
 }
 
@@ -464,6 +466,7 @@ pub(crate) fn arrange(
                 common,
                 joins: known_of(a, b),
                 one,
+                least,
                 known: Vec::new(),
             };
             if !one {

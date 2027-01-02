@@ -983,6 +983,38 @@ impl EditSolid {
     }
 }
 
+impl Published {
+    /// The same file with its points moved by `by` millimetres, opened as any file is.
+    fn moved_out(self, by: [f64; 3], dec: &mut Decider) -> Result<Self, Refusal> {
+        let bytes = catallax_step::move_measured_step(&self.bytes, by);
+        let sha256 = crate::sha256_hex(&bytes);
+        let step = StepId::new("part").expect("a step name");
+        let opened = super::opened::open_step(&bytes, &sha256, &step, Default::default(), dec)
+            .map_err(from_import)?;
+        let sides = |opened: &OpenedStep| -> Vec<_> {
+            (0..opened.bodies().len())
+                .map(|k| (opened.kind(k), opened.unsure_side(k).is_some()))
+                .collect()
+        };
+        if sides(&opened) != sides(&self.opened) {
+            return Err(refuse(
+                "tolerant.gate",
+                "the written file of a body far from the origin does not open as the body is",
+            ));
+        }
+        Ok(Self {
+            opened: std::sync::Arc::new(opened),
+            bytes,
+            touches: self
+                .touches
+                .iter()
+                .map(|p| std::array::from_fn(|i| p[i] + by[i]))
+                .collect(),
+            ..self
+        })
+    }
+}
+
 /// Writes a body that was measured within `within` millimetres, and opens it from the
 /// written bytes. The file states no more than that, unless the body's own tolerances are
 /// wider. The solid and its product get the name, and an empty one is `part`.
@@ -1058,10 +1090,17 @@ fn write_opened_as(
         }]
     };
     let sheet = opened.kind(index) == Some(BodyKind::Surface);
+    // A body far from the origin is read, written and judged where its numbers hold it, as
+    // it is weighed, and the finished file is moved out to where it stands.
+    let home = opened.home(index, dec)?;
+    let (from, at) = match &home {
+        Some((_, near)) => (near.as_ref(), 0),
+        None => (opened, index),
+    };
     let (mut solid, _) = if sheet {
-        whole_body(opened, index, true, &origin, dec)?
+        whole_body(from, at, true, &origin, dec)?
     } else {
-        opened_body_named(opened, index, &origin, dec)?
+        opened_body_named(from, at, &origin, dec)?
     };
     if let Some(why) = solid.unsure {
         return Err(refuse("tolerant.side-not-sure", why));
@@ -1069,12 +1108,16 @@ fn write_opened_as(
     outline::rejoin(&mut solid, true)?;
     solid.name = name;
     let copies = Some(vec![(std::sync::Arc::new(solid.clone()), STILL)]);
-    EditSolid {
+    let published = EditSolid {
         solid,
         kept: None,
         copies,
     }
-    .publish(dec)
+    .publish(dec)?;
+    match home {
+        Some((off, _)) => published.moved_out(off, dec),
+        None => Ok(published),
+    }
 }
 
 /// How much more than its widest gap a result may state: its corners have a tenth of room.

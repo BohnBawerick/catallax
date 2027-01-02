@@ -586,7 +586,6 @@ fn build(steps: &[Value], files: &ImportFiles, opened: &OpenedFiles) -> Side {
             side.volume = volume(&done);
             side.faces = face_count(&done);
         }
-        Ok(_) => side.refusal = Some(("no model".into(), "-".into())),
         Err(BuildError::Geometry { step, refusal }) => {
             side.refusal = Some((refusal.code.to_string(), step.as_str().to_owned()));
         }

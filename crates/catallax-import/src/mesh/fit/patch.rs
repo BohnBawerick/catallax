@@ -92,8 +92,23 @@ impl Frame {
     }
 }
 
-/// How wide the span over a place of the plane is, each way.
-pub(super) type Spans<'a> = &'a dyn Fn([f64; 2]) -> [f64; 2];
+/// How wide the narrowest span over a rectangle of the plane is, each way.
+pub(super) type Spans<'a> = &'a dyn Fn([[f64; 2]; 2]) -> [f64; 2];
+
+fn narrowest(cells: &Cells, [low, high]: [[f64; 2]; 2]) -> [f64; 2] {
+    let (first, last) = (cells.cell(low), cells.cell(high));
+    std::array::from_fn(|i| {
+        let side = |k: usize| {
+            let mut cell = first;
+            cell[i] = k;
+            cells.sides(cell)[i]
+        };
+        (first[i]..=last[i])
+            .map(side)
+            .filter(|side| *side > 0.0)
+            .fold(f64::INFINITY, f64::min)
+    })
+}
 
 impl FreeFormSurface {
     pub(super) fn frame(&self) -> Frame {
@@ -126,6 +141,11 @@ impl FreeFormSurface {
     /// The height over a place of the plane.
     pub(super) fn height(&self, at: [f64; 2]) -> f64 {
         self.heights.jet(at).0
+    }
+
+    /// How wide its narrowest span over a rectangle of the plane is, each way.
+    pub(super) fn narrowest(&self, range: [[f64; 2]; 2]) -> [f64; 2] {
+        narrowest(&self.heights.cells(), range)
     }
 
     /// Its slopes over a place of the plane.
@@ -217,7 +237,7 @@ impl FreeFormSurface {
                 break;
             }
             if let Some((_, places)) = start {
-                samples = places(&|at| cells.sides(cells.cell(at)));
+                samples = places(&|range| narrowest(&cells, range));
             }
             let [rows, row] = cells.controls();
             let band = 3 * row + 4;

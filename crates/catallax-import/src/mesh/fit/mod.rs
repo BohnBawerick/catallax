@@ -643,11 +643,15 @@ fn unsound(
 const WEIGHED: f64 = 1e-5;
 
 fn deviation(shape: &Shape, region: &Region) -> f64 {
+    let between = match &region.surface {
+        FittedSurface::FreeForm(s) => seams::off(shape, &region.triangles, s),
+        _ => 0.0,
+    };
     region
         .triangles
         .iter()
         .map(|&t| shape.triangle_deviation(t, &region.surface))
-        .fold(0.0, f64::max)
+        .fold(between, f64::max)
 }
 
 fn flat(r: &Region) -> bool {
@@ -686,6 +690,8 @@ struct Draft<'a> {
     limits: Limits,
     /// How many free-form areas there have been.
     areas: usize,
+    /// Much of the mesh bends freely.
+    all: bool,
 }
 
 impl Draft<'_> {
@@ -699,14 +705,31 @@ impl Draft<'_> {
     ) -> Result<(), Refusal> {
         dec.charge_work(self.shape.normals.len() as u64)?;
         let mut areas = Areas::new(self.shape, &self.turns, triangles.iter().copied());
+        // A simple face that was missed is off by a little more than the others.
+        let near = Limits {
+            vertex: self.limits.vertex.max(0.02 * self.limits.whole),
+            ..self.limits
+        };
         for members in areas.whole() {
             self.areas += 1;
             dec.charge_work(4 * members.len() as u64 + 64)?;
-            if let Some(region) = free::single(self.shape, &members, self.limits) {
+            if let Some(region) = free::single(self.shape, &members, near) {
                 self.regions.push(region);
                 continue;
             }
-            let pieces = areas.cut(&members, dec)?;
+            let mut pieces = areas.cut(&members, dec)?;
+            if !self.all {
+                // Of a part that is made of simple faces nearly everywhere.
+                pieces.retain(|piece| {
+                    let found = free::single(self.shape, &piece.triangles, near);
+                    let none = found.is_none();
+                    self.regions.extend(found);
+                    none
+                });
+                if pieces.is_empty() {
+                    continue;
+                }
+            }
             if pieces.is_empty() {
                 self.flatten(&members, reason.into(), dec)?;
                 continue;
@@ -1058,6 +1081,7 @@ fn assemble(
         unfitted,
         limits,
         areas: 0,
+        all: free.all,
     };
     if !free.triangles.is_empty() {
         // One area can run on into the next over an edge that is not sharp.

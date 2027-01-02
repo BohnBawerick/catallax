@@ -722,9 +722,9 @@ fn places(span: Spans, triangles: &[[[f64; 2]; 3]]) -> Vec<[f64; 2]> {
     const STEP: f64 = 0.4;
     let mut out = Vec::new();
     for p in triangles {
-        let middle = [0, 1].map(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0);
-        let spans = [middle, p[0], p[1], p[2]].map(span);
-        let span = [0, 1].map(|i| spans.iter().map(|s| s[i]).fold(f64::INFINITY, f64::min));
+        let low = [0, 1].map(|i| p[0][i].min(p[1][i]).min(p[2][i]));
+        let high = [0, 1].map(|i| p[0][i].max(p[1][i]).max(p[2][i]));
+        let span = span([low, high]);
         let sides = [0, 1, 2].map(|k| {
             let (a, b) = (p[k], p[(k + 1) % 3]);
             ((b[0] - a[0]) / span[0]).hypot((b[1] - a[1]) / span[1])
@@ -734,7 +734,7 @@ fn places(span: Spans, triangles: &[[[f64; 2]; 3]]) -> Vec<[f64; 2]> {
         let [a, b, c] = [0, 1, 2].map(|i| p[(slot + i) % 3]);
         let twice = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
         let high = twice / (span[0] * span[1] * sides[slot]).max(1e-12);
-        let count = |long: f64| ((long / STEP).ceil() as usize).clamp(1, 64);
+        let count = |long: f64| ((long / STEP).ceil() as usize).clamp(1, 2_000);
         // In rows along its longest side.
         let rows = count(high);
         for i in 0..rows {
@@ -747,6 +747,34 @@ fn places(span: Spans, triangles: &[[[f64; 2]; 3]]) -> Vec<[f64; 2]> {
         }
     }
     out
+}
+
+/// The largest distance of some triangles from a free-form face, looked for in every one
+/// of its spans: a few points of a long triangle say nothing of what is between them.
+pub(super) fn off(shape: &Shape, triangles: &[u32], surface: &FreeFormSurface) -> f64 {
+    let frame = surface.frame();
+    let span = |range| surface.narrowest(range);
+    let mut most = 0.0f64;
+    for &t in triangles {
+        let corners = shape.corners(t).map(|p| frame.local(p));
+        let [a, b, c] = corners.map(|[x, y, _]| [x, y]);
+        let [u, v] = [b, c].map(|p| [p[0] - a[0], p[1] - a[1]]);
+        let twice = u[0] * v[1] - u[1] * v[0];
+        for at in places(&span, &[[a, b, c]]) {
+            let d = [at[0] - a[0], at[1] - a[1]];
+            let s = (d[0] * v[1] - d[1] * v[0]) / twice;
+            let r = (u[0] * d[1] - u[1] * d[0]) / twice;
+            let z = corners[0][2]
+                + s * (corners[1][2] - corners[0][2])
+                + r * (corners[2][2] - corners[0][2]);
+            // One that stands upright has no place over the plane.
+            if z.is_finite() {
+                let p = frame.world([at[0], at[1], z]);
+                most = most.max(surface.distance(p).abs());
+            }
+        }
+    }
+    most
 }
 
 /// Fits a free-form face again through all of its edges.

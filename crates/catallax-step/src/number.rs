@@ -119,6 +119,7 @@ fn enclosed_by(
         return Ok(rational(&q, digits));
     }
     let mut zero_asked = false;
+    let mut tie_asked = false;
     loop {
         let mut number = rounded(&b.lo(), &b.hi(), digits);
         // Perfect-square expressions may still have a nonzero binary radius.
@@ -141,6 +142,19 @@ fn enclosed_by(
         // The text must be the one every point of the enclosure rounds to;
         // otherwise a smaller precision limit could write another digit.
         let settled = number.error.is_zero() || same_text(&b, digits, &number.text);
+        // A value exactly halfway between two texts never clears the boundary, however
+        // narrow its enclosure. Once that is far narrower than the last digit and still
+        // straddles it, ask whether the value is there, and round it as the rational it is.
+        if !settled && !tie_asked && b.rad().mul_pow2(20) <= number.error {
+            tie_asked = true;
+            let [low, high] = [b.lo(), b.hi()].map(|end| rational(&end, digits).value);
+            let halfway = (&low + &high).mul_pow2(-1);
+            match dec.compare(value, &Real::from_rational(halfway.clone())) {
+                Outcome::ProvenCoincident(_) => return Ok(rational(&halfway, digits)),
+                Outcome::Refused(refusal) => return Err(refusal),
+                _ => {}
+            }
+        }
         if settled && let Ok(number) = certified(number, digits) {
             return Ok(number);
         }
@@ -376,5 +390,30 @@ pub(crate) fn formatted_value(text: &str) -> Rational {
         value / scale
     } else {
         value * scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The application drills where a face was clicked, at a place of 17 digits, and the radius
+    /// adds an eighteenth. A radius that stayed under its square root is not seen to be rational.
+    #[test]
+    fn a_coordinate_halfway_between_two_texts_is_written() {
+        let ratio = |n: i64, d: i64| Real::from_rational(Rational::from_ratio(n, d).unwrap());
+        let radius = (ratio(49, 20).square() / Real::one()).sqrt();
+        let value = ratio(-25_508_913_397_789, 800_000_000_000_000) - radius;
+        assert!(value.as_rational().is_none());
+        let dec = &mut Decider::default();
+        let ball = dec.enclose(&value, &request(&value, 17)).unwrap();
+        let written = enclosed(&value, ball, 17, dec).unwrap();
+        // -2.48188614174723625, rounded as that rational is.
+        let exact = rational(&value_of("-2.48188614174723625"), 17);
+        assert_eq!(written.text, exact.text);
+    }
+
+    fn value_of(text: &str) -> Rational {
+        Rational::parse(text).unwrap()
     }
 }

@@ -3,6 +3,7 @@
 //! Angles are radians and lengths millimetres. A frame is right handed and
 //! orthonormal.
 
+use crate::close::{FOOT_ONE, KNOT_STANDS, NEAR_AXIS, RUNS_OFF};
 pub use catallax_shapes::binary64::vector::{
     V, add, along, cross, distance as dist, dot, length as norm, scaled as mul, sub,
     unit_above_tiny as unit,
@@ -65,10 +66,6 @@ impl PartialEq for Kept {
         true
     }
 }
-
-/// A curve that moves less than this between two knots, in its own coordinates, has no
-/// piece there.
-const STANDS: f64 = 1e-6;
 
 /// A spline curve with controls of `D` coordinates and a full knot vector.
 #[derive(Clone, Debug, PartialEq)]
@@ -289,7 +286,7 @@ impl<const D: usize> Spline<D> {
             }
             let apart = || {
                 let [p, q] = [last, k].map(|t| self.at(t).0);
-                (0..D).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt() > STANDS
+                (0..D).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt() > KNOT_STANDS
             };
             if k > last + 1e-12 * (1.0 + k.abs()) || apart() {
                 out.push(k);
@@ -1647,7 +1644,6 @@ impl Surface {
     /// such surfaces is the same at each of its points. `long` is the length of
     /// the curve.
     pub fn runs_along(&self, curve: &Curve, long: f64) -> bool {
-        const OFF: f64 = 1e-9;
         match curve {
             Curve::Line { d, .. } => {
                 let Some(d) = unit(*d) else { return false };
@@ -1660,25 +1656,25 @@ impl Surface {
                         (0..n).all(|b| {
                             let (c, e) = if i == 0 { (0, b) } else { (a, 0) };
                             let off = sub(p.controls[a][b], p.controls[c][e]);
-                            norm(cross(off, d)) <= OFF
+                            norm(cross(off, d)) <= RUNS_OFF
                                 && (w(a, b) * w(0, 0) - w(a, 0) * w(0, b)).abs()
                                     <= 1e-12 * w(a, b) * w(0, 0)
                         })
                     })
                 };
                 match self {
-                    Self::Plane(f) => dot(f.z, d).abs() * long <= OFF,
-                    Self::Cylinder { f, .. } => norm(cross(f.z, d)) * long <= OFF,
+                    Self::Plane(f) => dot(f.z, d).abs() * long <= RUNS_OFF,
+                    Self::Cylinder { f, .. } => norm(cross(f.z, d)) * long <= RUNS_OFF,
                     Self::Patch(p) => {
                         let domain = p.domain();
                         let (_, du, dv) = p.at(domain.map(|[a, b]| 0.5 * (a + b)));
                         let n = unit(cross(du, dv));
                         let flat = |n: V| {
                             let all = p.controls.iter().flatten();
-                            dot(n, d).abs() * long <= OFF
+                            dot(n, d).abs() * long <= RUNS_OFF
                                 && all
                                     .map(|c| dot(n, sub(*c, p.controls[0][0])).abs())
-                                    .all(|off| off <= OFF)
+                                    .all(|off| off <= RUNS_OFF)
                         };
                         ruled(p, 0) || ruled(p, 1) || n.is_some_and(flat)
                     }
@@ -1686,8 +1682,8 @@ impl Surface {
                 }
             }
             Curve::Ellipse { f: g, .. } if curve.radius().is_some() => {
-                let square = |f: &Frame| norm(cross(f.z, g.z)) * long <= OFF;
-                let centred = |o: V| norm(cross(sub(o, g.o), g.z)) <= OFF;
+                let square = |f: &Frame| norm(cross(f.z, g.z)) * long <= RUNS_OFF;
+                let centred = |o: V| norm(cross(sub(o, g.o), g.z)) <= RUNS_OFF;
                 match self {
                     Self::Plane(f) => square(f),
                     Self::Sphere { f, .. } => centred(f.o),
@@ -2165,10 +2161,12 @@ impl Surface {
         // A profile that starts and ends at one point of the axis has that point
         // at both ends, and it is at the one that the search comes from.
         if let Some(seed) = seed {
-            const ONE: f64 = 1e-7;
             let off = |v: f64| dist(curve.point(v), f.point([0.0, 0.0, l[2]]));
             let late = |v: f64| v > 0.5 * (range[0] + range[1]);
-            if out < ONE && late(v) != late(seed[1]) && range.iter().all(|v| off(*v) < ONE) {
+            if out < FOOT_ONE
+                && late(v) != late(seed[1])
+                && range.iter().all(|v| off(*v) < FOOT_ONE)
+            {
                 v = range[usize::from(late(seed[1]))];
             }
         }
@@ -3127,10 +3125,6 @@ impl Surface {
         })
     }
 }
-
-/// How near its axis a turned side is carried on, as a share of how far from it the
-/// side ends.
-pub(crate) const NEAR_AXIS: f64 = 0.01;
 
 /// The curve a surface is turned from, and the range of it, carried on by a
 /// length at both ends: on the curve itself as far as it goes, and past the end

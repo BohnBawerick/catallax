@@ -9,13 +9,13 @@
 
 use std::sync::Arc;
 
+use crate::close::FIT_STRAY;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
 use crate::geom::{
     Curve, Frame, Node, Patch, Spline, Surface, V, add, cross, dist, dot, mul, norm, sub, unit,
 };
-use crate::round::strip::FIT;
 use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 
 /// A piece of a sketch's outline, from its first point at 0 to its last at 1,
@@ -149,7 +149,7 @@ pub(crate) fn fitted(at: &dyn Fn(f64) -> [f64; 6], dec: &mut Decider) -> Result<
             let far = [0.3, 0.5, 0.7].into_iter().any(|s| {
                 let t = pair[0].t + s * (pair[1].t - pair[0].t);
                 let (have, want) = (fit.at(t).0, at(t));
-                (0..6).any(|k| (have[k] - want[k]).abs() > FIT)
+                (0..6).any(|k| (have[k] - want[k]).abs() > FIT_STRAY)
             });
             if far {
                 more.push(node(0.5 * (pair[0].t + pair[1].t)));
@@ -332,7 +332,7 @@ pub fn pad(
             for h in [from, to] {
                 solid.vertices_mut().push(Vertex {
                     p: roll.point(at, h),
-                    tol: 2.0 * FIT,
+                    tol: 2.0 * FIT_STRAY,
                 });
             }
         }
@@ -361,7 +361,7 @@ pub fn pad(
                     })),
                     range: [0.0, 1.0],
                     ends: [first + 2 * i + k, first + 2 * next + k],
-                    tol: 2.0 * FIT,
+                    tol: 2.0 * FIT_STRAY,
                 });
             }
             fits.push(fit);
@@ -377,7 +377,7 @@ pub fn pad(
                 curve: Arc::new(Curve::Line { o: p, d: way }),
                 range: [0.0, dist(p, q)],
                 ends,
-                tol: 2.0 * FIT,
+                tol: 2.0 * FIT_STRAY,
             });
         }
         let one = |edge: usize, forward: bool| Use { edge, forward };
@@ -407,7 +407,7 @@ pub fn pad(
                 ]],
                 points: Vec::new(),
                 origins: piece.wall.clone(),
-                tol: 2.0 * FIT,
+                tol: 2.0 * FIT_STRAY,
                 moved: 0.0,
                 body: 0,
             });
@@ -422,7 +422,7 @@ pub fn pad(
             loops,
             points: Vec::new(),
             origins: sketch.ends[k].clone(),
-            tol: 2.0 * FIT,
+            tol: 2.0 * FIT_STRAY,
             moved: 0.0,
             body: 0,
         });

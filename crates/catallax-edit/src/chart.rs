@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::close::{CHART_CLEAR, CHART_FLAT, CHART_LAST};
 use crate::geom::{Curve, Surface, Uv, V, dist, norm, on_axis};
 use crate::outline::Shape;
 use crate::solid::Face;
@@ -58,20 +59,6 @@ struct Row {
 
 /// How many chords of a row have one box.
 const STRETCH: usize = 8;
-
-/// How many times farther to one side of a path's line than a row's chords
-/// may be off, beyond which the row is not read. What lies there cannot
-/// cross the path, and could only add that the path is told eight times
-/// over, where every reader of a path takes four times for as good as any.
-const CLEAR: f64 = 8.0;
-
-/// How far two chords may leave the piece between two of its stations, in shares of its
-/// length, before eight are read.
-const FLAT: f64 = 1e-6;
-
-/// How near a pole or an apex a place counts as at it, in millimetres, as in
-/// [`Shape::pole_at`]. A corner that misses the tip by a rounding has any angle at all.
-const AT_POLE: f64 = 1e-6;
 
 /// So many paths that find the face on both sides of one boundary are no accident of
 /// two edges that cross by a hair: the boundary goes round one part here and round the
@@ -384,7 +371,7 @@ impl Chart {
                 // every point it was fitted to, and hardly bends between two. Beside a
                 // tip little says how far the angle turns.
                 let near = far(from, end, middle) / 4.0;
-                if near <= FLAT * length && !tip {
+                if near <= CHART_FLAT * length && !tip {
                     off = off.max(near);
                     t.extend([own(0.5), own(1.0)]);
                     at.extend([middle, end]);
@@ -522,7 +509,7 @@ impl Chart {
     /// Whether the first parameter goes round a point here.
     fn at_pole(&self, uv: Uv) -> bool {
         let round = !matches!(*self.surface, Surface::Plane(_) | Surface::Patch(_));
-        round && norm(self.surface.at(uv).1) <= AT_POLE
+        round && norm(self.surface.at(uv).1) <= POLE
     }
 
     fn onto(&self, uv: Uv, near: Uv) -> Uv {
@@ -559,14 +546,12 @@ impl Chart {
     /// it crosses a piece. With `exact`, the piece's own curve then says just
     /// where.
     fn crossings(&self, from: Uv, to: Uv, exact: bool) -> Path {
-        self.crossings_within(from, to, exact, CLEAR)
+        self.crossings_within(from, to, exact, CHART_CLEAR)
     }
 
     /// The crossings of a path, read from the chords within `clear` times
     /// what they may be off of the path.
     fn crossings_within(&self, from: Uv, to: Uv, exact: bool, clear: f64) -> Path {
-        // What is left of a curve's distance from itself, in millimetres.
-        const LAST: f64 = 1e-9;
         let mut read = 0u64;
         let flat = |p: Uv| [p[0] * self.scale[0], p[1] * self.scale[1]];
         let (a, b) = (flat(from), flat(to));
@@ -626,7 +611,7 @@ impl Chart {
                 loose: _,
                 stretches,
             } = own;
-            let reach = 4.0 * off + LAST;
+            let reach = 4.0 * off + CHART_LAST;
             let last = row.len() - 1;
             for (su, sv) in shifts(0, span).flat_map(|su| shifts(1, span).map(move |sv| (su, sv))) {
                 read += 1;
@@ -686,7 +671,7 @@ impl Chart {
                     // A chord that leads to a corner is no part of a curve that could turn.
                     let led = !ends && (t[k - 1] >= t[k] || t[k] >= t[k + 1]);
                     if !exact || ends || led || h.abs() > reach {
-                        let reach = if exact { LAST } else { reach };
+                        let reach = if exact { CHART_LAST } else { reach };
                         doubts.push([x, reach, h.abs() / reach]);
                         continue;
                     }
@@ -715,7 +700,7 @@ impl Chart {
                     } else {
                         (d, at_d)
                     };
-                    doubts.push([there[0], LAST, there[1].abs() / LAST]);
+                    doubts.push([there[0], CHART_LAST, there[1].abs() / CHART_LAST]);
                     if (there[1] > 0.0) != (h > 0.0) && (point(k - 1)[1] > 0.0) == (h > 0.0) {
                         spans.push(([t[k - 1], top], [point(k - 1), there], k));
                         spans.push(([top, t[k + 1]], [there, point(k + 1)], k));
@@ -726,7 +711,7 @@ impl Chart {
                     // A chord that keeps to the path says nothing of it over
                     // all its length.
                     let far = pair[0][1].abs().max(pair[1][1].abs());
-                    let least = if exact { LAST } else { reach };
+                    let least = if exact { CHART_LAST } else { reach };
                     if far <= least {
                         let middle = 0.5 * (pair[0][0] + pair[1][0]);
                         let half = 0.5 * (pair[1][0] - pair[0][0]).abs();
@@ -746,7 +731,7 @@ impl Chart {
                         1.0
                     };
                     if exact && low >= high {
-                        reach = LAST;
+                        reach = CHART_LAST;
                     } else if exact {
                         // False position, with a halving where it stalls.
                         for step in 0..48 {
@@ -763,14 +748,14 @@ impl Chart {
                                 (high, q) = (middle, m);
                             }
                             let long = (q[0] - p[0]).hypot(q[1] - p[1]);
-                            if long < 0.1 * LAST || m[1].abs() < 1e-3 * LAST {
-                                if m[1].abs() < 1e-3 * LAST {
+                            if long < 0.1 * CHART_LAST || m[1].abs() < 1e-3 * CHART_LAST {
+                                if m[1].abs() < 1e-3 * CHART_LAST {
                                     (p, q) = (m, m);
                                 }
                                 break;
                             }
                         }
-                        reach = LAST;
+                        reach = CHART_LAST;
                     }
                     let at = if exact && low < high {
                         0.5 * (p[0] + q[0])
@@ -1538,7 +1523,7 @@ mod tests {
                 let from: Uv = std::array::from_fn(|i| a[i] + s * (b[i] - a[i]));
                 let to: Uv = std::array::from_fn(|i| b[i] + 0.05 * (b[i] - a[i]));
                 for exact in [false, true] {
-                    let one = charts[0].crossings_within(from, to, exact, CLEAR);
+                    let one = charts[0].crossings_within(from, to, exact, CHART_CLEAR);
                     let two = charts[1].crossings_within(from, to, exact, f64::INFINITY);
                     let told = |path: &Path| -> Vec<(u64, Side, Side)> {
                         let all = path.crossings.iter();

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::close::LEAST_TOLERANCE;
 use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, ChartedCurve, ChartedSurface, Circle, Cone, Curve as Shape,
@@ -19,10 +20,6 @@ use super::solid::{Solid, refuse};
 use super::write::Trace;
 use crate::Vec3;
 use crate::recognize::placement_reference;
-
-/// The least tolerance of a vertex or an edge, in millimetres. Exact is no tolerance,
-/// and no edge of a binary64 solid is known to be that.
-const LEAST: f64 = 1e-9;
 
 /// A solid with the boundaries a file has, and the path of each use on its face's
 /// surface, for the faces that have paths.
@@ -202,8 +199,16 @@ struct Reach {
 
 impl Reach {
     fn of(solid: &Solid, kept: bool, dec: &mut Decider) -> Result<Self, Refusal> {
-        let mut vertices: Vec<f64> = solid.vertices().iter().map(|v| v.tol.max(LEAST)).collect();
-        let mut edges: Vec<f64> = solid.edges().iter().map(|e| e.tol.max(LEAST)).collect();
+        let mut vertices: Vec<f64> = solid
+            .vertices()
+            .iter()
+            .map(|v| v.tol.max(LEAST_TOLERANCE))
+            .collect();
+        let mut edges: Vec<f64> = solid
+            .edges()
+            .iter()
+            .map(|e| e.tol.max(LEAST_TOLERANCE))
+            .collect();
         if kept {
             return Ok(Self { vertices, edges });
         }

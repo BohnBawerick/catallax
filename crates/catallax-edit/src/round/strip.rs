@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::close::{CROWDED, FIT_STRAY, ROLL_KEEPS, STRIP_NEXT, STRIP_SHORT, STRIP_SMOOTH};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::geom::{
@@ -20,16 +21,6 @@ use crate::geom::{
 };
 use crate::round::blend::Blend;
 use crate::solid::{Place, Read};
-
-/// How far a fitted strip may stray from its sections, in millimetres.
-pub(crate) const FIT: f64 = 2e-6;
-
-/// Two strips whose sections are no farther apart than this where they meet are
-/// one strip that goes on, in millimetres.
-pub(crate) const NEXT: f64 = 2e-5;
-
-/// Two directions that turn from each other by less than this go on smoothly.
-pub(crate) const SMOOTH: f64 = 2e-3;
 
 /// A face that carries one side of a strip.
 #[derive(Clone, Debug)]
@@ -267,15 +258,14 @@ pub(crate) fn settle(
 /// (Allgower and Georg, "Introduction to Numerical Continuation Methods",
 /// 2003, chapter 6).
 pub(crate) fn rolls_on([c, way]: [V; 2], [next, then]: [V; 2], radius: f64) -> bool {
-    const KEEPS: f64 = 0.7;
     let step = sub(next, c);
     let long = norm(step);
     // An edge may turn at a point by as much as counts for smooth. The plane
     // square to it turns with it, and the centre steps to and fro by no more than
     // this. No other ball lies as near.
-    dot(way, then) > KEEPS
-        && (long < 4.0 * SMOOTH * radius
-            || dot(step, way) > KEEPS * long && dot(step, then) > KEEPS * long)
+    dot(way, then) > ROLL_KEEPS
+        && (long < 4.0 * STRIP_SMOOTH * radius
+            || dot(step, way) > ROLL_KEEPS * long && dot(step, then) > ROLL_KEEPS * long)
 }
 
 /// An edge with the faces its strip rests on.
@@ -1289,7 +1279,7 @@ pub(crate) fn beyond(
         .find(|f| *f != face)?;
     let p = read.solid.edges()[edge].curve.point(near.t);
     let (a, b) = (read.normal(face, p), read.normal(next, p));
-    (dot(a, b) > 0.0 && norm(cross(a, b)) < SMOOTH).then_some(next)
+    (dot(a, b) > 0.0 && norm(cross(a, b)) < STRIP_SMOOTH).then_some(next)
 }
 
 /// A stretch of an edge whose strip rests on the same two faces.
@@ -1320,13 +1310,6 @@ enum EdgeRead {
     On(Vec<Kept>, Arc<Vec<Start>>, bool),
     Off(V),
 }
-
-/// A centre that goes less than this share of the edge's own way has sections
-/// that crowd together.
-const CROWDED: f64 = 0.25;
-
-/// A stretch shorter than this share of the ball's radius is short.
-const SHORT: f64 = 0.1;
 
 /// An edge in stretches, by the faces the contacts are on. An edge is read once,
 /// whoever asks and whichever of its faces is first.
@@ -1367,7 +1350,7 @@ pub(crate) fn stretches<'a>(side: &Side<'a>, dec: &mut Decider) -> Result<Rests<
             known: Arc::clone(&known),
             ..side.clone()
         };
-        let short = side.curve().length(range) < SHORT * side.blend.reach();
+        let short = side.curve().length(range) < STRIP_SHORT * side.blend.reach();
         Stretch {
             // A ball that changes keeps to the planes square to its edge.
             clear: !(round && (crowded || short)) || side.even(range) || side.law.is_some(),
@@ -1441,7 +1424,7 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
     // for the last digits. What is left between the two is no stretch. At an end
     // of the edge the next one starts at the border all the same, where the two
     // faces change over, and the strip beside it comes up to there.
-    let short = |range: [f64; 2]| e.curve.length(range) < NEXT;
+    let short = |range: [f64; 2]| e.curve.length(range) < STRIP_NEXT;
     let closed = e.ends[0] == e.ends[1];
     while out.len() > 1
         && let Some(k) = out.iter().position(|(_, range)| short(*range))
@@ -1618,7 +1601,7 @@ impl Strip {
                 } else {
                     fitted::<10>(side, range, dec)?
                 };
-                (surface, rails, 2.0 * FIT)
+                (surface, rails, 2.0 * FIT_STRAY)
             }
         };
         // Outward is away from the ball where the material is round it.
@@ -1804,7 +1787,7 @@ fn fitted<const N: usize>(
                     off = off.max((have[k] - want[k]).abs());
                 }
             }
-            if off > FIT {
+            if off > FIT_STRAY {
                 // No number of halves comes to a corner, so it is found.
                 let ends = [pair[0].t, pair[1].t];
                 let at = if turned { corner(ends) } else { None };

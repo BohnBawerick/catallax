@@ -1,12 +1,8 @@
 //! Curves and surfaces that no simpler kind holds, fitted once with cubics.
 
+use crate::close::{FIT_STRAY, FIT_TORN};
 use crate::geom::{Node, Patch, Spline, V, dist};
 
-/// How far a fitted curve or surface may stray, in millimetres.
-pub const FIT: f64 = 2e-6;
-/// The share of the last fit's error that halving its pieces leaves at most, unless the
-/// surface is torn.
-const TORN: f64 = 0.6;
 /// The most pieces of a fitted curve.
 const MOST: usize = 512;
 
@@ -41,7 +37,7 @@ pub fn curve(mut at: Vec<f64>, of: &mut dyn FnMut(f64) -> [V; 2]) -> Option<Spli
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
                 let t = pair[0] + s * (pair[1] - pair[0]);
                 let gap = dist(fit.at(t).0, of(t)[0]);
-                gap.is_nan() || gap > FIT
+                gap.is_nan() || gap > FIT_STRAY
             });
             if off {
                 more.push(0.5 * (pair[0] + pair[1]));
@@ -145,7 +141,7 @@ pub fn surface(
                     for (axis, uv) in [(0, [at(u, a), at(v, b - 1)]), (1, [at(u, a - 1), at(v, b)])]
                     {
                         let gap = dist(fit.at(uv).0, of(uv));
-                        split[axis][[i, j][axis]] |= gap.is_nan() || gap > 0.5 * FIT;
+                        split[axis][[i, j][axis]] |= gap.is_nan() || gap > 0.5 * FIT_STRAY;
                         most = most.max(gap);
                     }
                 }
@@ -156,7 +152,11 @@ pub fn surface(
         }
         // A cubic over half a piece is sixteen times closer, and even at a corner twice.
         // Where it is neither, the surface is torn and no fit gets there.
-        stuck = if most > TORN * before { stuck + 1 } else { 0 };
+        stuck = if most > FIT_TORN * before {
+            stuck + 1
+        } else {
+            0
+        };
         if stuck == 3 {
             return None;
         }
@@ -202,7 +202,7 @@ mod tests {
         let fit = surface([vec![0.0, 1.0], arcs], &mut flank).expect("a fit");
         assert!(fit.controls[0].len() > 3 * MOST);
         for uv in [[0.03, 0.07], [0.51, 40.4], [0.97, 79.9]] {
-            assert!(dist(fit.at(uv).0, flank(uv)) < FIT, "{uv:?}");
+            assert!(dist(fit.at(uv).0, flank(uv)) < FIT_STRAY, "{uv:?}");
         }
     }
 }

@@ -10,6 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::close::{
+    CONTACT, CORNER_LEAN, FIT_STRAY, JOIN, KNOWN_TO, ROUND_JOINT, SECTION_APART, STRIP_SLACK,
+};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::chart::{Chart, Side};
@@ -44,14 +47,6 @@ pub enum Kind {
     Intersect,
 }
 
-/// Two entities closer than this are one, on top of their own tolerances.
-pub const JOIN: f64 = 1e-6;
-
-/// Two things no farther apart than this over a stretch touch there. A
-/// curve that two faces share is kept where it is farther than this from
-/// their boundaries, so every stretch is either one contact or has its curve.
-pub(crate) const CONTACT: f64 = 2.0 * JOIN;
-
 /// The widest contact that one corner may stand for, on bodies of a size. Two
 /// faces that bend from each other by a radius `r` keep within a touch over a
 /// width of `sqrt(8 * r * CONTACT)`. Faces that agree over more than that for
@@ -59,14 +54,6 @@ pub(crate) const CONTACT: f64 = 2.0 * JOIN;
 fn widest_corner(size: f64) -> f64 {
     (8.0 * size * CONTACT).sqrt()
 }
-
-/// The least sine of the angle between two crossing edges that a corner of them
-/// takes in more for. Two that run along each other more than this meet over a
-/// stretch, and a corner as long as that would take in others.
-const LEAN: f64 = 0.5;
-
-/// How far a fitted curve may be off its two faces.
-pub(crate) const FIT: f64 = 2e-6;
 
 /// A piece of an edge, or of a curve two faces share.
 #[derive(Clone, Debug)]
@@ -183,7 +170,7 @@ impl<'a> Work<'a> {
                         .chain(s.faces().iter().map(|f| f.tol))
                         .fold(0.0, f64::max)
                 };
-                (loose(target) + loose(tool)).clamp(crate::meet::section::KNOWN_TO, CONTACT)
+                (loose(target) + loose(tool)).clamp(KNOWN_TO, CONTACT)
             },
             starts: [start, made],
             pieces: Vec::new(),
@@ -374,7 +361,7 @@ impl<'a> Work<'a> {
                         (Some(u), Some(w)) => norm(cross(u, w)),
                         _ => 1.0,
                     };
-                    let loose = edges[0].tol.max(edges[1].tol) / sine.max(LEAN);
+                    let loose = edges[0].tol.max(edges[1].tol) / sine.max(CORNER_LEAN);
                     self.crossed.push(([a, b], v, loose));
                 }
             }
@@ -517,7 +504,7 @@ impl<'a> Work<'a> {
                         .iter()
                         .any(|(key, w)| *key == [side, edge, face] && self.paving.stand(*w) == v)
                     && dist(self.paving.vertices[v].p, p)
-                        > 2.0 * crate::meet::section::APART + self.paving.vertices[v].tol;
+                        > 2.0 * SECTION_APART + self.paving.vertices[v].tol;
                 let within = if twice {
                     known.min(reach.max(CONTACT))
                 } else {
@@ -1107,7 +1094,7 @@ fn regions(
             }
             // Read every direction the same small way out from the vertex, and
             // farther out where two leave together: a fitted curve may be off by
-            // FIT, so curves that touch are told apart only where they have
+            // FIT_STRAY, so curves that touch are told apart only where they have
             // parted by more.
             let least = out
                 .iter()
@@ -1150,10 +1137,10 @@ fn regions(
                     }),
             );
             // Lines and conics are exact. A fitted curve leaves in its own true
-            // direction and may stray by FIT farther on, so it is told from its
+            // direction and may stray by FIT_STRAY farther on, so it is told from its
             // neighbour by a clear angle, or by a gap wider than it strays.
             let stray = |d: &Dart| match &*pieces[d.piece].curve {
-                Curve::Spline(_) => 2.0 * FIT,
+                Curve::Spline(_) => 2.0 * FIT_STRAY,
                 _ => 1e-12,
             };
             let parted = |share: f64| {
@@ -1741,10 +1728,6 @@ impl Cuts<'_> {
     }
 }
 
-/// How far off a face a strip's border may run where it goes on past a corner,
-/// in mm.
-const SLACK: f64 = crate::round::sheet::JOINT;
-
 /// Finds where two boundaries meet. `None` where their boxes do not.
 ///
 /// Where the second is an open sheet, it tells which pairs of faces share
@@ -2003,7 +1986,8 @@ fn cuts<'a>(
                     let surface = &target.faces()[face].surface;
                     let gap = row.iter().map(|q| surface.foot(*q, None).signed.abs());
                     let gap = gap.fold(0.0, f64::max);
-                    (gap <= SLACK && work.reads[0].place(face, row[4], JOIN + gap) == Place::In)
+                    (gap <= STRIP_SLACK
+                        && work.reads[0].place(face, row[4], JOIN + gap) == Place::In)
                         .then_some((gap, face))
                 })
                 .min_by(|x, y| x.0.total_cmp(&y.0));
@@ -2632,7 +2616,7 @@ fn crossed(
             let parts = uses.flat_map(|u| &cuts.parts[1][u.edge]);
             let loose = parts.map(|piece| cuts.work.pieces[*piece].tol);
             let border = Border {
-                wide: crate::round::sheet::JOINT.max(0.25 * sheet.reach),
+                wide: ROUND_JOINT.max(0.25 * sheet.reach),
                 give: 1e-4 + loose.fold(0.0, f64::max),
             };
             let met = meeting([own, strips], [a, b], Some(border), dec)?;
@@ -3032,7 +3016,7 @@ fn aside(curve: &Curve, surfaces: &[Arc<Surface>; 2], p: V) -> f64 {
         return 0.0;
     }
     let [m, n] = [0, 1].map(|side| surfaces[side].foot(p, None).normal);
-    2.0 * FIT / norm(crate::geom::cross(m, n)).max(1e-3)
+    2.0 * FIT_STRAY / norm(crate::geom::cross(m, n)).max(1e-3)
 }
 
 /// The corners among `both` that a curve two faces share passes, in the order
@@ -3507,7 +3491,7 @@ fn missed(
             let reach = JOIN + read.solid.edges()[edge].tol;
             let known = at.iter().any(|(t, v)| {
                 let v = &work.paving.vertices[*v];
-                dist(v.p, p) <= reach_of(v) + (reach + 2.0 * FIT) / sine.max(1e-3)
+                dist(v.p, p) <= reach_of(v) + (reach + 2.0 * FIT_STRAY) / sine.max(1e-3)
                     || one_contact(s, *t, turn, |range| {
                         along_edge(curve, range, read, edge, reach.max(CONTACT))
                     })

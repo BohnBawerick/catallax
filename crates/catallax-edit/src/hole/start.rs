@@ -11,6 +11,7 @@
 //! nothing stands in front of the face, a tool that goes on past the body
 //! makes the same cut, and that simpler tool is used.
 
+use crate::close::{HOLE_NEAR, HOLE_ON, HOLE_ROOM};
 use catallax_numbers::{Decider, Refusal};
 
 use std::sync::Arc;
@@ -21,17 +22,6 @@ use crate::geom::{
 };
 use crate::hole::drill::{self, DrillBand};
 use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, rays, refuse};
-
-/// Closer than this, in millimetres, a place is on a face.
-const ON: f64 = 1e-6;
-
-/// Faces this near one place, in millimetres, meet there: a place is written to
-/// three or four decimals.
-const NEAR: f64 = 1e-3;
-
-/// The least room, in millimetres, for a tool to start in the open: a height a
-/// face is bounded by may be higher than the face.
-const ROOM: f64 = 1e-3;
 
 /// How far the tool of a hole goes above its placement point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,7 +74,7 @@ impl Column {
     fn heights(&self, read: &Read, face: usize) -> Option<[f64; 2]> {
         let bounds = &read.boxes[face];
         let middle = mul(add(bounds.low, bounds.high), 0.5);
-        if self.aside(middle) > self.r + 0.5 * bounds.size() + ON {
+        if self.aside(middle) > self.r + 0.5 * bounds.size() + HOLE_ON {
             return None;
         }
         let mut range = [f64::INFINITY, f64::NEG_INFINITY];
@@ -97,7 +87,7 @@ impl Column {
                 let slope = (1.0 - lean * lean).max(0.0).sqrt();
                 let from = dot(sub(f.o, self.p), f.z);
                 if lean.abs() < 1e-9 {
-                    if from.abs() > self.r + ON {
+                    if from.abs() > self.r + HOLE_ON {
                         return None;
                     }
                 } else {
@@ -123,7 +113,7 @@ impl Column {
             }
             Surface::Cylinder { f, r } if dot(f.z, self.w).abs() > 1.0 - 1e-12 => {
                 let aside = self.aside(f.o);
-                if aside + self.r < r - ON || aside - self.r > r + ON {
+                if aside + self.r < r - HOLE_ON || aside - self.r > r + HOLE_ON {
                     return None;
                 }
             }
@@ -156,7 +146,7 @@ fn entered(read: &Read, face: usize, q: V, w: V) -> bool {
 
 fn reaches(read: &Read, face: usize, q: V) -> bool {
     let f = &read.solid.faces()[face];
-    f.surface.foot(q, None).signed.abs() <= NEAR + f.tol
+    f.surface.foot(q, None).signed.abs() <= HOLE_NEAR + f.tol
 }
 
 /// One start face from faces that may share a surface.
@@ -177,7 +167,7 @@ fn one(read: &Read, faces: &[usize], q: V) -> Start {
     };
     let together = faces.iter().all(|face| {
         side(*face).is_some_and(|(o, n)| {
-            dist(n, normal) < 1e-9 && dot(sub(o, point), normal).abs() <= 2.0 * ON
+            dist(n, normal) < 1e-9 && dot(sub(o, point), normal).abs() <= 2.0 * HOLE_ON
         })
     });
     if together {
@@ -214,9 +204,9 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
     // Where the axis runs along a wall, a line just inside it tells of the
     // material.
     let wall = (0..read.solid.faces().len()).find(|face| {
-        read.boxes[*face].grown(NEAR).holds(p)
-            && read.solid.faces()[*face].surface.foot(p, None).signed.abs() <= ON
-            && read.beside(*face, p, ON) != Place::Out
+        read.boxes[*face].grown(HOLE_NEAR).holds(p)
+            && read.solid.faces()[*face].surface.foot(p, None).signed.abs() <= HOLE_ON
+            && read.beside(*face, p, HOLE_ON) != Place::Out
             && dot(read.normal(*face, p), w).abs() <= 1e-6
     });
     let inner = wall.map_or(p, |face| along(p, read.normal(face, p), -1e-3 * r));
@@ -228,12 +218,12 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
             continue;
         }
         let surface = &read.solid.faces()[face].surface;
-        for hit in crate::meet::roots::crossings(&path, [-far, far], surface, ON, dec)? {
+        for hit in crate::meet::roots::crossings(&path, [-far, far], surface, HOLE_ON, dec)? {
             let at = path.point(hit.t);
             if !entered(read, face, at, w) {
                 continue;
             }
-            let inside = read.beside(face, at, NEAR) != Place::Out;
+            let inside = read.beside(face, at, HOLE_NEAR) != Place::Out;
             if inside || surrounds(read, face, at, column) {
                 let height = hit.t;
                 found.push((Crossing { height, at, face }, inside));
@@ -242,10 +232,10 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
     }
     read.charge(dec)?;
     found.sort_by(|a, b| a.0.height.abs().total_cmp(&b.0.height.abs()));
-    let near = |(crossing, _): &(Crossing, bool)| crossing.height.abs() <= NEAR;
+    let near = |(crossing, _): &(Crossing, bool)| crossing.height.abs() <= HOLE_NEAR;
     let held = !found.first().is_some_and(near) && read.contains(inner, dec)?;
     for (crossing, inside) in &found {
-        let starts = if crossing.height.abs() <= NEAR {
+        let starts = if crossing.height.abs() <= HOLE_NEAR {
             true
         } else if held {
             // Out of the material on the way back, and not into what comes
@@ -263,9 +253,9 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
         // sides of a groove do.
         let here: Vec<usize> = (0..read.solid.faces().len())
             .filter(|face| {
-                read.boxes[*face].grown(NEAR).holds(crossing.at)
+                read.boxes[*face].grown(HOLE_NEAR).holds(crossing.at)
                     && reaches(read, *face, crossing.at)
-                    && read.beside(*face, crossing.at, NEAR) != Place::Out
+                    && read.beside(*face, crossing.at, HOLE_NEAR) != Place::Out
                     && entered(read, *face, crossing.at, w)
             })
             .chain([crossing.face])
@@ -308,7 +298,7 @@ fn surrounds(read: &Read, face: usize, at: V, column: &Column) -> bool {
                         .foot(along(q, column.w, -foot.signed / lean), None)
                         .uv,
                 );
-                seen[k] = read.place(face, on, ON) != Place::Out;
+                seen[k] = read.place(face, on, HOLE_ON) != Place::Out;
             }
         }
     }
@@ -323,7 +313,7 @@ fn broken(read: &Read, p: V, up: V, height: f64, dec: &mut Decider) -> Result<bo
         if let Some(passes) = read.passes(from, up, 1e-9, dec)? {
             return Ok(passes
                 .first()
-                .is_some_and(|pass| pass.t < height - 2.0 * NEAR));
+                .is_some_and(|pass| pass.t < height - 2.0 * HOLE_NEAR));
         }
     }
     Ok(true)
@@ -355,7 +345,7 @@ fn rises_to(
 /// may stand in front of its start face's plane over the mouth: endless where
 /// nothing does.
 fn front_from(read: &Read, column: &Column, (point, normal): Side) -> f64 {
-    let front = |q: V| dot(sub(q, point), normal) > ON;
+    let front = |q: V| dot(sub(q, point), normal) > HOLE_ON;
     let ahead = |face: usize| {
         if read.solid.faces()[face].surface.plane_frame().is_some() {
             let mut uses = read.solid.faces()[face].loops.iter().flatten();
@@ -366,13 +356,13 @@ fn front_from(read: &Read, column: &Column, (point, normal): Side) -> f64 {
     };
     (0..read.solid.faces().len())
         .filter_map(|face| Some((face, column.heights(read, face)?)))
-        .filter(|(face, [_, high])| *high > ON && ahead(*face))
+        .filter(|(face, [_, high])| *high > HOLE_ON && ahead(*face))
         .fold(f64::INFINITY, |least, (_, [low, _])| least.min(low))
 }
 
 /// A height in the open space between two, where there is room for one.
 fn between(top: f64, front: f64) -> Option<HoleStart> {
-    (front - top > ROOM).then_some(HoleStart::Height(0.5 * (top + front)))
+    (front - top > HOLE_ROOM).then_some(HoleStart::Height(0.5 * (top + front)))
 }
 
 /// Where a hole of radius `r` starts when it is drilled from a point along a direction.
@@ -385,13 +375,13 @@ pub fn find(solid: &Solid, p: V, w: V, r: f64, dec: &mut Decider) -> Result<Hole
     };
     let read = Read::new(solid, dec)?;
     let column = Column { p, w, r };
-    let above = |face: usize| column.heights(&read, face).is_some_and(|h| h[1] > ON);
+    let above = |face: usize| column.heights(&read, face).is_some_and(|h| h[1] > HOLE_ON);
     if !(0..solid.faces().len()).any(above) {
         return Ok(HoleStart::Beyond);
     }
     match start_face(&read, &column, dec)? {
         Start::None => {
-            let low = |face: usize| column.heights(&read, face).filter(|h| h[1] > ON);
+            let low = |face: usize| column.heights(&read, face).filter(|h| h[1] > HOLE_ON);
             let front = (0..solid.faces().len())
                 .filter_map(low)
                 .fold(f64::INFINITY, |least, [low, _]| least.min(low));
@@ -467,7 +457,7 @@ fn in_front(
         for face in &piece {
             held.join(&over.boxes[*face]);
         }
-        if held.low[2] <= ON {
+        if held.low[2] <= HOLE_ON {
             top = top.max(held.high[2]);
             lip.extend(piece);
         } else {

@@ -11,14 +11,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::close::{ROUND_BRIEF, STRIP_NEXT, STRIP_SMOOTH};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::geom::{Curve, Node, Spline, V, along, dist, dot, mul, sub};
 use crate::round::blend::Blend;
 use crate::round::sheet::{Run, turn_at};
 use crate::round::strip::{
-    NEXT, Path, Rests, Section, Side, Start, Stretch, Support, Supports, beyond, rolls_on, settle,
-    spine, stretches,
+    Path, Rests, Section, Side, Start, Stretch, Support, Supports, beyond, rolls_on, settle, spine,
+    stretches,
 };
 
 /// One strip of a run.
@@ -151,9 +152,8 @@ fn rolled<'a>(
     dec: &mut Decider,
 ) -> Result<Vec<Item<'a>>, Refusal> {
     let count = run.links.len();
-    let turns = |a: usize, b: usize| {
-        turn_at(supports.read, &run.links[a], &run.links[b]) > crate::round::strip::SMOOTH
-    };
+    let turns =
+        |a: usize, b: usize| turn_at(supports.read, &run.links[a], &run.links[b]) > STRIP_SMOOTH;
     // Whether the item after one, round the end of a closed run, goes on from it.
     let len = items.len();
     let mut joined: Vec<bool> = (0..len)
@@ -355,10 +355,9 @@ impl<'a, 'r> Roll<'a, 'r> {
     /// beside it. `None` where it does not rest on them there, or where the part
     /// is no short one.
     fn again(&self, part: &Part, k: usize, on: &[Support; 2]) -> Option<Stand> {
-        const BRIEF: f64 = 1e-2;
         let at = &part[k];
         let long: f64 = part.windows(2).map(|w| dist(w[0].c, w[1].c)).sum();
-        if long > BRIEF * at.radius {
+        if long > ROUND_BRIEF * at.radius {
             return None;
         }
         let mut own = on.clone();
@@ -371,7 +370,7 @@ impl<'a, 'r> Roll<'a, 'r> {
             own[i].face == at.on[i].face
                 || (foot.signed.abs() - at.radius).abs() < 1e-7 && !own[i].own.at_border(foot.uv)
         });
-        (holds && dist(c, at.c) <= NEXT).then(|| Stand {
+        (holds && dist(c, at.c) <= STRIP_NEXT).then(|| Stand {
             c,
             way,
             q,
@@ -402,8 +401,8 @@ impl<'a, 'r> Roll<'a, 'r> {
             // that goes all the way round does not stop where it starts.
             let left = dot(sub(to.c, last.c), last.way);
             let there = left <= h
-                && (left > 0.0 || dist(to.c, last.c) <= NEXT)
-                && dist(to.c, along(last.c, last.way, left)) <= 0.5 * left + NEXT
+                && (left > 0.0 || dist(to.c, last.c) <= STRIP_NEXT)
+                && dist(to.c, along(last.c, last.way, left)) <= 0.5 * left + STRIP_NEXT
                 && dot(last.way, to.way) > 0.7
                 && (gone > 0.0 || dist(from.c, to.c) > 0.0);
             let step = if there { left.max(0.0) } else { h };
@@ -510,7 +509,7 @@ impl<'a, 'r> Roll<'a, 'r> {
                 });
             }
             // What lies between two borders that cross on the way is no strip.
-            if t < NEXT {
+            if t < STRIP_NEXT {
                 continue;
             }
             let on = part[0].on.clone();

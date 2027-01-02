@@ -5,20 +5,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::close::{FIT_STRAY, MARK_ACROSS, MARK_ON};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::face::unroll::fitted;
 use crate::geom::{Curve, Patch, Spline, Surface, V, add, dist, mul, norm, sub, unit};
-use crate::round::strip::FIT;
 use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
-
-/// How far the sheet stands out of the face, and into it.
-const ACROSS: f64 = 0.01;
-/// How near a face a point of the curve is to be on it: as near as the gaps
-/// that opening a file joins. A path is given in numbers as a person reads them
-/// off a part, which on a slanted face are a micrometre or so off it. The cut
-/// follows the path square onto the face, so the marks lie on the face.
-const ON: f64 = 0.01;
 
 /// The sheet that stands on a solid along the curves of a wire that lies on it, and
 /// the faces of the solid that it marks.
@@ -32,7 +24,7 @@ pub fn marks(
     let on = |p: V| {
         let near = (0..solid.faces().len()).filter_map(|f| {
             let off = solid.faces()[f].surface.foot(p, None).signed.abs();
-            (off <= ON && read.beside(f, p, ON) != Place::Out).then_some((f, off))
+            (off <= MARK_ON && read.beside(f, p, MARK_ON) != Place::Out).then_some((f, off))
         });
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(f, _)| f)
     };
@@ -62,7 +54,7 @@ pub fn marks(
             let of = |face: usize| solid.faces()[face].loops.iter().flatten();
             let shared = of(f).filter(|x| of(g).any(|y| y.edge == x.edge));
             let near = shared.map(|x| (x.edge, read.nearest_on(x.edge, p)));
-            let near = near.filter(|(_, near)| near.gap <= ON);
+            let near = near.filter(|(_, near)| near.gap <= MARK_ON);
             if let Some((edge, near)) = near.min_by(|a, b| a.1.gap.total_cmp(&b.1.gap)) {
                 turns.push((i, end, solid.edges()[edge].curve.point(near.t)));
             }
@@ -130,7 +122,7 @@ pub fn marks(
                 // typed, its end is a little short of the border or past it.
                 let short = |t: f64| {
                     let p = curve.point(t);
-                    stops(p) && matches!(read.beside(f, p, ON), Place::On(_))
+                    stops(p) && matches!(read.beside(f, p, MARK_ON), Place::On(_))
                 };
                 let a = match entered {
                     true => start - past(start),
@@ -191,7 +183,7 @@ fn stand(
         let p = curve.point(a + (b - a) * s);
         let normal = face.surface.foot(p, None).normal;
         let out = if face.same { normal } else { mul(normal, -1.0) };
-        let (low, high) = (sub(p, mul(out, ACROSS)), add(p, mul(out, ACROSS)));
+        let (low, high) = (sub(p, mul(out, MARK_ACROSS)), add(p, mul(out, MARK_ACROSS)));
         [low[0], low[1], low[2], high[0], high[1], high[2]]
     };
     let fit = fitted(&both, dec)?;
@@ -199,7 +191,10 @@ fn stand(
     let mut vertex = |p: V| {
         let found = sheet.vertices().iter().position(|v| dist(v.p, p) < 1e-7);
         found.unwrap_or_else(|| {
-            sheet.vertices_mut().push(Vertex { p, tol: 2.0 * FIT });
+            sheet.vertices_mut().push(Vertex {
+                p,
+                tol: 2.0 * FIT_STRAY,
+            });
             sheet.vertices().len() - 1
         })
     };
@@ -223,7 +218,7 @@ fn stand(
             })),
             range: [0.0, 1.0],
             ends: [corners[0][side], corners[1][side]],
-            tol: 2.0 * FIT,
+            tol: 2.0 * FIT_STRAY,
         });
     }
     // The line across at an end, which the piece before may have made.
@@ -238,7 +233,7 @@ fn stand(
             curve: Arc::new(Curve::Line { o: p, d: way }),
             range: [0.0, dist(p, q)],
             ends,
-            tol: 2.0 * FIT,
+            tol: 2.0 * FIT_STRAY,
         });
         Ok(sheet.edges().len() - 1)
     };
@@ -265,7 +260,7 @@ fn stand(
         ]],
         points: Vec::new(),
         origins: Vec::new(),
-        tol: 2.0 * FIT,
+        tol: 2.0 * FIT_STRAY,
         moved: 0.0,
         body: 0,
     });

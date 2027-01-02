@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
-use crate::close::ONE_POINT;
+use crate::close::{JOIN, ONE_POINT};
 use crate::geom::{Curve, Surface, dist, norm};
 use crate::meet::roots::bisect;
 use crate::solid::{Edge, Solid, Use, Vertex};
@@ -193,14 +193,14 @@ pub fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal
                         // An edge that ends on the border needs no cut.
                         let p = e.curve.point(t);
                         let ends = e.ends.map(|v| &solid.vertices()[v]);
-                        if ends.iter().any(|v| dist(v.p, p) <= ONE_PLACE) {
+                        if ends.iter().any(|v| dist(v.p, p) <= JOIN) {
                             continue;
                         }
                         // What is past the border and all within the corner is no piece
                         // of its own, and may not stay past it either: no path in the
                         // parameters of the face goes over the border. The edge ends there.
                         let within = |k: usize| {
-                            let loose = ONE_PLACE + ends[k].tol.max(e.tol);
+                            let loose = JOIN + ends[k].tol.max(e.tol);
                             let rest = [t.min(e.range[k]), t.max(e.range[k])];
                             let mut rest = e.curve.samples(rest).into_iter();
                             rest.all(|t| dist(e.curve.point(t), ends[k].p) <= loose)
@@ -230,9 +230,6 @@ pub fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal
     Ok(parents)
 }
 
-/// How near two places are one, in millimetres.
-const ONE_PLACE: f64 = 1e-6;
-
 /// Moves one end of an edge to another parameter. One that is a whole turn of a closed
 /// curve starts where it ends, so both of its ends move, and a spline is stated from there.
 fn end_at(edge: &mut Edge, end: usize, t: f64) {
@@ -242,7 +239,7 @@ fn end_at(edge: &mut Edge, end: usize, t: f64) {
     if edge.ends[0] != edge.ends[1] {
         return;
     }
-    let same = |a: f64, b: f64| dist(edge.curve.point(a), edge.curve.point(b)) <= ONE_PLACE;
+    let same = |a: f64, b: f64| dist(edge.curve.point(a), edge.curve.point(b)) <= JOIN;
     let Curve::Spline(curve) = &*edge.curve else {
         if same(t, edge.range[1 - end] + by) {
             edge.range[1 - end] += by;

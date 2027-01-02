@@ -11,6 +11,7 @@
 
 use std::ops::ControlFlow;
 
+use crate::close::{CONTACT, CUT_BESIDE, FIT_STRAY, JOIN};
 use catallax_numbers::scoped_offered;
 
 use super::*;
@@ -28,17 +29,13 @@ pub(crate) struct Known {
 }
 
 impl Known {
-    /// How near a place is to where two faces go on into each other to be of
-    /// that, in mm: twice what two faces may part by at a smooth edge.
-    const BESIDE: f64 = 1e-2;
-
     /// Whether a point is where the two go on into each other.
     pub fn joins(&self, read: &Read<'_>, p: V) -> bool {
-        self.corners.iter().any(|q| dist(*q, p) <= Self::BESIDE)
+        self.corners.iter().any(|q| dist(*q, p) <= CUT_BESIDE)
             || self.edges.iter().any(|edge| {
                 let chords = &read.chords[*edge];
-                chords.bounds.grown(Self::BESIDE).holds(p)
-                    && read.nearest_on(*edge, p).gap <= Self::BESIDE
+                chords.bounds.grown(CUT_BESIDE).holds(p)
+                    && read.nearest_on(*edge, p).gap <= CUT_BESIDE
             })
     }
 
@@ -880,7 +877,7 @@ fn on_curve(net: &Net<'_>, shares: &Shares) -> Vec<(f64, usize)> {
         if !shares
             .chords
             .bounds
-            .grown(loose + 4.0 * FIT / 1e-3)
+            .grown(loose + 4.0 * FIT_STRAY / 1e-3)
             .holds(v.p)
         {
             continue;

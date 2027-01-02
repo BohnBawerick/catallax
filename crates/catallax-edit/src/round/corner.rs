@@ -9,10 +9,10 @@
 //! weighted by the fourth power of how far the other two surfaces there lie
 //! along that touch's axis. It is fitted by a spline and checked against this.
 
+use crate::close::FIT_STRAY;
 use catallax_shapes::binary64::{Axis, Knot, Row};
 
 use crate::geom::{Patch, Surface, V, add, dot, mul};
-use crate::round::strip::FIT;
 
 const DEGREE: usize = 5;
 
@@ -275,11 +275,11 @@ pub(crate) fn square(centre: V, axes: [V; 3], radius: f64, fullness: f64) -> Opt
         let holds = (0..3).all(|axis| {
             (0..=397).all(|i| {
                 let p = section(l, axis, f64::from(i) / 397.0);
-                radius * (value(flat(p)) - dot(n, p)).abs() <= FIT
+                radius * (value(flat(p)) - dot(n, p)).abs() <= FIT_STRAY
             })
         }) && samples
             .iter()
-            .all(|(at, h, _)| radius * (value(*at) - h).abs() <= 500.0 * FIT);
+            .all(|(at, h, _)| radius * (value(*at) - h).abs() <= 500.0 * FIT_STRAY);
         if !holds {
             continue;
         }
@@ -325,7 +325,11 @@ mod tests {
                 for i in 0..=50 {
                     let p = mul(section(step(fullness), axis, f64::from(i) / 50.0), 2.0);
                     let foot = surface.foot(p, None);
-                    assert!(foot.signed.abs() < 2.0 * FIT, "{fullness}: {}", foot.signed);
+                    assert!(
+                        foot.signed.abs() < 2.0 * FIT_STRAY,
+                        "{fullness}: {}",
+                        foot.signed
+                    );
                 }
             }
         }

@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+use super::close::{BESIDE_AXIS, FIT_STRAY, FOLLOWED, ROUND_END};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_recipe::Origin;
 use catallax_shapes as shapes;
@@ -119,9 +120,6 @@ fn curve_of(form: &CurveForm) -> Option<Taken<Curve>> {
         }
     }))
 }
-
-/// How well the numbers of an edge have to say where it runs.
-const FOLLOWED: f64 = 1e-9;
 
 /// The part of a circle or an ellipse that an exact edge runs over, where its
 /// centre and axes are too large to follow it from there: a line where it is
@@ -1238,7 +1236,7 @@ fn as_marked(
                     points,
                     origins: origin(*id),
                     tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
-                        + if *fit { fitted::FIT } else { 0.0 },
+                        + if *fit { FIT_STRAY } else { 0.0 },
                     moved: model.face_moved(*id).map_or(0.0, Rational::to_f64_nearest),
                     body: model.face_part(*id) as usize,
                 });
@@ -1282,13 +1280,6 @@ fn outline(
     }
     Some(out)
 }
-
-/// How far beside its axis a turned line can end and still be meant to end on it, in
-/// shares of the size of the solid.
-const BESIDE_AXIS: f64 = 1e-3;
-/// How many times further than that an edge of the face goes, if it does not run round
-/// the end.
-const ROUND_END: f64 = 4.0;
 
 /// Ends each turned line on its axis where it misses that by a hair, the face goes there
 /// and no edge of it runs round the end.
@@ -1709,7 +1700,7 @@ mod tests {
                 for uv in [[0.02, 0.01], [0.41, 0.37], [0.77, 0.6], [0.93, 0.98]] {
                     let p = form.point(uv);
                     let off = taken.shape.foot(p, None).signed;
-                    assert!(off.abs() < fitted::FIT, "{by} {uv:?}: {off:e}");
+                    assert!(off.abs() < FIT_STRAY, "{by} {uv:?}: {off:e}");
                 }
             }
         }

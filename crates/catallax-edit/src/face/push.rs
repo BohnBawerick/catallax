@@ -27,18 +27,19 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::close::{NEAR_AXIS, PUSH_SLIDE, PUSH_SMOOTH, ROUND_JOINT};
 use catallax_numbers::{Decider, Refusal, current_operation_work};
 use catallax_recipe::{EdgeName, Origin, Role, StepId};
 
 use crate::cut::boolean::{Glued, Laid, Sheet, glue, touching};
 use crate::geom::{
-    Curve, Frame, Map, NEAR_AXIS, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist,
-    dot, mul, norm, sub, unit,
+    Curve, Frame, Map, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul,
+    norm, sub, unit,
 };
 use crate::meet::roots::crossings;
 use crate::meet::section::{between, has_closed_form, sections};
 use crate::round::blend::{join_walls, wall_of};
-use crate::round::sheet::{JOINT, shared, slide, unite};
+use crate::round::sheet::{shared, slide, unite};
 use crate::solid::{Edge, Face, Pass, Place, Read, Solid, Use, Vertex, refuse};
 
 /// Refusal code of a move that has no result.
@@ -46,16 +47,6 @@ pub const CODE: &str = "direct.move-face";
 
 /// What is said of a face that its sides have closed over.
 const CLOSED: &str = "the faces round it close over it and nothing of it is left";
-
-/// Two faces whose normals differ by less than this at an edge go on into each
-/// other there: the sine of the angle.
-const SMOOTH: f64 = 4e-3;
-
-/// How many times farther than the move a rounding may slide along what it
-/// rests on: the two sides meet at six degrees then. A very large arc that
-/// goes on from the face at less is no rounding of it, and the face would leave
-/// its place sideways.
-const SLIDE: f64 = 10.0;
 
 fn at(p: V) -> String {
     format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
@@ -215,7 +206,7 @@ fn rise(surface: &Surface, from: V, up: V, to: f64, wide: f64) -> (V, Option<End
         let foot = surface.foot(p, None);
         let along_it = sub(up, mul(foot.normal, dot(foot.normal, up)));
         let slope = norm(along_it);
-        let end = if slope < SMOOTH {
+        let end = if slope < PUSH_SMOOTH {
             End::Level
         } else {
             End::Border
@@ -285,7 +276,7 @@ fn centre(surface: &Surface, p: V) -> Option<V> {
 fn touch_centre(surface: &Surface, on: &Surface, p: V) -> Option<V> {
     let c = centre(surface, p)?;
     // A file's two faces are off tangent there by up to a degree.
-    let off = 5.0 * SMOOTH * dist(c, p) + 1e-6;
+    let off = 5.0 * PUSH_SMOOTH * dist(c, p) + 1e-6;
     (dist(on.point(on.foot(c, None).uv), p) <= off).then_some(c)
 }
 
@@ -499,9 +490,9 @@ impl<'a> Move<'a> {
         // tangent to what its writer took for that, up to a degree or so.
         let round = !(flat(a) && flat(b));
         let least = if round && self.as_taken != Way::Creased {
-            5.0 * SMOOTH
+            5.0 * PUSH_SMOOTH
         } else {
-            SMOOTH
+            PUSH_SMOOTH
         };
         let mut seen = [0usize; 3];
         let mut most = 0.0f64;
@@ -513,7 +504,7 @@ impl<'a> Move<'a> {
             let (m, k) = (self.read.normal(a, p), self.read.normal(b, p));
             let rise = dot(cross(way, k), m);
             most = most.max(rise.abs());
-            if round && (SMOOTH..25.0 * SMOOTH).contains(&rise.abs()) {
+            if round && (PUSH_SMOOTH..25.0 * PUSH_SMOOTH).contains(&rise.abs()) {
                 self.asked.set(true);
             }
             if rise.abs() >= least {
@@ -530,7 +521,7 @@ impl<'a> Move<'a> {
             [some, more, 0] if more > some => Some(Contact::Hollow),
             [some, 0, more] if more > some => Some(Contact::Sharp),
             // To one side and the other of tangent, and never far.
-            _ if round && self.as_taken != Way::Creased && most < 25.0 * SMOOTH => {
+            _ if round && self.as_taken != Way::Creased && most < 25.0 * PUSH_SMOOTH => {
                 Some(Contact::Smooth)
             }
             _ => None,
@@ -620,7 +611,7 @@ impl<'a> Move<'a> {
                 }
                 let rests = !rest.is_empty();
                 let own = self.rolled(face, &rest);
-                match own.filter(|own| rests && norm(*own) < SLIDE * self.by.abs()) {
+                match own.filter(|own| rests && norm(*own) < PUSH_SLIDE * self.by.abs()) {
                     Some(own) => {
                         moves.insert(face, own);
                     }
@@ -1093,7 +1084,7 @@ impl<'a> Move<'a> {
 
     /// How loose an imported edge or corner may be and still be followed.
     fn give(&self) -> f64 {
-        JOINT + 4.0 * self.read.solid.tolerance()
+        ROUND_JOINT + 4.0 * self.read.solid.tolerance()
     }
 
     /// How far a corner may go in all.
@@ -1775,7 +1766,7 @@ impl Move<'_> {
                 let contact = self.contact(u.edge, u.forward, face, other);
                 let give = match contact {
                     // Two faces that go on into each other do so to a degree.
-                    Some(Contact::Smooth) => 5.0 * SMOOTH,
+                    Some(Contact::Smooth) => 5.0 * PUSH_SMOOTH,
                     Some(own) if own == falls => 1e-3,
                     _ => continue,
                 };
@@ -2571,7 +2562,7 @@ impl Build<'_, '_> {
             place.take(*p);
         }
         let place = place.grown(0.5 * place.size() + 1e-3);
-        let level = norm(cross(a.foot(q, None).normal, b.foot(q, None).normal)) < SMOOTH;
+        let level = norm(cross(a.foot(q, None).normal, b.foot(q, None).normal)) < PUSH_SMOOTH;
         let mut found = None;
         if !level && dist(p, q) > 1e-5 {
             if has_closed_form(&a, &b, &place) {
@@ -2843,7 +2834,7 @@ impl Build<'_, '_> {
             let rail = &ring.rails[i];
             let q = rail.path[rail.path.len() - 1].1;
             let [m, n] = [surface, &self.of.next_to(&other)].map(|s| s.foot(q, None).normal);
-            let level = norm(cross(m, n)) < 20.0 * SMOOTH;
+            let level = norm(cross(m, n)) < 20.0 * PUSH_SMOOTH;
             let cut = other.beside == Beside::Cut;
             // Where the face that is carried on already goes up beside the face
             // that cuts, the strip ends on its border.
@@ -3326,7 +3317,7 @@ fn came(own: &Move<'_>, read: &Read<'_>, dec: &mut Decider) -> Result<Came, Refu
     let faces = read.solid.faces();
     let level = (0..faces.len()).any(|f| {
         faces[f].surface.plane_frame().is_some_and(|new| {
-            (dot(sub(new.o, frame.o), own.n) - own.by).abs() <= JOINT
+            (dot(sub(new.o, frame.o), own.n) - own.by).abs() <= ROUND_JOINT
                 && dot(read.normal(f, new.o), own.n) > 1.0 - 1e-9
         })
     });
@@ -3380,7 +3371,7 @@ fn judge(own: &Move<'_>, after: &Read<'_>, dec: &mut Decider) -> Result<Came, Re
     let [low, high] = own.heights();
     let within = |x: V| {
         let h = dot(sub(x, start), own.n);
-        h >= low - JOINT && h <= high + JOINT
+        h >= low - ROUND_JOINT && h <= high + ROUND_JOINT
     };
     if let Some(p) = own.ledge(after, dec)? {
         return Err(stop(format!("it would take the face at {} with it", at(p))));

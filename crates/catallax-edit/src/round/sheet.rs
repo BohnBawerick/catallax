@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::close::{FIT_STRAY, MITRE_ONE, ROUND_JOINT, SHEET_CLOSE, SHEET_LEVEL, STRIP_NEXT};
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeName, Origin, Role, StepId};
 
@@ -23,20 +24,8 @@ use crate::meet::section::{between, has_closed_form, sections};
 use crate::round::blend::Blend;
 use crate::round::corner;
 use crate::round::roll::{Halt, Piece, Pieces, pieces};
-use crate::round::strip::{FIT, Lost, NEXT, Section, Side, Strip, Support, Supports, solve, spine};
+use crate::round::strip::{Lost, Section, Side, Strip, Support, Supports, solve, spine};
 use crate::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
-
-/// How far two strips that go on smoothly may miss each other where they meet,
-/// in millimetres: half of what an imported edge may stray. The gap is stored.
-pub(crate) const JOINT: f64 = 5e-3;
-
-/// Two places no farther apart than this differ by their last digits, in
-/// millimetres.
-const LEVEL: f64 = 1e-8;
-
-/// Two corners of a mitre no farther apart than this are one, in millimetres.
-/// The gap is stored.
-const STEP: f64 = 1e-3;
 
 /// An edge of a run, with its faces to the left and the right of the way the
 /// run goes, and whether that way is the edge's own.
@@ -479,7 +468,7 @@ impl Builder<'_> {
             between(&a, &b, [p, q], mid(p, q), dec)?.map(|s| (s.curve, s.range))
         }
         .ok_or_else(lost)?;
-        Ok(self.edge(Arc::new(curve), range, [from, to], 2.0 * FIT))
+        Ok(self.edge(Arc::new(curve), range, [from, to], 2.0 * FIT_STRAY))
     }
 
     /// Ends a strip on the walls at the end of a run.
@@ -556,7 +545,7 @@ impl Builder<'_> {
             let near = strip.surface.point(foot.uv);
             let (curve, range, turned) = cap_on(&strip.surface, &surface, at, near, &kind, dec)?;
             let range = if turned { [range[1], range[0]] } else { range };
-            let cap = self.edge(Arc::new(curve), range, ends, 2.0 * FIT);
+            let cap = self.edge(Arc::new(curve), range, ends, 2.0 * FIT_STRAY);
             end.path.push(cap);
             let back = Use {
                 edge: lines[j + 1].edge,
@@ -602,7 +591,7 @@ impl Builder<'_> {
         matches!(self.blend, Blend::Round(_))
             && (0..2).all(|i| {
                 let q = [a.q[i], b.q[i]];
-                if dist(q[0], q[1]) <= NEXT {
+                if dist(q[0], q[1]) <= STRIP_NEXT {
                     return true;
                 }
                 let on = own.map(|piece| &piece.side.on[i]);
@@ -616,7 +605,7 @@ impl Builder<'_> {
                     on.iter()
                         .map(|on| on.own.foot(x, None).signed.abs())
                         .fold(f64::MAX, f64::min)
-                        <= 0.5 * JOINT
+                        <= 0.5 * ROUND_JOINT
                 })
             })
     }
@@ -665,7 +654,7 @@ impl Builder<'_> {
         for side in 0..2 {
             let q = [0, 1].map(|n: usize| strip[n].rails[side].point(t[n]));
             let gap = dist(q[0], q[1]);
-            if gap <= NEXT {
+            if gap <= STRIP_NEXT {
                 let made = self.vertex(q[0], 1.1 * gap);
                 feet[side] = made;
                 for n in 0..2 {
@@ -694,10 +683,10 @@ impl Builder<'_> {
                     return Ok(None);
                 };
                 let far = off(&curve, range, &[&on[n].own, &strip[n].surface]);
-                if far > JOINT {
+                if far > ROUND_JOINT {
                     return Ok(None);
                 }
-                let way = self.edge(Arc::new(curve), range, [from, foot], far + 2.0 * FIT);
+                let way = self.edge(Arc::new(curve), range, [from, foot], far + 2.0 * FIT_STRAY);
                 self.on.insert(way.edge);
                 ways[n][side] = Some(way);
             }
@@ -707,10 +696,10 @@ impl Builder<'_> {
             return Ok(None);
         };
         let far = off(&curve, range, &[&strip[0].surface, &strip[1].surface]);
-        if far > JOINT {
+        if far > ROUND_JOINT {
             return Ok(None);
         }
-        let across = self.edge(Arc::new(curve), range, feet, far + 2.0 * FIT);
+        let across = self.edge(Arc::new(curve), range, feet, far + 2.0 * FIT_STRAY);
         for n in 0..2 {
             let [first, second] = ways[n];
             ends[n].path.extend(first);
@@ -773,7 +762,7 @@ impl Builder<'_> {
                 at[n] = found;
             }
             let q = [0, 1].map(|n: usize| rails[n].point(at[n]));
-            if dist(q[0], q[1]) <= STEP {
+            if dist(q[0], q[1]) <= MITRE_ONE {
                 let made = self.vertex(mid(q[0], q[1]), 0.6 * dist(q[0], q[1]));
                 joints[side] = made;
                 for n in 0..2 {
@@ -801,7 +790,7 @@ impl Builder<'_> {
             let Some(cut) = pulled(&strip[deep].surface, &on[high].surface, [q[deep], x]) else {
                 return Ok(None);
             };
-            let cut = self.edge(Arc::new(cut), [0.0, 1.0], [low, made], 4.0 * FIT);
+            let cut = self.edge(Arc::new(cut), [0.0, 1.0], [low, made], 4.0 * FIT_STRAY);
             self.on.insert(cut.edge);
             ways[deep][side].push(cut);
             // Where the faces open towards the strips, the other's face goes on
@@ -827,7 +816,7 @@ impl Builder<'_> {
                     else {
                         return Ok(None);
                     };
-                    self.edge(Arc::new(curve), [0.0, 1.0], [low, top], 4.0 * FIT)
+                    self.edge(Arc::new(curve), [0.0, 1.0], [low, top], 4.0 * FIT_STRAY)
                 };
                 self.on.insert(along.edge);
                 let n = [i, j][high];
@@ -907,8 +896,6 @@ fn shared_edge(
     ends: [V; 2],
     dec: &mut Decider,
 ) -> Result<Option<(Curve, [f64; 2], f64)>, Refusal> {
-    // What a fitted curve strays by.
-    const CLOSE: f64 = 4.0 * FIT;
     let side = &own[0].side;
     // Next to a rail the curve may be a little past either strip's own.
     let wide: [Arc<Surface>; 2] = std::array::from_fn(|n| match &*strip[n].surface {
@@ -932,12 +919,12 @@ fn shared_edge(
         (off(p) < 1e-5).then_some(p)
     };
     // A joint may stand for two corners a little apart. The curve ends on it.
-    let near_joints = |p: V, q: V| dist(p, ends[0]).max(dist(q, ends[1])) <= 2.0 * STEP;
+    let near_joints = |p: V, q: V| dist(p, ends[0]).max(dist(q, ends[1])) <= 2.0 * MITRE_ONE;
     if let (Some(p), Some(q)) = (at(0.0), at(1.0))
         && near_joints(p, q)
         && let Some(curve) = fit([p, q], &at, &off)
     {
-        return Ok(Some((curve, [0.0, 1.0], CLOSE)));
+        return Ok(Some((curve, [0.0, 1.0], SHEET_CLOSE)));
     }
     // Strips that are nearly level with each other cross far off, or nowhere,
     // and yet keep close where they meet. Then both end on a curve across the
@@ -959,9 +946,13 @@ fn shared_edge(
     };
     let level = across();
     if let Some((curve, most)) = &level
-        && *most <= STEP
+        && *most <= MITRE_ONE
     {
-        return Ok(Some((curve.clone(), [0.0, 1.0], CLOSE.max(1.1 * most))));
+        return Ok(Some((
+            curve.clone(),
+            [0.0, 1.0],
+            SHEET_CLOSE.max(1.1 * most),
+        )));
     }
     // Where the two leave a rail nearly level with each other, steps to the
     // nearest point on both wander. The search for shared curves follows them
@@ -979,13 +970,13 @@ fn shared_edge(
             let middle = 0.5 * (s.range[0] + s.range[1]);
             let [x, y] = ends.map(|p| s.curve.project(p, middle));
             if near_joints(s.curve.point(x), s.curve.point(y)) && (x - y).abs() > 1e-9 {
-                return Ok(Some((s.curve, [x, y], CLOSE)));
+                return Ok(Some((s.curve, [x, y], SHEET_CLOSE)));
             }
         }
     }
     Ok(level
-        .filter(|(_, most)| *most <= JOINT)
-        .map(|(curve, most)| (curve, [0.0, 1.0], CLOSE.max(1.1 * most))))
+        .filter(|(_, most)| *most <= ROUND_JOINT)
+        .map(|(curve, most)| (curve, [0.0, 1.0], SHEET_CLOSE.max(1.1 * most))))
 }
 
 /// A cubic from one point to another through the points that a share of the way
@@ -1021,7 +1012,7 @@ fn fit(ends: [V; 2], at: &dyn Fn(f64) -> Option<V>, off: &dyn Fn(V) -> f64) -> O
         for pair in nodes.windows(2) {
             more.push(pair[0]);
             let middle = 0.5 * (pair[0].t + pair[1].t);
-            if off(fit.at(middle).0) > 2.0 * FIT {
+            if off(fit.at(middle).0) > 2.0 * FIT_STRAY {
                 more.push(node(middle)?);
                 grown = true;
             }
@@ -1187,7 +1178,7 @@ impl Ball {
                 curve: Arc::new(curve),
                 range,
                 ends,
-                tol: 2.0 * FIT,
+                tol: 2.0 * FIT_STRAY,
             });
             row.push(Use {
                 edge: i,
@@ -1443,7 +1434,7 @@ impl<'a> Builder<'a> {
             // The next link of a closed run after its last is its first.
             let [from, to] = [n, m].map(|n: usize| pieces[n].link);
             let beside = from == to || (from + 1) % links.len() == to;
-            if beside && gap <= NEXT {
+            if beside && gap <= STRIP_NEXT {
                 // Where one of the two starts at the border that its contact goes
                 // over, the other comes up to there, however little that is.
                 let cut = |n: usize, k: usize| {
@@ -1456,9 +1447,9 @@ impl<'a> Builder<'a> {
                     (true, false) => Some((m, k[1], a.c)),
                     _ => None,
                 };
-                if let Some((n, k, c)) = moved.filter(|_| gap > LEVEL)
+                if let Some((n, k, c)) = moved.filter(|_| gap > SHEET_LEVEL)
                     && let Some((t, s)) = pieces[n].side.about(c, pieces[n].range[k])
-                    && dist(s.c, c) <= LEVEL
+                    && dist(s.c, c) <= SHEET_LEVEL
                 {
                     pieces[n].range[k] = t;
                 }
@@ -1470,7 +1461,7 @@ impl<'a> Builder<'a> {
             // one centre.
             if beside
                 && let Some((t, b)) = pieces[m].side.about(a.c, pieces[m].range[k[1]])
-                && (0..2).all(|i| dist(a.q[i], b.q[i]) <= NEXT)
+                && (0..2).all(|i| dist(a.q[i], b.q[i]) <= STRIP_NEXT)
                 && (t - pieces[m].range[1 - k[1]])
                     * (pieces[m].range[k[1]] - pieces[m].range[1 - k[1]])
                     > 0.0
@@ -1483,8 +1474,8 @@ impl<'a> Builder<'a> {
                 |(n, k): (usize, usize)| norm(spine(pieces[n].side.curve(), pieces[n].range[k]).1);
             // One ball that touches a face at two places rests on both. Two that
             // are near enough for one corner are one.
-            if gap > JOINT
-                && dist(a.c, b.c) <= NEXT
+            if gap > ROUND_JOINT
+                && dist(a.c, b.c) <= STRIP_NEXT
                 && make.rests([&pieces[n], &pieces[m]], [&a, &b])
             {
                 for (n, k) in ends {
@@ -1663,12 +1654,12 @@ impl<'a> Builder<'a> {
                     } else {
                         gaps[1]
                     };
-                    if gap > JOINT {
+                    if gap > ROUND_JOINT {
                         let c = [(n, k[0]), (m, k[1])]
                             .map(|(n, k)| pieces[n].side.section(pieces[n].range[k]))
                             .map(|s| s.map_or([f64::MAX; 3], |s| s.c));
                         let round = matches!(blend, Blend::Round(_));
-                        let why = if round && dist(c[0], c[1]) <= JOINT {
+                        let why = if round && dist(c[0], c[1]) <= ROUND_JOINT {
                             "the ball there rests on two places of a face at once, with too \
                              much of the face between them"
                         } else {
@@ -2096,7 +2087,7 @@ impl Builder<'_> {
                 let Some(curve) = pulled(&surfaces[j], &surfaces[j + 1], [p, q]) else {
                     return Ok(None);
                 };
-                let down = self.edge(Arc::new(curve), [0.0, 1.0], [at, made], 4.0 * FIT);
+                let down = self.edge(Arc::new(curve), [0.0, 1.0], [at, made], 4.0 * FIT_STRAY);
                 (made, Some(down))
             } else if let Some(flat) = &flat {
                 let (Some(x), Some(q)) = (
@@ -2112,10 +2103,10 @@ impl Builder<'_> {
                 ) else {
                     return Ok(None);
                 };
-                let on = self.edge(Arc::new(on), [0.0, 1.0], [at, out], 4.0 * FIT);
+                let on = self.edge(Arc::new(on), [0.0, 1.0], [at, out], 4.0 * FIT_STRAY);
                 self.on.insert(on.edge);
                 row.push(on);
-                let down = self.edge(Arc::new(down), [0.0, 1.0], [out, made], 4.0 * FIT);
+                let down = self.edge(Arc::new(down), [0.0, 1.0], [out, made], 4.0 * FIT_STRAY);
                 tip = made;
                 (made, Some(down))
             } else {
@@ -2142,7 +2133,7 @@ impl Builder<'_> {
             let (curve, range, turned) =
                 cap_on(&strip.surface, &surfaces[j], [p, q], near, &kind, dec)?;
             let range = if turned { [range[1], range[0]] } else { range };
-            let cap = self.edge(Arc::new(curve), range, [low, bottom], 4.0 * FIT);
+            let cap = self.edge(Arc::new(curve), range, [low, bottom], 4.0 * FIT_STRAY);
             path.push(cap);
             row.extend(side_line);
             row.push(back(cap));
@@ -2176,7 +2167,7 @@ impl Builder<'_> {
             } else {
                 ([a, t], [ends[0], tip])
             };
-            end.path = vec![self.edge(Arc::clone(&e.curve), range, ends, 4.0 * FIT)];
+            end.path = vec![self.edge(Arc::clone(&e.curve), range, ends, 4.0 * FIT_STRAY)];
             end.at[side].1 = tip;
         }
         Ok(Some((path, tip)))
@@ -2193,7 +2184,7 @@ impl Builder<'_> {
         let ends = q.map(|q| self.vertex(q, 0.0));
         let (curve, range) =
             square(&section, q, &kind).ok_or_else(|| kind.end("the strip has no width"))?;
-        let cap = self.edge(Arc::new(curve), range, ends, 2.0 * FIT);
+        let cap = self.edge(Arc::new(curve), range, ends, 2.0 * FIT_STRAY);
         Ok(End {
             at: ends.map(|v| (t, v)),
             path: vec![cap],
@@ -2266,14 +2257,14 @@ impl Builder<'_> {
                 let x = best.ok_or_else(lost)?.1;
                 let made = self.vertex(x, 0.0);
                 let curve = pulled(&own.surface, &flat, [p, x]).ok_or_else(lost)?;
-                let line = self.edge(Arc::new(curve), [0.0, 1.0], [from, made], 4.0 * FIT);
+                let line = self.edge(Arc::new(curve), [0.0, 1.0], [from, made], 4.0 * FIT_STRAY);
                 self.on.insert(line.edge);
                 lines[i].push(line);
                 from = made;
             }
             let ends = [from, to].map(|v| self.solid.vertices()[v].p);
             let curve = pulled(&on.surface, &flat, ends).ok_or_else(lost)?;
-            let line = self.edge(Arc::new(curve), [0.0, 1.0], [from, to], 4.0 * FIT);
+            let line = self.edge(Arc::new(curve), [0.0, 1.0], [from, to], 4.0 * FIT_STRAY);
             self.on.insert(line.edge);
             lines[i].push(line);
         }
@@ -2665,7 +2656,7 @@ fn across(strip: &Patch, end: &Surface, ends: [V; 2]) -> Option<(Curve, [f64; 2]
             more.push(pair[0]);
             let middle = 0.5 * (pair[0].t + pair[1].t);
             let want = at(middle)?;
-            if dist(fit.at(middle).0, want.p) > FIT {
+            if dist(fit.at(middle).0, want.p) > FIT_STRAY {
                 more.push(want);
                 grown = true;
             }

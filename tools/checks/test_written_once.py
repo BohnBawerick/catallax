@@ -1,4 +1,4 @@
-"""The small vector helpers of binary64 are written once.
+"""The small vector helpers of binary64 and the engine's distances are written once.
 
 Their one home is crates/catallax-shapes/src/float_vector.rs, offered as
 catallax_shapes::binary64::vector. This check fails when another Rust file under
@@ -9,6 +9,13 @@ It reads text, so it does not see: a function inside a module or an impl block (
 those that start a line count), a closure, a function of another name, an imported
 type alias whose name is not in IMPORTED, or whether a body is a copy at all. The
 crates that cannot depend on catallax-shapes have no [f64; 3] helpers today.
+
+Every named distance of the editing engine and of the writer of its results is in
+crates/catallax-edit/src/close.rs, with a doc comment that ends in its kind. The check
+reads the constants of type f64 or an array of f64, in the engine and in the files of
+the import crate that write and judge its results. A constant there that is no
+distance is named in NOT_A_DISTANCE with the reason. It does not see a number written
+straight into code, or a constant of another type.
 """
 
 import pathlib
@@ -42,6 +49,54 @@ EXCEPTIONS = {
     "crates/catallax-step/src/measured.rs": "unit leaves a vector that is nearly of length one as it is",
 }
 
+TABLE = "crates/catallax-edit/src/close.rs"
+DISTANCE_FILES = (
+    "crates/catallax-edit/src/**/*.rs",
+    "crates/catallax-import/src/tolerant/edit.rs",
+    "crates/catallax-import/src/tolerant/edit/**/*.rs",
+)
+
+# Constants outside the table, and why each is no distance.
+NOT_A_DISTANCE = {
+    "crates/catallax-edit/src/chart.rs": {
+        "SHARE": "the golden ratio's inverse, the step of a golden section search",
+        "FAR": "an unbounded range, no limit",
+    },
+    "crates/catallax-edit/src/face/unroll.rs": {
+        "H": "the step of a difference quotient",
+    },
+    "crates/catallax-edit/src/fitted.rs": {
+        "ARC": "test data: the turn of one arc of a thread flank",
+        "RISE": "test data: the rise of a thread flank",
+    },
+    "crates/catallax-edit/src/meet/apart.rs": {
+        "WIDE": "test data: the size of a test face",
+    },
+    "crates/catallax-edit/src/meet/section.rs": {
+        "TURN": "the full turn, an alias of TAU",
+    },
+    "crates/catallax-edit/src/round/corner.rs": {
+        "EASE": "the weight of a smoothing term in a least squares fit",
+    },
+    "crates/catallax-edit/src/round/strip.rs": {
+        "K": "a coefficient of an easing polynomial",
+    },
+    "crates/catallax-import/src/tolerant/edit/iges.rs": {
+        "BY": "test data: how far a test surface is carried on",
+    },
+}
+
+KINDS = (
+    "Kind: a multiple of the floor.",
+    "Kind: a share of a size.",
+    "Kind: fixed from outside.",
+)
+
+NUMBER = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))? )?const (\w+)\s*:\s*(?:f64|\[f64;[^\]]*\])\s*=", re.M
+)
+CONSTANT = re.compile(r"^(?:pub(?:\([^)]*\))? )?const (\w+)\s*:")
+
 ALIAS = re.compile(r"^\s*(?:pub(?:\([^)]*\))? )?type (\w+) = (.+);", re.M)
 FUNCTION = re.compile(
     r"^(?:pub(?:\([^)]*\))? )?(?:const )?fn (dot|cross|sub|add|norm|unit)\b[^(]*\(([^)]*)\)",
@@ -71,6 +126,33 @@ def own_functions():
     return found
 
 
+def own_numbers():
+    """Each file outside the table that names a number, with the names."""
+    found = {}
+    for pattern in DISTANCE_FILES:
+        for path in sorted(ROOT.glob(pattern)):
+            name = path.relative_to(ROOT).as_posix()
+            if name != TABLE:
+                found.update({name: names} if (names := NUMBER.findall(path.read_text())) else {})
+    return found
+
+
+def kindless():
+    """Each constant of the table whose doc comment does not end in its kind."""
+    found, doc = [], []
+    for line in (ROOT / TABLE).read_text().splitlines():
+        if line.startswith("///"):
+            doc.append(line[3:].strip())
+            continue
+        if line.startswith("#["):
+            continue
+        constant = CONSTANT.match(line)
+        if constant and (not doc or doc[-1] not in KINDS):
+            found.append(constant.group(1))
+        doc = []
+    return found
+
+
 class WrittenOnce(unittest.TestCase):
     def test_no_file_has_its_own_vector_helper(self):
         new = {path: names for path, names in own_functions().items() if path not in EXCEPTIONS}
@@ -79,6 +161,28 @@ class WrittenOnce(unittest.TestCase):
     def test_every_exception_still_holds(self):
         stale = sorted(set(EXCEPTIONS) - set(own_functions()))
         self.assertEqual(stale, [], "these files no longer need their exception")
+
+
+    def test_every_distance_is_in_the_table(self):
+        new = {
+            path: rest
+            for path, names in own_numbers().items()
+            if (rest := [n for n in names if n not in NOT_A_DISTANCE.get(path, {})])
+        }
+        self.assertEqual(new, {}, f"put these in {TABLE}, or say why each is no distance")
+
+    def test_every_number_that_is_no_distance_is_still_there(self):
+        found = own_numbers()
+        stale = [
+            f"{path}: {name}"
+            for path, names in NOT_A_DISTANCE.items()
+            for name in names
+            if name not in found.get(path, [])
+        ]
+        self.assertEqual(stale, [], "these entries name nothing")
+
+    def test_every_distance_says_its_kind(self):
+        self.assertEqual(kindless(), [], f"end the doc comment with one of {KINDS}")
 
 
 if __name__ == "__main__":

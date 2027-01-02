@@ -23,18 +23,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::close::{JOIN, UPTO_START};
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
-use crate::cut::boolean::{JOIN, Kind, Stay, arrange, boolean};
+use crate::cut::boolean::{Kind, Stay, arrange, boolean};
 use crate::face::split::half_space;
 use crate::geom::{Frame, V, along, cross, dot, mul, sub, unit};
 use crate::meet::roots;
 use crate::solid::{Place, Read, Solid, refuse};
-
-/// A line starts this far on from the profile, in mm: a face that the profile
-/// lies on is not in front of it.
-const START: f64 = 1e-5;
 
 const MISSED: &str = "features.limit-missed";
 const FOLDED: &str = "features.unsupported-curved-limit";
@@ -78,7 +75,9 @@ impl Lines<'_> {
     fn hits(&self, p: V, dec: &mut Decider) -> Result<Option<Vec<f64>>, Refusal> {
         let from = along(p, self.way, -self.time(p));
         let faces = self.faces.iter().copied();
-        let found = self.body.passes_of(faces, from, self.way, START, dec)?;
+        let found = self
+            .body
+            .passes_of(faces, from, self.way, UPTO_START, dec)?;
         Ok(found.map(|passes| passes.iter().map(|pass| pass.t).collect()))
     }
 
@@ -138,7 +137,7 @@ impl Lines<'_> {
             cut.sort_by(f64::total_cmp);
             at.extend(cut.windows(2).map(|pair| 0.5 * (pair[0] + pair[1])));
             let places = at.into_iter().map(|t| e.curve.point(t));
-            out.extend(places.filter(|p| self.time(*p) > START && self.over(*p, clear)));
+            out.extend(places.filter(|p| self.time(*p) > UPTO_START && self.over(*p, clear)));
         }
         Ok(out)
     }
@@ -301,7 +300,7 @@ pub fn curved(lines: &Lines<'_>, end: &[Origin], dec: &mut Decider) -> Result<So
             for p in points {
                 if face >= own {
                     let time = lines.time(*p);
-                    if time <= START {
+                    if time <= UPTO_START {
                         return Ok(Stay::Gone);
                     }
                     match lines.sweep.contains(*p, dec) {

@@ -14,6 +14,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use super::edit::close::FIT_STRAY;
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::binary64::vector::V;
 use catallax_shapes::binary64::{CurveForm, SurfaceForm};
@@ -24,7 +25,6 @@ use catallax_shapes::{
 };
 
 use super::Error;
-use super::edit::fitted::FIT;
 use super::native::mapped;
 use super::plain::{Meter, PlainReader};
 use super::tear;
@@ -460,7 +460,7 @@ impl<'a, 'r> Shapes<'a, 'r> {
                 let knots = numbers(id, &fit.knots)?;
                 let curve = BSplineCurve::new(fit.degree, knots, controls, weights, dec)?;
                 let mut stored = Stored::new(Curve::BSpline(curve), plain.runs_back());
-                stored.off = grown(at, FIT);
+                stored.off = grown(at, FIT_STRAY);
                 stored
             }
             SourceCurve::Pcurve(..) => {
@@ -661,7 +661,7 @@ impl<'a, 'r> Shapes<'a, 'r> {
                 let patch = BSplineSurface::new(fit.degree, knots, count, controls, weights, dec)?;
                 let mut stored =
                     Stored::new(charted(ChartedSurface::Spline(Arc::new(patch))), false);
-                stored.off = grown(at, FIT);
+                stored.off = grown(at, FIT_STRAY);
                 stored
             }
         })

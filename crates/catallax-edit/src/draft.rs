@@ -26,6 +26,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::close::{DRAFT_SMOOTH, HOLLOW_FIT, ROUND_JOINT};
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::FaceRef;
 
@@ -36,18 +37,15 @@ use crate::geom::{
     Bounds, Curve, Frame, Patch, Surface, Uv, V, add, along, cross, dist, dot, mid, mul, norm, sub,
     unit,
 };
-use crate::hollow::level::{self, FIT};
+use crate::hollow::level;
 use crate::meet::roots::crossings;
 use crate::meet::section::{Section, sections};
-use crate::round::sheet::{JOINT, shared, slide, unite};
+use crate::round::sheet::{shared, slide, unite};
 use crate::round::strip::spine;
 use crate::solid::{Chords, Edge, Read, Solid, Use, Vertex, rays, refuse};
 
 /// Refusal code of a draft that has no result.
 pub(crate) const CODE: &str = "tolerant.draft";
-
-/// The sine under which two faces go on into each other at an edge.
-const SMOOTH: f64 = 2e-2;
 
 fn at(p: V) -> String {
     format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
@@ -367,7 +365,7 @@ impl Law {
             let [a, b] = rows.map(|s| along(p, line, s));
             Some([a[0], a[1], a[2], b[0], b[1], b[2]])
         };
-        let rails = level::fit::<6>(&of, &stops, FIT, 14).ok_or_else(|| {
+        let rails = level::fit::<6>(&of, &stops, HOLLOW_FIT, 14).ok_or_else(|| {
             stop(format!(
                 "the chosen face near {} bends too sharply where it meets the neutral plane",
                 at(trace.curve.point(0.5 * (low + high)))
@@ -534,7 +532,7 @@ impl<'a> Tilted<'a> {
         [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|s| {
             let p = e.curve.point(low + s * (high - low));
             let (n, m) = (self.read.normal(a, p), self.read.normal(b, p));
-            norm(cross(n, m)) < SMOOTH && dot(n, m) > 0.0
+            norm(cross(n, m)) < DRAFT_SMOOTH && dot(n, m) > 0.0
         })
     }
 
@@ -691,7 +689,7 @@ impl<'a> Tilted<'a> {
             let on = t + dot(sub(p, q), d) / dot(d, d).max(1e-300);
             // Past the end of a spline little is known of where it goes on.
             let past = (e.range[0] - on).max(on - e.range[1]).max(0.0) * norm(d);
-            let room = JOINT + give + 0.3 * past;
+            let room = ROUND_JOINT + give + 0.3 * past;
             self.smooth(*edge, a, b) && dist(spine(&e.curve, on).0, p) > room
         });
         Ok((p, if beside { f64::INFINITY } else { gap }))
@@ -1059,7 +1057,7 @@ impl<'a> Tilted<'a> {
             .flat_map(|face| out.faces()[*face].loops.iter().flatten().map(|u| u.edge))
             .collect();
         let widest = out.measure(&|edge| fresh.contains(&edge), dec)?;
-        if widest > JOINT + 4.0 * solid.tolerance() {
+        if widest > ROUND_JOINT + 4.0 * solid.tolerance() {
             return Err(stop(format!(
                 "the faces beside a tilted wall miss it by {widest:.1e} mm"
             )));
@@ -1146,7 +1144,7 @@ impl<'a> Tilted<'a> {
                     continue;
                 };
                 let lean = norm(cross(self.normal(a, p), self.normal(c, p)));
-                if off > give || lean <= SMOOTH && !one_surface(self.read, a, c) {
+                if off > give || lean <= DRAFT_SMOOTH && !one_surface(self.read, a, c) {
                     continue;
                 }
                 let crossings = {
@@ -1304,7 +1302,7 @@ impl<'a> Tilted<'a> {
                         .0,
                 )
             };
-            let curve = level::fit::<3>(&of, &[0.0, 0.5, 1.0], FIT, 10);
+            let curve = level::fit::<3>(&of, &[0.0, 0.5, 1.0], HOLLOW_FIT, 10);
             return curve
                 .map(|curve| Run {
                     curve: Arc::new(Curve::Spline(curve)),
@@ -1375,7 +1373,7 @@ impl<'a> Tilted<'a> {
             let now = run.curve.tangent(0.5 * (run.from + run.to));
             let now = mul(now.unwrap_or([0.0; 3]), (run.to - run.from).signum());
             let before = dot(cross(read.normal(a, middle), read.normal(b, middle)), way);
-            if before.abs() < SMOOTH {
+            if before.abs() < DRAFT_SMOOTH {
                 return dot(now, way) <= 0.0;
             }
             dot(cross(self.normal(a, p), self.normal(b, p)), now) * before <= 0.0
@@ -1421,7 +1419,7 @@ impl<'a> Tilted<'a> {
         } else {
             self.followed(mid(ends[0], ends[1]), &[a, b]).0
         };
-        let limits = [2.0 * self.reach, JOINT + 4.0 * e.tol];
+        let limits = [2.0 * self.reach, ROUND_JOINT + 4.0 * e.tol];
         let [s, w] = &surfaces;
         let mut run = anew(s, w, &old, ends, near, limits, dec)?;
         if run.is_none() && !old.closed {
@@ -1469,7 +1467,7 @@ impl<'a> Tilted<'a> {
                         let p = along(from, sub(ends[k], from), s);
                         Some(self.followed(p, &faces).0)
                     };
-                    let Some(curve) = level::fit::<3>(&of, &[0.0, 0.5, 1.0], FIT, 8) else {
+                    let Some(curve) = level::fit::<3>(&of, &[0.0, 0.5, 1.0], HOLLOW_FIT, 8) else {
                         return Ok(None);
                     };
                     Run {
@@ -1529,7 +1527,7 @@ impl<'a> Tilted<'a> {
         };
         let end = stops[stops.len() - 1];
         stops.dedup_by(|b, a| *b - *a <= 1e-9 * end);
-        let curve = level::fit::<3>(&of, &stops, FIT, 14);
+        let curve = level::fit::<3>(&of, &stops, HOLLOW_FIT, 14);
         Ok(curve.map(|curve| Run {
             curve: Arc::new(Curve::Spline(curve)),
             from: 0.0,
@@ -1564,7 +1562,7 @@ impl<'a> Tilted<'a> {
                 .map(|k| from + (to - from) * f64::from(k) / 4.0)
                 .collect(),
         };
-        let curve = level::fit::<3>(&of, &stops, FIT, 14).ok_or_else(|| {
+        let curve = level::fit::<3>(&of, &stops, HOLLOW_FIT, 14).ok_or_else(|| {
             stop(format!(
                 "the edge between two chosen faces near {} could not be followed",
                 at(starts[0])
@@ -1592,7 +1590,7 @@ fn along_itself(e: &Edge, ends: [V; 2], smooth: bool) -> Option<Run> {
         let past = matches!(*e.curve, Curve::Spline(_)) && !(e.range[0]..=e.range[1]).contains(&t);
         let (t, give) = if smooth && matches!(*e.curve, Curve::Spline(_)) {
             let (q, d) = spine(&e.curve, t);
-            (t + dot(sub(p, q), d) / dot(d, d).max(1e-300), JOINT)
+            (t + dot(sub(p, q), d) / dot(d, d).max(1e-300), ROUND_JOINT)
         } else if past {
             return None;
         } else {
@@ -2139,7 +2137,7 @@ impl Events<'_, '_> {
         let p = self.now.out.vertices()[v].p;
         let (near, _) = self.of.followed(e.curve.point(old.middle()), &[a, b]);
         let [s, w] = [a, b].map(|f| self.of.surface(f));
-        let limits = [2.0 * self.of.reach, JOINT];
+        let limits = [2.0 * self.of.reach, ROUND_JOINT];
         let Some(run) = anew(&s, &w, &old, [p, p], near, limits, dec)? else {
             return Ok(false);
         };
@@ -2237,7 +2235,7 @@ fn goes_on(read: &Read<'_>, a: usize, b: usize) -> bool {
         let e = &read.solid.edges()[u.edge];
         let p = e.curve.point(e.middle());
         read.users[u.edge].iter().any(|user| user.0 == b)
-            && norm(cross(read.normal(a, p), read.normal(b, p))) < SMOOTH
+            && norm(cross(read.normal(a, p), read.normal(b, p))) < DRAFT_SMOOTH
     })
 }
 
@@ -3398,12 +3396,12 @@ impl Given<'_> {
                 if let Some(k) = cycle.of.iter().position(|f| f == face) {
                     room.join(&after.boxes[k]);
                 }
-                let room = room.grown(2.0 * tilted.reach + JOINT);
+                let room = room.grown(2.0 * tilted.reach + ROUND_JOINT);
                 (&own.faces()[*face].surface, surface, room)
             })
             .chain(self.vanished.iter().map(|(face, (surface, _), room)| {
                 let old = &self.whole.faces()[*face].surface;
-                (old, surface, room.grown(JOINT))
+                (old, surface, room.grown(ROUND_JOINT))
             }))
             .collect();
         let within = |x: V| {
@@ -3414,16 +3412,16 @@ impl Given<'_> {
                 // Past the tip that a round wall closes in, all that it went round.
                 if let Surface::Cone { f, r, slope } = &***new
                     && self.closed
-                    && r + slope * dot(sub(x, f.o), f.z) <= JOINT
+                    && r + slope * dot(sub(x, f.o), f.z) <= ROUND_JOINT
                 {
                     let off = |p: V| {
                         let d = sub(p, f.o);
                         norm(along(d, f.z, -dot(d, f.z)))
                     };
-                    return off(x) <= off(old.point(old.foot(x, None).uv)) + JOINT;
+                    return off(x) <= off(old.point(old.foot(x, None).uv)) + ROUND_JOINT;
                 }
                 let [a, b] = [old, new].map(|s| s.foot(x, None).signed.abs());
-                a.max(b) <= dist_of(old, new, x) + JOINT
+                a.max(b) <= dist_of(old, new, x) + ROUND_JOINT
             })
         };
         let breaks = breaks(&cycle, [read, &after], dec)?;
@@ -3495,7 +3493,7 @@ mod tests {
                 let a = angle(s);
                 Some([8.0 * a.cos(), 8.0 * a.sin(), 0.0])
             };
-            let curve = level::fit::<3>(&of, &[0.0, 0.5, 1.0], FIT, 10).unwrap();
+            let curve = level::fit::<3>(&of, &[0.0, 0.5, 1.0], HOLLOW_FIT, 10).unwrap();
             Run {
                 curve: Arc::new(Curve::Spline(curve)),
                 from: 0.0,

@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::close::{NO_WIDTH, ONE_TANGENT, SIDES_NOTHING, WIDTH_SHARE};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::chart::Side;
@@ -100,17 +101,6 @@ const MOST: usize = 8;
 const ODD: usize = 4;
 /// Points of a face that lines are drawn through at most.
 const POINTS: usize = 4;
-
-/// A face narrower than this, in millimetres, has no width: a micrometre. Were it marked
-/// wrongly, the boundary would stay open by its area, which goes into what a weight states.
-const NO_WIDTH: f64 = 1e-3;
-
-/// How narrow a face with no width may be, as a share of its body's size: at most a
-/// ten-thousandth of it, and never wider than `NO_WIDTH`. Two copies of an edge written to
-/// a few digits can weave farther apart than the tolerances stored on them say, but on a
-/// large body that weave can be far wider than a thin face, so the share only narrows the
-/// old limit and never widens it.
-const WIDTH_SHARE: f64 = 1e-4;
 
 /// Whether every edge of some loops of a face lies on another one of them, as near as the
 /// two edges may be off by and as narrow as a body of its size can tell apart. Of most faces
@@ -490,8 +480,6 @@ fn settle_with(solid: &Solid, dec: &mut Decider, flat_torn: bool) -> Result<Side
 /// How far the faces of a shell are off each other, where each of them lies on another one
 /// and the shell has no thickness that anybody could make. `None` for any other shell.
 fn thickness(read: &Read<'_>, first: usize, shell: &[usize]) -> Option<f64> {
-    /// A hundredth of a millimetre.
-    const NOTHING: f64 = 1e-2;
     let mut most = 0.0f64;
     for face in std::iter::once(&first).chain(shell) {
         let points = read.first_in(*face, POINTS);
@@ -506,7 +494,8 @@ fn thickness(read: &Read<'_>, first: usize, shell: &[usize]) -> Option<f64> {
                     .foot(p, None)
                     .signed
                     .abs();
-                let on_it = off <= NOTHING && read.beside(*other, p, 2.0 * NOTHING) == Place::In;
+                let on_it = off <= SIDES_NOTHING
+                    && read.beside(*other, p, 2.0 * SIDES_NOTHING) == Place::In;
                 on_it.then_some(off)
             });
             most = most.max(near.reduce(f64::min)?);
@@ -614,8 +603,6 @@ fn alone(probe: &mut Solid, regions: &mut [Region], dec: &mut Decider) -> Result
 /// Whether two faces that have one tangent plane all along an edge are on the same side of
 /// it. `None` where they meet at an angle.
 fn folded(read: &Read<'_>, edge: &Edge, pair: &[(usize, bool)]) -> Option<bool> {
-    /// The sine of the angle under which two tangent planes are one.
-    const ONE: f64 = 1e-3;
     let [(a, way_a), (b, way_b)] = pair[..] else {
         return None;
     };
@@ -623,7 +610,7 @@ fn folded(read: &Read<'_>, edge: &Edge, pair: &[(usize, bool)]) -> Option<bool> 
         let t = edge.range[0] + share * (edge.range[1] - edge.range[0]);
         let (p, along) = (edge.curve.point(t), edge.curve.tangent(t)?);
         let [m, n] = [a, b].map(|face| read.normal(face, p));
-        if norm(cross(m, n)) > ONE {
+        if norm(cross(m, n)) > ONE_TANGENT {
             return None;
         }
         // Seen from outside a face is on the left of its loop.

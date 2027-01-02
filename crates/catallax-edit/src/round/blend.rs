@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::close::{ON_WALL, ROUND_JOINT, RUN_BEND};
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeRef, EdgeSelection, FilletFit, OriginPattern, StepId, VertexName};
 
@@ -17,14 +18,10 @@ use crate::cut::boolean::{Glued, Kind, Stand, boolean, glue, touching};
 use crate::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
 use crate::meet::apart::{Border, meeting};
 use crate::round::roll::pieces;
-use crate::round::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
+use crate::round::sheet::{Ball, Link, Made, Run, fan, sheet, unite};
 use crate::round::strip::{Law, Ramp, Side, Supports, Wedge};
 use crate::round::wedge::{Asked, Sharp};
-use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
-
-/// The sharpest corner that a run goes on over, in radians. OpenCASCADE carries
-/// a strip on over the same.
-const BEND: f64 = 0.1;
+use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, outward, refuse};
 
 /// What replaces a chosen edge.
 #[derive(Clone, Copy, Debug)]
@@ -380,11 +377,6 @@ fn users(solid: &Solid) -> Vec<Vec<(usize, bool)>> {
     out
 }
 
-fn outward(face: &Face, p: V) -> V {
-    let n = face.surface.foot(p, None).normal;
-    if face.same { n } else { mul(n, -1.0) }
-}
-
 /// Whether the two faces of an edge go on into each other without a crease.
 fn smooth(solid: &Solid, faces: [usize; 2], edge: usize) -> bool {
     let e = &solid.edges()[edge];
@@ -511,7 +503,7 @@ fn select(
 }
 
 /// Adds the sharp edges that go on from a chosen one without a corner of more
-/// than [`BEND`].
+/// than [`RUN_BEND`].
 ///
 /// A run takes its two setbacks the same way round along all of it. Where it
 /// comes to an edge that is chosen already, `ordered` asks that the edge has
@@ -560,7 +552,7 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), 
                     continue;
                 }
                 let Some(on) = leaving(next, v) else { continue };
-                if dot(out, on) > -libm::cos(BEND) {
+                if dot(out, on) > -libm::cos(RUN_BEND) {
                     continue;
                 }
                 // The face on the first setback's side goes on, or its
@@ -840,7 +832,7 @@ fn meets(solid: &Solid, chosen: &[Chosen]) -> Result<(), Refusal> {
     }
     let goes_on = |ways: &[V]| match ways {
         [_] => true,
-        [a, b] => dot(*a, mul(*b, -1.0)) > BEND.cos(),
+        [a, b] => dot(*a, mul(*b, -1.0)) > RUN_BEND.cos(),
         _ => false,
     };
     // Three at a corner close on the recipe's patch, which [`balls`] asks
@@ -1173,7 +1165,7 @@ fn replace(
         // Strips of one run may miss each other by a joint, and a loose part
         // stays as loose as it was. A wider gap is a mistake here.
         let widest = lump.tolerance();
-        if widest > 4.0 * loose + 1.1 * JOINT {
+        if widest > 4.0 * loose + 1.1 * ROUND_JOINT {
             return Err(kind.end(format!(
                 "an edge of the result leaves its face by {widest:.1e} mm"
             )));
@@ -1601,9 +1593,6 @@ fn fits<'s, 'a: 's>(
     }
 }
 
-/// A contact this near the border of a wall, in mm, is on the wall.
-const ON_WALL: f64 = 1e-5;
-
 /// What is asked of a body in which the edges a selection names were replaced,
 /// and those that run on from them.
 pub fn asked(
@@ -1723,7 +1712,10 @@ fn check(lump: &Solid, step: &StepId, kind: &Blend, dec: &mut Decider) -> Result
                 .iter()
                 .flat_map(|v| others.iter().filter_map(move |w| loose(v, w)))
                 .reduce(f64::max);
-            let border = touch.map(|give| Border { wide: JOINT, give });
+            let border = touch.map(|give| Border {
+                wide: ROUND_JOINT,
+                give,
+            });
             if let Some(p) = meeting([&read, &read], [*a, *b], border, dec)? {
                 return Err(kind.large(format!(
                     "two strips run into each other near ({:.4}, {:.4}, {:.4})",

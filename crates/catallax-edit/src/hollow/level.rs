@@ -45,6 +45,9 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use std::sync::Arc;
 
+use crate::close::{
+    ANGLE_BESIDE, HOLLOW_FIT, HOLLOW_OFF, JOIN, PLAIN_OFF, PROFILE_SMOOTH, SHEET_PLACE, SKIN_JOINED,
+};
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeName, Origin, Role, StepId, VertexName};
 use catallax_topology::numerical::surface::skin;
@@ -58,20 +61,7 @@ use crate::hollow::parts::{Division, apart_from_itself, between, divided};
 use crate::hollow::turned::{self, Moved};
 use crate::meet::apart::{itself, open};
 use crate::meet::section::{Section, told};
-use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, patch_range, refuse};
-
-/// How far the moved faces of two neighbours may part at their edge, in mm.
-/// Neighbours that part by less are one skin.
-const JOINED: f64 = 5e-3;
-
-/// How closely a new curve or pipe follows its definition, in mm.
-pub(crate) const FIT: f64 = 1e-6;
-
-/// Parts of a sheet side by side that are together no larger than this share of the
-/// distance are one place. A sheet moved almost as far as its face is round is drawn
-/// together there, and a fold in so small a place moves no point by more than a
-/// millionth of the distance: by the square of its size over the distance.
-const ONE_PLACE: f64 = 1e-3;
+use crate::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, outward, patch_range, refuse};
 
 /// Refusal code of a wall or an offset that has no room.
 pub const TOO_THICK: &str = "tolerant.too-thick";
@@ -109,24 +99,16 @@ fn tight(p: V) -> String {
     format!("the shape is curved too tightly at {}", at(p))
 }
 
-/// A face's outward normal at a point of it.
-fn outward(face: &Face, p: V) -> V {
-    let n = face.surface.foot(p, None).normal;
-    if face.same { n } else { mul(n, -1.0) }
-}
-
 /// The normal of a face at a point of one of its edges. At a pole every angle
 /// about it is the same point, and the normals differ by the angle: there it is
 /// the one that those along the edge go to.
 fn outward_along(face: &Face, shape: &crate::outline::Shape, e: &Edge, t: f64) -> V {
-    /// How far along the edge the angle is read, in shares of its length.
-    const BESIDE: f64 = 1e-4;
     let p = e.curve.point(t);
     let Some((fixed, value)) = shape.pole_at(p) else {
         return outward(face, p);
     };
     let [low, high] = e.range;
-    let way = if t - low <= high - t { 1.0 } else { -1.0 } * BESIDE * (high - low);
+    let way = if t - low <= high - t { 1.0 } else { -1.0 } * ANGLE_BESIDE * (high - low);
     let beside = |k: f64| face.surface.foot(e.curve.point(t + k * way), None);
     let (near, next) = (beside(1.0), beside(2.0));
     let free = 1 - fixed;
@@ -459,7 +441,7 @@ pub(crate) fn shifted(e: &Edge, faces: &[&Face], by: &dyn Fn(f64) -> V) -> Resul
         }
     }
     let of = |t: f64| add(e.curve.point(t), by(t));
-    fitted(&of, &stops(e, faces), FIT)
+    fitted(&of, &stops(e, faces), HOLLOW_FIT)
 }
 
 /// What two faces do at an edge between them when they are moved.
@@ -899,7 +881,6 @@ impl Level<'_> {
         moved: usize,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        const OFF: f64 = 1e-4;
         let read = Read::new(level, dec)?;
         let wall = self.by.abs();
         let wrong = |p: V, what: String| {
@@ -911,13 +892,13 @@ impl Level<'_> {
                 .points_in(i)
                 .into_iter()
                 .take(4)
-                .map(|p| (p, OFF))
+                .map(|p| (p, HOLLOW_OFF))
                 .collect();
             for u in face.loops.iter().flatten() {
                 let e = &level.edges()[u.edge];
                 for s in [0.25, 0.5, 0.75] {
                     let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
-                    row.push((p, OFF + 2.0 * e.tol));
+                    row.push((p, HOLLOW_OFF + 2.0 * e.tol));
                 }
             }
             for (p, off) in row {
@@ -944,9 +925,9 @@ impl Level<'_> {
                 }
                 let q = along(p, way, wall);
                 let on = (0..level.faces().len()).any(|i| {
-                    read.boxes[i].grown(OFF).holds(q)
-                        && level.faces()[i].surface.foot(q, None).signed.abs() <= OFF
-                        && read.beside(i, q, OFF) != Place::Out
+                    read.boxes[i].grown(HOLLOW_OFF).holds(q)
+                        && level.faces()[i].surface.foot(q, None).signed.abs() <= HOLLOW_OFF
+                        && read.beside(i, q, HOLLOW_OFF) != Place::Out
                 });
                 if !on {
                     return Err(wrong(q, "has no inner side".into()));
@@ -961,7 +942,7 @@ impl Level<'_> {
         let solid = self.read.solid;
         let (wall, away) = (self.by.abs(), self.by.signum());
         // A wall that leans by less than this is as good as moved past.
-        let level = (4.0 * FIT / wall).sqrt();
+        let level = (4.0 * HOLLOW_FIT / wall).sqrt();
         let mut out = Vec::with_capacity(solid.edges().len());
         for (edge, e) in solid.edges().iter().enumerate() {
             let &[(a, fa), (b, fb)] = self.read.users[edge].as_slice() else {
@@ -1003,7 +984,7 @@ impl Level<'_> {
                 };
                 span = [span[0].min(angle), span[1].max(angle)];
             }
-            let near = |x: f64| x.abs() * wall <= JOINED && x.abs() < 0.1;
+            let near = |x: f64| x.abs() * wall <= SKIN_JOINED && x.abs() < 0.1;
             let [low, high] = span;
             out.push(if low > high {
                 Join::Free
@@ -1017,9 +998,9 @@ impl Level<'_> {
                 }
             } else if near(low) && near(high) {
                 Join::Smooth
-            } else if high * wall <= JOINED {
+            } else if high * wall <= SKIN_JOINED {
                 Join::Cross
-            } else if low * wall >= -JOINED {
+            } else if low * wall >= -SKIN_JOINED {
                 // A band between the two that may come to nothing at an end, as where
                 // an edge runs out into a smooth face.
                 Join::Part(high)
@@ -1148,7 +1129,7 @@ impl Level<'_> {
                 let level = |v: &usize| {
                     let p = solid.vertices()[*v].p;
                     let [n, m] = [a, b].map(|f| outward(&solid.faces()[f], p));
-                    norm(cross(n, m)) * self.by.abs() <= JOINED && dot(n, m) > 0.0
+                    norm(cross(n, m)) * self.by.abs() <= SKIN_JOINED && dot(n, m) > 0.0
                 };
                 for v in e.ends.into_iter().filter(|v| !parts || level(v)) {
                     let (x, y) = (
@@ -1484,7 +1465,7 @@ impl Build<'_> {
         // refusal names the least of them whatever their order.
         let search_only = !self.limits.is_empty();
         let mut options = skin::SkinOptions {
-            join_mm: JOINED,
+            join_mm: SKIN_JOINED,
             first_stop: true,
             search_only,
             ..skin::SkinOptions::default()
@@ -1548,7 +1529,7 @@ impl Build<'_> {
             }
             if options.may_meet
                 && let Some(strips) =
-                    apart_from_itself(&patch, closed, ONE_PLACE * self.wall(), dec)?
+                    apart_from_itself(&patch, closed, SHEET_PLACE * self.wall(), dec)?
             {
                 let division = divided(self.read, f, strips, dec)?;
                 self.parts(f, &division, lives)?;
@@ -1629,7 +1610,7 @@ impl Build<'_> {
                     refuse("tolerant.geometry", what)
                 })?;
                 let n = if face.same { n } else { mul(n, -1.0) };
-                if norm(cross(n, f.z)) <= turned::SMOOTH {
+                if norm(cross(n, f.z)) <= PROFILE_SMOOTH {
                     return Ok(Tip::Point(self.pole(along(tip, n, self.by))));
                 }
                 let beside = range[k] + 1e-3 * (range[1 - k] - range[k]);
@@ -1983,7 +1964,7 @@ impl Build<'_> {
 
     /// The far corner of a wall's end about a vertex.
     fn outer_corner(&mut self, v: usize, p: V) -> usize {
-        let near = |own: &usize| dist(self.out.vertices()[*own].p, p) <= JOINED;
+        let near = |own: &usize| dist(self.out.vertices()[*own].p, p) <= SKIN_JOINED;
         let found = self.outer.iter().find(|(w, own)| *w == v && near(own));
         if let Some((_, own)) = found {
             return *own;
@@ -2118,7 +2099,7 @@ impl Build<'_> {
                     for (k, end) in range.iter_mut().enumerate() {
                         let on = if k == 0 { *end - 0.05 } else { *end + 0.05 };
                         let mut steps = (0..=8).map(|i| *end + (on - *end) * f64::from(i) / 8.0);
-                        if !axis[k] && steps.all(|angle| wide(angle) > FIT) {
+                        if !axis[k] && steps.all(|angle| wide(angle) > HOLLOW_FIT) {
                             *end = on;
                         }
                     }
@@ -2220,7 +2201,7 @@ impl Build<'_> {
                     let rows = fit::<16>(
                         &row,
                         &stops(e, &[&solid.faces()[a], &solid.faces()[b]]),
-                        FIT,
+                        HOLLOW_FIT,
                         16,
                     )
                     .ok_or_else(|| {
@@ -2255,7 +2236,7 @@ impl Build<'_> {
             // itself. It is parted between the two places.
             let closed = [dist(e.curve.point(low), e.curve.point(high)) <= 1e-6, false];
             let pairs = match &surface {
-                Surface::Patch(patch) => itself(patch, closed, ONE_PLACE * r, dec)?,
+                Surface::Patch(patch) => itself(patch, closed, SHEET_PLACE * r, dec)?,
                 _ => Vec::new(),
             };
             let mut gaps: Vec<[f64; 2]> = pairs
@@ -2403,7 +2384,7 @@ impl Build<'_> {
             let own = &self.out.edges()[arc.edge];
             arc.vertex == v
                 && (own.ends == ends || own.ends == [ends[1], ends[0]])
-                && dist(own.curve.point(own.middle()), middle) <= 2.0 * JOINED
+                && dist(own.curve.point(own.middle()), middle) <= 2.0 * SKIN_JOINED
         });
         let edge = match found {
             Some(arc) => {
@@ -2667,7 +2648,7 @@ impl Build<'_> {
         let curve = if straight {
             Curve::Line { o: p, d }
         } else {
-            fitted(&of, &[0.0, 0.5, 1.0], FIT)?
+            fitted(&of, &[0.0, 0.5, 1.0], HOLLOW_FIT)?
         };
         Ok(self.push_edge(curve, [0.0, 1.0], ends))
     }
@@ -2733,7 +2714,7 @@ impl Build<'_> {
                     .flat_map(|u| self.out.edges()[u.edge].ends)
                     .filter(|v| {
                         let v = &self.out.vertices()[*v];
-                        surface.foot(v.p, None).signed.abs() <= 2.0 * JOINED + v.tol
+                        surface.foot(v.p, None).signed.abs() <= 2.0 * SKIN_JOINED + v.tol
                     });
                 let pair = (sheet.min(ball), sheet.max(ball));
                 pairs.entry(pair).or_default().1.extend(on);
@@ -2776,14 +2757,14 @@ fn crossing(
     dec.charge_work(4)?;
     let [a, b] = faces.map(|face| &*read.solid.faces()[face].surface);
     let common = read.boxes[faces[0]]
-        .grown(FIT)
-        .overlap(&read.boxes[faces[1]].grown(FIT));
+        .grown(HOLLOW_FIT)
+        .overlap(&read.boxes[faces[1]].grown(HOLLOW_FIT));
     if (0..3).any(|i| common.low[i] > common.high[i]) {
         return Ok(None);
     }
     let bounds = common.grown(1e-3 + 1e-3 * common.size());
     let turned = |s: &Surface| matches!(s, Surface::Patch(_) | Surface::Revolution { .. });
-    if !turned(a) && !turned(b) && a.same_over(b, &bounds, JOINED) == Some(true) {
+    if !turned(a) && !turned(b) && a.same_over(b, &bounds, SKIN_JOINED) == Some(true) {
         // Two faces in one surface do not cross.
         return Ok(None);
     }
@@ -2805,13 +2786,12 @@ fn crossing(
 /// corner has to find all that is there. A turned face that is a cylinder, cone,
 /// ball or ring is stated as one.
 pub fn joined(solid: &mut Solid) {
-    const NEAR: f64 = 1e-6;
     let (vertices, edges, faces) = solid.lists_mut();
     let all = &*vertices;
     let mut stands: Vec<usize> = (0..all.len()).collect();
     for i in 0..all.len() {
         let v = all[i];
-        let one = |k: &usize| dist(all[*k].p, v.p) <= NEAR + all[*k].tol + v.tol;
+        let one = |k: &usize| dist(all[*k].p, v.p) <= JOIN + all[*k].tol + v.tol;
         let found = (0..i).find(|k| stands[*k] == *k && one(k));
         stands[i] = found.unwrap_or(i);
     }
@@ -2819,7 +2799,7 @@ pub fn joined(solid: &mut Solid) {
     for (e, none) in edges.iter_mut().zip(&mut none) {
         let [a, b] = e.ends;
         e.ends = [stands[a], stands[b]];
-        let loose = NEAR + all[a].tol + all[b].tol;
+        let loose = JOIN + all[a].tol + all[b].tol;
         *none = a != b && e.ends[0] == e.ends[1] && e.curve.length(e.range) <= 4.0 * loose;
     }
     // No corner stays that another stands for: a point found there later would
@@ -2853,7 +2833,6 @@ pub fn joined(solid: &mut Solid) {
 /// A surface turned from a line or a circle as the plane, cylinder, cone, ball
 /// or ring it is, for which shared curves are exact. `None` for any other.
 fn plain(surface: &Surface) -> Option<Surface> {
-    const OFF: f64 = 1e-9;
     let Surface::Revolution { curve, f, range } = surface else {
         return None;
     };
@@ -2868,13 +2847,15 @@ fn plain(surface: &Surface) -> Option<Surface> {
         Curve::Line { .. } => {
             let across = |l: V| l[0].hypot(l[1]);
             // In a plane with the axis, and on one side of it.
-            if (a[0] * b[1] - a[1] * b[0]).abs() > OFF || a[0] * b[0] + a[1] * b[1] < -OFF {
+            if (a[0] * b[1] - a[1] * b[0]).abs() > PLAIN_OFF
+                || a[0] * b[0] + a[1] * b[1] < -PLAIN_OFF
+            {
                 return None;
             }
             let (r, s) = (across(a), across(b));
-            Some(if (a[2] - b[2]).abs() <= OFF {
+            Some(if (a[2] - b[2]).abs() <= PLAIN_OFF {
                 Surface::Plane(up(a[2]))
-            } else if (r - s).abs() <= OFF {
+            } else if (r - s).abs() <= PLAIN_OFF {
                 Surface::Cylinder { f: *f, r }
             } else {
                 Surface::Cone {
@@ -2888,7 +2869,7 @@ fn plain(surface: &Surface) -> Option<Surface> {
             let r = curve.radius()?;
             let c = local(g.o);
             let major = c[0].hypot(c[1]);
-            let out = if major > OFF {
+            let out = if major > PLAIN_OFF {
                 [c[0] / major, c[1] / major]
             } else {
                 let l = [a[0], a[1], 0.0];
@@ -2897,10 +2878,10 @@ fn plain(surface: &Surface) -> Option<Surface> {
             };
             // The circle's plane holds the axis.
             let n = [dot(g.z, f.x), dot(g.z, f.y), dot(g.z, f.z)];
-            if n[2].abs() > OFF || (n[0] * out[0] + n[1] * out[1]).abs() > OFF {
+            if n[2].abs() > PLAIN_OFF || (n[0] * out[0] + n[1] * out[1]).abs() > PLAIN_OFF {
                 return None;
             }
-            if major <= OFF {
+            if major <= PLAIN_OFF {
                 Some(Surface::Sphere { f: up(c[2]), r })
             } else if major > 1.001 * r {
                 Some(Surface::Torus {

@@ -23,18 +23,15 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+use crate::close::{HOLLOW_FIT, PROFILE_LEFT, PROFILE_ONE_WAY, PROFILE_SMOOTH, PROFILE_TURN};
 use catallax_numbers::Refusal;
 
 use crate::cut::boolean::Line;
 use crate::geom::{Curve, Frame, Profile, Surface, V, along, cross, dot, norm, sub, unit};
-use crate::hollow::level::{FIT, shifted};
+use crate::hollow::level::shifted;
 use crate::hollow::parts::{Strip, Strips, between};
 use crate::meet::bound::pieces;
 use crate::solid::Edge;
-
-/// Directions within this of each other, in radians, are of a curve that goes
-/// on one way. A little less than half a turn.
-const ONE_WAY: f64 = 2.8;
 
 /// A strip between two values of the profile's parameter, all round the axis.
 fn all_round(range: [f64; 2], surface: Surface) -> Strip {
@@ -48,14 +45,6 @@ fn all_round(range: [f64; 2], surface: Surface) -> Strip {
 fn at_ring((at, pole): (f64, Option<V>)) -> (Line, Option<V>) {
     (Line { way: 0, at }, pole)
 }
-
-/// The most that a profile leans from square to the axis at a pole, as a sine, for
-/// the surface to be smooth there.
-pub(crate) const SMOOTH: f64 = 1e-4;
-
-/// The least that is left of a length along a profile before it counts as
-/// turned back.
-const LEFT: f64 = 1e-3;
 
 /// What a face is moved to.
 #[derive(Debug)]
@@ -79,11 +68,13 @@ pub(crate) fn moved(
             o: along(f.o, f.z, s),
             ..*f
         })),
-        Surface::Cylinder { f, r } if r + s > FIT => {
+        Surface::Cylinder { f, r } if r + s > HOLLOW_FIT => {
             Moved::To(Surface::Cylinder { f: *f, r: r + s })
         }
-        Surface::Sphere { f, r } if r + s > FIT => Moved::To(Surface::Sphere { f: *f, r: r + s }),
-        Surface::Torus { f, major, minor } if minor + s > FIT => ring(f, *major, minor + s),
+        Surface::Sphere { f, r } if r + s > HOLLOW_FIT => {
+            Moved::To(Surface::Sphere { f: *f, r: r + s })
+        }
+        Surface::Torus { f, major, minor } if minor + s > HOLLOW_FIT => ring(f, *major, minor + s),
         Surface::Cylinder { .. } | Surface::Sphere { .. } | Surface::Torus { .. } => Moved::Gone,
         Surface::Cone { .. } | Surface::Revolution { .. } => {
             return profile(face, rows, s, beyond);
@@ -94,7 +85,7 @@ pub(crate) fn moved(
 
 /// A circle of a radius turned about an axis, as far as it is on its own side.
 fn ring(f: &Frame, major: f64, minor: f64) -> Moved {
-    if minor < major - FIT {
+    if minor < major - HOLLOW_FIT {
         return Moved::To(Surface::Torus {
             f: *f,
             major,
@@ -129,7 +120,7 @@ pub(crate) fn arc(f: &Frame, major: f64, minor: f64, range: [f64; 2]) -> Surface
 /// The parts of an arc about a ring of an axis that are on the arc's own side of
 /// the axis, by the angle from the way out, and whether each ends on the axis.
 pub(crate) fn sides(big: f64, r: f64, [from, to]: [f64; 2]) -> Vec<([f64; 2], [bool; 2])> {
-    if r <= big - FIT {
+    if r <= big - HOLLOW_FIT {
         return vec![([from, to], [false; 2])];
     }
     let stop = libm::acos((-big / r).max(1e-12 - 1.0));
@@ -297,7 +288,7 @@ fn profile(
     let left = |t: f64| {
         let t = t.clamp(own[0] + h, own[1] - h);
         let d = curve.at(t).1;
-        dot(sub(to(t + h), to(t - h)), d) / (2.0 * h * dot(d, d)) - LEFT
+        dot(sub(to(t + h), to(t - h)), d) / (2.0 * h * dot(d, d)) - PROFILE_LEFT
     };
     // It is told by the share that is left of a length round the axis. At a pole
     // that is what it is beside it: a smooth one stays as far as the profile does
@@ -353,7 +344,7 @@ fn profile(
     let mut strips = Vec::new();
     // Whether the profile is not square to the axis where it ends on it. Moved
     // away from it, such an end is a ring.
-    let sharp = |t: f64| unit(curve.at(t).1).is_none_or(|way| dot(way, f.z).abs() > SMOOTH);
+    let sharp = |t: f64| unit(curve.at(t).1).is_none_or(|way| dot(way, f.z).abs() > PROFILE_SMOOTH);
     let one = good.len() == 1 && good[0].iter().zip(own).all(|(a, b)| (a - b).abs() <= least);
     for own_part in good {
         let edge = Edge {
@@ -391,7 +382,7 @@ fn profile(
             };
             let off = (0..=32).all(|i| {
                 let t = long[0] + (long[1] - long[0]) * f64::from(i) / 32.0;
-                (own_part[0]..=own_part[1]).contains(&t) || flat(longer.point(t))[0] > FIT
+                (own_part[0]..=own_part[1]).contains(&t) || flat(longer.point(t))[0] > HOLLOW_FIT
             });
             meets = meets_itself(&longer, long, whole && one, &flat);
             let inside = |t: &f64| *t >= own_part[0] && *t <= own_part[1];
@@ -504,8 +495,6 @@ fn meets_itself(
 ) -> Vec<[f64; 2]> {
     /// Pairs of bits to look at before what is left counts as a meeting.
     const MOST: usize = 40_000;
-    /// The most that a bit turns, in radians, and the most bits.
-    const TURN: f64 = 0.6;
     const BITS: usize = 4_000;
     let Curve::Spline(spline) = curve else {
         return Vec::new();
@@ -531,7 +520,7 @@ fn meets_itself(
     let mut bits: Vec<Bit> = Vec::new();
     while let Some(bit) = stack.pop() {
         let long = bit.range[1] - bit.range[0];
-        if bit.ways[1] - bit.ways[0] > TURN && long > 1e-9 * whole && bits.len() < BITS {
+        if bit.ways[1] - bit.ways[0] > PROFILE_TURN && long > 1e-9 * whole && bits.len() < BITS {
             let [a, b] = halves(bit.range);
             stack.extend([b, a]);
         } else {
@@ -548,7 +537,7 @@ fn meets_itself(
             let by = 0.5 * (ways[0] + ways[1] - bit.ways[0] - bit.ways[1]);
             let by = (by / TAU).round() * TAU;
             let next = [ways[0].min(bit.ways[0] + by), ways[1].max(bit.ways[1] + by)];
-            if next[1] - next[0] > ONE_WAY {
+            if next[1] - next[0] > PROFILE_ONE_WAY {
                 break;
             }
             (ways, last) = (next, j);

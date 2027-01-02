@@ -11,15 +11,13 @@
 //! bounds them ([`crate::cut::boolean::halves`]). Each half is judged as the solid
 //! without the other, which holds the two to make up the whole and share nothing.
 
+use crate::close::SPLIT_PAST;
 use catallax_numbers::Refusal;
 use catallax_recipe::Origin;
 
 use crate::geom::{Bounds, Frame, V, along, dot, sub};
 use crate::hole::start::prism;
 use crate::solid::{Solid, refuse};
-
-/// How far past the solid the block goes, as a share of the solid's size.
-const PAST: f64 = 0.1;
 
 /// The block that stands on a plane, on the side its normal points to, and
 /// holds what a box has there. Its face in the plane carries `cut`.
@@ -34,7 +32,7 @@ pub fn half_space(point: V, normal: V, bounds: &Bounds, cut: &[Origin]) -> Resul
             dot(sub(corner, point), f.z),
         ]);
     }
-    let past = 1.0 + PAST * bounds.size();
+    let past = 1.0 + SPLIT_PAST * bounds.size();
     let own = own.grown(past);
     let high = own.high[2].max(past);
     let at = |[x, y]: [f64; 2], h: f64| along(along(along(point, f.x, x), f.y, y), f.z, h);

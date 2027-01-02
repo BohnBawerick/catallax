@@ -1,9 +1,9 @@
 //! Where a curve goes through a surface.
 
+use crate::close::SECTION_APART;
 use catallax_numbers::{Decider, Refusal};
 
 use crate::geom::{Curve, Surface, dist, dot, mul, norm, sub, unit};
-use crate::meet::section::APART;
 
 /// The work of one part read of a fitted surface while a stretch is bounded against it.
 const PER_TRY: u64 = 32;
@@ -83,7 +83,7 @@ pub(crate) fn crossings(
 /// [`crossings`] of an edge and a face of two bodies that are known to
 /// `least`. A curve that goes into the surface by more than that and comes
 /// back goes through it twice, where the two places are far enough apart for
-/// two corners ([`APART`]): the faces beside the curve share two curves with
+/// two corners ([`SECTION_APART`]): the faces beside the curve share two curves with
 /// the surface there.
 pub(crate) fn crossings_known_to(
     curve: &Curve,
@@ -257,9 +257,9 @@ pub(crate) fn crossings_known_to(
                     let twice = if through(&a) && turn.signed.abs() > least {
                         let first = change(&mut |t| read(t).signed, [a, turn], tol);
                         let second = change(&mut |t| read(t).signed, [turn, b], tol);
-                        first
-                            .zip(second)
-                            .filter(|(x, y)| dist(curve.point(x.t), curve.point(y.t)) > 2.0 * APART)
+                        first.zip(second).filter(|(x, y)| {
+                            dist(curve.point(x.t), curve.point(y.t)) > 2.0 * SECTION_APART
+                        })
                     } else {
                         None
                     };
@@ -302,7 +302,7 @@ pub(crate) fn crossings_known_to(
             .collect();
         let apart = through
             .windows(2)
-            .all(|w| dist(curve.point(w[0].t), curve.point(w[1].t)) > 2.0 * APART);
+            .all(|w| dist(curve.point(w[0].t), curve.point(w[1].t)) > 2.0 * SECTION_APART);
         if whole || through.is_empty() || !apart {
             hits.push(Hit::along([from, to]));
         } else {

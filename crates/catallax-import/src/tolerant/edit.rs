@@ -19,6 +19,7 @@
 //! edges lie on their faces within the stated tolerance; they do not prove
 //! that no two faces pass through each other away from their edges.
 
+use close::STATED_ROOM;
 use std::collections::{BTreeMap, BTreeSet};
 use weigh::Weighs as _;
 
@@ -1126,9 +1127,6 @@ fn write_opened_as(
     }
 }
 
-/// How much more than its widest gap a result may state: its corners have a tenth of room.
-const ROOM: f64 = 1.2;
-
 /// The surfaces of a body's faces, to ask the way out of the body beside an edge.
 #[derive(Debug)]
 pub struct FaceNormals(BTreeMap<FaceId, (std::sync::Arc<geom::Surface>, bool)>);
@@ -1234,7 +1232,7 @@ fn weigh_body(
         let most = most.fold(0.0, f64::max);
         let stated = opened.stated_accuracy_mm();
         let stated = stated.map_or(0.0, |stated| stated.to_f64_nearest());
-        if (most..=ROOM * most).contains(&stated) {
+        if (most..=STATED_ROOM * most).contains(&stated) {
             let edges = &filled.edges;
             let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
             // How far repair took an edge is no gap any more, and counts still.

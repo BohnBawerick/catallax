@@ -17,15 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::close::{ROUND_JOINT, WEDGE_ON};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::geom::{Curve, Surface, V, dist, dot};
-use crate::round::sheet::JOINT;
 use crate::round::strip::Wedge;
 use crate::solid::{Place, Read, Solid, refuse};
-
-/// How near a point of one body is to a face of the other to be on it, in mm.
-const ON: f64 = 1e-5;
 
 /// A place on an edge that a strip is to replace: the point, the way each of
 /// the edge's two faces looks there, and how far the edge may be off them.
@@ -161,7 +158,7 @@ pub fn judge(
         }
     }
     drop(reads);
-    let within = |x: V| wedges.iter().any(|wedge| wedge.holds(x, JOINT));
+    let within = |x: V| wedges.iter().any(|wedge| wedge.holds(x, ROUND_JOINT));
     let Some((side, x)) = differs(before, after, &within, dec)? else {
         return Ok(());
     };
@@ -216,12 +213,17 @@ pub fn differs(
                     let loose = edges
                         .map(|u| to.solid.edges()[u.edge].tol)
                         .fold(0.0, f64::max);
-                    if !to.boxes[g].grown(ON + loose).holds(x) {
+                    if !to.boxes[g].grown(WEDGE_ON + loose).holds(x) {
                         return false;
                     }
                     let foot = face.surface.foot(x, None);
-                    foot.signed.abs() <= if foot.border { ON + loose } else { ON }
-                        && to.beside(g, x, ON) != Place::Out
+                    foot.signed.abs()
+                        <= if foot.border {
+                            WEDGE_ON + loose
+                        } else {
+                            WEDGE_ON
+                        }
+                        && to.beside(g, x, WEDGE_ON) != Place::Out
                         && dot(to.normal(g, x), out) > 0.5
                 };
                 let same = by.get(&Arc::as_ptr(&face.surface));

@@ -11,6 +11,7 @@
 use std::ops::Deref;
 use std::sync::{Arc, RwLock};
 
+use crate::close::CELL_BEND;
 use catallax_shapes::binary64::{Jet, Strand, climb};
 
 use crate::geom::{Curve, Frame, grain};
@@ -99,8 +100,6 @@ impl Profile {
     }
 
     fn cut(&self, f: &Frame, range: [f64; 2]) -> Option<Vec<Cell>> {
-        /// How far a cell may bend from its chord, over its length.
-        const BEND: f64 = 0.02;
         const DEEP: u32 = 14;
         let curve = &self.curve;
         let stops = match curve {
@@ -142,7 +141,11 @@ impl Profile {
                 off.sum::<f64>()
             });
             let bend = bend.fold(0.0, f64::max);
-            if bend > BEND * BEND * long && depth < DEEP && middle > span[0] && middle < span[1] {
+            if bend > CELL_BEND * CELL_BEND * long
+                && depth < DEEP
+                && middle > span[0]
+                && middle < span[1]
+            {
                 stack.push(([middle, span[1]], depth + 1));
                 stack.push(([span[0], middle], depth + 1));
                 continue;

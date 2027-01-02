@@ -20,6 +20,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::close::{DRAFT_BESIDE, DRAFT_CLEAR};
 use catallax_numbers::{Decider, Refusal};
 
 use crate::cut::boolean::{Kind, boolean};
@@ -28,12 +29,6 @@ use crate::geom::{Surface, V, along, cross, dist, dot, mul, norm, sub, unit};
 use crate::lumps::outer_loop;
 use crate::round::wedge::mark;
 use crate::solid::{Place, Read, Solid};
-
-/// How far beside a face its two sides are asked, in mm.
-const BESIDE: f64 = 1e-3;
-
-/// How far a point is from a place of a wall at the least to be clear of it.
-const CLEAR: f64 = 2e-4;
 
 /// A chosen wall: the face, and where it is after the draft. Each place has the way the
 /// wall looks there, along the surface's normal or against it.
@@ -107,7 +102,7 @@ impl Wall<'_> {
             points.extend(read.points_in(face));
             [Way::Filled, Way::Cleared]
                 .iter()
-                .any(|way| points.iter().all(|p| self.between(*p, *way, CLEAR)))
+                .any(|way| points.iter().all(|p| self.between(*p, *way, DRAFT_CLEAR)))
         };
         let mut all = next(self.face);
         let mut open: Vec<usize> = all.iter().copied().collect();
@@ -204,7 +199,7 @@ pub(crate) fn missed(
             let points = reads[k].points_in(face);
             for p in points.into_iter().take(4) {
                 let looks = reads[k].normal(face, p);
-                for side in [BESIDE, -BESIDE] {
+                for side in [DRAFT_BESIDE, -DRAFT_BESIDE] {
                     let x = along(p, looks, side);
                     dec.charge_work(8)?;
                     if wrong(&reads, (walls, &beside), normal, x, dec)? {
@@ -241,11 +236,11 @@ fn wrong(
             return Ok(None);
         };
         let far = dist(x, from);
-        let Some(way) = unit(sub(from, x)).filter(|_| far > CLEAR) else {
+        let Some(way) = unit(sub(from, x)).filter(|_| far > DRAFT_CLEAR) else {
             return Ok(Some(from));
         };
         let passes = reads[0].passes(x, way, 0.0, dec)?;
-        let clear = passes.is_some_and(|passes| passes.iter().all(|p| p.t > far - CLEAR));
+        let clear = passes.is_some_and(|passes| passes.iter().all(|p| p.t > far - DRAFT_CLEAR));
         Ok(clear.then_some(from))
     };
     // Whether the way from the wall to the point goes over a face beside the wall,
@@ -262,13 +257,13 @@ fn wrong(
     let trimmed = |beside: &Near, from: V| {
         beside.faces.iter().any(|face| {
             let [a, b] = [from, x].map(|p| out(*face, p));
-            (0..2).any(|k| a[k].min(b[k]) < CLEAR && a[k].max(b[k]) > -CLEAR)
+            (0..2).any(|k| a[k].min(b[k]) < DRAFT_CLEAR && a[k].max(b[k]) > -DRAFT_CLEAR)
         })
     };
     if was == is {
         let way = if was { Way::Cleared } else { Way::Filled };
         for (wall, beside) in walls.iter().zip(beside) {
-            if wall.between(x, way, -CLEAR)
+            if wall.between(x, way, -DRAFT_CLEAR)
                 && let Some(from) = straight(wall, dec)?
                 && reads[0].beside(wall.face, from, 1e-6) == Place::In
                 && !trimmed(beside, from)
@@ -285,11 +280,11 @@ fn wrong(
         let past = beside.ends.iter().any(|(face, outside)| {
             let far = out(*face, x)[1];
             match way {
-                Way::Filled => *outside && far > CLEAR,
-                Way::Cleared => !outside && far < -CLEAR,
+                Way::Filled => *outside && far > DRAFT_CLEAR,
+                Way::Cleared => !outside && far < -DRAFT_CLEAR,
             }
         });
-        if wall.between(x, way, CLEAR) && !past {
+        if wall.between(x, way, DRAFT_CLEAR) && !past {
             // Straight across from the wall itself nothing more is asked. Beside its end
             // it has gone on along a neighbour, or it has met another wall.
             if let Some(from) = straight(wall, dec)?
@@ -329,7 +324,7 @@ fn bounded(
         if rise.abs() > 0.0 {
             let there = mul(normal, rise.signum());
             let passes = read.passes(at, there, 0.0, dec)?;
-            if passes.is_none_or(|passes| passes.iter().any(|p| p.t < rise.abs() + CLEAR)) {
+            if passes.is_none_or(|passes| passes.iter().any(|p| p.t < rise.abs() + DRAFT_CLEAR)) {
                 continue;
             }
         }

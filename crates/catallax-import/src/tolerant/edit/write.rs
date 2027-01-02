@@ -8,8 +8,10 @@ use catallax_shapes::binary64::Jet;
 use catallax_step::{MeasuredStepOptions, MeasuredStepReport, write_measured_step};
 use catallax_topology::{BodyFacts, BodyId, Loop, Model};
 
-use super::boolean::JOIN;
-use super::close::{CLOSE, POLE, corner_share};
+use super::close::{
+    CLOSE, JOIN, PATH_FINER, PATH_HAIR, PATH_STILL, POLE, SEAM_LOOSE, SHORT_EDGE, SPLINE_TOUCHING,
+    WRITTEN_TO, corner_share,
+};
 use super::geom::{
     Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, along, cross, dist, dot, mul, norm,
     sub, unit,
@@ -52,12 +54,6 @@ impl Written {
         self.faces.iter().copied().zip(self.sources.iter().copied())
     }
 }
-
-/// The farthest that the end of a spline is moved onto its corner, in mm.
-const WRITTEN_TO: f64 = 1e-7;
-
-/// The sine of the angle within which the end of a spline touches an edge at its corner.
-const TOUCHING: f64 = 1e-6;
 
 /// A curve in a surface's parameters, at the parameters of the edge's curve.
 #[derive(Clone)]
@@ -130,7 +126,7 @@ fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<bool, Refusal> {
         };
         let uses: Vec<Use> = face.loops.iter().flatten().copied().collect();
         let past = past_side(solid, &uses, &face.surface);
-        if past > SHORT {
+        if past > SHORT_EDGE {
             let grown = patch.grown(1.5 * past);
             if grown.knots == patch.knots {
                 continue;
@@ -138,7 +134,7 @@ fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<bool, Refusal> {
             solid.faces_mut()[i].surface = std::sync::Arc::new(Surface::Patch(grown));
             longer = true;
             let loose = uses.iter().map(|u| u.edge);
-            again.extend(loose.filter(|edge| solid.edges()[*edge].tol > SHORT));
+            again.extend(loose.filter(|edge| solid.edges()[*edge].tol > SHORT_EDGE));
         }
     }
     for edge in &again {
@@ -191,7 +187,7 @@ pub(super) fn longer_or_own<T>(
 /// before it gets to their corner: the boundary then crosses itself there.
 fn past_side(solid: &Solid, uses: &[Use], surface: &Surface) -> f64 {
     let loose = uses.iter().map(|u| &solid.edges()[u.edge]);
-    let points = loose.filter(|e| e.tol > SHORT).flat_map(|e| {
+    let points = loose.filter(|e| e.tol > SHORT_EDGE).flat_map(|e| {
         let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 16.0;
         (0..=16).map(move |k| e.curve.point(at(k)))
     });
@@ -204,15 +200,7 @@ fn past_side(solid: &Solid, uses: &[Use], surface: &Surface) -> f64 {
     past.fold(0.0, f64::max)
 }
 
-/// How near a path of a STEP file is brought to its edge where halving does it: a reader
-/// that mends nothing, as OpenCASCADE's plain one, drops a path 1e-7 mm from its edge.
-const FINER: f64 = 5e-8;
-
-/// How far in space a seam's path may stay from the one beside it at a loose corner.
-/// OpenCASCADE reads a plate right with 2.7e-6 mm there, and not a rod with 0.0024 mm.
-const SEAM_LOOSE: f64 = 1e-5;
-
-/// How many rounds of halving try for [`FINER`]. A stretch still off by then ends
+/// How many rounds of halving try for [`PATH_FINER`]. A stretch still off by then ends
 /// beside a pole or over a crease, and is held to [`CLOSE`].
 const FINE: usize = 16;
 
@@ -718,9 +706,9 @@ fn trace(
             let [from, to] = [pair[0].t, pair[1].t].map(|t| e.curve.point(t));
             let long = dist(from, to);
             let mut poles = shape.poles.iter();
-            let beside_pole = poles.any(|(pole, ..)| dist(*pole, from) < SHORT);
+            let beside_pole = poles.any(|(pole, ..)| dist(*pole, from) < SHORT_EDGE);
             let reach = match long {
-                long if long > SHORT => 0.0,
+                long if long > SHORT_EDGE => 0.0,
                 long if long > JOIN || beside_pole => 1.5 * e.tol,
                 _ => 1.5 * solid.tolerance(),
             };
@@ -886,7 +874,7 @@ fn settled(nodes: &[Node<2>], at: impl Fn(f64) -> V) -> Vec<Node<2>> {
     let mut out = nodes.to_vec();
     for k in 1..nodes.len() {
         let (from, to) = (nodes[k - 1], nodes[k]);
-        if dist(at(from.t), at(to.t)) > SHORT {
+        if dist(at(from.t), at(to.t)) > SHORT_EDGE {
             continue;
         }
         for i in 0..2 {
@@ -905,9 +893,6 @@ fn settled(nodes: &[Node<2>], at: impl Fn(f64) -> V) -> Vec<Node<2>> {
     out
 }
 
-/// A stretch of an edge this short, in millimetres, has no length to speak of.
-const SHORT: f64 = 1e-4;
-
 /// The nodes of a path without a stretch over which it does not move. A piece
 /// of a curve that is one point has no direction, and where it follows a
 /// corner of the curve OpenCASCADE finds the boundary open and calls the face
@@ -922,10 +907,10 @@ const SHORT: f64 = 1e-4;
 /// stretch and what follows would not stand still, and the fit would never
 /// close.
 fn moving(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
-    let hair = HAIR * (nodes[nodes.len() - 1].t - nodes[0].t).abs();
+    let hair = PATH_HAIR * (nodes[nodes.len() - 1].t - nodes[0].t).abs();
     let same = |a: Node<2>, b: Node<2>| {
         (a.t - b.t).abs() <= hair
-            && (0..2).all(|i| (a.p[i] - b.p[i]).abs() <= STILL * a.p[i].abs().max(1.0))
+            && (0..2).all(|i| (a.p[i] - b.p[i]).abs() <= PATH_STILL * a.p[i].abs().max(1.0))
     };
     let mut k = 1;
     while nodes.len() > 2 && k < nodes.len() {
@@ -952,7 +937,7 @@ fn unstill(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
     let still = |a: &Node<2>, b: &Node<2>| {
         let third = (b.t - a.t) / 3.0;
         (0..2).all(|i| {
-            let near = STILL * a.p[i].abs().max(1.0);
+            let near = PATH_STILL * a.p[i].abs().max(1.0);
             [b.p[i] - a.p[i], a.d[1][i] * third, b.d[0][i] * third]
                 .into_iter()
                 .all(|off| off.abs() <= near)
@@ -977,16 +962,6 @@ fn unstill(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
     }
     nodes
 }
-
-/// A path that moves no more than this between two nodes, as a share of its
-/// parameter's size or of 1, stands still there. It is far above the last
-/// digits, which a turn of the path to another round of its surface shifts,
-/// and far below what any reader tells apart.
-const STILL: f64 = 1e-12;
-
-/// A stretch of a path's parameter this short, as a share of the path's whole
-/// range, is a hair: no reader tells its two ends apart.
-const HAIR: f64 = 1e-9;
 
 fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
     path.iter()
@@ -1788,7 +1763,7 @@ fn ended_on(s: &Spline<3>, ends: [V; 2], along: [&[V]; 2]) -> Option<Spline<3>> 
             let square = |way: &V| super::geom::norm(super::geom::cross(out, *way));
             along
                 .iter()
-                .any(|way| square(way) <= TOUCHING * super::geom::norm(out))
+                .any(|way| square(way) <= SPLINE_TOUCHING * super::geom::norm(out))
         };
         if n >= 4 && far > 0.0 && far <= WRITTEN_TO && touches() {
             // The end control alone: the rest of the spline stays as clear of the edges
@@ -1864,7 +1839,7 @@ fn drawn(mut solid: Solid, dec: &mut Decider) -> Result<Drawn, Refusal> {
         found.push(if matches!(*face.surface, Surface::Plane(_)) {
             None
         } else {
-            let mut all = paths(&solid, &read, i, &face.surface, FINER, dec)?;
+            let mut all = paths(&solid, &read, i, &face.surface, PATH_FINER, dec)?;
             let own = order.into_iter().map(|(k, start)| {
                 let mut row = std::mem::take(&mut all[k]);
                 row.rotate_left(start);
@@ -2468,7 +2443,7 @@ mod tests {
                 None,
                 None,
                 left,
-                FINER,
+                PATH_FINER,
                 &mut Decider::default(),
             )
         };

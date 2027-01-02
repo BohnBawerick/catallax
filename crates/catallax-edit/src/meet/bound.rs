@@ -12,7 +12,7 @@
 //! Between two surfaces the distance itself is held as a polynomial over the
 //! part with a bound on what it leaves out ([`crate::series`]).
 
-use crate::cut::boolean::CONTACT;
+use crate::close::{BOUND_DIGITS, CONTACT};
 use crate::geom::{
     Curve, Frame, Near, Part, Patch, Surface, Uv, V, dot, norm, normal_cone, piece_halves,
     piece_hold, sub, turned_patch,
@@ -447,10 +447,6 @@ fn beside_line(radius: &Row, own: &[Row], slope: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// How far the last digits of a sum of products may be off, over the sizes of
-/// what is multiplied.
-const DIGITS: f64 = 1e-13;
-
 /// What the distance of a part of one surface from another surface is, all over
 /// the part.
 #[derive(Clone, Copy, Debug)]
@@ -742,7 +738,9 @@ fn from_equation(sheet: &Sheet, o: V, surface: &Surface) -> Option<Height> {
         slope,
         normal,
         aside: 0.0,
-        lean: along.each_ref().map(|d| DIGITS * normal * series::long(d)),
+        lean: along
+            .each_ref()
+            .map(|d| BOUND_DIGITS * normal * series::long(d)),
     })
 }
 
@@ -1089,7 +1087,7 @@ impl Reading {
         })
     }
     fn height(&self, sheet: &Sheet, slack: Slack) -> Height {
-        let long = |d: &Vector| (slack.lean + DIGITS) * self.unit[1] * series::long(d);
+        let long = |d: &Vector| (slack.lean + BOUND_DIGITS) * self.unit[1] * series::long(d);
         Height {
             off: series::dot(&self.way, &self.normal),
             unit: self.unit,

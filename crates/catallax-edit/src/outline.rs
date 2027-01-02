@@ -22,9 +22,11 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
-use crate::close::POLE;
 use crate::close::STATED_CORNER;
-use crate::cut::boolean::JOIN;
+use crate::close::{
+    JOIN, LINE_ACROSS, LINE_APART, LOOSE_EDGE, OUTLINE_FAR, POLE, POLE_END, POLE_SHARE,
+    TOUCHING_HOLE_ON, TUCKED, TURN_BESIDE,
+};
 use crate::geom::{
     Curve, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm,
     on_axis, sub, unit,
@@ -502,10 +504,6 @@ pub fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
 
 const OUTSIDE: &str = "a hole of a face lies outside the boundary that goes round the face";
 
-/// The farthest that a straight edge is moved to clear a hole that touches it, in mm:
-/// the rounding of a turned body. A hole that is farther past is refused.
-const TUCKED: f64 = 2e-9;
-
 /// Moves each straight edge of a plane face that a hole passes by a hair out to where
 /// the hole reaches, with the corners at its ends. A body turned into rounded numbers
 /// has such a hole where one touches an edge.
@@ -556,12 +554,6 @@ pub fn tucked(solid: &mut Solid) {
 /// as 565 mm3 too heavy. From 1e-10 mm it calls the face invalid. At a round
 /// edge, and on a round surface, it reads the hole as it is.
 fn poking(solid: &Solid, face: &crate::solid::Face, around: usize) -> Vec<(usize, V)> {
-    /// Half of what makes the face invalid, far above the last digits of a hole
-    /// that touches.
-    const ON: f64 = 5e-11;
-    /// A hole farther past the line of an edge is beside another part of the
-    /// face, or is found by its readings.
-    const FAR: f64 = 1e-5;
     let Some(frame) = face.surface.plane_frame() else {
         return Vec::new();
     };
@@ -603,8 +595,8 @@ fn poking(solid: &Solid, face: &crate::solid::Face, around: usize) -> Vec<(usize
                 let deep = dot(p, out);
                 let along = dot(p, way);
                 let size = norm(e.curve.point(t));
-                if deep > ON + 8.0 * f64::EPSILON * size
-                    && deep <= FAR
+                if deep > TOUCHING_HOLE_ON + 8.0 * f64::EPSILON * size
+                    && deep <= OUTLINE_FAR
                     && along > -JOIN
                     && along < long + JOIN
                 {
@@ -703,8 +695,6 @@ impl Plan {
     /// it at a corner: the edge, the parameter on it and the pole. Its curve in the
     /// parameters jumps there along the side that is the pole.
     fn crossed_tips(&self, solid: &Solid, read: &Read<'_>) -> Vec<(usize, f64, V)> {
-        /// How far from the pole an edge still ends at it.
-        const THERE: f64 = 0.1 * POLE;
         if !matches!(&*self.surface, Surface::Patch(_)) {
             return Vec::new();
         }
@@ -722,7 +712,7 @@ impl Plan {
                         if dist(v.p, tip) < POLE {
                             cornered = true;
                             let off = dist(e.curve.point(t), tip);
-                            if off > THERE && off <= POLE + 2.0 * (v.tol + e.tol) {
+                            if off > POLE_END && off <= POLE + 2.0 * (v.tol + e.tol) {
                                 out.push((side.edge, t, tip));
                             }
                         }
@@ -1424,13 +1414,6 @@ type Laid = (Arc<Surface>, Shape, Vec<(usize, Flat)>);
 /// pole that the line ends at, or close to it. Any other surface is as it was, and so is a
 /// patch that has no such line.
 fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
-    /// A boundary that turns back this near the line, in turns, touches it as far as
-    /// its readings tell: they miss the place it turns at by up to half of this.
-    const BESIDE: f64 = 1e-4;
-    /// How far from a pole the line meets a boundary, against its own length. A shorter
-    /// piece of seam leaves the pole along the boundary, and a line that meets one at the
-    /// pole itself is a boundary of its own that touches the other there.
-    const SHARE: f64 = 0.01;
     let clear = |(surface, shape, paths): &Laid| {
         let Surface::Patch(patch) = &**surface else {
             return true;
@@ -1450,7 +1433,7 @@ fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
                 .collect();
             off.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
             off.windows(3).any(|x| {
-                (x[1] - x[0]) * (x[2] - x[1]) < 0.0 && (x[1] - x[1].round()).abs() <= BESIDE
+                (x[1] - x[0]) * (x[2] - x[1]) < 0.0 && (x[1] - x[1].round()).abs() <= TURN_BESIDE
             })
         };
         let at = |along: f64| {
@@ -1464,7 +1447,7 @@ fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
         let beside_pole = |c: &Crossing| {
             let p = at(c.along);
             let mut poles = shape.poles.iter().filter(|(_, fixed, _)| *fixed == 1 - way);
-            poles.any(|(pole, ..)| dist(*pole, p) < SHARE * long)
+            poles.any(|(pole, ..)| dist(*pole, p) < POLE_SHARE * long)
         };
         !paths.iter().any(turns_beside)
             && crossings(solid, surface, paths, shape, way, start)
@@ -1650,11 +1633,6 @@ fn corner_line(
 ) -> Result<Option<Line>, Refusal> {
     /// The corners that are tried at most.
     const CORNERS: usize = 12;
-    /// How far the line keeps from the boundaries, against its own length.
-    const APART: f64 = 0.01;
-    /// The least sine of the angle between the line and an edge at the corner. Two paths
-    /// that leave a corner side by side meet again beside it.
-    const ACROSS: f64 = 0.05;
     if matches!(&**surface, Surface::Patch(_)) {
         return Ok(None);
     }
@@ -1684,8 +1662,9 @@ fn corner_line(
         let mut on = uv;
         on[1 - way] += 1e-6;
         let along = unit(sub(surface.point(on), surface.point(uv)));
-        let across =
-            |d: Option<V>| (d.zip(along)).is_some_and(|(d, along)| norm(cross(d, along)) >= ACROSS);
+        let across = |d: Option<V>| {
+            (d.zip(along)).is_some_and(|(d, along)| norm(cross(d, along)) >= LINE_ACROSS)
+        };
         if !across(came.1) || !across(left.1) {
             continue;
         }
@@ -1731,7 +1710,8 @@ fn corner_line(
             };
             let places = [0.0, 0.1, 0.5, 0.9, 1.0].map(at);
             let long: f64 = places.windows(2).map(|p| dist(p[0], p[1])).sum();
-            (places[1..4].iter()).all(|p| matches!(read.place(face, *p, APART * long), Place::In))
+            (places[1..4].iter())
+                .all(|p| matches!(read.place(face, *p, LINE_APART * long), Place::In))
         });
         if clear {
             best = Some((cost, (value, found)));
@@ -2449,10 +2429,6 @@ fn simple(
     out
 }
 
-/// An edge farther off its faces than this is loose where another leaves a
-/// corner along it: a fitted curve is not.
-const LOOSE: f64 = 10.0 * JOIN;
-
 /// Whether the part of a boundary that would be cut off at a corner leaves the
 /// corner along the rest of it, with a loose edge there. A reader tells two
 /// boundaries that touch apart by how they leave the corner, and takes loose
@@ -2471,7 +2447,7 @@ fn grazing(solid: &Solid, row: &[Use], part: &[usize], corner: usize) -> bool {
     let [rest, own] = ways;
     own.iter().any(|(way, tol)| {
         rest.iter()
-            .any(|(other, wide)| tol.max(*wide) > LOOSE && norm(cross(*way, *other)) <= 1e-3)
+            .any(|(other, wide)| tol.max(*wide) > LOOSE_EDGE && norm(cross(*way, *other)) <= 1e-3)
     })
 }
 

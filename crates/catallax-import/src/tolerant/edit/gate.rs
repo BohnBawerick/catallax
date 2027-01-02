@@ -42,9 +42,13 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_topology::BodyKind;
 
-use super::boolean::{JOIN, Kind};
+use super::boolean::Kind;
 use super::bound::pieces;
-use super::close::{CLOSE, STATED_CORNER, corner_share};
+use super::close::{
+    CHECK_CORNER, CHECK_ON, CHECK_STEP, CHECK_STRAIGHT, CHECK_TOLD, CHECK_WIDEST, CLOSE,
+    CONTACT_RINGS, CROSSING_LEAST, JOIN, STATED_CORNER, WRITTEN_ONE_POINT, WRITTEN_SEAM_ON,
+    corner_share,
+};
 use super::geom::{Bounds, Spline, V, add, along, cross, dist, dot, mid, mul, sub, summed, unit};
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
 use super::write::{Patches, Written};
@@ -861,14 +865,6 @@ fn crossing(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
     p * q < 0.0 && r * s < 0.0
 }
 
-/// How far from a limit of its surface's parameters a seam's curve there may
-/// be written. OpenCASCADE 8.0 read a face on a closed spline surface as the
-/// rest of that surface where a seam's curve was 1.2e-9 from the limit at one
-/// end, and right at 8e-10 (its "Precision::PConfusion" is 1e-9; "ShapeFix_Wire
-/// ::FixShifted" moves a curve a turn by where it ends). A seam written as the
-/// limit itself is off by the last digits of a number.
-const SEAM_ON: f64 = 1e-10;
-
 /// A surface's greatest stretch along each parameter over a window of them, in
 /// millimetres for one of the parameter.
 pub(super) fn greatest_stretch(
@@ -900,15 +896,6 @@ pub(super) fn greatest_stretch(
     }
     most
 }
-
-/// How far apart in space the places along a way across a surface's
-/// parameters may be, where one curve of a boundary ends at a pole and the
-/// next starts there: the way is the side of the parameters that is the pole,
-/// one point but for the last digits of a number. OpenCASCADE 8.0 took a face
-/// for the rest of its surface where a seam stopped 2.5e-7 of its parameter
-/// short of the pole, 2.5e-6 mm across, and read it right with that one end
-/// set on the pole.
-const ONE_POINT: f64 = 1e-9;
 
 /// How far the farthest of the edges that end at a corner passes from its
 /// point, by the edges' own curves in space: a reader has the corner as wide.
@@ -1235,7 +1222,7 @@ fn outlines(
                         .into_iter()
                         .map(|end| (least - end).abs().max((most - end).abs()))
                         .fold(f64::INFINITY, f64::min);
-                    if off > SEAM_ON {
+                    if off > WRITTEN_SEAM_ON {
                         return Err(failed(format!(
                             "a seam of a face is written {off:.1e} off the limit of its surface's parameters near {}, where a reader may take the face for another part of the surface",
                             place(surface.point(flat.at(low), &mut meter))
@@ -1490,7 +1477,7 @@ fn outlines(
                     let digits =
                         64.0 * f64::EPSILON * p.iter().fold(0.0f64, |most, x| most.max(x.abs()));
                     let within = [p, q, m].iter().all(|x| dist(*x, corner) <= one + other);
-                    if off > ONE_POINT + digits && !within {
+                    if off > WRITTEN_ONE_POINT + digits && !within {
                         return Err(failed(format!(
                             "a boundary of a face passes a pole of its surface {off:.1e} mm off it in the parameters near {}, where a reader may take the face for another part of the surface",
                             place(p)
@@ -2746,17 +2733,6 @@ fn meet_again(
     space: &mut dyn FnMut([f64; 2]) -> V,
     repaired: &mut dyn FnMut(f64, f64) -> bool,
 ) -> (bool, Option<V>) {
-    /// How near two curves are on each other for that check.
-    const ON: f64 = 1e-10;
-    /// How far its corner reaches: 1.1 times the least tolerance it gives one.
-    const CORNER: f64 = 1.1e-7;
-    /// How far off the straight way a curve may be up to a crossing it
-    /// forgives: twice the least tolerance it gives an edge.
-    const STRAIGHT: f64 = 2e-7;
-    /// How far apart the rules for crossings tell two boundaries.
-    const TOLD: f64 = 1e-3;
-    /// Each place read is this much farther from the corner than the last.
-    const STEP: f64 = 1.03;
     let flat = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
     let start = a(0.0);
     // One place in the parameters: at a pole, or a turn apart, the two do
@@ -2804,7 +2780,7 @@ fn meet_again(
     };
     // Whether they leave the corner nearly along one line: where the first
     // is 0.001 mm from the corner, the second is much nearer to it.
-    let first = (TOLD / reach_a).min(0.5);
+    let first = (CHECK_TOLD / reach_a).min(0.5);
     let p = a(first);
     let (t, _) = nearest(p, (first * reach_a / reach_b).min(0.5));
     let (p, q) = (space(p), space(b(t)));
@@ -2820,7 +2796,7 @@ fn meet_again(
         }
         None => 0.0,
     };
-    let mut s = CORNER / reach_a;
+    let mut s = CHECK_CORNER / reach_a;
     let mut guess = s * reach_a / reach_b;
     // Whether they have been off each other past the corner, and on which
     // hand of the second the first was then.
@@ -2834,14 +2810,14 @@ fn meet_again(
         if t >= 0.5 {
             break;
         }
-        guess = STEP * t;
+        guess = CHECK_STEP * t;
         let p = space(uv);
-        if dist(p, corner) > CORNER {
+        if dist(p, corner) > CHECK_CORNER {
             let q = space(b(t));
             // Two that cross at an angle are this near at one place, which any step may
             // hit. A stretch holds the next place, or the one before, as well.
-            let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= ON;
-            let on = gap.abs() <= ON && (near(STEP) || near(1.0 / STEP));
+            let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= CHECK_ON;
+            let on = gap.abs() <= CHECK_ON && (near(CHECK_STEP) || near(1.0 / CHECK_STEP));
             let left = gap > 0.0;
             // Together again: on each other after they have parted, or on
             // the other hand of each other.
@@ -2850,8 +2826,8 @@ fn meet_again(
                 None => false,
             };
             if again {
-                let straight =
-                    bow(space(a(0.5 * s)), p) <= STRAIGHT && bow(space(b(0.5 * t)), q) <= STRAIGHT;
+                let straight = bow(space(a(0.5 * s)), p) <= CHECK_STRAIGHT
+                    && bow(space(b(0.5 * t)), q) <= CHECK_STRAIGHT;
                 // A crossing of two curves that it has told apart is what that reader
                 // repairs before it checks. Two that lay on each other all the way are
                 // kept refused: measured, its check does not take them.
@@ -2859,14 +2835,14 @@ fn meet_again(
                     return (true, Some(p));
                 }
             }
-            told_apart |= dist(p, space(b(t))) > CORNER;
+            told_apart |= dist(p, space(b(t))) > CHECK_CORNER;
             // A place that is forgiven is as the corner: they part anew.
             parted = (!on).then_some(left);
-            if dist(p, q) > TOLD {
+            if dist(p, q) > CHECK_TOLD {
                 break;
             }
         }
-        s *= STEP;
+        s *= CHECK_STEP;
     }
     (true, None)
 }
@@ -2881,8 +2857,6 @@ fn meet_again(
 /// Each edge is given from the corner (0) to its other end (1), and the crossing is "to"
 /// of the way along it.
 fn reader_repairs(corner: V, edges: [(&mut dyn FnMut(f64) -> V, f64); 2]) -> bool {
-    /// The widest tolerance that reader gives in repairing.
-    const WIDEST: f64 = 1.0;
     let [(a, s), (b, t)] = edges;
     let (p, q) = (a(s), b(t));
     let (crossing, half) = (mid(p, q), 0.5 * dist(p, q));
@@ -2894,7 +2868,7 @@ fn reader_repairs(corner: V, edges: [(&mut dyn FnMut(f64) -> V, f64); 2]) -> boo
         (1..=16).all(|k| {
             let aside = cross(sub(edge(to * f64::from(k) / 16.0), corner), way);
             let bow = dot(aside, aside).sqrt();
-            bow < away && half + bow < WIDEST
+            bow < away && half + bow < CHECK_WIDEST
         })
     };
     narrow(a, s) && narrow(b, t)
@@ -3131,13 +3105,15 @@ fn apart(
 /// from two lines is no farther than this from where they cross. Edges that
 /// nearly run along each other cross nowhere in particular, and have one width.
 fn crossing_reach(ways: [Option<V>; 2]) -> f64 {
-    /// The sine of half the least angle that places a crossing: 29 degrees.
-    const LEAST: f64 = 0.25;
     let [Some(a), Some(b)] = ways else {
         return 1.0;
     };
     let half = (0.5 * (1.0 - dot(a, b).abs())).max(0.0).sqrt();
-    if half < LEAST { 1.0 } else { 1.0 / half }
+    if half < CROSSING_LEAST {
+        1.0
+    } else {
+        1.0 / half
+    }
 }
 
 /// Directions that are square to nothing in particular.
@@ -3267,10 +3243,6 @@ fn along_line(
     Ok(Some(()))
 }
 
-/// How far from the place where two faces are nearest lines are put through
-/// them: beside a contact, and a little way off.
-const RINGS: [f64; 2] = [1e-3, 0.1];
-
 /// A point of a face that a line through it reads: clear of the face's edges
 /// by their tolerance.
 fn clear(read: &Read<'_>, face: usize, p: V) -> bool {
@@ -3329,13 +3301,15 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<(bool, Vec<V>)
                     // than the widest ring, nothing of the one is beside the
                     // other, and the one point speaks for the pair.
                     let apart = dist(c, g.surface.point(g.surface.foot(c, None).uv));
-                    if apart <= RINGS[RINGS.len() - 1] && common.grown(0.5 * size).holds(c) {
+                    if apart <= CONTACT_RINGS[CONTACT_RINGS.len() - 1]
+                        && common.grown(0.5 * size).holds(c)
+                    {
                         close = true;
                         if nearest.iter().all(|found| dist(*found, c) > 1e-3) {
                             nearest.push(c);
                         }
                     }
-                    if apart > RINGS[RINGS.len() - 1] && !out.is_empty() {
+                    if apart > CONTACT_RINGS[CONTACT_RINGS.len() - 1] && !out.is_empty() {
                         break;
                     }
                 }
@@ -3345,7 +3319,7 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<(bool, Vec<V>)
                     };
                     let x = super::geom::square_to(n);
                     let y = cross(n, x);
-                    for (k, r) in RINGS.into_iter().enumerate() {
+                    for (k, r) in CONTACT_RINGS.into_iter().enumerate() {
                         for third in 0..3 {
                             let angle = 0.3
                                 + 0.9 * k as f64

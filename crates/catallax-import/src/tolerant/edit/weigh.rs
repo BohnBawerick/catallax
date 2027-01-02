@@ -2,6 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use super::close::VOLUME_WITHIN;
 use catallax_measure::weigh::{self, Boundary, Carrier, Measured, Path, RoundSkin, Way, Weight};
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::Jet;
@@ -125,12 +126,11 @@ impl Weighs for Solid {
     /// to lose no step. That work is bounded, and small beside what made the result. A
     /// solid that takes more, or that cannot be weighed, is not judged.
     fn check_volume(&self, dec: &mut Decider) -> Result<(), Refusal> {
-        const WITHIN: f64 = 1e-2;
         const WORK: u64 = catallax_topology::numerical::DEFAULT_WORK / 20;
         let mut found: Option<Result<Measured, Refusal>> = None;
         let _ = catallax_numbers::refund_on_refusal(|| {
             let (weighed, ran_out) = catallax_numbers::shared_attempt(WORK, || {
-                weigh::volume(&self.at_home().0.boundary(), WITHIN, dec)
+                weigh::volume(&self.at_home().0.boundary(), VOLUME_WITHIN, dec)
             });
             found = ran_out.is_none().then_some(weighed);
             Err::<(), ()>(())

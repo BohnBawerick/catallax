@@ -8,7 +8,7 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
 use crate::chart::{Chart, Side, Visits};
-use crate::close::FAR_MM;
+use crate::close::{FAR_MM, PATH_SEAM, SELF_TOUCH};
 use crate::geom::{
     Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
@@ -121,6 +121,12 @@ impl Face {
             }
         }
     }
+}
+
+/// A face's outward normal at a point of it.
+pub(crate) fn outward(face: &Face, p: V) -> V {
+    let n = face.surface.foot(p, None).normal;
+    if face.same { n } else { mul(n, -1.0) }
 }
 
 /// What a body is called. Its solid and its product may have names of their own.
@@ -411,8 +417,6 @@ impl<'a> Read<'a> {
     }
 
     fn place_by(&self, face: usize, q: V, tol: f64, own: &dyn Fn(usize) -> f64) -> Place {
-        /// How far from a seam a path from a point still starts on it.
-        const SEAM: f64 = 1e-8;
         let f = &self.solid.faces()[face];
         // The apex of a cone is a corner of its face.
         let corner = |p: &usize| {
@@ -481,12 +485,12 @@ impl<'a> Read<'a> {
         // there starts on a line of the chart, and none would tell.
         let on_seam = |u: &Use| {
             let chords = &self.chords[u.edge];
-            chords.bounds.away(q) <= SEAM
+            chords.bounds.away(q) <= PATH_SEAM
                 && self.is_seam(face, u.edge)
-                && chords.nearest(q).0 <= SEAM + 2.0 * chords.sag
+                && chords.nearest(q).0 <= PATH_SEAM + 2.0 * chords.sag
                 && {
                     let near = self.nearest_on(u.edge, q);
-                    near.gap <= SEAM && near.end.is_none()
+                    near.gap <= PATH_SEAM && near.end.is_none()
                 }
         };
         if f.loops.iter().flatten().any(on_seam) {
@@ -598,20 +602,19 @@ impl<'a> Read<'a> {
     /// two wedges of material, one on each side, and the wall goes away from the
     /// contact both ways.
     pub fn touches_itself(&self, q: V) -> bool {
-        const NEAR: f64 = 1e-5;
         // The edges and the vertices that each part of a face there has.
         let mut parts: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
         for face in 0..self.solid.faces().len() {
             let f = &self.solid.faces()[face];
-            if !self.boxes[face].grown(NEAR).holds(q)
-                || f.surface.foot(q, None).signed.abs() > NEAR
-                || self.place(face, q, NEAR) == Place::Out
+            if !self.boxes[face].grown(SELF_TOUCH).holds(q)
+                || f.surface.foot(q, None).signed.abs() > SELF_TOUCH
+                || self.place(face, q, SELF_TOUCH) == Place::Out
             {
                 continue;
             }
             let near = |edge: usize| {
-                self.chords[edge].bounds.grown(NEAR).holds(q)
-                    && self.nearest_on(edge, q).gap <= NEAR + self.solid.edges()[edge].tol
+                self.chords[edge].bounds.grown(SELF_TOUCH).holds(q)
+                    && self.nearest_on(edge, q).gap <= SELF_TOUCH + self.solid.edges()[edge].tol
             };
             let mut own: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
             for u in f.loops.iter().flatten().filter(|u| near(u.edge)) {
@@ -621,7 +624,7 @@ impl<'a> Read<'a> {
                     .into_iter()
                     .filter(|v| {
                         let v = &self.solid.vertices()[*v];
-                        dist(v.p, q) <= NEAR + v.tol
+                        dist(v.p, q) <= SELF_TOUCH + v.tol
                     })
                     .collect();
                 let mut edges = vec![u.edge];

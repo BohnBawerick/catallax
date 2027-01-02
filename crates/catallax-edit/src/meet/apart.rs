@@ -14,6 +14,7 @@
 //! greatest value inside a flat piece, and a bent one adds no more than it is
 //! bent by.
 
+use crate::close::{APART_TURN, AT_EDGE};
 use crate::geom::{
     Bounds, Curve, Frame, Part, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub,
     unit,
@@ -151,13 +152,11 @@ impl Cell {
     /// together. Two parts that go on into each other then are one sheet over
     /// one plane, and do not meet a second time.
     fn level(&self, other: &Self, sides: [f64; 2]) -> bool {
-        /// The most the two may turn from each other, in radians.
-        const LEVEL: f64 = 0.7;
         self.cone
             .zip(other.cone)
             .is_some_and(|((n, wide), (m, more))| {
                 let cos = (dot(n, m) * sides[0] * sides[1]).clamp(-1.0, 1.0);
-                libm::acos(cos) + wide + more <= LEVEL
+                libm::acos(cos) + wide + more <= APART_TURN
             })
     }
 }
@@ -235,10 +234,9 @@ pub(crate) fn open(
     // no wider than that beside it. They have no normals to speak of, and what
     // the two have there is the edge.
     let at_edge = |cell: &Cell, gap: f64| {
-        const PLACE: f64 = 10.0 * crate::cut::boolean::JOIN;
-        gap <= cell.reach + PLACE
+        gap <= cell.reach + AT_EDGE
             && cell.hull.as_ref().is_some_and(|hull| {
-                let near = |p: &V, edge: &usize| read.nearest_on(*edge, *p).gap <= PLACE;
+                let near = |p: &V, edge: &usize| read.nearest_on(*edge, *p).gap <= AT_EDGE;
                 edges.iter().any(|edge| hull.iter().all(|p| near(p, edge)))
             })
     };

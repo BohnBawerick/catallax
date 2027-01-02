@@ -614,6 +614,16 @@ pub const WRITTEN_ONE_POINT: f64 = 1e-9;
 /// Kind: a multiple of the floor.
 pub const CHECK_ON: f64 = 1e-10;
 
+/// How far apart a line and a circle may start at the corner they leave and
+/// still be on each other for that check. A file's digits leave the two ends
+/// of a corner that far apart on a part that lies metres from the origin, and
+/// a line and a circle that touch there then cross a little way on.
+/// OpenCASCADE 8 was measured to take a line and a circle so with their starts
+/// up to this far apart. Two circles it rejects from 2e-10 mm.
+///
+/// Kind: fixed from outside.
+pub const CHECK_ON_LINE: f64 = 1e-8;
+
 /// How far its corner reaches: 1.1 times the least tolerance it gives one.
 ///
 /// Kind: fixed from outside.

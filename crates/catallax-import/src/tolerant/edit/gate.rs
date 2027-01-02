@@ -45,8 +45,8 @@ use catallax_topology::BodyKind;
 use super::boolean::Kind;
 use super::bound::pieces;
 use super::close::{
-    CHECK_CORNER, CHECK_ON, CHECK_STEP, CHECK_STRAIGHT, CHECK_TOLD, CHECK_WIDEST, CLOSE,
-    CONTACT_RINGS, CROSSING_LEAST, JOIN, STATED_CORNER, WRITTEN_ONE_POINT, WRITTEN_SEAM_ON,
+    CHECK_CORNER, CHECK_ON, CHECK_ON_LINE, CHECK_STEP, CHECK_STRAIGHT, CHECK_TOLD, CHECK_WIDEST,
+    CLOSE, CONTACT_RINGS, CROSSING_LEAST, JOIN, STATED_CORNER, WRITTEN_ONE_POINT, WRITTEN_SEAM_ON,
     corner_share,
 };
 use super::geom::{Bounds, Spline, V, add, along, cross, dist, dot, mid, mul, sub, summed, unit};
@@ -1715,6 +1715,7 @@ fn outlines(
                     &leaving,
                     &arriving,
                     closed_form,
+                    false,
                     &mut |uv: [f64; 2]| at(uv, &mut meter),
                     &mut |s, t| {
                         let mut first = |s: f64| along(r, next, false, &mut own, s);
@@ -2726,10 +2727,17 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
 /// over its nearer half: others are 0.001 mm apart before they could meet
 /// again, and from there the rules for crossings see them. Returns whether
 /// the two were followed, and a point where they come together again.
+///
+/// `line_and_circle` says that the two are a line and a circle in a plane.
+/// Those count as on each other also by as much as their own two starts are
+/// apart, up to [`CHECK_ON_LINE`]: that reader takes a line and a circle that
+/// touch at a corner whose two ends a file's digits left a little apart, and
+/// cross a little way on. Two circles it does not take so.
 fn meet_again(
     a: &dyn Fn(f64) -> [f64; 2],
     b: &dyn Fn(f64) -> [f64; 2],
     closed_form: bool,
+    line_and_circle: bool,
     space: &mut dyn FnMut([f64; 2]) -> V,
     repaired: &mut dyn FnMut(f64, f64) -> bool,
 ) -> (bool, Option<V>) {
@@ -2741,6 +2749,11 @@ fn meet_again(
     if open.is_nan() || open >= 1e-7 {
         return (false, None);
     }
+    let on_to = if line_and_circle {
+        CHECK_ON + open.min(CHECK_ON_LINE)
+    } else {
+        CHECK_ON
+    };
     let corner = space(start);
     // How far a part of each goes in space, beside the corner.
     let reach_a = dist(space(a(1e-3)), corner) / 1e-3;
@@ -2816,8 +2829,8 @@ fn meet_again(
             let q = space(b(t));
             // Two that cross at an angle are this near at one place, which any step may
             // hit. A stretch holds the next place, or the one before, as well.
-            let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= CHECK_ON;
-            let on = gap.abs() <= CHECK_ON && (near(CHECK_STEP) || near(1.0 / CHECK_STEP));
+            let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= on_to;
+            let on = gap.abs() <= on_to && (near(CHECK_STEP) || near(1.0 / CHECK_STEP));
             let left = gap > 0.0;
             // Together again: on each other after they have parted, or on
             // the other hand of each other.
@@ -2914,10 +2927,18 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
             };
             let mut first = along(after.edge, after.forward);
             let mut second = along(before.edge, !before.forward);
+            // A line and a circle: the one pair measured to be taken with
+            // their starts a little apart.
+            let kinds = [before, after].map(|u| match &*solid.edges()[u.edge].curve {
+                super::geom::Curve::Line { .. } => 1,
+                super::geom::Curve::Ellipse { a, b, .. } if (a - b).abs() <= 1e-12 * a.abs() => 2,
+                _ => 0,
+            });
             let (followed, found) = meet_again(
                 &leaving,
                 &arriving,
                 closed_form,
+                kinds == [1, 2] || kinds == [2, 1],
                 &mut |uv: [f64; 2]| frame.point([uv[0], uv[1], 0.0]),
                 &mut |s, t| {
                     let corner = first(0.0);
@@ -3766,10 +3787,49 @@ mod tests {
             &first,
             &second,
             closed_form,
+            false,
             &mut |uv: [f64; 2]| [uv[0], uv[1], 0.0],
             &mut |_, _| false,
         );
         (followed, found.is_some())
+    }
+
+    /// A circle of radius 2 and a line that leave one corner upwards and touch
+    /// there, the line's start `inside` the circle's: what "meet_again" finds
+    /// of them, asked as a line and a circle or as any two curves.
+    fn line_and_circle_from_one_corner(inside: f64, line_and_circle: bool) -> (bool, bool) {
+        let circle = |s: f64| [2.0 * (0.5 * s).cos() - 2.0, 2.0 * (0.5 * s).sin()];
+        let line = |s: f64| [-inside, s];
+        let (followed, found) = super::meet_again(
+            &circle,
+            &line,
+            true,
+            line_and_circle,
+            &mut |uv: [f64; 2]| [uv[0], uv[1], 0.0],
+            &mut |_, _| false,
+        );
+        (followed, found.is_some())
+    }
+
+    /// The cut of a public part that lies 10 m from the origin left a line and
+    /// a circle that touch at their corner with their starts 5.3e-10 mm
+    /// apart, which is the thirteenth digit of that file. They cross 0.00005 mm
+    /// on. OpenCASCADE reads the file as valid, with the right volume, as it
+    /// does for starts up to 1e-8 mm apart. Farther apart, and for any other
+    /// two curves, the crossing is found as before.
+    #[test]
+    fn a_line_and_a_circle_whose_starts_a_file_left_a_hair_apart_are_taken() {
+        assert_eq!(
+            line_and_circle_from_one_corner(5.286e-10, true),
+            (true, false)
+        );
+        assert_eq!(
+            line_and_circle_from_one_corner(5.286e-10, false),
+            (true, true)
+        );
+        assert_eq!(line_and_circle_from_one_corner(2e-8, true), (true, true));
+        // Two circles stay refused: that reader rejects them from 2e-10 mm.
+        assert_eq!(circles_from_one_corner(4.0 - 1e-9, true), (true, true));
     }
 
     #[test]
@@ -3823,11 +3883,11 @@ mod tests {
         let slant = |s: f64| [s * 5f64.to_radians().cos(), s * 5f64.to_radians().sin()];
         let mut space = |uv: [f64; 2]| [uv[0], uv[1], 0.0];
         assert_eq!(
-            super::meet_again(&along, &up, true, &mut space, &mut |_, _| false),
+            super::meet_again(&along, &up, true, false, &mut space, &mut |_, _| false),
             (false, None)
         );
         assert_eq!(
-            super::meet_again(&along, &slant, true, &mut space, &mut |_, _| false),
+            super::meet_again(&along, &slant, true, false, &mut space, &mut |_, _| false),
             (true, None)
         );
         // A fitted curve that leaves a circle's corner at a small angle and
@@ -3836,7 +3896,7 @@ mod tests {
         let round = |s: f64| [2.0 * (0.5 * s).cos(), 2.0 * (0.5 * s).sin()];
         let back = |s: f64| [2.0 + 0.25 * s * s - 1.5e-3 * s, s];
         let (followed, found) =
-            super::meet_again(&round, &back, false, &mut space, &mut |_, _| false);
+            super::meet_again(&round, &back, false, false, &mut space, &mut |_, _| false);
         assert!(followed && found.is_some());
         // A line whose corner is a little inside a circle's end crosses it once, at an
         // angle of 2.8 degrees, a millionth of a millimetre up, as in public part
@@ -3851,14 +3911,14 @@ mod tests {
                 ]
             };
             let (followed, found) =
-                super::meet_again(&along, &arc, true, &mut space, &mut |_, _| false);
+                super::meet_again(&along, &arc, true, false, &mut space, &mut |_, _| false);
             assert!(followed && found.is_none(), "{inside:e}: {found:?}");
         }
         // A curve that winds round a line by a thousandth of a micron crosses
         // it again and again, and is not straight between.
         let wound = |s: f64| [s, 1e-6 * (2000.0 * s).sin()];
         let (followed, found) =
-            super::meet_again(&along, &wound, false, &mut space, &mut |_, _| false);
+            super::meet_again(&along, &wound, false, false, &mut space, &mut |_, _| false);
         assert!(followed && found.is_some());
     }
 

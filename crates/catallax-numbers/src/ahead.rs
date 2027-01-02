@@ -1374,18 +1374,23 @@ pub fn scoped_offered<T: Send, B>(
             slots: (0..count).map(|_| ScopedSlot::Open).collect(),
             next: 0,
             active: 0,
+            passed: 0,
         }),
         changed: Condvar::new(),
+        room: Condvar::new(),
     };
     let wait = wait_for_workers();
     std::thread::scope(|scope| {
-        struct Stop<'a>(&'a Helpers);
-        impl Drop for Stop<'_> {
+        struct Stop<'a, T>(&'a Helpers, &'a ScopedBoard<T>);
+        impl<T> Drop for Stop<'_, T> {
             fn drop(&mut self) {
                 self.0.stop();
+                // A helper about to wait holds the lock until it does.
+                drop(lock(&self.1.state));
+                self.1.room.notify_all();
             }
         }
-        let _stop = Stop(&helpers);
+        let _stop = Stop(&helpers, &board);
         for _ in 0..helpers.count().min(count) {
             let mut slot = ScopedWorker::enter(&board);
             let (helpers, evaluate) = (&helpers, &evaluate);
@@ -1398,7 +1403,9 @@ pub fn scoped_offered<T: Send, B>(
                     let _ = catch_unwind(AssertUnwindSafe(|| {
                         helpers.run(|dec| {
                             while !helpers.stopped() {
-                                let Some(index) = slot.claim() else { break };
+                                let Some(index) = slot.claim(&|| helpers.stopped()) else {
+                                    break;
+                                };
                                 let (value, charges) = record(|| evaluate(index, dec));
                                 slot.complete(charges.map(|charges| Box::new((value, charges))));
                             }
@@ -1415,6 +1422,7 @@ pub fn scoped_offered<T: Send, B>(
                 &mut |dec| board.take(index, wait, dec, &evaluate),
                 dec,
             )?;
+            board.pass(index);
         }
         ControlFlow::Continue(())
     })
@@ -1539,13 +1547,21 @@ struct ScopedState<T> {
     slots: Vec<ScopedSlot<T>>,
     next: usize,
     active: usize,
+    /// The items the writer is done with.
+    passed: usize,
 }
+
+/// How many items helpers may be ahead of the writer. What they record is held
+/// until the writer comes to it, and this bounds it.
+const SCOPED_LEAD: usize = 4096;
 
 struct ScopedBoard<T> {
     // Both readiness and worker exits change under the same mutex the
     // writer waits on, so neither notification can be lost.
     state: Mutex<ScopedState<T>>,
     changed: Condvar,
+    // Helpers at the end of their lead wait here.
+    room: Condvar,
 }
 
 impl<T> ScopedBoard<T> {
@@ -1577,6 +1593,17 @@ impl<T> ScopedBoard<T> {
         }
         evaluate(index, dec)
     }
+
+    /// Lets helpers go on as far past `index` as their lead allows.
+    fn pass(&self, index: usize) {
+        let mut state = lock(&self.state);
+        state.passed = index + 1;
+        drop(state);
+        // In quarters of the lead, not to wake them for every item.
+        if (index + 1).is_multiple_of(SCOPED_LEAD / 4) {
+            self.room.notify_all();
+        }
+    }
 }
 
 struct ScopedWorker<'a, T> {
@@ -1590,9 +1617,17 @@ impl<'a, T> ScopedWorker<'a, T> {
         Self { board, taken: None }
     }
 
-    fn claim(&mut self) -> Option<usize> {
+    fn claim(&mut self, stopped: &dyn Fn() -> bool) -> Option<usize> {
         let mut state = lock(&self.board.state);
-        while state.next < state.slots.len() {
+        while state.next < state.slots.len() && !stopped() {
+            if state.next >= state.passed + SCOPED_LEAD {
+                state = self
+                    .board
+                    .room
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
             let index = state.next;
             state.next += 1;
             if matches!(state.slots[index], ScopedSlot::Open) {

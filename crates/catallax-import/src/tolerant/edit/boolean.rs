@@ -3998,12 +3998,12 @@ mod zone_tests {
             Surface::Plane(frame([0.0, 0.0, 1.0 - 0.000_84], [-0.004_6, 0.0, 1.0])),
         ];
         let vertex = |p, tol| Vertex { p, tol };
-        let solid = Solid {
-            vertices: vec![
+        let solid = Solid::of(
+            vec![
                 vertex([0.0, 0.0, 1.0], 0.006_5),
                 vertex([0.0, 0.0, 3.0], 0.0),
             ],
-            edges: vec![Edge {
+            vec![Edge {
                 curve: Arc::new(Curve::Line {
                     o: [0.0, 0.0, 1.0],
                     d: [0.0, 0.0, 1.0],
@@ -4012,7 +4012,7 @@ mod zone_tests {
                 ends: [0, 1],
                 tol: 0.0,
             }],
-            faces: surfaces
+            surfaces
                 .into_iter()
                 .map(|surface| Face {
                     surface: Arc::new(surface),
@@ -4028,8 +4028,7 @@ mod zone_tests {
                     body: 0,
                 })
                 .collect(),
-            ..Solid::default()
-        };
+        );
         let together = common_point(
             solid.faces().iter().map(|f| &*f.surface).collect(),
             solid.vertices()[0].p,

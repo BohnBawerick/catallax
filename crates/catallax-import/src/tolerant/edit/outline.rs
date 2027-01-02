@@ -2719,9 +2719,9 @@ mod tests {
                 ends: [0, 0],
                 tol,
             };
-            let solid = Solid {
-                vertices: corners.map(|p| Vertex { p, tol: 0.0 }).to_vec(),
-                edges: vec![
+            let solid = Solid::of(
+                corners.map(|p| Vertex { p, tol: 0.0 }).to_vec(),
+                vec![
                     line(4, 0),
                     circle,
                     line(0, 1),
@@ -2729,8 +2729,8 @@ mod tests {
                     line(2, 3),
                     line(3, 4),
                 ],
-                ..Solid::default()
-            };
+                Vec::new(),
+            );
             let row: Vec<Use> = (0..6)
                 .map(|edge| Use {
                     edge,

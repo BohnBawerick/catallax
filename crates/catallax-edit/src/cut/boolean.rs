@@ -24,6 +24,8 @@ use crate::meet::section::{Held, Section, Shared, lies_in, sections, sections_kn
 use crate::seam::seams;
 use crate::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
+use super::paving::Paving;
+
 mod arrange;
 pub mod halves;
 mod lines;
@@ -101,11 +103,10 @@ type Lie = (usize, [f64; 2]);
 
 struct Work<'a> {
     reads: [Read<'a>; 2],
-    vertices: Vec<Vertex>,
+    /// The corners of both solids, then the ones made here.
+    paving: Paving,
     /// The first vertex of the tool, and the first one made here.
     starts: [usize; 2],
-    /// The vertex each stands for.
-    stands: Vec<usize>,
     /// Points on each edge: the parameter and the vertex.
     paves: [Vec<Vec<(f64, usize)>>; 2],
     /// Vertices inside each face of either solid.
@@ -184,14 +185,13 @@ impl<'a> Work<'a> {
                 };
                 (loose(target) + loose(tool)).clamp(crate::meet::section::KNOWN_TO, CONTACT)
             },
-            stands: (0..made).collect(),
             starts: [start, made],
             pieces: Vec::new(),
             of_edges: 0,
             passes: BTreeMap::new(),
             touching: BTreeSet::new(),
             reads,
-            vertices,
+            paving: Paving::of(vertices),
         })
     }
 
@@ -202,65 +202,11 @@ impl<'a> Work<'a> {
         self.least.max(2.0 * (reach - JOIN))
     }
 
-    fn stand(&self, mut v: usize) -> usize {
-        while self.stands[v] != v {
-            v = self.stands[v];
-        }
-        v
-    }
-
-    /// Makes one vertex of two: the earlier one, with a tolerance that
-    /// covers the other.
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.stand(a), self.stand(b));
-        if a == b {
-            return;
-        }
-        let (keep, gone) = (a.min(b), a.max(b));
-        let gap = dist(self.vertices[keep].p, self.vertices[gone].p);
-        self.vertices[keep].tol = self.vertices[keep].tol.max(gap + self.vertices[gone].tol);
-        self.stands[gone] = keep;
-    }
-
-    /// The vertex at a point: one already there, or a new one.
-    fn vertex_at(&mut self, p: V, tol: f64) -> usize {
-        let mut best: Option<(f64, usize)> = None;
-        for (i, v) in self.vertices.iter().enumerate() {
-            if self.stands[i] != i {
-                continue;
-            }
-            let reach = JOIN + tol + v.tol;
-            if (v.p[0] - p[0]).abs() > reach {
-                continue;
-            }
-            let gap = dist(v.p, p);
-            if gap <= reach && best.is_none_or(|b| gap < b.0) {
-                best = Some((gap, i));
-            }
-        }
-        if let Some((gap, v)) = best {
-            self.vertices[v].tol = self.vertices[v].tol.max(gap);
-            return v;
-        }
-        self.vertices.push(Vertex { p, tol });
-        self.stands.push(self.vertices.len() - 1);
-        self.vertices.len() - 1
-    }
-
     /// Puts a vertex on an edge, unless it is on it already.
     fn pave(&mut self, side: usize, edge: usize, t: f64, v: usize) {
-        let v = self.stand(v);
         let e = &self.reads[side].solid.edges()[edge];
-        let at = e.curve.point(t);
-        if self.paves[side][edge]
-            .iter()
-            .any(|(_, w)| self.stand(*w) == v)
-        {
-            return;
-        }
-        let gap = dist(at, self.vertices[v].p);
-        self.vertices[v].tol = self.vertices[v].tol.max(gap);
-        self.paves[side][edge].push((t, v));
+        self.paving
+            .pave(&mut self.paves[side][edge], t, v, || e.curve.point(t));
     }
 
     fn edge_tol(&self, side: usize, edge: usize) -> f64 {
@@ -281,17 +227,17 @@ impl<'a> Work<'a> {
             let other = 1 - side;
             let loose = self.reads[other].solid.tolerance();
             for v in self.vertices_of(side) {
-                let p = self.vertices[v].p;
-                let own = self.vertices[v].tol;
+                let p = self.paving.vertices[v].p;
+                let own = self.paving.vertices[v].tol;
                 if !self.reads[other].bounds.grown(JOIN + own + loose).holds(p) {
                     continue;
                 }
                 dec.charge_work(2)?;
                 if side == 1 {
                     for w in self.vertices_of(0) {
-                        let q = self.vertices[w];
+                        let q = self.paving.vertices[w];
                         if dist(q.p, p) <= JOIN + own + q.tol {
-                            self.join(w, v);
+                            self.paving.join(w, v);
                             break;
                         }
                     }
@@ -310,14 +256,15 @@ impl<'a> Work<'a> {
                     let closed = ends[0] == ends[1];
                     let by_end = near.end.map(|k| ends[k] + shift);
                     match by_end {
-                        Some(w) if closed || dist(self.vertices[w].p, p) <= reach => {
-                            self.join(w, v);
+                        Some(w) if closed || dist(self.paving.vertices[w].p, p) <= reach => {
+                            self.paving.join(w, v);
                         }
                         _ => {
-                            let near_end = (0..2)
-                                .find(|k| dist(self.vertices[ends[*k] + shift].p, p) <= reach);
+                            let near_end = (0..2).find(|k| {
+                                dist(self.paving.vertices[ends[*k] + shift].p, p) <= reach
+                            });
                             match near_end {
-                                Some(k) => self.join(ends[k] + shift, v),
+                                Some(k) => self.paving.join(ends[k] + shift, v),
                                 None => self.pave(other, edge, near.t, v),
                             }
                         }
@@ -332,7 +279,7 @@ impl<'a> Work<'a> {
                     if foot.signed.abs() <= reach
                         && self.reads[other].place(face, p, reach) == Place::In
                     {
-                        let v = self.stand(v);
+                        let v = self.paving.stand(v);
                         self.held[other][face].insert(v);
                     }
                 }
@@ -381,8 +328,10 @@ impl<'a> Work<'a> {
                 let mut met: Vec<f64> = self.paves[0][a]
                     .iter()
                     .filter(|(_, v)| {
-                        let v = self.stand(*v);
-                        self.paves[1][b].iter().any(|(_, w)| self.stand(*w) == v)
+                        let v = self.paving.stand(*v);
+                        self.paves[1][b]
+                            .iter()
+                            .any(|(_, w)| self.paving.stand(*w) == v)
                     })
                     .map(|(s, _)| *s)
                     .collect();
@@ -410,7 +359,9 @@ impl<'a> Work<'a> {
                 for [s, t] in found {
                     let p = self.reads[0].solid.edges()[a].curve.point(s);
                     let q = self.reads[1].solid.edges()[b].curve.point(t);
-                    let v = self.vertex_at(crate::geom::mid(p, q), 0.5 * dist(p, q));
+                    let v = self
+                        .paving
+                        .vertex_at(crate::geom::mid(p, q), 0.5 * dist(p, q));
                     self.pave(0, a, s, v);
                     self.pave(1, b, t, v);
                     if !self.loose {
@@ -553,7 +504,7 @@ impl<'a> Work<'a> {
             let known = self.known_to(reach);
             let mut near = None;
             for (t, v) in &self.paves[side][edge] {
-                let v = self.stand(*v);
+                let v = self.paving.stand(*v);
                 let mut failed = None;
                 // An edge that goes through a face twice, at places far enough
                 // apart for the two curves the faces share there, has two
@@ -564,27 +515,27 @@ impl<'a> Work<'a> {
                     && self
                         .through
                         .iter()
-                        .any(|(key, w)| *key == [side, edge, face] && self.stand(*w) == v)
-                    && dist(self.vertices[v].p, p)
-                        > 2.0 * crate::meet::section::APART + self.vertices[v].tol;
+                        .any(|(key, w)| *key == [side, edge, face] && self.paving.stand(*w) == v)
+                    && dist(self.paving.vertices[v].p, p)
+                        > 2.0 * crate::meet::section::APART + self.paving.vertices[v].tol;
                 let within = if twice {
                     known.min(reach.max(CONTACT))
                 } else {
                     reach.max(CONTACT)
                 };
-                let gap = dist(self.vertices[v].p, p);
+                let gap = dist(self.paving.vertices[v].p, p);
                 // One corner (`BOPTools_AlgoTools::MakeNewVertex`).
                 let beside = self.crossed.iter().any(|(edges, w, loose)| {
                     let users = &self.reads[other].users[edges[other]];
                     edges[side] == edge
-                        && self.stand(*w) == v
+                        && self.paving.stand(*w) == v
                         && gap <= reach + loose
                         && users.iter().any(|(own, _)| *own == face)
                 });
                 if beside {
-                    self.vertices[v].tol = self.vertices[v].tol.max(gap);
+                    self.paving.widen(v, gap);
                 }
-                if gap <= reach + self.vertices[v].tol
+                if gap <= reach + self.paving.vertices[v].tol
                     || steep.is_finite()
                         && one_contact(hit.t, *t, turn, |range| {
                             along_surface(&curve, range, &surface, within, dec).unwrap_or_else(
@@ -616,10 +567,11 @@ impl<'a> Work<'a> {
             let v = match near {
                 Some(v) => v,
                 None => {
-                    let v = self.vertex_at(p, 0.0);
+                    let v = self.paving.vertex_at(p, 0.0);
                     self.pave(side, edge, hit.t, v);
                     // The edge may be this far off the curve the faces share.
-                    self.vertices[v].tol = self.vertices[v].tol.max(self.edge_tol(side, edge));
+                    let loose = self.edge_tol(side, edge);
+                    self.paving.widen(v, loose);
                     v
                 }
             };
@@ -667,7 +619,7 @@ impl<'a> Work<'a> {
     fn cut(&mut self, side: usize, edge: usize) -> Vec<usize> {
         let mut paves: Vec<(f64, usize)> = self.paves[side][edge]
             .iter()
-            .map(|(t, v)| (*t, self.stand(*v)))
+            .map(|(t, v)| (*t, self.paving.stand(*v)))
             .collect();
         paves.sort_by(|a, b| a.0.total_cmp(&b.0));
         let e = &self.reads[side].solid.edges()[edge];
@@ -1704,7 +1656,11 @@ impl Cuts<'_> {
             .collect();
         let across = &across[..];
         let shift = if side == 0 { 0 } else { work.starts[0] };
-        let points: Vec<usize> = f.points.iter().map(|p| work.stand(p + shift)).collect();
+        let points: Vec<usize> = f
+            .points
+            .iter()
+            .map(|p| work.paving.stand(p + shift))
+            .collect();
         let parts = regions(
             &work.reads[side],
             side,
@@ -1713,7 +1669,7 @@ impl Cuts<'_> {
             across,
             &work.pieces,
             work.of_edges,
-            &work.vertices,
+            &work.paving.vertices,
             &points,
             self.open && side == 0,
         )?;
@@ -1726,7 +1682,7 @@ impl Cuts<'_> {
     /// The pieces as edges, with the vertices they end at.
     fn edges(&self) -> Solid {
         Solid::of(
-            self.work.vertices.clone(),
+            self.work.paving.vertices.clone(),
             self.work
                 .pieces
                 .iter()
@@ -1825,19 +1781,23 @@ fn cuts<'a>(
             .map(|face| {
                 let mut all: BTreeSet<usize> = work.held[side][face]
                     .iter()
-                    .map(|v| work.stand(*v))
+                    .map(|v| work.paving.stand(*v))
                     .collect();
                 let f = &work.reads[side].solid.faces()[face];
                 for u in f.loops.iter().flatten() {
-                    all.extend(work.paves[side][u.edge].iter().map(|(_, v)| work.stand(*v)));
+                    all.extend(
+                        work.paves[side][u.edge]
+                            .iter()
+                            .map(|(_, v)| work.paving.stand(*v)),
+                    );
                 }
                 let shift = if side == 0 { 0 } else { work.starts[0] };
-                all.extend(f.points.iter().map(|p| work.stand(p + shift)));
+                all.extend(f.points.iter().map(|p| work.paving.stand(p + shift)));
                 // An edge laid across the face is as much on it as its own.
                 let laid = sheet.into_iter().flat_map(|sheet| &sheet.laid);
                 for laid in laid.filter(|laid| side == 1 && laid.face == face) {
                     let paves = work.paves[1][laid.edge].iter();
-                    all.extend(paves.map(|(_, v)| work.stand(*v)));
+                    all.extend(paves.map(|(_, v)| work.paving.stand(*v)));
                 }
                 all
             })
@@ -1874,7 +1834,7 @@ fn cuts<'a>(
                 continue;
             }
             let mut both: Vec<usize> = on[0][a].intersection(&on[1][b]).copied().collect();
-            let known: Vec<V> = both.iter().map(|v| work.vertices[*v].p).collect();
+            let known: Vec<V> = both.iter().map(|v| work.paving.vertices[*v].p).collect();
             let bounds = common.grown(1e-3 + 1e-3 * work.reads[1].bounds.size());
             let surfaces = [&*target.faces()[a].surface, &*tool.faces()[b].surface];
             let Shared {
@@ -1913,12 +1873,12 @@ fn cuts<'a>(
                 // each other along it. Faces that agree over an area do so from
                 // one end of it to the other, so what is farther than a corner
                 // can be is another place.
-                let far = |v: &usize| dist(work.vertices[*v].p, p);
+                let far = |v: &usize| dist(work.paving.vertices[*v].p, p);
                 let held = on[0][a]
                     .union(&on[1][b])
                     .copied()
                     .filter(|v| {
-                        let q = work.vertices[*v].p;
+                        let q = work.paving.vertices[*v].p;
                         far(v) <= JOIN
                             || far(v) <= widest
                                 && (0..=4).all(|k| {
@@ -1932,12 +1892,12 @@ fn cuts<'a>(
                     .min_by(|v, w| far(v).total_cmp(&far(w)));
                 let v = match held {
                     Some(v) => {
-                        let v = work.stand(v);
-                        let gap = dist(work.vertices[v].p, p);
-                        work.vertices[v].tol = work.vertices[v].tol.max(gap);
+                        let v = work.paving.stand(v);
+                        let gap = dist(work.paving.vertices[v].p, p);
+                        work.paving.widen(v, gap);
                         v
                     }
-                    None => work.vertex_at(p, 0.0),
+                    None => work.paving.vertex_at(p, 0.0),
                 };
                 if !both.contains(&v) {
                     both.push(v);
@@ -1992,9 +1952,9 @@ fn cuts<'a>(
         }
     }
     for v in work.starts[0]..work.starts[1] {
-        let own = work.stand(v);
+        let own = work.paving.stand(v);
         if own < work.starts[0] || work.held[0].iter().any(|held| held.contains(&own)) {
-            near.push(vec![work.vertices[own].p]);
+            near.push(vec![work.paving.vertices[own].p]);
         }
     }
     let mut inner: [Vec<BTreeSet<usize>>; 2] =
@@ -2068,7 +2028,7 @@ fn cuts<'a>(
     // Every corner is on its edges by now. The curves are cut at them.
     for ([a, b], curve, mut both, touches) in found {
         for v in on[0][a].intersection(&on[1][b]) {
-            let v = work.stand(*v);
+            let v = work.paving.stand(*v);
             if !both.contains(&v) {
                 both.push(v);
             }
@@ -2292,7 +2252,10 @@ fn add_own(
     let curve = Arc::new(section.curve.clone());
     let mut at: Vec<(f64, usize)> = Vec::new();
     for v in on[faces[0]].union(&on[faces[1]]) {
-        let (v, p) = (work.stand(*v), work.vertices[work.stand(*v)]);
+        let (v, p) = (
+            work.paving.stand(*v),
+            work.paving.vertices[work.paving.stand(*v)],
+        );
         let t = curve.project(p.p, 0.5 * (section.range[0] + section.range[1]));
         let known = at.iter().any(|(_, w)| *w == v);
         if !known && dist(curve.point(t), p.p) <= CONTACT + p.tol {
@@ -3086,8 +3049,8 @@ fn corners_on(
     let speed = |t: f64| norm(curve.at(t).1);
     let mut at: Vec<(f64, usize)> = Vec::new();
     for &v in both {
-        let p = work.vertices[v].p;
-        let reach = reach_of(&work.vertices[v]);
+        let p = work.paving.vertices[v].p;
+        let reach = reach_of(&work.paving.vertices[v]);
         let mut t = curve.project(p, 0.5 * (range[0] + range[1]));
         if closed && period.is_none() && t >= range[1] - 1e-9 {
             t = range[0];
@@ -3108,7 +3071,7 @@ fn corners_on(
     }
     at.sort_by(|a, b| a.0.total_cmp(&b.0));
     at.dedup_by(|b, a| {
-        let reach = reach_of(&work.vertices[a.1]);
+        let reach = reach_of(&work.paving.vertices[a.1]);
         a.1 == b.1 && (b.0 - a.0) * speed(a.0) <= 4.0 * reach
     });
     at
@@ -3146,10 +3109,11 @@ fn stake(
             return Ok(());
         };
         dec.charge_work(4)?;
-        let v = work.vertex_at(p, 0.0);
+        let v = work.paving.vertex_at(p, 0.0);
         work.pave(side, edge, t, v);
         // The edge may be this far off the curve the faces share.
-        work.vertices[v].tol = work.vertices[v].tol.max(work.edge_tol(side, edge));
+        let loose = work.edge_tol(side, edge);
+        work.paving.widen(v, loose);
         let other = faces[1 - side];
         work.through.insert(([side, edge, other], v));
         work.held[1 - side][other].insert(v);
@@ -3267,7 +3231,8 @@ fn add_curve(
         let uses = work.reads[side].solid.faces()[faces[side]].loops.iter();
         uses.flatten().any(|u| {
             work.through.iter().any(|(key, w)| {
-                *key == [side, u.edge, faces[1 - side]] && work.stand(*w) == work.stand(v)
+                *key == [side, u.edge, faces[1 - side]]
+                    && work.paving.stand(*w) == work.paving.stand(v)
             })
         })
     };
@@ -3418,7 +3383,7 @@ fn add_curve(
         let ends = match known {
             [Some(a), Some(b)] => [a, b],
             // A closed curve inside both faces has its one corner anywhere.
-            [None, None] if closed => [work.vertex_at(point(from), 0.0); 2],
+            [None, None] if closed => [work.paving.vertex_at(point(from), 0.0); 2],
             _ => {
                 return Err(stops_at(point(if known[0].is_none() { from } else { to })));
             }
@@ -3439,7 +3404,7 @@ fn add_curve(
         } else if from >= joint - 1e-9 {
             add(work, [from - span, to - span], ends);
         } else {
-            let v = work.vertex_at(curve.point(joint), 0.0);
+            let v = work.paving.vertex_at(curve.point(joint), 0.0);
             add(work, [from, joint], [ends[0], v]);
             add(work, [range[0], to - span], [v, ends[1]]);
         }
@@ -3541,7 +3506,7 @@ fn missed(
             let p = curve.point(s);
             let reach = JOIN + read.solid.edges()[edge].tol;
             let known = at.iter().any(|(t, v)| {
-                let v = &work.vertices[*v];
+                let v = &work.paving.vertices[*v];
                 dist(v.p, p) <= reach_of(v) + (reach + 2.0 * FIT) / sine.max(1e-3)
                     || one_contact(s, *t, turn, |range| {
                         along_edge(curve, range, read, edge, reach.max(CONTACT))
@@ -3557,7 +3522,7 @@ fn missed(
             let turn = e.curve.period().filter(|_| e.ends[0] == e.ends[1]);
             let mut same = false;
             for (t, v) in &work.paves[side][edge] {
-                let v = work.stand(*v);
+                let v = work.paving.stand(*v);
                 if same || !at.iter().any(|(_, w)| *w == v) {
                     continue;
                 }

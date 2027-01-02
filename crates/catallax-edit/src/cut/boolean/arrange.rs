@@ -56,7 +56,7 @@ impl Known {
 /// The corners and cuts found so far.
 struct Net<'a> {
     read: Read<'a>,
-    vertices: Vec<Vertex>,
+    paving: Paving,
     /// Points on each edge: the parameter and the vertex.
     paves: Vec<Vec<(f64, usize)>>,
     /// Faces whose surface each edge lies in, and the stretch that does.
@@ -105,7 +105,8 @@ impl Net<'_> {
                     .all(|s| s.foot(v.p, None).signed.abs() <= 2.0 * JOIN + v.tol)
         };
         let joined = |p: V| pair.joins.is_some_and(|known| known.joins(&self.read, p));
-        self.vertices
+        self.paving
+            .vertices
             .iter()
             .filter(|v| both(v) && !joined(v.p))
             .map(|v| v.p)
@@ -126,7 +127,10 @@ impl Net<'_> {
         if pair.one {
             return Ok(());
         }
-        let touched = self.touched.iter().any(|v| pair.near(&self.vertices[*v]));
+        let touched = self
+            .touched
+            .iter()
+            .any(|v| pair.near(&self.paving.vertices[*v]));
         let now = touched
             .then(|| self.corners_on(pair))
             .filter(|now| *now != pair.known);
@@ -164,23 +168,12 @@ impl Net<'_> {
         Ok(())
     }
 
-    /// The vertex at a point: one already there, or a new one.
+    /// The vertex at a point: one already there, or a new one. Either way it
+    /// is one that a pair may have to be searched again for.
     fn vertex_at(&mut self, p: V, tol: f64) -> usize {
-        let near = self
-            .vertices
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (dist(v.p, p), i))
-            .filter(|(gap, i)| *gap <= JOIN + tol + self.vertices[*i].tol)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((gap, v)) = near {
-            self.vertices[v].tol = self.vertices[v].tol.max(gap);
-            self.touched.push(v);
-            return v;
-        }
-        self.vertices.push(Vertex { p, tol });
-        self.touched.push(self.vertices.len() - 1);
-        self.vertices.len() - 1
+        let v = self.paving.vertex_at(p, tol);
+        self.touched.push(v);
+        v
     }
 
     /// The corner of a contact of two surfaces that have one normal at a point.
@@ -197,15 +190,16 @@ impl Net<'_> {
             })
         };
         let near = self
+            .paving
             .vertices
             .iter()
             .enumerate()
             .map(|(i, v)| (dist(v.p, p), i))
-            .filter(|(gap, i)| *gap <= widest && same(&self.vertices[*i]))
+            .filter(|(gap, i)| *gap <= widest && same(&self.paving.vertices[*i]))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         match near {
             Some((gap, v)) => {
-                self.vertices[v].tol = self.vertices[v].tol.max(gap);
+                self.paving.widen(v, gap);
                 self.touched.push(v);
                 v
             }
@@ -214,15 +208,9 @@ impl Net<'_> {
     }
 
     fn pave(&mut self, edge: usize, t: f64, v: usize) {
-        if self.paves[edge].iter().any(|(_, w)| *w == v) {
-            return;
-        }
-        let gap = dist(
-            self.read.solid.edges()[edge].curve.point(t),
-            self.vertices[v].p,
-        );
-        self.vertices[v].tol = self.vertices[v].tol.max(gap);
-        self.paves[edge].push((t, v));
+        let e = &self.read.solid.edges()[edge];
+        self.paving
+            .pave(&mut self.paves[edge], t, v, || e.curve.point(t));
     }
 
     fn within(&self, face: usize, p: V, tol: f64) -> bool {
@@ -328,7 +316,7 @@ pub(crate) fn arrange(
     let known_of = |a: usize, b: usize| beside.get(&(a.min(b), a.max(b)));
     let mut net = Net {
         read: Read::new(sheets, dec)?,
-        vertices: sheets.vertices().to_vec(),
+        paving: Paving::of(sheets.vertices().to_vec()),
         paves: sheets
             .edges()
             .iter()
@@ -613,7 +601,7 @@ pub(crate) fn arrange(
     }
     // Cut the faces, and ask of each part whether it stays.
     let mut out = Solid::of(
-        net.vertices.clone(),
+        net.paving.vertices.clone(),
         pieces
             .iter()
             .map(|p| Edge {
@@ -649,7 +637,7 @@ pub(crate) fn arrange(
             &cuts,
             &pieces,
             of_edges,
-            &net.vertices,
+            &net.paving.vertices,
             &f.points,
             true,
         );
@@ -887,7 +875,7 @@ fn on_curve(net: &Net<'_>, shares: &Shares) -> Vec<(f64, usize)> {
     let [low, high] = e.range;
     let speed = |t: f64| norm(e.curve.at(t).1).max(1e-300);
     let mut at: Vec<(f64, usize)> = Vec::new();
-    for (i, v) in net.vertices.iter().enumerate() {
+    for (i, v) in net.paving.vertices.iter().enumerate() {
         let loose = 10.0 * JOIN + 2.0 * v.tol;
         if !shares
             .chords
@@ -924,6 +912,7 @@ fn rolled(net: &Net<'_>, shares: &Shares) -> Option<Shares> {
     let e = &shares.edge;
     let [low, high] = e.range;
     let corner = net
+        .paving
         .vertices
         .iter()
         .filter(|v| shares.chords.bounds.grown(10.0 * JOIN + v.tol).holds(v.p))

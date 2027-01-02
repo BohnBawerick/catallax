@@ -2,3 +2,4 @@
 //! each other.
 
 pub mod boolean;
+mod paving;

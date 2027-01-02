@@ -2,8 +2,8 @@
 //! as it was built, whose weight and file come from the charts kept with it.
 
 use catallax_import::{sha256_hex, tolerant::opened::open_step};
-use catallax_measure::volume;
-use catallax_numbers::{Decider, with_operation_budget};
+use catallax_measure::{Accuracy, volume};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use serde_json::{Value, json};
 
@@ -47,8 +47,12 @@ fn recipe(bored: bool) -> Recipe {
 fn a_smooth_loft_with_a_bore_along_it_has_a_weight_and_a_file() {
     let ((), work) = with_operation_budget(40_000_000, || {
         let dec = &mut Decider::default();
+        let accuracy = Accuracy {
+            relative: Rational::parse("1/1000000000000").unwrap(),
+            absolute: Rational::zero(),
+        };
         let middle = |model, body, dec: &mut Decider| {
-            let found = volume(model, body, &Default::default(), dec).unwrap().value;
+            let found = volume(model, body, &accuracy, dec).unwrap().value;
             let [low, high] = [found.lo, found.hi].map(|end| end.to_f64_nearest());
             assert!(high - low < 1e-6, "{low} to {high}");
             (low + high) / 2.0

@@ -356,10 +356,7 @@ fn carrier_floor(
     p: &[Ball; 3],
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
-    use catallax_numbers::vector::dot;
-    fn minus(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-        std::array::from_fn(|i| &a[i] - &b[i])
-    }
+    use catallax_numbers::vector::{dot, sub as minus};
     // Axial coordinate and distance from the axis through the origin along `a`.
     fn axial(w: &[Ball; 3], a: &[Ball; 3]) -> Option<(Ball, Ball)> {
         let h = dot(w, a).checked_div(&dot(a, a).sqrt()?)?;

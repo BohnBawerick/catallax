@@ -24,7 +24,7 @@ pub(super) struct Free {
     /// Flat regions amid them that are faces of their own.
     pub kept: BTreeSet<usize>,
     pub triangles: Vec<u32>,
-    /// Slivers amid them that belong to a region that stays, with that region.
+    /// Slivers amid them that belong to a flat region that stays, with that region.
     pub back: Vec<(u32, usize)>,
     /// Simple faces were asked about wherever they are.
     pub all: bool,
@@ -502,9 +502,10 @@ pub(super) fn areas(
     })
 }
 
-/// The slivers of the free areas that lie on a region beside them. Noise turns a thin
+/// The slivers of the free areas that lie on a flat face beside them. Noise turns a thin
 /// triangle any way, so a few along the border of a face are not read as part of it. They
-/// face another way than the area they are left to.
+/// face another way than the area they are left to. A curved face would take some of what
+/// runs on from it smoothly too.
 fn slivers(meeting: &Meeting, gone: &BTreeSet<usize>, free: &[u32]) -> Vec<(u32, usize)> {
     let (shape, limits) = (meeting.shape, meeting.limits);
     let mut left: HashSet<u32> = free
@@ -514,7 +515,7 @@ fn slivers(meeting: &Meeting, gone: &BTreeSet<usize>, free: &[u32]) -> Vec<(u32,
         .collect();
     let mut out = Vec::new();
     for (r, region) in meeting.regions.iter().enumerate() {
-        if region.facet || gone.contains(&r) || region.triangles.len() < FEWEST {
+        if region.facet || !flat(region) || gone.contains(&r) || region.triangles.len() < FEWEST {
             continue;
         }
         let surface = &region.surface;

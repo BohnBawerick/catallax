@@ -272,7 +272,7 @@ fn validate(
     }
 }
 
-fn quoted(output: &mut String, value: &str) {
+pub(crate) fn quoted(output: &mut String, value: &str) {
     output.push('\'');
     for character in value.chars() {
         output.push(character);

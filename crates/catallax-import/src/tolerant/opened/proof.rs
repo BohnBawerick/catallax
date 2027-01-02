@@ -452,5 +452,4 @@ fn sure(
 }
 
 /// Why nothing is said of a body with a wrong mark that opening its file did not turn.
-pub(in crate::tolerant) const TURNED: &str =
-    "the file marks it the wrong way round, and it was not put right while the file was opened";
+const TURNED: &str = "the file marks it the wrong way round. Weights and edits put it right, and an exact form does not";

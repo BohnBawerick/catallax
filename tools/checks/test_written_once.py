@@ -1,4 +1,4 @@
-"""The small vector helpers of binary64 and the engine's distances are written once.
+"""The small vector helpers and the engine's distances are written once.
 
 Their one home is crates/catallax-shapes/src/float_vector.rs, offered as
 catallax_shapes::binary64::vector. This check fails when another Rust file under
@@ -9,6 +9,15 @@ It reads text, so it does not see: a function inside a module or an impl block (
 those that start a line count), a closure, a function of another name, an imported
 type alias whose name is not in IMPORTED, or whether a body is a copy at all. The
 crates that cannot depend on catallax-shapes have no [f64; 3] helpers today.
+
+The dot and cross products over arrays of exact and enclosing numbers (Rational,
+Real, Ball, Interval) have their home in crates/catallax-numbers/src/vector.rs,
+offered as catallax_numbers::vector. This check fails when another Rust file under
+crates/*/src defines a free function named dot or cross over such arrays, unless
+EXACT_EXCEPTIONS says why. It reads functions at any indentation that take no self.
+An array type is read as written or through a type alias of the file or, where
+the file has none of that name, of its crate. Number types that are structs, such as
+Vector3, and other names of functions are not seen.
 
 Every named distance of the editing engine and of the writer of its results is in
 crates/catallax-edit/src/close.rs, with a doc comment that ends in its kind. The check
@@ -47,6 +56,28 @@ EXCEPTIONS = {
     "crates/catallax-shapes/src/spline_fillet/numerical_analytic.rs": "unit divides and returns a refusal",
     "crates/catallax-shapes/src/spline_fillet/numerical_corner_sections.rs": "unit has a cut-off of 1e-12, divides and returns a refusal",
     "crates/catallax-step/src/measured.rs": "unit leaves a vector that is nearly of length one as it is",
+}
+
+EXACT_HOME = "crates/catallax-numbers/src/vector.rs"
+
+# Files with their own dot or cross over exact or enclosing numbers, and why.
+EXACT_EXCEPTIONS = {
+    "crates/catallax-boolean/src/project.rs": "charged: rounds the exact vector to balls through the Decider",
+    "crates/catallax-features/src/deform/jet.rs": "over jets, whose operations are their own",
+    "crates/catallax-features/src/fillet_numerical_vertex.rs": "dot adds to a zero ball first, so the enclosure is built differently",
+    "crates/catallax-field/src/fitted_motion.rs": "dot adds to an interval zero first, which can widen the enclosure",
+    "crates/catallax-field/src/spline_spine.rs": "charged through the Decider",
+    "crates/catallax-import/src/hull.rs": "charged, and fails with NotVerified",
+    "crates/catallax-import/src/incidence_arithmetic.rs": "charged, and fails with a String",
+    "crates/catallax-import/src/planar_arithmetic.rs": "charged: incidence_arithmetic with ImportRefusal",
+    "crates/catallax-import/src/tolerant/repair.rs": "charged, and fails with the repair Error",
+    "crates/catallax-import/src/tolerant/repair/checks.rs": "charged, and fails with the repair Error",
+    "crates/catallax-intersect/src/hits/spline_patch/bilinear.rs": "charged through the Decider",
+    "crates/catallax-intersect/src/pair/rational_patch/circular_section.rs": "charged by exact_mul and exact_add, which charge a zero or a one differently",
+    "crates/catallax-shapes/src/rational_patch/pair/border.rs": "charged, and adds to zero first",
+    "crates/catallax-shapes/src/rational_patch/pair/net.rs": "charged through the Decider",
+    "crates/catallax-shapes/src/rational_sheet.rs": "cross leaves out products with a zero, which builds another Real",
+    "crates/catallax-step/src/tests/certified_spline.rs": "test code keeps its own, to judge the writer apart from it",
 }
 
 TABLE = "crates/catallax-edit/src/close.rs"
@@ -127,6 +158,43 @@ def own_functions():
     return found
 
 
+EXACT_NUMBERS = {"Rational", "Real", "Ball", "Interval"}
+RENAMED = re.compile(r"\b(?:Rational|Real|Ball|Interval) as (\w+)")
+EXACT_FUNCTION = re.compile(
+    r"^[ \t]*(?:pub(?:\([^)]*\))? )?(?:const )?fn (dot|cross)\b[^(]*\(([^)]*)\)", re.M
+)
+
+
+def own_exact_functions():
+    """Each file outside the home that defines dot or cross over exact arrays."""
+    files = dict(sources())
+    numbers = set(EXACT_NUMBERS)
+    for text in files.values():
+        numbers.update(RENAMED.findall(text))
+        numbers.update(n for n, means in ALIAS.findall(text) if means in EXACT_NUMBERS)
+    exact = re.compile(rf"\[\s*&?(?:{'|'.join(sorted(numbers))})\s*;")
+    crates = {}
+    for path, text in files.items():
+        for name, means in ALIAS.findall(text):
+            if exact.search(means):
+                crates.setdefault(path.split("/")[1], set()).add(name)
+    found = {}
+    for path, text in files.items():
+        if path == EXACT_HOME:
+            continue
+        aliases = ALIAS.findall(text)
+        other = {name for name, means in aliases if not exact.search(means)}
+        own = {name for name, means in aliases if exact.search(means)}
+        names = (crates.get(path.split("/")[1], set()) | own) - (other - own)
+        vector = exact.pattern
+        if names:
+            vector += rf"|:\s*&?(?:{'|'.join(sorted(names))})\b(?!<)"
+        for name, parameters in EXACT_FUNCTION.findall(text):
+            if "self" not in parameters.split(",")[0] and re.search(vector, parameters):
+                found.setdefault(path, []).append(name)
+    return found
+
+
 def own_numbers():
     """Each file outside the table that names a number, with the names."""
     found = {}
@@ -163,6 +231,18 @@ class WrittenOnce(unittest.TestCase):
         stale = sorted(set(EXCEPTIONS) - set(own_functions()))
         self.assertEqual(stale, [], "these files no longer need their exception")
 
+
+    def test_no_file_has_its_own_exact_dot_or_cross(self):
+        new = {
+            path: names
+            for path, names in own_exact_functions().items()
+            if path not in EXACT_EXCEPTIONS
+        }
+        self.assertEqual(new, {}, f"take these from {EXACT_HOME}")
+
+    def test_every_exact_exception_still_holds(self):
+        stale = sorted(set(EXACT_EXCEPTIONS) - set(own_exact_functions()))
+        self.assertEqual(stale, [], "these files no longer need their exception")
 
     def test_every_distance_is_in_the_table(self):
         new = {

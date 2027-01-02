@@ -376,21 +376,7 @@ fn basis_eval(knots: &[f64], p: usize, u: f64) -> Result<(usize, Vec<f64>), Faul
     let span = crate::spline::find_span(knots, p, u, false);
     let (mut left, mut right) = (vec![0.0; p + 1], vec![0.0; p + 1]);
     basis[0] = 1.0;
-    for k in 1..=p {
-        left[k] = u - knots[span + 1 - k];
-        right[k] = knots[span + k] - u;
-        let mut saved = 0.0;
-        for l in 0..k {
-            let delta = right[l + 1] + left[k - l];
-            if delta < 1.0e-24 {
-                return Err(Fault::Degenerate);
-            }
-            let temp = basis[l];
-            basis[l] = saved + temp * (right[l + 1] / delta);
-            saved = temp * (left[k - l] / delta);
-        }
-        basis[k] = saved;
-    }
+    crate::spline::basis_triangle(knots, p, span, u, &mut basis, &mut left, &mut right)?;
     Ok((span, basis))
 }
 

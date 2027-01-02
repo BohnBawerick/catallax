@@ -79,21 +79,7 @@ pub(crate) fn basis_eval(
     let mut left = [0.0; 19];
     let mut right = [0.0; 19];
     output[0] = 1.0;
-    for k in 1..=p {
-        left[k] = u - knots[i + 1 - k];
-        right[k] = knots[i + k] - u;
-        let mut saved = 0.0;
-        for l in 0..k {
-            let delta = right[l + 1] + left[k - l];
-            if delta < 1e-24 {
-                return Err(Fault::Degenerate);
-            }
-            let temp = output[l];
-            output[l] = saved + temp * (right[l + 1] / delta);
-            saved = temp * (left[k - l] / delta);
-        }
-        output[k] = saved;
-    }
+    crate::spline::basis_triangle(knots, p, i, u, &mut output, &mut left, &mut right)?;
     Ok((i, output))
 }
 

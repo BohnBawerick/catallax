@@ -1355,12 +1355,18 @@ impl BSplineSurface {
 }
 
 // sm_BasisEval differs from sm_BasisDerivs at the exact knot-spacing threshold.
-fn basis_values(knots: &[f64], degree: usize, u: f64) -> Result<(usize, Vec<f64>), Fault> {
-    let span = find_span(knots, degree, u, false);
-    let mut basis = vec![0.0; degree + 1];
-    basis[0] = 1.0;
-    let mut left = vec![0.0; degree + 1];
-    let mut right = left.clone();
+/// The Cox-de Boor triangle (Piegl and Tiller, algorithm A2.2): the values at
+/// `u` of the `degree + 1` basis functions of a knot span. `basis[0]` is one on
+/// entry, and `left` and `right` are room for `degree + 1` differences each.
+pub(crate) fn basis_triangle(
+    knots: &[f64],
+    degree: usize,
+    span: usize,
+    u: f64,
+    basis: &mut [f64],
+    left: &mut [f64],
+    right: &mut [f64],
+) -> Result<(), Fault> {
     for k in 1..=degree {
         left[k] = u - knots[span + 1 - k];
         right[k] = knots[span + k] - u;
@@ -1376,5 +1382,15 @@ fn basis_values(knots: &[f64], degree: usize, u: f64) -> Result<(usize, Vec<f64>
         }
         basis[k] = saved;
     }
+    Ok(())
+}
+
+fn basis_values(knots: &[f64], degree: usize, u: f64) -> Result<(usize, Vec<f64>), Fault> {
+    let span = find_span(knots, degree, u, false);
+    let mut basis = vec![0.0; degree + 1];
+    basis[0] = 1.0;
+    let mut left = vec![0.0; degree + 1];
+    let mut right = left.clone();
+    basis_triangle(knots, degree, span, u, &mut basis, &mut left, &mut right)?;
     Ok((span, basis))
 }

@@ -6,13 +6,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_topology::{BodyId, Model};
 
 use super::geom::{Curve, Patch, Spline, Surface, V, add, dist, mul, norm, sub, unit};
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 use super::strip::FIT;
 use super::unroll::fitted;
-use super::{EditSolid, taken};
 
 /// How far the sheet stands out of the face, and into it.
 const ACROSS: f64 = 0.01;
@@ -22,171 +20,163 @@ const ACROSS: f64 = 0.01;
 /// follows the path square onto the face, so the marks lie on the face.
 const ON: f64 = 0.01;
 
-impl EditSolid {
-    /// The body with its faces cut along the curves of a wire that lies on them.
-    pub fn imprint_wire(
-        &self,
-        model: &Model,
-        wire: BodyId,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let read = Read::new(&self.solid, dec)?;
-        // The nearest of the faces that the point is on.
-        let on = |p: V| {
-            let near = (0..self.solid.faces().len()).filter_map(|f| {
-                let off = self.solid.faces()[f].surface.foot(p, None).signed.abs();
-                (off <= ON && read.beside(f, p, ON) != Place::Out).then_some((f, off))
+/// The sheet that stands on a solid along the curves of a wire that lies on it, and
+/// the faces of the solid that it marks.
+pub(super) fn marks(
+    read: &Read<'_>,
+    mut pieces: Vec<(Curve, [f64; 2])>,
+    dec: &mut Decider,
+) -> Result<(Solid, BTreeSet<usize>), Refusal> {
+    let solid = read.solid;
+    // The nearest of the faces that the point is on.
+    let on = |p: V| {
+        let near = (0..solid.faces().len()).filter_map(|f| {
+            let off = solid.faces()[f].surface.foot(p, None).signed.abs();
+            (off <= ON && read.beside(f, p, ON) != Place::Out).then_some((f, off))
+        });
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(f, _)| f)
+    };
+    let mut sheet = Solid::default();
+    let mut touched = BTreeSet::new();
+    // Where the path turns from one face onto another, as typed it is a little
+    // inside one of them and short of the edge between them. It turns on the edge.
+    let faces: Vec<Option<usize>> = pieces
+        .iter()
+        .map(|(curve, [from, to])| on(curve.point(0.5 * (from + to))))
+        .collect();
+    let mut turns = Vec::new();
+    for (i, (curve, range)) in pieces.iter().enumerate() {
+        for (end, t) in range.iter().enumerate() {
+            let p = curve.point(*t);
+            let other = pieces.iter().enumerate().find_map(|(j, (curve, range))| {
+                let meets = j != i && range.iter().any(|t| dist(curve.point(*t), p) <= 1e-6);
+                meets.then_some(faces[j])
             });
-            near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(f, _)| f)
-        };
-        let mut sheet = Solid::default();
-        let mut touched = BTreeSet::new();
-        let mut pieces = taken::wire(model, wire, dec)?;
-        // Where the path turns from one face onto another, as typed it is a little
-        // inside one of them and short of the edge between them. It turns on the edge.
-        let faces: Vec<Option<usize>> = pieces
-            .iter()
-            .map(|(curve, [from, to])| on(curve.point(0.5 * (from + to))))
-            .collect();
-        let mut turns = Vec::new();
-        for (i, (curve, range)) in pieces.iter().enumerate() {
-            for (end, t) in range.iter().enumerate() {
-                let p = curve.point(*t);
-                let other = pieces.iter().enumerate().find_map(|(j, (curve, range))| {
-                    let meets = j != i && range.iter().any(|t| dist(curve.point(*t), p) <= 1e-6);
-                    meets.then_some(faces[j])
-                });
-                let (Some(f), Some(Some(g))) = (faces[i], other) else {
-                    continue;
-                };
-                if f == g {
-                    continue;
-                }
-                dec.charge_work(8)?;
-                let of = |face: usize| self.solid.faces()[face].loops.iter().flatten();
-                let shared = of(f).filter(|x| of(g).any(|y| y.edge == x.edge));
-                let near = shared.map(|x| (x.edge, read.nearest_on(x.edge, p)));
-                let near = near.filter(|(_, near)| near.gap <= ON);
-                if let Some((edge, near)) = near.min_by(|a, b| a.1.gap.total_cmp(&b.1.gap)) {
-                    turns.push((i, end, self.solid.edges()[edge].curve.point(near.t)));
-                }
+            let (Some(f), Some(Some(g))) = (faces[i], other) else {
+                continue;
+            };
+            if f == g {
+                continue;
+            }
+            dec.charge_work(8)?;
+            let of = |face: usize| solid.faces()[face].loops.iter().flatten();
+            let shared = of(f).filter(|x| of(g).any(|y| y.edge == x.edge));
+            let near = shared.map(|x| (x.edge, read.nearest_on(x.edge, p)));
+            let near = near.filter(|(_, near)| near.gap <= ON);
+            if let Some((edge, near)) = near.min_by(|a, b| a.1.gap.total_cmp(&b.1.gap)) {
+                turns.push((i, end, solid.edges()[edge].curve.point(near.t)));
             }
         }
-        for (i, end, q) in turns {
-            let (curve, range) = &mut pieces[i];
-            match curve {
-                Curve::Line { .. } => {
-                    let mut at = range.map(|t| curve.point(t));
-                    at[end] = q;
-                    if let Some(way) = unit(sub(at[1], at[0])) {
-                        *curve = Curve::Line { o: at[0], d: way };
-                        *range = [0.0, dist(at[0], at[1])];
-                    }
-                }
-                Curve::Spline(s) if s.weights.is_none() => {
-                    let last = s.controls.len() - 1;
-                    s.controls[if end == 0 { 0 } else { last }] = q;
-                    s.kept = Default::default();
-                }
-                _ => {}
-            }
-        }
-        let ends: Vec<V> = pieces
-            .iter()
-            .flat_map(|(curve, range)| range.map(|t| curve.point(t)))
-            .collect();
-        // Whether the path stops at a point, rather than going on from it.
-        let stops = |p: V| ends.iter().filter(|end| dist(**end, p) <= 1e-6).count() < 2;
-        for (curve, [from, to]) in pieces {
-            const SAMPLES: u32 = 96;
-            let at = |k: f64| from + (to - from) * k / f64::from(SAMPLES);
-            let face = |t: f64| on(curve.point(t));
-            // The stretches on one face each. What of the curve lies on no face is
-            // left out.
-            let mut runs: Vec<(usize, f64, f64)> = Vec::new();
-            let mut here = face(at(0.5));
-            let mut start = at(0.0);
-            // A stretch that ends where the curve leaves its face goes a little
-            // past, so that its cut reaches the face's border.
-            let past = |t: f64| 0.01 / norm(curve.at(t).1).max(1e-12);
-            let mut entered = false;
-            for i in 1..=SAMPLES {
-                dec.charge_work(8)?;
-                let next = (i < SAMPLES).then(|| face(at(f64::from(i) + 0.5)));
-                if next == Some(here) {
-                    continue;
-                }
-                let mut end = at(f64::from(i));
-                if next.is_some() {
-                    let (mut low, mut high) = (at(f64::from(i) - 0.5), at(f64::from(i) + 0.5));
-                    for _ in 0..60 {
-                        let middle = 0.5 * (low + high);
-                        if face(middle) == here {
-                            low = middle;
-                        } else {
-                            high = middle;
-                        }
-                    }
-                    end = high;
-                }
-                if let Some(f) = here {
-                    // A path that stops beside the face's border crosses it: as
-                    // typed, its end is a little short of the border or past it.
-                    let short = |t: f64| {
-                        let p = curve.point(t);
-                        stops(p) && matches!(read.beside(f, p, ON), Place::On(_))
-                    };
-                    let a = match entered {
-                        true => start - past(start),
-                        false if short(start) => start - 2.0 * past(start),
-                        false => start,
-                    };
-                    let b = match next {
-                        Some(_) => end + past(end),
-                        None if short(end) => end + 2.0 * past(end),
-                        None => end,
-                    };
-                    runs.push((f, a, b));
-                }
-                if let Some(next) = next {
-                    (here, start, entered) = (next, end, true);
-                }
-            }
-            if runs.is_empty() {
-                let p = curve.point(at(0.5 * f64::from(SAMPLES)));
-                return Err(refuse(
-                    "boolean.imprint-off-body",
-                    format!(
-                        "a curve of the path lies on no face of the body near ({:.4}, {:.4}, {:.4})",
-                        p[0], p[1], p[2]
-                    ),
-                ));
-            }
-            for (f, a, b) in runs {
-                touched.insert(f);
-                // In thirds, so that no piece of the sheet closes on itself.
-                for third in 0..3 {
-                    let share = |k: u32| a + (b - a) * f64::from(k) / 3.0;
-                    stand(
-                        &mut sheet,
-                        &self.solid.faces()[f],
-                        &curve,
-                        [share(third), share(third + 1)],
-                        dec,
-                    )?;
-                }
-            }
-        }
-        if sheet.faces().is_empty() {
-            return Err(refuse("imprint.no-contact", "an empty path marks nothing"));
-        }
-        let tool = Self {
-            solid: sheet,
-            kept: None,
-            copies: None,
-        };
-        self.imprint_only(&tool, &touched, dec)
     }
+    for (i, end, q) in turns {
+        let (curve, range) = &mut pieces[i];
+        match curve {
+            Curve::Line { .. } => {
+                let mut at = range.map(|t| curve.point(t));
+                at[end] = q;
+                if let Some(way) = unit(sub(at[1], at[0])) {
+                    *curve = Curve::Line { o: at[0], d: way };
+                    *range = [0.0, dist(at[0], at[1])];
+                }
+            }
+            Curve::Spline(s) if s.weights.is_none() => {
+                let last = s.controls.len() - 1;
+                s.controls[if end == 0 { 0 } else { last }] = q;
+                s.kept = Default::default();
+            }
+            _ => {}
+        }
+    }
+    let ends: Vec<V> = pieces
+        .iter()
+        .flat_map(|(curve, range)| range.map(|t| curve.point(t)))
+        .collect();
+    // Whether the path stops at a point, rather than going on from it.
+    let stops = |p: V| ends.iter().filter(|end| dist(**end, p) <= 1e-6).count() < 2;
+    for (curve, [from, to]) in pieces {
+        const SAMPLES: u32 = 96;
+        let at = |k: f64| from + (to - from) * k / f64::from(SAMPLES);
+        let face = |t: f64| on(curve.point(t));
+        // The stretches on one face each. What of the curve lies on no face is
+        // left out.
+        let mut runs: Vec<(usize, f64, f64)> = Vec::new();
+        let mut here = face(at(0.5));
+        let mut start = at(0.0);
+        // A stretch that ends where the curve leaves its face goes a little
+        // past, so that its cut reaches the face's border.
+        let past = |t: f64| 0.01 / norm(curve.at(t).1).max(1e-12);
+        let mut entered = false;
+        for i in 1..=SAMPLES {
+            dec.charge_work(8)?;
+            let next = (i < SAMPLES).then(|| face(at(f64::from(i) + 0.5)));
+            if next == Some(here) {
+                continue;
+            }
+            let mut end = at(f64::from(i));
+            if next.is_some() {
+                let (mut low, mut high) = (at(f64::from(i) - 0.5), at(f64::from(i) + 0.5));
+                for _ in 0..60 {
+                    let middle = 0.5 * (low + high);
+                    if face(middle) == here {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                end = high;
+            }
+            if let Some(f) = here {
+                // A path that stops beside the face's border crosses it: as
+                // typed, its end is a little short of the border or past it.
+                let short = |t: f64| {
+                    let p = curve.point(t);
+                    stops(p) && matches!(read.beside(f, p, ON), Place::On(_))
+                };
+                let a = match entered {
+                    true => start - past(start),
+                    false if short(start) => start - 2.0 * past(start),
+                    false => start,
+                };
+                let b = match next {
+                    Some(_) => end + past(end),
+                    None if short(end) => end + 2.0 * past(end),
+                    None => end,
+                };
+                runs.push((f, a, b));
+            }
+            if let Some(next) = next {
+                (here, start, entered) = (next, end, true);
+            }
+        }
+        if runs.is_empty() {
+            let p = curve.point(at(0.5 * f64::from(SAMPLES)));
+            return Err(refuse(
+                "boolean.imprint-off-body",
+                format!(
+                    "a curve of the path lies on no face of the body near ({:.4}, {:.4}, {:.4})",
+                    p[0], p[1], p[2]
+                ),
+            ));
+        }
+        for (f, a, b) in runs {
+            touched.insert(f);
+            // In thirds, so that no piece of the sheet closes on itself.
+            for third in 0..3 {
+                let share = |k: u32| a + (b - a) * f64::from(k) / 3.0;
+                stand(
+                    &mut sheet,
+                    &solid.faces()[f],
+                    &curve,
+                    [share(third), share(third + 1)],
+                    dec,
+                )?;
+            }
+        }
+    }
+    if sheet.faces().is_empty() {
+        return Err(refuse("imprint.no-contact", "an empty path marks nothing"));
+    }
+    Ok((sheet, touched))
 }
 
 /// Adds the piece of sheet that stands on a face along a piece of a curve.

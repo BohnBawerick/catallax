@@ -10,6 +10,7 @@ use std::sync::Arc;
 use super::boolean::{Kind, halves};
 use super::geom::Bounds;
 use super::level::chosen;
+use super::mark::marks;
 use super::solid::{Read, Solid, refuse};
 use super::split::half_space;
 use super::{EditSolid, gate, taken};
@@ -105,6 +106,26 @@ impl EditSolid {
             kept: kept.map(Arc::new),
             copies: None,
         })
+    }
+}
+
+impl EditSolid {
+    /// The body with its faces cut along the curves of a wire that lies on them.
+    pub fn imprint_wire(
+        &self,
+        model: &Model,
+        wire: BodyId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let read = Read::new(&self.solid, dec)?;
+        let pieces = taken::wire(model, wire, dec)?;
+        let (sheet, touched) = marks(&read, pieces, dec)?;
+        let tool = Self {
+            solid: sheet,
+            kept: None,
+            copies: None,
+        };
+        self.imprint_only(&tool, &touched, dec)
     }
 }
 

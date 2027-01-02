@@ -1,6 +1,7 @@
 //! Exact rational recovery and decimal encodings. Candidates are never evidence:
 //! the shared decider must prove equality against the retained Real definition.
 use crate::IgesError;
+pub(crate) use catallax_numbers::vector::{cross, dot, sub};
 use catallax_numbers::{Ball, Decider, Integer, Outcome, Rational, Real, Sign};
 use catallax_shapes::{Point3, Vector3};
 
@@ -193,21 +194,6 @@ pub(crate) fn denominator(values: impl IntoIterator<Item = Rational>) -> Integer
 pub(crate) fn integer_vector(v: [Rational; 3]) -> [Rational; 3] {
     let d = Rational::from_integer(denominator(v.clone()));
     v.map(|x| &x * &d)
-}
-pub(crate) fn dot(a: &[Rational; 3], b: &[Rational; 3]) -> Rational {
-    (0..3)
-        .map(|i| &a[i] * &b[i])
-        .fold(Rational::zero(), |a, b| a + b)
-}
-pub(crate) fn cross(a: &[Rational; 3], b: &[Rational; 3]) -> [Rational; 3] {
-    [
-        &a[1] * &b[2] - &a[2] * &b[1],
-        &a[2] * &b[0] - &a[0] * &b[2],
-        &a[0] * &b[1] - &a[1] * &b[0],
-    ]
-}
-pub(crate) fn sub(a: &[Rational; 3], b: &[Rational; 3]) -> [Rational; 3] {
-    std::array::from_fn(|i| &a[i] - &b[i])
 }
 pub(crate) fn bound(p: &[Rational; 3]) -> Rational {
     p.iter().fold(Rational::zero(), |a, b| a + b.abs())

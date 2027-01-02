@@ -129,9 +129,6 @@ fn point(p: &Point3) -> [f64; 3] {
 fn vector(v: &Vector3) -> [f64; 3] {
     [v.x.to_f64(), v.y.to_f64(), v.z.to_f64()]
 }
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
-}
 fn minimum(best: &mut Option<Real>, candidate: Real, dec: &mut Decider) -> Result<(), Refusal> {
     if let Some(previous) = best {
         if geometry::sign(&(&candidate - previous), dec)? == Sign::Negative {

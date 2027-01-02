@@ -258,8 +258,8 @@ def render(projection_path):
   </section>
 </main>'''
     script = '\n<script src="compare.js"></script>'
-    return chrome('Compare', f'Catallax {p["source_tag"]}, OpenCASCADE and SMLib on {total} cases, scored by one definition of done.',
-                  'compare.html', 0, 'compare.html', body,
+    return chrome('Compare, November 2026 run', f'Catallax {p["source_tag"]}, OpenCASCADE and SMLib on {total} cases, scored by one definition of done.',
+                  'compare-2026-11.html', 0, None, body,
                   ('Data', data_link, f'Run {p["started_utc"][:10]}'), script)
 
 
@@ -268,7 +268,7 @@ if __name__ == '__main__':
     parser.add_argument('--import-run', type=Path, help='completed run JSON from data/kernel-compare-runs')
     parser.add_argument('--source-ref', default='main', help='git ref that holds the imported run file')
     parser.add_argument('--projection', type=Path, default=PROJECTION)
-    parser.add_argument('--output', type=Path, default=SITE/'compare.html')
+    parser.add_argument('--output', type=Path, default=SITE/'compare-2026-11.html')
     parser.add_argument('--check', action='store_true', help='fail if the page differs from the committed projection')
     args = parser.parse_args()
     if args.check and args.import_run:
@@ -278,7 +278,7 @@ if __name__ == '__main__':
     page = render(args.projection)
     if args.check:
         if args.output.read_text() != page:
-            raise SystemExit('compare.html is stale; run site/render/kernel_compare.py')
-        print('compare.html matches the committed comparison projection')
+            raise SystemExit('compare-2026-11.html is stale; run site/render/kernel_compare.py')
+        print('compare-2026-11.html matches the committed comparison projection')
     else:
         args.output.write_text(page)

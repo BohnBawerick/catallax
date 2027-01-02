@@ -6,7 +6,6 @@ from html import escape
 import json
 import math
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -19,47 +18,6 @@ from head_to_head import DATA, sha, summarize
 ENGINES = ('catallax', 'solidcraft', 'cadquery', 'smlibpy', 'pali_ijo')
 PHASE2 = ROOT / 'tools/checkpoint/phase2/cases'
 HISTORY = 'comparison-2026-10.html'
-
-
-def render_index(source, index, check=False):
-    data = json.loads(source.read_text())
-    rows = summarize({'engines': ENGINES, 'pairs': data['observations']})
-    summary_rows = []
-    for engine in ENGINES:
-        subset = [row for row in rows if row['engine'] == engine]
-        construction, edit = (
-            sum(row['phase_outcomes']['build'].get('answered', 0)
-                for row in subset if row['phase'] == phase)
-            for phase in ('construction', 'edit'))
-        total = sum(row['samples'] for row in subset if row['phase'] == 'construction')
-        highlight = ' class="is-us"' if engine == 'catallax' else ''
-        summary_rows.append(
-            f'        <tr{highlight} role="row"><th scope="row" role="rowheader">{escape(data["tools"][engine]["name"])}</th>'
-            f'<td role="cell" style="--v:{construction / total:.3f}"><i></i><b>{construction}</b></td>'
-            f'<td role="cell" style="--v:{edit / total:.3f}"><i></i><b>{edit}</b></td></tr>')
-    table = (
-        '  <figure class="chart" id="comparison-summary">\n'
-        '    <table role="table">\n'
-        f'      <caption class="sr">Completed builds out of {total}, by tool</caption>\n'
-        '      <thead class="sr" role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Tool</th>'
-        '<th scope="col" role="columnheader">Construction</th><th scope="col" role="columnheader">Parameter edit</th></tr></thead>\n'
-        '      <tbody role="rowgroup">\n' + '\n'.join(summary_rows) + '\n      </tbody>\n'
-        '    </table>\n'
-        '    <figcaption class="mono"><span class="key key--a">Build</span><span class="key key--b">Edit</span>'
-        f'<span>Completed, of {total}, Catallax {escape(data["tools"]["catallax"]["version"])} and SolidCraft {escape(data["tools"]["solidcraft"]["version"])}</span><span class="truth">Finishing a part does not prove it is correct.</span>'
-        '<a href="comparison.html" target="_blank" rel="noopener">Full comparison</a></figcaption>\n'
-        '  </figure>')
-    original = index.read_text()
-    generated, count = re.subn(
-        r'  <figure class="chart" id="comparison-summary">.*?</figure>',
-        lambda _: table, original, flags=re.DOTALL)
-    if count != 1:
-        raise ValueError('index.html must have exactly one comparison-summary figure')
-    if check:
-        if generated != original:
-            raise SystemExit('index.html comparison summary is stale; run site/render/comparison.py')
-    else:
-        index.write_text(generated)
 
 
 def import_run(path, destination, catallax_label=None, catallax_revision=None, machine=None, measured_on=None):
@@ -217,12 +175,12 @@ def render(source, output):
     timing = data['timing']
     output.write_text(f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Target-part comparison | Catallax</title><meta name="description" content="Measured construction, parameter rebuilds and correctness on thirteen fixed CAD targets across five tools.">
+<title>Target-part comparison, December 2026 run | Catallax</title><meta name="description" content="Measured construction, parameter rebuilds and correctness on thirteen fixed CAD targets across five tools.">
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b0c0d">
-<meta property="og:type" content="article"><meta property="og:site_name" content="Catallax + SolidDraft"><meta property="og:title" content="Target-part comparison | Catallax"><meta property="og:description" content="Measured construction, parameter rebuilds and correctness on thirteen fixed CAD targets across five tools."><meta property="og:url" content="https://kernel.zigrawbohnbawerick.org/comparison.html"><meta property="og:image" content="https://kernel.zigrawbohnbawerick.org/media/og-card.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Catallax + SolidDraft"><meta property="og:title" content="Target-part comparison | Catallax"><meta property="og:description" content="Measured construction, parameter rebuilds and correctness on thirteen fixed CAD targets across five tools."><meta property="og:url" content="https://kernel.zigrawbohnbawerick.org/comparison-2026-12.html"><meta property="og:image" content="https://kernel.zigrawbohnbawerick.org/media/og-card.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="brand/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="brand/fonts.css"><link rel="stylesheet" href="brand/tokens.css"><link rel="stylesheet" href="css/site.css"><link rel="stylesheet" href="css/comparison.css"></head>
 <body><a class="skip" href="#main">Skip to content</a><header class="comparison-nav"><a href="/">Catallax</a><nav aria-label="Comparison sections"><a href="#speed">Timings</a><a href="#correctness">Correctness</a><a href="#range">Target range</a><a href="#method">Method</a><a href="{HISTORY}">Earlier run</a></nav></header>
-<main id="main" class="comparison"><h1>Same targets.<br>Five tools.</h1><p class="intro">Construction and one parameter edit on {len(parts)} fixed targets: the thirteen P0–P5 parts{' and the three phase-2 targets' if phase2 else ''}. Timings and correctness are reported separately. A quick refusal is not a completed part.</p>
+<main id="main" class="comparison"><h1>Same targets.<br>Five tools.</h1><p><b>Earlier run, kept as history.</b> This page is the December 2026 five-tool target comparison. The current comparison is on <a href="compare.html">Kernel comparison</a>.</p><p class="intro">Construction and one parameter edit on {len(parts)} fixed targets: the thirteen P0–P5 parts{' and the three phase-2 targets' if phase2 else ''}. Timings and correctness are reported separately. A quick refusal is not a completed part.</p>
 <p>This run measured Catallax {text(catallax['version'])} against SolidCraft {text(solidcraft['version'])}, with CadQuery, smlibpy and Pali Ijo{' on ' + text(data['measured_on']) if data.get('measured_on') else ''}. The October 2026 run, on Catallax 0.2.0 and SolidCraft v0.21.0, is kept on <a href="{HISTORY}">its own page</a>. The Checkpoint 1 scoreboard, on <a href="https://github.com/BohnBawerick/catallax/releases/tag/v0.3.0" target="_blank" rel="noopener">Catallax 0.3.0</a>, is on the <a href="checkpoint-1.html">Checkpoint 1 page</a>. The <a href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.8.0-vs-solidcraft-0.68.md" target="_blank" rel="noopener">evidence note</a> adds STEP reading on 3,000 files, a capability map and the two applications.</p>
 <p>Measured on {text(data.get('machine') or host['machine_class'])}, {text(host.get('cpu_model',host['cpu']))}. {text(host['system'])}. One pinned core, nothing else running, {timing['warmups']} warmup and {timing['measured_pairs']} measured samples per tool and part, {timing['timeout_seconds_per_engine']:.0f} s per tool attempt. Catallax work allowance: {timing['max_work_per_catallax_phase']:,} per phase. <a href="comparison-results.json">Committed measurements and checksums</a>.</p>
 <section id="speed"><h2>Build and edit time</h2><label for="part">Target part</label><select id="part"><option value="all">All parts</option>{options}</select><p>Median successful build time. Edit means a complete script rebuild for Catallax, CadQuery, smlibpy and Pali Ijo; SolidCraft uses its native parameter-change command. Startup is outside internal build timers and retained in the raw run. Construction and edit can include tool-specific validation or display work. These are application operations, not isolated kernel instruction timings. A missing bar means the phase did not answer in every sample; the correctness table and the raw run say why.</p>{''.join(charts)}</section>
@@ -234,17 +192,16 @@ def render(source, output):
 <p>Membership uses OpenCASCADE to classify imported STEP on a fixed 216-point grid, with expected values from analytic solid predicates. It measures that export/import/classification path, not native point queries in the producing tool. Boundary points remain unresolved. Passing samples do not prove set equality. STEP is opened without repair and checked for topology validity and the producing tool's face count. Names check string survival, not semantic correspondence. CadQuery and smlibpy expose no persistent per-face/edge rebuild-name contract here; Pali Ijo's ancestry IDs are process-local, so those name checks are not run. Missing operations are not approximated and failed prefixes are not exported as answers.</p>
 <p>SolidCraft {text(solidcraft['version'])} is pinned by its release archive and by both executables: its command-line program starts the main program beside it. It ran with usage statistics off and a home folder of its own. Its join makes pieces that touch only along an edge or at a point into separate bodies, so the scripts ask for one body, as each target defines one union. Its STEP check expects the face count of its kernel body, which is what its STEP writer exports. The SolidCraft scripts were written from the target definitions, not from another tool's output.</p>{'<p>The phase-2 targets (the P8 spring and threaded boss, the P9 lofted duct and the curved housing) have no analytic oracle, so the STEP check decides them, as in the edit-chain scoreboard. Catallax builds the curved housing fillet on its numerical route, which has no certified display or measurement in this release. Pali Ijo&#39;s runner has no loft, helical sweep or spline profile, so its phase-2 rows are gaps in the adapter, not kernel refusals.</p>' if phase2 else ''}
 <p>Tool order: {text(timing['order'])}. One-minute load averages ranged from {data['load_average_range'][0]:.2f} to {data['load_average_range'][1]:.2f}; the machine label alone does not prove an idle CPU. Process timeouts are incomplete, never geometric refusals. No ratios or general speed ranking are asserted. <a href="https://github.com/BohnBawerick/catallax/tree/main/.claude/skills/verify-catallax/scripts/head-to-head">Scripts, release pins and rerun commands</a>.</p></section>
-<footer><a href="/">Back to Catallax</a> · <a href="{HISTORY}">October 2026 run</a><p>Generated from <a href="comparison-results.json">comparison-results.json</a>. Raw run SHA-256: <code>{text(data['raw_sha256'])}</code>.</p></footer></main>
+<footer><a href="/">Back to Catallax</a> · <a href="compare.html">Current kernel comparison</a> · <a href="{HISTORY}">October 2026 run</a><p>Generated from <a href="comparison-results-2026-12.json">comparison-results-2026-12.json</a>. Raw run SHA-256: <code>{text(data['raw_sha256'])}</code>.</p></footer></main>
 <script>const select=document.getElementById('part');function filter(){{for(const item of document.querySelectorAll('[data-part]'))item.hidden=select.value!=='all'&&item.dataset.part!==select.value;}}select.value='P1-bracket.json';select.addEventListener('change',filter);filter();</script></body></html>\n''')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--import-run', type=Path)
-    parser.add_argument('--results', type=Path, default=ROOT/'site/comparison-results.json')
-    parser.add_argument('--output', type=Path, default=ROOT/'site/comparison.html')
-    parser.add_argument('--index', type=Path, default=ROOT/'site/index.html')
-    parser.add_argument('--check', action='store_true', help='fail if the generated page or homepage summary differs from results')
+    parser.add_argument('--results', type=Path, default=ROOT/'site/comparison-results-2026-12.json')
+    parser.add_argument('--output', type=Path, default=ROOT/'site/comparison-2026-12.html')
+    parser.add_argument('--check', action='store_true', help='fail if the generated archive page differs from results')
     parser.add_argument('--catallax-label', help='with --import-run: the Catallax release the measured binary was built from, such as 0.8.0')
     parser.add_argument('--catallax-revision', help='with --import-run: the commit that binary was built from')
     parser.add_argument('--machine', help='with --import-run: a plain description of the measuring machine, no host name')
@@ -256,12 +213,10 @@ if __name__ == '__main__':
         import_run(args.import_run, args.results, args.catallax_label, args.catallax_revision, args.machine, args.measured_on)
     if args.check:
         with tempfile.TemporaryDirectory() as directory:
-            generated = Path(directory)/'comparison.html'
+            generated = Path(directory)/'comparison-2026-12.html'
             render(args.results, generated)
             if generated.read_bytes() != args.output.read_bytes():
-                raise SystemExit('comparison.html is stale; run site/render/comparison.py')
-        render_index(args.results, args.index, check=True)
-        print('comparison.html and index summary match committed results')
+                raise SystemExit('comparison-2026-12.html is stale; run site/render/comparison.py')
+        print('comparison-2026-12.html matches committed results')
     else:
         render(args.results, args.output)
-        render_index(args.results, args.index)

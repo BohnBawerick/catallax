@@ -2097,7 +2097,10 @@ fn volume_along(solid: &EditSolid) -> f64 {
 /// The edges of the display mesh that no second triangle closes, with points
 /// that fall together taken as one.
 fn open_edges(result: &ModelBody) -> usize {
-    let opened = result.opened().unwrap();
+    open_edges_of(result.opened().unwrap())
+}
+
+fn open_edges_of(opened: &OpenedStep) -> usize {
     let mut open = 0;
     for i in 0..opened.bodies().len() {
         assert!(opened.gaps(i).is_some());
@@ -6742,4 +6745,47 @@ fn a_block_level_with_the_end_of_a_loose_rod_is_cut() {
             );
         }
     }
+}
+
+/// A part that is not exact and stands 150 m from the origin, as its file has it. Its sides
+/// are looked at on a copy brought home, and what was stored of that copy is not the body
+/// where it stands: taken for it, every edge was as loose as the part is far.
+#[test]
+fn a_part_150_m_off_opens_closed_takes_a_hole_and_is_saved() {
+    const OFF: f64 = 150_000.0;
+    const POINT: &str = "CARTESIAN_POINT('',(";
+    let text = std::str::from_utf8(NUMERICAL).unwrap();
+    let mut moved = String::new();
+    for (i, rest) in text.split(POINT).enumerate() {
+        if i == 0 {
+            moved.push_str(rest);
+            continue;
+        }
+        let (x, after) = rest.split_once(',').unwrap();
+        let x = x.trim().parse::<f64>().unwrap() + OFF;
+        moved.push_str(&format!("{POINT}{x:?},{after}"));
+    }
+    let far = part(Box::leak(moved.into_bytes().into_boxed_slice()));
+    let right = |name: &str, opened: &OpenedStep, volume: f64| {
+        let dec = &mut Decider::default();
+        assert!(opened.exact(0).is_none(), "{name}");
+        assert_eq!(opened.bodies().len(), 1, "{name}");
+        let loose = known_mm(opened.solid(0, dec).unwrap());
+        assert!(loose < STATED.end, "{name}: {loose} mm");
+        assert_eq!(open_edges_of(opened), 0, "{name}");
+        let found = weigh_opened(opened, 0, 1e-6, dec).unwrap().0.volume.value;
+        assert!(
+            (found - volume).abs() < 0.01,
+            "{name}: {found} for {volume}"
+        );
+    };
+    right("opened", &far.opened, BLOCK);
+    let hole = drilled(["149993", "4", "6"], "2", json!("through"));
+    let result = far.tolerant("a hole far off", &[hole]);
+    let drilled = result.opened().unwrap();
+    let left = BLOCK - 6.0 * std::f64::consts::PI;
+    right("drilled", drilled, left);
+    let written = write_opened(drilled, 0, &mut Decider::default()).unwrap();
+    let again = part(Box::leak(written.bytes.into_boxed_slice()));
+    right("saved", &again.opened, left);
 }

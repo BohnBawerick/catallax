@@ -181,21 +181,6 @@ fn placed(old: &Placement, origin: Vec3, axis: Vec3) -> Placement {
     }
 }
 
-/// The placement with its reference the exact unit direction nearest it. A point
-/// of a ring in fractions is found only from a reference of length 1.
-fn unit_seam(placement: Placement) -> Placement {
-    if !is_unit(&placement.axis) {
-        return placement;
-    }
-    let [u, v] = frame(&placement.axis);
-    let toward = near(&placement.ref_dir);
-    let [c, s] = circle(dot64(toward, near(&u)), dot64(toward, near(&v)));
-    Placement {
-        ref_dir: sum(&scaled(&u, &c), &scaled(&v, &s)),
-        ..placement
-    }
-}
-
 fn surface(old: &Surface, new: &Fitted) -> Option<Surface> {
     let place = |p: &Placement| placed(p, new.o.clone(), new.a.clone());
     Some(match old {
@@ -208,12 +193,8 @@ fn surface(old: &Surface, new: &Fitted) -> Option<Surface> {
             },
             new.r.clone(),
         ),
-        Surface::Torus(p, ..) => {
-            Surface::Torus(unit_seam(place(p)), new.big.clone(), new.r.clone())
-        }
-        Surface::TorusSheet(p, ..) => {
-            Surface::TorusSheet(unit_seam(place(p)), new.big.clone(), new.r.clone())
-        }
+        Surface::Torus(p, ..) => Surface::Torus(place(p), new.big.clone(), new.r.clone()),
+        Surface::TorusSheet(p, ..) => Surface::TorusSheet(place(p), new.big.clone(), new.r.clone()),
         Surface::Cone45(p, r) | Surface::Cone(p, r, _) => {
             let [cos, sin] = new.half.as_ref()?;
             let slope = sin.checked_div(cos)?;

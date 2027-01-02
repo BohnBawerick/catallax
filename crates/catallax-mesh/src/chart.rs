@@ -1,5 +1,6 @@
 //! Dyadic turns make translated periodic chart copies bit-identical.
 
+use catallax_shapes::binary64::vector::dot;
 use std::{
     borrow::Cow,
     cell::{OnceCell, RefCell},
@@ -64,10 +65,6 @@ fn unit(v: &Vector3, dec: &Decider) -> Result<[f64; 3], Refusal> {
         midpoint(&dec.enclose_at(&(&v.y / &length), BITS)?),
         midpoint(&dec.enclose_at(&(&v.z / &length), BITS)?),
     ])
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// A chart uses turns for angles, and millimetres for linear parameters.

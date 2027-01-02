@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_numbers::{Decider, Rational, Refusal};
+pub(super) use catallax_shapes::binary64::vector::{cross, dot, length as norm, sub};
 use spade::{
     CdtEdge, ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation,
     Triangulation,
@@ -33,18 +34,6 @@ type Uv = [f64; 2];
 
 fn failure(detail: impl Into<String>) -> Refusal {
     Refusal::new("mesh.import-preview-unresolved", detail)
-}
-pub(super) fn dot(a: P, b: P) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
-}
-pub(super) fn sub(a: P, b: P) -> P {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-pub(super) fn cross(a: P, b: P) -> P {
-    std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
-}
-pub(super) fn norm(a: P) -> f64 {
-    dot(a, a).sqrt()
 }
 
 pub(super) fn push<F, E>(

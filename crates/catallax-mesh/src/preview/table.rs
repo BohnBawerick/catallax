@@ -8,6 +8,7 @@
 //! describes another solid: if the other part of the surface closes the shell
 //! without crossing it, with its inside inside, then that is what the file says
 //! and what must be drawn.
+use catallax_shapes::binary64::vector::{along as add, cross};
 use std::f64::consts::TAU;
 
 use catallax_import::{
@@ -145,13 +146,6 @@ struct Circle {
     axis: P,
     start: P,
     radius: f64,
-}
-
-fn cross(a: P, b: P) -> P {
-    std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
-}
-fn add(a: P, b: P, by: f64) -> P {
-    std::array::from_fn(|i| a[i] + b[i] * by)
 }
 
 /// What closes a solid beside its turning face.

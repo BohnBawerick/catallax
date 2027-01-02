@@ -9,6 +9,7 @@
 //! gives the flat ones that are left to their neighbour over the longest side. No
 //! side is opened: every side keeps the triangle on its other hand.
 
+use catallax_shapes::binary64::vector::sub;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::{Bound, Range},
@@ -28,10 +29,6 @@ struct Change {
     faces: Vec<(Range<usize>, bool)>,
     /// Whether each polyline was touched.
     lines: Vec<bool>,
-}
-
-fn sub(a: P, b: P) -> P {
-    std::array::from_fn(|i| a[i] - b[i])
 }
 
 fn size(a: P) -> f64 {

@@ -47,7 +47,7 @@ fn cone_frame(f: &Frame, r: f64, slope: f64) -> (Frame, f64, f64) {
 /// face's edges, where their u/v curves would turn too fast to follow, and
 /// off the face where it leaves two opposite points free, unless the face is
 /// cut along a seam.
-pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
+pub(super) fn surface_of(solid: &Solid, face: usize) -> Surface {
     framed_at(solid, face, CLEAR)
 }
 
@@ -129,7 +129,7 @@ fn as_written(s: &Surface) -> Surface {
 }
 
 /// Each lump of a solid by itself, with its voids.
-pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refusal> {
+pub(super) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refusal> {
     let shells = solid.shells();
     if shells.len() == 1 {
         return Ok(vec![solid.clone()]);
@@ -191,7 +191,7 @@ fn through(
 /// line is inside of. A void belongs to the innermost outer shell round it, the
 /// one that itself lies in all the others. Only shells of one body are asked,
 /// because bodies may run into each other.
-pub(crate) fn lumps(
+pub(super) fn lumps(
     solid: &Solid,
     shells: &[Vec<usize>],
     dec: &mut Decider,
@@ -286,7 +286,7 @@ pub(crate) fn lumps(
 
 /// The loop round the outside of a face, where one is. Bands and closed
 /// faces have none.
-pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
+pub(super) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
     let f = &solid.faces()[face];
     if f.loops.len() + f.points.len() == 1 && !f.loops.is_empty() {
         return Some(0);

@@ -8,7 +8,7 @@
 //! Marx, 1996). Knots are added only where the error asks for them.
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_shapes::binary64::{Axis, Knot};
+use catallax_shapes::binary64::{CellRow, Cells, Heights};
 
 use super::linalg::{V, add, band_solve, dot, mul, norm, sub};
 
@@ -28,10 +28,8 @@ pub struct FreeFormSurface {
     origin: V,
     /// Two directions in the plane, and its normal, which points out of the material.
     axes: [V; 3],
-    /// The full knot vectors, in millimetres along the first two directions.
-    knots: [Vec<f64>; 2],
-    /// Heights of the controls, one row after another along the second direction.
-    heights: Vec<f64>,
+    /// By millimetres along the first two directions.
+    heights: Heights,
 }
 
 /// A point to come close to, in the plane's coordinates.
@@ -90,12 +88,6 @@ impl Frame {
     }
 }
 
-/// The height and its slopes.
-struct Jet {
-    z: f64,
-    slope: [f64; 2],
-}
-
 impl FreeFormSurface {
     pub(super) fn frame(&self) -> Frame {
         Frame {
@@ -106,115 +98,54 @@ impl FreeFormSurface {
 
     /// How many spans it has each way.
     pub fn spans(&self) -> [usize; 2] {
-        self.knots.each_ref().map(|k| k.len() - 7)
+        self.heights.cells().count()
     }
 
     /// The full knot vectors of its two directions.
     pub fn knots(&self) -> [&[f64]; 2] {
-        self.knots.each_ref().map(Vec::as_slice)
+        self.heights.knots().each_ref().map(Vec::as_slice)
     }
 
     /// Its control points, a row for each control along the first direction.
     pub fn controls(&self) -> Vec<Vec<[f64; 3]>> {
         let frame = self.frame();
-        // A linear function's control is its value at the mean of three knots.
-        let mean = |k: &[f64], i: usize| (k[i + 1] + k[i + 2] + k[i + 3]) / 3.0;
-        let count = self.knots.each_ref().map(|k| k.len() - 4);
-        (0..count[0])
-            .map(|i| {
-                (0..count[1])
-                    .map(|j| {
-                        let z = self.heights[i * count[1] + j];
-                        let at = [mean(&self.knots[0], i), mean(&self.knots[1], j), z];
-                        // Short numbers keep the checks of the written file quick.
-                        frame.world(at).map(|x| (x * GRID).round() / GRID)
-                    })
-                    .collect()
-            })
+        // Short numbers keep the checks of the written file quick.
+        let place = |at| frame.world(at).map(|x| (x * GRID).round() / GRID);
+        let rows = self.heights.controls().into_iter();
+        rows.map(|row| row.into_iter().map(place).collect())
             .collect()
-    }
-
-    fn jet(&self, at: [f64; 2]) -> Jet {
-        let count = self.knots.each_ref().map(|k| k.len() - 4);
-        let inside: [f64; 2] =
-            std::array::from_fn(|i| at[i].clamp(self.knots[i][0], self.knots[i][count[i]]));
-        let axes: [Axis; 2] =
-            std::array::from_fn(|i| Axis::taken(3, &self.knots[i], &[], count[i]));
-        let spans: [usize; 2] = std::array::from_fn(|i| axes[i].span(inside[i], Knot::Starts));
-        let [b, db] = axes[0].rows::<2>(spans[0], inside[0]);
-        let [c, dc] = axes[1].rows::<2>(spans[1], inside[1]);
-        let (mut z, mut slope) = (0.0, [0.0; 2]);
-        for i in 0..4 {
-            let row = (spans[0] - 3 + i) * count[1] + spans[1] - 3;
-            let (mut value, mut along) = (0.0, 0.0);
-            for j in 0..4 {
-                let h = self.heights[row + j];
-                value += c[j] * h;
-                along += dc[j] * h;
-            }
-            z += b[i] * value;
-            slope[0] += db[i] * value;
-            slope[1] += b[i] * along;
-        }
-        // Past its own knots it goes straight on.
-        for i in 0..2 {
-            z += slope[i] * (at[i] - inside[i]);
-        }
-        Jet { z, slope }
-    }
-
-    /// The second derivatives of the height, none past its own knots.
-    fn bend(&self, at: [f64; 2]) -> [f64; 3] {
-        let count = self.knots.each_ref().map(|k| k.len() - 4);
-        if (0..2).any(|i| at[i] < self.knots[i][0] || at[i] > self.knots[i][count[i]]) {
-            return [0.0; 3];
-        }
-        let axes: [Axis; 2] =
-            std::array::from_fn(|i| Axis::taken(3, &self.knots[i], &[], count[i]));
-        let spans: [usize; 2] = std::array::from_fn(|i| axes[i].span(at[i], Knot::Starts));
-        let b = axes[0].rows::<3>(spans[0], at[0]);
-        let c = axes[1].rows::<3>(spans[1], at[1]);
-        let sum = |i: usize, j: usize| -> f64 {
-            (0..16)
-                .map(|k| {
-                    let row = (spans[0] - 3 + k / 4) * count[1] + spans[1] - 3;
-                    b[i][k / 4] * c[j][k % 4] * self.heights[row + k % 4]
-                })
-                .sum()
-        };
-        [sum(2, 0), sum(1, 1), sum(0, 2)]
     }
 
     /// The height over a place of the plane.
     pub(super) fn height(&self, at: [f64; 2]) -> f64 {
-        self.jet(at).z
+        self.heights.jet(at).0
     }
 
     /// Its slopes over a place of the plane.
     pub(super) fn slope(&self, at: [f64; 2]) -> [f64; 2] {
-        self.jet(at).slope
+        self.heights.jet(at).1
     }
 
     /// The signed distance of a point, and the unit normal at its foot.
     fn foot(&self, p: V) -> (f64, V) {
         let frame = self.frame();
         let [x, y, z] = frame.local(p);
-        let jet = self.jet([x, y]);
+        let (height, slope) = self.heights.jet([x, y]);
         let normal = |s: [f64; 2]| {
             let n = [-s[0], -s[1], 1.0];
             mul(n, 1.0 / norm(n))
         };
-        let mut n = normal(jet.slope);
-        let mut d = (z - jet.z) * n[2];
+        let mut n = normal(slope);
+        let mut d = (z - height) * n[2];
         // The surface bends away from its tangent plane.
         for _ in 0..3 {
             if d.abs() < 1e-3 {
                 break;
             }
             let at = [x - d * n[0], y - d * n[1]];
-            let jet = self.jet(at);
-            n = normal(jet.slope);
-            let next = dot([x - at[0], y - at[1], z - jet.z], n);
+            let (height, slope) = self.heights.jet(at);
+            n = normal(slope);
+            let next = dot([x - at[0], y - at[1], z - height], n);
             let settled = (next - d).abs() < 1e-6 * d.abs();
             d = next;
             if settled {
@@ -246,7 +177,7 @@ impl FreeFormSurface {
         let mut samples = all.to_vec();
         let mut knots = match start {
             Some(s) => {
-                let mut knots = s.knots.clone();
+                let mut knots = s.heights.knots().clone();
                 for (i, k) in knots.iter_mut().enumerate() {
                     widen(k, range(all, ties, i));
                 }
@@ -267,28 +198,31 @@ impl FreeFormSurface {
         // Where the mesh is rough or its triangles are uneven, both give way.
         let (mut calm, mut least) = (CALM, FINEST);
         for round in 0..20 {
-            let cells = (knots[0].len() - 7) * (knots[1].len() - 7);
-            if cells > MAX_CELLS {
+            let Some(cells) = Cells::new(&knots) else {
+                break;
+            };
+            if cells.count().iter().product::<usize>() > MAX_CELLS {
                 break;
             }
-            let count = knots.each_ref().map(|k| k.len() - 4);
-            let band = 3 * count[1] + 4;
-            let solve = (count[0] * count[1] * band * band) as u64;
+            let [rows, row] = cells.controls();
+            let band = 3 * row + 4;
+            let solve = (rows * row * band * band) as u64;
             dec.charge_work((samples.len() + 4 * ties.len()) as u64 / 4 + solve / 4_000 + 1)?;
-            let Some(heights) = solved(
-                &knots,
+            let values = solved(
+                cells,
                 &samples,
                 ties,
                 goal.edge,
                 calm * goal.edge.powi(4),
                 start,
-            ) else {
+            );
+            let Some(heights) = values.and_then(|values| Heights::new(knots.clone(), values))
+            else {
                 break;
             };
             let surface = Self {
                 origin: frame.origin,
                 axes: frame.axes,
-                knots: knots.clone(),
                 heights,
             };
             let (worst, mut bad) = surface.misses(judged, ties, goal);
@@ -338,24 +272,22 @@ impl FreeFormSurface {
 
     /// How far a point is off, by the height over its place.
     fn miss(&self, at: V) -> f64 {
-        let jet = self.jet([at[0], at[1]]);
-        (at[2] - jet.z).abs() / (1.0 + jet.slope[0].powi(2) + jet.slope[1].powi(2)).sqrt()
+        let (z, [dx, dy]) = self.heights.jet([at[0], at[1]]);
+        (at[2] - z).abs() / (1.0 + dx.powi(2) + dy.powi(2)).sqrt()
     }
 
     /// The root mean square of the misses, and the spans with more than that.
     fn usual(&self, samples: &[Sample]) -> (f64, Vec<[usize; 2]>) {
-        let axes: [Axis; 2] =
-            std::array::from_fn(|i| Axis::taken(3, &self.knots[i], &[], self.knots[i].len() - 4));
+        let cells = self.heights.cells();
         let mut of: std::collections::BTreeMap<[usize; 2], (f64, f64)> = Default::default();
         let (mut sum, mut count) = (0.0, 0.0);
         for s in samples.iter().filter(|s| !s.beyond) {
-            let jet = self.jet([s.at[0], s.at[1]]);
-            let lean = 1.0 + jet.slope[0].powi(2) + jet.slope[1].powi(2);
-            let square = (s.at[2] - jet.z).powi(2) / lean;
+            let at = [s.at[0], s.at[1]];
+            let (z, [dx, dy]) = self.heights.jet(at);
+            let square = (s.at[2] - z).powi(2) / (1.0 + dx.powi(2) + dy.powi(2));
             sum += square;
             count += 1.0;
-            let span = std::array::from_fn(|i| axes[i].span(s.at[i], Knot::Starts));
-            let slot = of.entry(span).or_default();
+            let slot = of.entry(cells.cell(at)).or_default();
             slot.0 += square;
             slot.1 += 1.0;
         }
@@ -366,31 +298,26 @@ impl FreeFormSurface {
 
     /// The spans with a tie at which the normal turns too far.
     fn turned(&self, ties: &[Tie], goal: Goal) -> Vec<[usize; 2]> {
-        let axes: [Axis; 2] =
-            std::array::from_fn(|i| Axis::taken(3, &self.knots[i], &[], self.knots[i].len() - 4));
+        let cells = self.heights.cells();
         let off = |t: &&Tie| {
-            let own = self.jet([t.at[0], t.at[1]]).slope;
+            let own = self.slope([t.at[0], t.at[1]]);
             t.slope.is_some_and(|s| turn(own, s) > goal.turn)
         };
-        ties.iter()
-            .filter(off)
-            .map(|t| std::array::from_fn(|i| axes[i].span(t.at[i], Knot::Starts)))
-            .collect()
+        let cell = |t: &Tie| cells.cell([t.at[0], t.at[1]]);
+        ties.iter().filter(off).map(cell).collect()
     }
 
     /// The largest miss, and the spans with a sample or a tie too far off.
     fn misses(&self, samples: &[Sample], ties: &[Tie], goal: Goal) -> (f64, Vec<[usize; 2]>) {
-        let axes: [Axis; 2] =
-            std::array::from_fn(|i| Axis::taken(3, &self.knots[i], &[], self.knots[i].len() - 4));
+        let cells = self.heights.cells();
         let mut worst = 0.0f64;
         let mut bad = Vec::new();
         let mut look = |at: V, limit: f64| {
-            let jet = self.jet([at[0], at[1]]);
-            let lean = 1.0 / (1.0 + jet.slope[0].powi(2) + jet.slope[1].powi(2)).sqrt();
-            let off = (at[2] - jet.z).abs() * lean;
+            let (z, [dx, dy]) = self.heights.jet([at[0], at[1]]);
+            let off = (at[2] - z).abs() * (1.0 / (1.0 + dx.powi(2) + dy.powi(2)).sqrt());
             if off > limit {
                 worst = worst.max(off);
-                bad.push(std::array::from_fn(|i| axes[i].span(at[i], Knot::Starts)));
+                bad.push(cells.cell([at[0], at[1]]));
             }
         };
         for s in samples.iter().filter(|s| !s.beyond) {
@@ -407,45 +334,11 @@ impl FreeFormSurface {
     /// The knots with the spans halved that do not follow the mesh yet, in the
     /// direction in which the surface bends unevenly there.
     fn finer(&self, bad: &[[usize; 2]], finest: f64) -> [Vec<f64>; 2] {
-        let count = self.knots.each_ref().map(|k| k.len() - 4);
-        // The third differences of the controls by knots show how much is left
-        // over: a cubic's own third derivative is one number.
-        let uneven = |axis: usize, at: [usize; 2]| {
-            let knots = &self.knots[axis];
-            let width = knots[at[axis] + 1] - knots[at[axis]];
-            let third = |span: usize| {
-                let other = at[1 - axis];
-                (0..4)
-                    .map(|k| {
-                        let line: [f64; 4] = std::array::from_fn(|i| {
-                            let (along, across) = (span - 3 + i, other - 3 + k);
-                            let [r, c] = if axis == 0 {
-                                [along, across]
-                            } else {
-                                [across, along]
-                            };
-                            self.heights[r * count[1] + c]
-                        });
-                        third_derivative(&line, &knots[span - 2..=span + 3])
-                    })
-                    .sum::<f64>()
-                    / 4.0
-            };
-            let here = third(at[axis]);
-            let mut jump = 0.0f64;
-            if at[axis] > 3 {
-                jump = jump.max((third(at[axis] - 1) - here).abs());
-            }
-            if at[axis] + 1 < count[axis] {
-                jump = jump.max((third(at[axis] + 1) - here).abs());
-            }
-            jump * width.powi(3)
-        };
+        let cells = self.heights.cells();
         let mut halve: [Vec<usize>; 2] = Default::default();
         for &at in bad {
-            let left = [uneven(0, at), uneven(1, at)];
-            let wide: [f64; 2] =
-                std::array::from_fn(|i| self.knots[i][at[i] + 1] - self.knots[i][at[i]]);
+            let left = self.heights.uneven(at);
+            let wide = cells.sides(at);
             for i in 0..2 {
                 let other = 1 - i;
                 let leads = left[i] > 0.2 * left[other] || wide[i] > 4.0 * wide[other];
@@ -456,36 +349,16 @@ impl FreeFormSurface {
                 }
             }
         }
-        std::array::from_fn(|i| {
-            halve[i].sort_unstable();
-            halve[i].dedup();
-            let mut knots = self.knots[i].clone();
-            for &span in halve[i].iter().rev() {
-                knots.insert(span + 1, (knots[span] + knots[span + 1]) / 2.0);
-            }
-            knots
-        })
+        for spans in &mut halve {
+            spans.sort_unstable();
+            spans.dedup();
+        }
+        self.heights.halved(&halve)
     }
 }
 
 /// A control's coordinate is written as a whole number of these to the millimetre.
 const GRID: f64 = (1u64 << 30) as f64;
-
-/// The third derivative of a cubic span from its four controls and the six knots
-/// about it.
-fn third_derivative(line: &[f64; 4], knots: &[f64]) -> f64 {
-    let mut d = line.to_vec();
-    for round in 0..3 {
-        let degree = 3 - round;
-        d = (0..d.len() - 1)
-            .map(|i| {
-                let width = knots[i + 3] - knots[i + round];
-                degree as f64 * (d[i + 1] - d[i]) / width
-            })
-            .collect();
-    }
-    d[0]
-}
 
 /// The sine of the angle between the normals of two slopes.
 fn turn(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -531,25 +404,21 @@ fn widen(knots: &mut [f64], [lo, hi]: [f64; 2]) {
 /// where the mesh says nothing. Where there is a first fit, only what bends
 /// differently costs.
 fn solved(
-    knots: &[Vec<f64>; 2],
+    cells: Cells,
     samples: &[Sample],
     ties: &[Tie],
     edge: f64,
     bending: f64,
     first: Option<&FreeFormSurface>,
 ) -> Option<Vec<f64>> {
-    let count = knots.each_ref().map(|k| k.len() - 4);
-    let axes = [
-        Axis::new(3, &knots[0], count[0])?,
-        Axis::new(3, &knots[1], count[1])?,
-    ];
+    let count = cells.controls();
     let n = count[0] * count[1];
     let width = 3 * count[1] + 4;
     // The lower half by rows, the diagonal last.
     let mut matrix = vec![0.0; n * width];
     let mut right = vec![0.0; n];
-    let mut put = |spans: [usize; 2], row: &[f64; 16], weight: f64, value: f64| {
-        let id = |k: usize| (spans[0] - 3 + k / 4) * count[1] + spans[1] - 3 + k % 4;
+    let mut put = |cell: [usize; 2], row: &CellRow, weight: f64, value: f64| {
+        let id = |k: usize| (cell[0] - 3 + k / 4) * count[1] + cell[1] - 3 + k % 4;
         for a in 0..16 {
             let w = weight * row[a];
             let i = id(a);
@@ -559,72 +428,32 @@ fn solved(
             }
         }
     };
-    let product =
-        |b: &[f64], c: &[f64]| -> [f64; 16] { std::array::from_fn(|k| b[k / 4] * c[k % 4]) };
     let mean = samples.iter().map(|s| s.weight).sum::<f64>() / samples.len().max(1) as f64;
     if mean.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
-    let size = [0, 1].map(|i| knots[i][count[i]] - knots[i][0]);
     for s in samples {
-        let spans: [usize; 2] = std::array::from_fn(|i| axes[i].span(s.at[i], Knot::Starts));
-        let [b] = axes[0].rows::<1>(spans[0], s.at[0]);
-        let [c] = axes[1].rows::<1>(spans[1], s.at[1]);
-        put(spans, &product(&b, &c), s.weight / mean, s.at[2]);
+        let (cell, row) = cells.row([s.at[0], s.at[1]]);
+        put(cell, &row, s.weight / mean, s.at[2]);
     }
     for t in ties {
-        let spans: [usize; 2] = std::array::from_fn(|i| axes[i].span(t.at[i], Knot::Starts));
-        let [b, db] = axes[0].rows::<2>(spans[0], t.at[0]);
-        let [c, dc] = axes[1].rows::<2>(spans[1], t.at[1]);
+        let (cell, [height, across, along]) = cells.row_and_slopes([t.at[0], t.at[1]]);
         // Far above the slopes: an edge that is missed is a gap.
-        put(spans, &product(&b, &c), 1e7, t.at[2]);
+        put(cell, &height, 1e7, t.at[2]);
         if let Some(slope) = t.slope {
             let w = 3e2 * edge * edge;
-            put(spans, &product(&db, &c), w, slope[0]);
-            put(spans, &product(&b, &dc), w, slope[1]);
+            put(cell, &across, w, slope[0]);
+            put(cell, &along, w, slope[1]);
         }
     }
-    // The bending, by four points of Gauss each way.
-    let gauss = [
-        (-0.861_136_311_594_052_6, 0.347_854_845_137_453_9),
-        (-0.339_981_043_584_856_3, 0.652_145_154_862_546_1),
-        (0.339_981_043_584_856_3, 0.652_145_154_862_546_1),
-        (0.861_136_311_594_052_6, 0.347_854_845_137_453_9),
-    ];
-    let density = samples.len() as f64 / (size[0] * size[1]);
-    let rows: [Vec<Vec<[_; 3]>>; 2] = std::array::from_fn(|i| {
-        axes[i]
-            .spans()
-            .map(|s| {
-                let (a, b) = (knots[i][s], knots[i][s + 1]);
-                gauss
-                    .iter()
-                    .map(|(x, _)| axes[i].rows::<3>(s, (a + b + x * (b - a)) / 2.0))
-                    .collect()
-            })
-            .collect()
+    let [w, h] = cells.size();
+    let density = samples.len() as f64 / (w * h);
+    cells.bends(bending * density, |cell, at, weight, [xx, xy, yy]| {
+        let own = first.map_or([0.0; 3], |s| s.heights.bend(at));
+        put(cell, &xx, weight, own[0]);
+        put(cell, &xy, 2.0 * weight, own[1]);
+        put(cell, &yy, weight, own[2]);
     });
-    let spans: [Vec<usize>; 2] = std::array::from_fn(|i| axes[i].spans().collect());
-    for (i, &p) in spans[0].iter().enumerate() {
-        for (j, &q) in spans[1].iter().enumerate() {
-            let w = knots[0][p + 1] - knots[0][p];
-            let h = knots[1][q + 1] - knots[1][q];
-            let scale = bending * density * w * h / 4.0;
-            for (x, bx) in gauss.iter().zip(&rows[0][i]) {
-                for (y, by) in gauss.iter().zip(&rows[1][j]) {
-                    let weight = scale * x.1 * y.1;
-                    let at = [
-                        knots[0][p] + w * (1.0 + x.0) / 2.0,
-                        knots[1][q] + h * (1.0 + y.0) / 2.0,
-                    ];
-                    let [xx, xy, yy] = first.map_or([0.0; 3], |s| s.bend(at));
-                    put([p, q], &product(&bx[2], &by[0]), weight, xx);
-                    put([p, q], &product(&bx[1], &by[1]), 2.0 * weight, xy);
-                    put([p, q], &product(&bx[0], &by[2]), weight, yy);
-                }
-            }
-        }
-    }
     band_solve(&mut matrix, width, &mut right).then_some(right)
 }
 

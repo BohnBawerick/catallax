@@ -686,6 +686,12 @@ impl Spline {
         blend(&self.full_knots(), &self.poles, u).expect("knots in order for the poles")
     }
 
+    /// The point at a share of its parameters, from 0 to 1.
+    pub fn part(&self, share: f64) -> V {
+        let (a, b) = (self.knots[0], self.knots[self.knots.len() - 1]);
+        self.at(a + (b - a) * share)
+    }
+
     /// The cubic through `points` by chord length, with knots that skip the
     /// second and last-but-one points.
     pub fn through(points: &[V]) -> Option<(Self, Vec<f64>)> {

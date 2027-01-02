@@ -674,11 +674,10 @@ impl Solid {
                     .iter()
                     .any(|&r| self.regions[r as usize].soft.is_some())
             }) {
-                let (a, b) = (spline.knots[0], spline.knots[spline.knots.len() - 1]);
                 let count = 4 * chain.vertices.len();
                 for k in 1..count {
                     let share = k as f64 / count as f64;
-                    let now = spline.at(a + (b - a) * share);
+                    let now = spline.part(share);
                     let i = ((share * (chain.vertices.len() - 1) as f64) as usize)
                         .min(chain.vertices.len() - 2);
                     rims.push(Rim {

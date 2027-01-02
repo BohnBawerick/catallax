@@ -1,8 +1,8 @@
 ## 2027-01-02: spline faces for the free-form areas of a mesh
 
-Pieces: catallax-app (scene), 8 (import), SolidDraft's scene import
+Pieces: catallax-shapes (binary64), catallax-app (scene), 8 (import), SolidDraft's scene import
 
-Change: `solid_from_mesh` gives areas that no plane, cylinder, cone, sphere or torus fits spline faces that share their edges. `FitOptions` has a new field, `free_form`, which is on by default. `FittedSurface` has a new variant, `FreeForm(Arc<FreeFormSurface>)`, whose `kind()` is `"spline"`, and is no longer `Copy`. `FreeFormSurface` gives its `knots()`, `controls()` and `spans()`; it is cubic both ways and not rational. A fit may spend 400 work units for each triangle beside the 20 million, unless the caller holds an allowance.
+Change: `solid_from_mesh` gives areas that no plane, cylinder, cone, sphere or torus fits spline faces that share their edges. `FitOptions` has a new field, `free_form`, which is on by default. `FittedSurface` has a new variant, `FreeForm(Arc<FreeFormSurface>)`, whose `kind()` is `"spline"`, and is no longer `Copy`. `FreeFormSurface` gives its `knots()`, `controls()` and `spans()`; it is cubic both ways and not rational. A fit may spend 400 work units for each triangle beside the 20 million, unless the caller holds an allowance. `catallax_shapes::binary64` has two new types for it: `Heights`, a bicubic height over a plane, and `Cells`, the rows with which a fit finds one.
 
 Why: a scanned or sculpted part came back as flat facets, so nobody could pick a face of it or round an edge.
 

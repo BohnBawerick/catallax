@@ -5,7 +5,8 @@
 //! and the enclosing evaluators are elsewhere and are what a proof takes.
 //!
 //! - **Splines** by the basis functions of Piegl and Tiller, "The NURBS Book",
-//!   algorithms A2.1 to A2.3 and A4.3 ([`Net`], [`Strand`]).
+//!   algorithms A2.1 to A2.3 and A4.3 ([`Net`], [`Strand`]), and heights over a
+//!   plane with the rows that fit them ([`Heights`], [`Cells`]).
 //! - **Planes, cylinders, cones, balls, rings and elliptic cylinders** by their
 //!   charts ([`Round`]), and conics in their own plane ([`Conic`]).
 //! - **Nearest points** that no part of the carrier can hide from: closed forms
@@ -19,6 +20,7 @@
 mod basis;
 mod conic;
 mod form;
+mod heights;
 mod nearest;
 mod net;
 mod round;
@@ -28,6 +30,7 @@ pub use conic::Conic;
 pub use form::{
     CLOSES_MM, CurveFoot, CurveForm, Pole, SurfaceForm, SurfaceSide, next_pole, shrunk_normal,
 };
+pub use heights::{CellRow, Cells, Heights};
 pub use nearest::{Climb, Found, Law, Nearest, SetOff, climb, differenced};
 pub use net::{Net, Strand};
 pub use round::{Frame, Round, Tube};

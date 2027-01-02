@@ -271,6 +271,7 @@ pub(super) fn build(
     let surface = |r: u32| &regions[r as usize].surface;
     let flat = |r: u32| matches!(surface(r), FittedSurface::Plane { .. });
     let soft = |r: u32| regions[r as usize].soft.is_some();
+    let facet = |r: u32| regions[r as usize].facet;
     let near = 1e-7 * shape.extent.max(1.0);
     let mut edges = Vec::new();
     let mut problems = Vec::new();
@@ -512,6 +513,17 @@ pub(super) fn build(
     }
     for (chain, edge) in topology.chains.iter().zip(&mut edges) {
         let [a, b] = chain.sides;
+        if let (true, [v, w]) = (facet(a) || facet(b), &chain.vertices[..])
+            && (soft(a) || soft(b))
+        {
+            // The mesh's own edge, which the facet keeps.
+            let (from, to) = (corners[v], corners[w]);
+            if let Some(dir) = unit(sub(to, from)) {
+                edge.curve = Curve::Line { origin: from, dir };
+                edge.points = seams::straight(from, to);
+                continue;
+            }
+        }
         if soft(a) || soft(b) {
             let mut points: Vec<V> = chain
                 .vertices
@@ -622,6 +634,7 @@ pub(super) fn build(
                     seam: edges[c].points.as_ref()?,
                     beside: edges[c].smooth.then(|| surface(other)),
                     square: edges[c].square,
+                    facet: matches!(edges[c].curve, Curve::Line { .. }),
                 })
             })
             .collect();

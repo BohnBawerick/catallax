@@ -122,7 +122,7 @@ impl MeshSolid {
 }
 
 /// What fitting may spend on each triangle, beside the allowance of any build.
-const WORK_OF_TRIANGLE: u64 = 400;
+const WORK_OF_TRIANGLE: u64 = 1_000;
 
 /// Runs one request under the caller's deadline, and `work` unless the caller holds
 /// an allowance.

@@ -46,6 +46,8 @@ pub(super) struct Sample {
 pub(super) struct Tie {
     pub at: V,
     pub slope: Option<[f64; 2]>,
+    /// How far the surface may pass from it, where not as the goal says.
+    pub within: Option<f64>,
 }
 
 /// What a fit has to reach.
@@ -324,7 +326,7 @@ impl FreeFormSurface {
             look(s.at, goal.near);
         }
         for t in ties {
-            look(t.at, goal.tied);
+            look(t.at, t.within.unwrap_or(goal.tied));
         }
         bad.sort_unstable();
         bad.dedup();
@@ -519,6 +521,7 @@ mod tests {
                 Tie {
                     at: [40.0, y, bowl(40.0, y) + 0.01],
                     slope: None,
+                    within: None,
                 }
             })
             .collect();

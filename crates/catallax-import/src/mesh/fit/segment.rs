@@ -111,10 +111,10 @@ impl<'a> Shape<'a> {
     }
 
     /// The same mesh with the noise of its vertices taken out where `inside` says,
-    /// without shrinking it (Taubin, 1995), and how far that moved them usually.
+    /// without shrinking it (Taubin, 1995), and how far that moved them usually and at most.
     /// None moves farther than `most`, and one on a sharp edge moves along it only
     /// with the others there. The borders of the area stay.
-    pub fn calmed(&self, inside: &[bool], sharp: &[[bool; 3]], most: f64) -> (Self, f64) {
+    pub fn calmed(&self, inside: &[bool], sharp: &[[bool; 3]], most: f64) -> (Self, f64, f64) {
         let count = self.points.len();
         let mut held = vec![false; count];
         let mut used = vec![false; count];
@@ -175,7 +175,7 @@ impl<'a> Shape<'a> {
             extent: self.extent,
             turn_cos: self.turn_cos,
         };
-        let (mut sum, mut all) = (0.0, 0.0);
+        let (mut sum, mut all, mut far) = (0.0, 0.0, 0.0f64);
         for t in (0..inside.len()).filter(|&t| inside[t]) {
             let [a, b, c] = shape.corners(t as u32);
             let n = cross(sub(b, a), sub(c, a));
@@ -184,12 +184,14 @@ impl<'a> Shape<'a> {
             shape.normals[t] = n;
             for v in self.mesh.triangles()[t] {
                 // Along the surface is no noise.
-                let d = dot(sub(shape.points[v as usize], self.points[v as usize]), n);
+                let moved = sub(shape.points[v as usize], self.points[v as usize]);
+                far = far.max(norm(moved));
+                let d = dot(moved, n);
                 sum += d * d;
                 all += 1.0;
             }
         }
-        (shape, (sum / f64::max(all, 1.0)).sqrt())
+        (shape, (sum / f64::max(all, 1.0)).sqrt(), far)
     }
 
     pub fn corners(&self, t: u32) -> [V; 3] {
@@ -269,7 +271,12 @@ fn plane_of(shape: &Shape, triangles: &[u32]) -> FittedSurface {
     }
 }
 
-fn flat_pieces(shape: &Shape, limits: Limits, dec: &mut Decider) -> Result<Pieces, Refusal> {
+fn flat_pieces(
+    shape: &Shape,
+    limits: Limits,
+    passes: usize,
+    dec: &mut Decider,
+) -> Result<Pieces, Refusal> {
     let n = shape.normals.len();
     let mut order: Vec<u32> = (0..n as u32).collect();
     order.sort_by(|&a, &b| {
@@ -286,8 +293,9 @@ fn flat_pieces(shape: &Shape, limits: Limits, dec: &mut Decider) -> Result<Piece
         let id = triangles.len() as u32;
         let mut plane = plane_of(shape, &[seed]);
         let mut members = vec![seed];
-        // A second pass uses the plane of everything the first one reached.
-        for pass in 0..2 {
+        // A further pass uses the plane of everything the one before reached.
+        let mut reached = 0;
+        for pass in 0..passes {
             for &t in &members {
                 of[t as usize] = u32::MAX;
             }
@@ -306,7 +314,11 @@ fn flat_pieces(shape: &Shape, limits: Limits, dec: &mut Decider) -> Result<Piece
                 }
             }
             dec.charge_work(members.len() as u64)?;
-            if pass == 0 {
+            if pass + 1 < passes {
+                if pass > 0 && members.len() <= reached {
+                    break;
+                }
+                reached = members.len();
                 plane = plane_of(shape, &members);
             }
         }
@@ -583,47 +595,55 @@ pub(super) fn by_chance(shape: &Shape, region: &Region, limits: Limits) -> bool 
         vertex: 2.0 * limits.vertex,
         whole: 2.0 * limits.whole,
     };
-    let side = facing(shape, &region.triangles, &region.surface);
-    let mut seen: std::collections::HashSet<u32> = region.triangles.iter().copied().collect();
     let area = |list: &[u32]| -> f64 { list.iter().map(|&t| shape.areas[t as usize]).sum() };
-    let own = area(&region.triangles);
-    let mut more = Vec::new();
-    let mut edge = region.triangles.clone();
-    while let Some(t) = edge.pop() {
-        for slot in 0..3 {
-            let u = shape.mesh.twin(t, slot);
-            let turn = dot(shape.normals[t as usize], shape.normals[u as usize]);
-            if turn >= shape.turn_cos
-                && !seen.contains(&u)
-                && shape.fits(u, &region.surface, twice, side)
-            {
-                seen.insert(u);
-                more.push(u);
-                edge.push(u);
+    let mut surface = region.surface.clone();
+    let mut held = region.triangles.clone();
+    // A face that was found from too small a patch fits better with all of it.
+    for _ in 0..8 {
+        let side = facing(shape, &held, &surface);
+        let mut seen: std::collections::HashSet<u32> = held.iter().copied().collect();
+        let mut all = held.clone();
+        let mut next = 0;
+        while next < all.len() {
+            let t = all[next];
+            next += 1;
+            for slot in 0..3 {
+                let u = shape.mesh.twin(t, slot);
+                let turn = dot(shape.normals[t as usize], shape.normals[u as usize]);
+                if turn >= shape.turn_cos
+                    && !seen.contains(&u)
+                    && shape.fits(u, &surface, twice, side)
+                {
+                    seen.insert(u);
+                    all.push(u);
+                }
             }
         }
+        if area(&all) <= 1.2 * area(&held) {
+            return false;
+        }
+        all.sort_unstable();
+        let sample = corners_of(shape, &all);
+        let Some(better) = surface.refine(&sample, shape.extent) else {
+            return true;
+        };
+        let side = facing(shape, &all, &better);
+        let fit: f64 = all
+            .iter()
+            .filter(|&&t| shape.fits(t, &better, limits, side))
+            .map(|&t| shape.areas[t as usize])
+            .sum();
+        if fit < 0.95 * area(&all) {
+            return true;
+        }
+        surface = better;
+        held = all;
     }
-    if area(&more) <= 0.2 * own {
-        return false;
-    }
-    // A face that was found from too small a patch fits better with all of it.
-    more.extend(&region.triangles);
-    more.sort_unstable();
-    let sample = corners_of(shape, &more);
-    let Some(better) = region.surface.clone().refine(&sample, shape.extent) else {
-        return true;
-    };
-    let side = facing(shape, &more, &better);
-    let held: f64 = more
-        .iter()
-        .filter(|&&t| shape.fits(t, &better, limits, side))
-        .map(|&t| shape.areas[t as usize])
-        .sum();
-    held < 0.95 * area(&more)
+    false
 }
 
 /// At most 2,000 of the distinct corners of these triangles, evenly spread.
-fn corners_of(shape: &Shape, triangles: &[u32]) -> Vec<V> {
+pub(super) fn corners_of(shape: &Shape, triangles: &[u32]) -> Vec<V> {
     let mut ids: Vec<u32> = triangles
         .iter()
         .flat_map(|&t| shape.mesh.triangles()[t as usize])
@@ -635,6 +655,41 @@ fn corners_of(shape: &Shape, triangles: &[u32]) -> Vec<V> {
         .step_by(step)
         .map(|&v| shape.points[v as usize])
         .collect()
+}
+
+/// A simple surface that holds all of these triangles, where there are enough of them for
+/// that to be no chance.
+pub(super) fn single(shape: &Shape, triangles: &[u32], limits: Limits) -> Option<FittedSurface> {
+    const FACETS: usize = 200;
+    let points = corners_of(shape, triangles);
+    if points.len() < 12 {
+        return None;
+    }
+    let step = triangles.len().div_ceil(FACETS).max(1);
+    let facets: Vec<Facet> = triangles
+        .iter()
+        .step_by(step)
+        .map(|&t| {
+            let [a, b, c] = shape.corners(t);
+            Facet {
+                at: mul(add(add(a, b), c), 1.0 / 3.0),
+                normal: shape.normals[t as usize],
+                area: shape.areas[t as usize],
+            }
+        })
+        .collect();
+    let few: Vec<V> = {
+        let step = points.len().div_ceil(FACETS).max(1);
+        points.iter().step_by(step).copied().collect()
+    };
+    let curved = candidates(&few, &facets, shape.extent);
+    std::iter::once(plane_of(shape, triangles))
+        .chain(curved)
+        .filter_map(|s| s.refine(&few, shape.extent)?.refine(&points, shape.extent))
+        .find(|s| {
+            let side = facing(shape, triangles, s);
+            triangles.iter().all(|&t| shape.fits(t, s, limits, side))
+        })
 }
 
 /// Gives free triangles to the curved regions beside them that hold them.
@@ -664,16 +719,20 @@ fn spread(
     Ok(())
 }
 
+/// How often a plane is grown anew from all that it reached. In a rough mesh one triangle
+/// says little of the plane it is on.
+pub(super) const PASSES: [usize; 2] = [2, 12];
+
 /// Every triangle in one region: curved surfaces where the mesh supports them,
 /// planes elsewhere.
 pub(super) fn segment(
     shape: &Shape,
     limits: Limits,
     noisy: bool,
-    free_form: bool,
+    passes: usize,
     dec: &mut Decider,
 ) -> Result<Vec<Region>, Refusal> {
-    let pieces = flat_pieces(shape, limits, dec)?;
+    let pieces = flat_pieces(shape, limits, passes, dec)?;
     let count = pieces.triangles.len();
     let mut free = vec![true; count];
     let mut tried = vec![false; count];
@@ -689,13 +748,7 @@ pub(super) fn segment(
         if !free[seed as usize] || tried[seed as usize] {
             continue;
         }
-        if misses
-            >= if free_form {
-                MAX_MISSES / 2
-            } else {
-                MAX_MISSES
-            }
-        {
+        if misses >= MAX_MISSES {
             break;
         }
         tried[seed as usize] = true;
@@ -754,39 +807,13 @@ pub(super) fn segment(
                     triangles.extend(&pieces.triangles[p as usize]);
                 }
                 triangles.sort_unstable();
-                let region = Region::new(triangles, grown.surface);
-                if free_form {
-                    dec.charge_work(2 * region.triangles.len() as u64)?;
-                    if by_chance(shape, &region, limits) {
-                        // All of it bends freely, so no start in it does better.
-                        for &p in &grown.members {
-                            free[p as usize] = true;
-                            tried[p as usize] = true;
-                        }
-                        misses += usize::from(!pieces.sharp[seed as usize]);
-                        continue;
-                    }
-                }
-                regions.push(region);
+                regions.push(Region::new(triangles, grown.surface));
             }
             // Free-form areas would try every piece; its near neighbours see
             // almost the same patch.
             None if patch.len() >= 33 => {
                 misses += usize::from(!pieces.sharp[seed as usize]);
-                let mut near = 5;
-                if free_form {
-                    // What bends freely here does so a little further on.
-                    while next < patch.len() && patch.len() < 100 {
-                        for &q in &pieces.smooth[patch[next] as usize] {
-                            if free[q as usize] && !patch.contains(&q) {
-                                patch.push(q);
-                            }
-                        }
-                        next += 1;
-                    }
-                    near = patch.len();
-                }
-                for &p in &patch[..near] {
+                for &p in &patch[..5] {
                     tried[p as usize] = true;
                 }
             }
@@ -804,17 +831,6 @@ pub(super) fn segment(
     merge(shape, &mut regions, limits, dec)?;
     spread(shape, &mut regions, &mut left, limits, dec)?;
     merge(shape, &mut regions, limits, dec)?;
-    if free_form {
-        dec.charge_work(4 * shape.normals.len() as u64)?;
-        let (chance, kept): (Vec<Region>, Vec<Region>) = regions
-            .into_iter()
-            .partition(|r| by_chance(shape, r, limits));
-        regions = kept;
-        for t in chance.into_iter().flat_map(|r| r.triangles) {
-            left[t as usize] = true;
-            free[pieces.of[t as usize] as usize] = true;
-        }
-    }
     for p in (0..count).filter(|&p| free[p]) {
         for &t in &pieces.triangles[p] {
             if !left[t as usize] {

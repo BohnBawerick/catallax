@@ -338,11 +338,26 @@ fn calmed(chain: &[V], reach: f64) -> Vec<V> {
 }
 
 /// An edge with a free-form face on one side or both.
+#[derive(Clone)]
 pub(super) struct Seam {
     pub spline: Spline,
     /// Points along it for its faces to go through, on the simple face beside it if
     /// there is one.
     pub points: Vec<V>,
+}
+
+/// How far a face may pass from a side of a flat facet. The facets have a kink at each
+/// corner, which no smooth face follows. What a reader takes for closed is a little more.
+const FACET: f64 = 7e-3;
+
+/// The straight side of a flat facet.
+pub(super) fn straight(from: V, to: V) -> Option<Seam> {
+    const PARTS: usize = 6;
+    let points: Vec<V> = (0..=PARTS)
+        .map(|i| add(from, mul(sub(to, from), i as f64 / PARTS as f64)))
+        .collect();
+    let (spline, _) = Spline::through(&points)?;
+    Some(Seam { spline, points })
 }
 
 /// The curve of an edge with a free-form face on one side or both, from corner
@@ -537,6 +552,8 @@ pub(super) struct Held<'a> {
     pub beside: Option<&'a FittedSurface>,
     /// The normal that all smooth faces have at each of its ends.
     pub square: [Option<V>; 2],
+    /// It is a side of a flat facet.
+    pub facet: bool,
 }
 
 /// What an edge asks of a face at one of its points.
@@ -652,6 +669,7 @@ pub(super) fn tie(
             ties.push(Tie {
                 at: frame.local(p),
                 slope,
+                within: edge.facet.then_some(FACET),
             });
         }
     }

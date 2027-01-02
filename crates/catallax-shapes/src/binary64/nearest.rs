@@ -100,6 +100,12 @@ pub struct Nearest {
 /// from one limit to the other, as at a pole, keeps what the start has, unless
 /// the target lies off the pole another way: the steps then turn to it.
 /// `None` once `jet` gives none.
+///
+/// A pole is one point under every angle, so the turn costs nothing there. A
+/// slope also stands still where the surface is no pole, as along the cusp of
+/// an offset, and there another angle is another place. Where the turn ends
+/// farther from the target than the place it left, it was no way on, and the
+/// steps are those without it.
 pub fn climb(
     mut jet: impl FnMut(Uv) -> Option<Jet>,
     target: V,
@@ -108,6 +114,26 @@ pub fn climb(
     round: [bool; 2],
     stop: f64,
 ) -> Option<Climb> {
+    let (found, left) = steps(&mut jet, target, start, limits, round, stop, true)?;
+    match left {
+        Some(gap) if found.gap > gap + stop => {
+            Some(steps(&mut jet, target, start, limits, round, stop, false)?.0)
+        }
+        _ => Some(found),
+    }
+}
+
+/// The steps of [`climb`], with the turn at a pole or without it, and how far
+/// from the target the place was that a turn left.
+fn steps(
+    mut jet: impl FnMut(Uv) -> Option<Jet>,
+    target: V,
+    start: Uv,
+    limits: [Option<[f64; 2]>; 2],
+    round: [bool; 2],
+    stop: f64,
+    turn: bool,
+) -> Option<(Climb, Option<f64>)> {
     let inside = |uv: Uv| -> Uv {
         std::array::from_fn(|i| match limits[i] {
             Some([low, high]) if round[i] && !(low..=high).contains(&uv[i]) => {
@@ -145,7 +171,8 @@ pub fn climb(
     let mut at = jet(uv)?;
     let mut gap = length(sub(target, at.p));
     let (mut pull, mut held, mut most) = pulls(uv, &at);
-    let (mut damping, mut settled, mut turned) = (0.0_f64, false, false);
+    let (mut damping, mut settled, mut turned) = (0.0_f64, false, !turn);
+    let mut left = None;
     for _ in 0..STEPS {
         let r = sub(target, at.p);
         let ([a, c], b) = (at.d.map(|d| dot(d, d)), dot(at.d[0], at.d[1]));
@@ -170,12 +197,6 @@ pub fn climb(
                 let mut next = uv;
                 next[i] = low + (high - low) * (k as f64 + 0.5) / ANGLES as f64;
                 let there = jet(next)?;
-                // A pole is one point under every angle. Where a slope only
-                // stands still, as at the cusp of an offset, another value is
-                // another place, and a farther one leads away from the foot.
-                if length(sub(target, there.p)) > gap + stop {
-                    continue;
-                }
                 let after = pulls(next, &there);
                 if after.2 > least {
                     least = after.2;
@@ -183,6 +204,7 @@ pub fn climb(
                 }
             }
             if let Some((next, there, after)) = best {
+                left = Some(gap);
                 (uv, at, gap) = (next, there, length(sub(target, there.p)));
                 (pull, held, most) = after;
                 damping = 0.0;
@@ -279,13 +301,14 @@ pub fn climb(
             gap = length(sub(target, at.p));
         }
     }
-    Some(Climb {
+    let found = Climb {
         uv,
         p: at.p,
         d: at.d,
         gap,
         settled,
-    })
+    };
+    Some((found, left))
 }
 
 /// The jet of a surface that is only known by its points: slopes by steps

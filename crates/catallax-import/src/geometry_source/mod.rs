@@ -56,6 +56,8 @@ struct SourceIdentity {
     unplaced: Option<Arc<Unplaced>>,
     /// What the places of the faces say of their marks.
     marks: sided::Marks,
+    /// What was stored of the bodies to find that, for whoever writes them.
+    laid: crate::tolerant::LaidBodies,
 }
 
 /// A file whose assembly is not yet in its bodies.
@@ -115,6 +117,11 @@ impl ParsedStep {
         Ok(placed.sided(dec)?.0)
     }
 
+    /// What was stored of the bodies while the sides of their faces were looked at.
+    pub(crate) fn laid(&self) -> &crate::tolerant::LaidBodies {
+        &self.source.laid
+    }
+
     fn as_written(
         document: crate::part21::Document,
         source_sha256: String,
@@ -131,6 +138,7 @@ impl ParsedStep {
                 assembly: false,
                 unplaced: None,
                 marks: sided::Marks::unread(),
+                laid: crate::tolerant::LaidBodies::default(),
             }),
         }
     }

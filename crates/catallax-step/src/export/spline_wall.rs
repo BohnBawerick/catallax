@@ -50,7 +50,7 @@ fn wall_of(model: &Model, surface: SurfaceId) -> Option<&BezierExtrusion> {
     }
 }
 
-fn zero(value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
+pub(super) fn zero(value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
     if let Some(value) = value.plain_rational() {
         return Ok(value.is_zero());
     }

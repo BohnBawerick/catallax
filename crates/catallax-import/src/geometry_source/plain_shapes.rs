@@ -213,6 +213,9 @@ fn plain(h: [f64; 4]) -> V {
     [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
 }
 
+/// Places on a surface with the normal at each, and where the surface lies.
+type SurfaceSamples = (Vec<(V, V)>, Spread);
+
 /// Where a spline lies and how large it is: the middle of its control points and
 /// how far the farthest is from it. A fit is made about the one in units of the
 /// other, so that a part far from the origin, or very small or large, is fitted as
@@ -227,13 +230,15 @@ impl Spread {
     fn take(controls: &mut [&mut [f64; 4]]) -> Option<Self> {
         let count = controls.len() as f64;
         let middle = scale(
-            controls.iter().fold([0.0; 3], |sum, h| add(sum, plain(**h))),
+            controls
+                .iter()
+                .fold([0.0; 3], |sum, h| add(sum, plain(**h))),
             1.0 / count,
         );
         let size = (controls.iter())
             .map(|h| norm(sub(plain(**h), middle)))
             .fold(0.0, f64::max);
-        if !(size > 0.0) {
+        if size <= 0.0 || !size.is_finite() {
             return None;
         }
         for h in controls {
@@ -454,7 +459,12 @@ impl Shape {
     /// The surface moved nearer to the places by Gauss and Newton's steps. A fit
     /// from the normals alone loses figures on a short arc.
     fn refined(self, places: &[(V, V)]) -> Self {
-        let far = |s: &Self| places.iter().map(|(p, _)| s.at(*p).0.abs()).fold(0.0, f64::max);
+        let far = |s: &Self| {
+            places
+                .iter()
+                .map(|(p, _)| s.at(*p).0.abs())
+                .fold(0.0, f64::max)
+        };
         let mut best = self;
         for _ in 0..4 {
             let x = best.values();
@@ -711,12 +721,7 @@ const SNAP: f64 = 100.0 * ON_IT;
 
 /// A circle's centre, axis and radius, each the shortest decimal near it in the
 /// file's units, where every sample is on that circle too.
-fn rounded_circle(
-    fitted: (V, V, f64),
-    places: &[V],
-    spread: &Spread,
-    unit_mm: f64,
-) -> (V, V, f64) {
+fn rounded_circle(fitted: (V, V, f64), places: &[V], spread: &Spread, unit_mm: f64) -> (V, V, f64) {
     let (centre, axis, radius) = fitted;
     let length = |x: f64| snapped(x / unit_mm, SNAP / unit_mm) * unit_mm;
     let centre = centre.map(length);
@@ -810,7 +815,7 @@ impl ParsedStep {
         s: &SplineSurface,
         unit_mm: f64,
         dec: &mut Decider,
-    ) -> Result<Option<(Vec<(V, V)>, Spread)>, ImportRefusal> {
+    ) -> Result<Option<SurfaceSamples>, ImportRefusal> {
         let (nu, nv) = (s.controls.len(), s.controls.first().map_or(0, Vec::len));
         let (Some(u), Some(v)) = (
             Knots::new(s.degree[0], &s.knots[0], nu),

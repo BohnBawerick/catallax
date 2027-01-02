@@ -2004,6 +2004,29 @@ fn walks(
 }
 
 /// Cuts the faces open as planned.
+/// A stretch of a closed spline in the curve's own parameters: the places of a line round a
+/// face are counted from wherever the first crossing is, and a curve read past its
+/// parameters goes on straight. A stretch over the curve's start is taken from the curve
+/// started where the stretch does.
+fn within_the_curve(line: &Arc<Curve>, range: [f64; 2]) -> (Arc<Curve>, [f64; 2]) {
+    let Curve::Spline(s) = &**line else {
+        return (Arc::clone(line), range);
+    };
+    let [low, high] = s.domain();
+    let (turn, near, [from, to]) = (high - low, 1e-9 * (high - low), range);
+    let inside = from >= low - near && to <= high + near;
+    if inside || to - from > turn + near || dist(s.at(low).0, s.at(high).0) > 1e-6 {
+        return (Arc::clone(line), range);
+    }
+    let start = low + (from - low).rem_euclid(turn);
+    if start + (to - from) <= high + near {
+        return (Arc::clone(line), [start, start + (to - from)]);
+    }
+    let own = s.rolled(start);
+    let [begin, _] = own.domain();
+    (Arc::new(Curve::Spline(own)), [begin, begin + (to - from)])
+}
+
 fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
     // Every edge is cut at its crossings first, so that no cut moves a place
     // another plan found.
@@ -2063,8 +2086,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
         solid.faces[face].surface = Arc::clone(&plan.surface);
         // The corner at an end of a stretch: its crossing's, or one at the
         // pole.
-        let corner_at = |solid: &mut Solid, end: Option<usize>, along: f64| -> usize {
-            let p = line.point(along);
+        let corner_at = |solid: &mut Solid, end: Option<usize>, p: V| -> usize {
             match end {
                 Some(i) => {
                     let v = corner_of(&plan.crossings[i]);
@@ -2095,10 +2117,11 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                 Surface::Revolution { range, .. } if plan.way == 0 => range[0],
                 _ => 0.0,
             };
-            let v = corner_at(solid, None, from);
+            let (curve, range) = within_the_curve(&line, [from, from + turn]);
+            let v = corner_at(solid, None, curve.point(range[0]));
             solid.edges.push(Edge {
-                curve: Arc::clone(&line),
-                range: [from, from + turn],
+                curve,
+                range,
                 ends: [v, v],
                 tol: 0.0,
             });
@@ -2109,28 +2132,26 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
             continue;
         }
         for stretch in &plan.stretches {
-            let ends = [
-                corner_at(solid, stretch.ends[0], stretch.range[0]),
-                corner_at(solid, stretch.ends[1], stretch.range[1]),
-            ];
+            let (line, own) = within_the_curve(&line, stretch.range);
+            let ends = [0, 1].map(|k| corner_at(solid, stretch.ends[k], line.point(own[k])));
             // A seam ends where its corner is on it. The curve that it was found to
             // cross there may be fitted and end a little beside the corner, and a
             // reader measures the seam from the corner ("gate::outlines").
             let range = [0, 1].map(|k| {
                 let p = solid.vertices[ends[k]].p;
                 let t = match &*line {
-                    Curve::Spline(s) => line.refine(p, stretch.range[k], Some(s.domain())),
-                    _ => line.project(p, stretch.range[k]),
+                    Curve::Spline(s) => line.refine(p, own[k], Some(s.domain())),
+                    _ => line.project(p, own[k]),
                 };
-                let off = dist(line.point(t), line.point(stretch.range[k]));
+                let off = dist(line.point(t), line.point(own[k]));
                 if off <= super::write::CLOSE {
                     t
                 } else {
-                    stretch.range[k]
+                    own[k]
                 }
             });
             solid.edges.push(Edge {
-                curve: Arc::clone(&line),
+                curve: line,
                 range,
                 ends,
                 tol: 0.0,
@@ -2639,6 +2660,39 @@ mod tests {
     use super::super::geom::Frame;
     use super::super::solid::Face;
     use super::*;
+
+    /// A square as a closed spline whose parameters run from a quarter to one and a
+    /// quarter, as a file may give a closed curve.
+    #[test]
+    fn a_stretch_counted_from_before_a_closed_spline_starts_is_read_on_it() {
+        let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
+        let line = Arc::new(Curve::Spline(Spline {
+            degree: 1,
+            knots: vec![0.25, 0.25, 0.5, 0.75, 1.0, 1.25, 1.25],
+            controls: corners.map(|[x, y]| [x, y, 0.0]).to_vec(),
+            weights: None,
+            kept: Default::default(),
+        }));
+        // Before the start, and over it.
+        for (from, to) in [(0.0, 0.25), (1.0 - 0.75, 0.5), (0.125, 0.375)] {
+            let (curve, range) = within_the_curve(&line, [from, to]);
+            let Curve::Spline(s) = &*curve else {
+                panic!("a spline");
+            };
+            let [low, high] = s.domain();
+            assert!(
+                range[0] >= low - 1e-9 && range[1] <= high + 1e-9,
+                "{range:?}"
+            );
+            for k in 0..=8 {
+                let share = f64::from(k) / 8.0;
+                let wanted = from + share * (to - from);
+                let same = if wanted < 0.25 { wanted + 1.0 } else { wanted };
+                let found = curve.point(range[0] + share * (range[1] - range[0]));
+                assert!(dist(found, line.point(same)) < 1e-9, "{from} {to} {share}");
+            }
+        }
+    }
 
     /// A face with neither a boundary nor a point is all of a ball or a ring, and cannot
     /// be all of a wall that ends nowhere.

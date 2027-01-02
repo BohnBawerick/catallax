@@ -1008,10 +1008,61 @@ fn draw_to(solid: &mut Solid, edge: usize, point: V) {
     }
 }
 
+/// A closed spline patch of a face that is cut no more, taken from another of its lines
+/// on where the face lies across its border and leaves a gap elsewhere. A spline has no
+/// parameters past its limits, so a boundary over the border would jump to the other side
+/// of the patch.
+fn off_border(solid: &Solid, face: usize, mut surface: Surface) -> Surface {
+    for way in 0..2 {
+        let (Surface::Patch(patch), Some(turn)) = (&surface, surface.turns()[way]) else {
+            continue;
+        };
+        let (start, near) = (patch.domain()[way][0], 1e-6 * turn);
+        // What each edge covers of a turn: where it starts after the border, and how far
+        // it goes on.
+        let mut covered: Vec<[f64; 2]> = Vec::new();
+        for u in solid.faces[face].loops.iter().flatten() {
+            let e = &solid.edges[u.edge];
+            let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0;
+            let mut places = (0..=48).map(|k| surface.foot(e.curve.point(at(k)), None).uv[way]);
+            let Some(first) = places.next() else { continue };
+            let (mut last, mut low, mut high) = (first, first, first);
+            for next in places {
+                last += (next - last + 0.5 * turn).rem_euclid(turn) - 0.5 * turn;
+                (low, high) = (low.min(last), high.max(last));
+            }
+            let from = (low - start).rem_euclid(turn);
+            let from = if from > turn - near { 0.0 } else { from };
+            covered.push([from, from + high - low]);
+        }
+        if covered.iter().all(|[_, to]| *to <= turn + near) {
+            continue;
+        }
+        // The widest gap that the edges leave. The first of them is there again a turn on.
+        covered.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut gap = [0.0; 2];
+        let mut to = covered.iter().fold(0.0f64, |far, x| far.max(x[1])) - turn;
+        for [from, end] in &covered {
+            if from - to > gap[1] - gap[0] {
+                gap = [to, *from];
+            }
+            to = to.max(*end);
+        }
+        if gap[1] - gap[0] > 4.0 * near {
+            let cut = start + (0.5 * (gap[0] + gap[1])).rem_euclid(turn);
+            surface = Surface::Patch(patch.rolled(way, cut));
+        }
+    }
+    surface
+}
+
 /// The surface of a face that is cut no more, turned about its axis where the face lies
 /// across its first line and leaves another free. Read plainly, OpenCASCADE puts some
 /// paths of such a face a turn away from the others, and its boundary is open there.
 pub(super) fn off_first_line(solid: &Solid, face: usize, surface: Surface) -> Surface {
+    if matches!(surface, Surface::Patch(_)) {
+        return off_border(solid, face, surface);
+    }
     let frame = match &surface {
         Surface::Cylinder { f, .. }
         | Surface::Cone { f, .. }

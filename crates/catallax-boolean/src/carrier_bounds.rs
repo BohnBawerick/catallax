@@ -1,5 +1,6 @@
 //! Cached hardware-interval exclusions; no decisions, refinement or geometry writes.
 
+use catallax_numbers::vector::by_value::{cross, dot};
 use catallax_numbers::{Interval, Real};
 use catallax_shapes::{
     Curve, CurveId, Cylinder, GeomStore, Plane, Point3, SplineSupport, Surface, Vector3,
@@ -53,18 +54,8 @@ fn hull<'a>(controls: impl Iterator<Item = &'a Point3>) -> Option<Box3> {
 fn vector(v: &Vector3) -> Box3 {
     [v.x.approx(), v.y.approx(), v.z.approx()]
 }
-fn dot(a: Box3, b: Box3) -> Interval {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 fn squared(a: Box3) -> Interval {
     a[0].square() + a[1].square() + a[2].square()
-}
-fn cross(a: Box3, b: Box3) -> Box3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 fn around(center: &Point3, radius: Interval) -> Option<Box3> {
     let radius = Interval::new(-radius.hi(), radius.hi())?;

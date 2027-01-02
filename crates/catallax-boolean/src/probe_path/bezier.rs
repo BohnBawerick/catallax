@@ -3,6 +3,7 @@
 use crate::curve_pair::{Meetings, meetings};
 use crate::geometry::{natural_ends, on_arc, oriented};
 use catallax_intersect::{is_bezier_extrusion_section, on_curve, same_curve, tangent_at};
+use catallax_numbers::vector::dot;
 use catallax_numbers::{
     Ball, Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign, ZeroProof,
 };
@@ -32,14 +33,6 @@ pub(super) struct Straight<const N: usize> {
     pub(super) origin: [Ball; N],
     pub(super) along: [Ball; N],
     pub(super) across: [Ball; N],
-}
-
-fn dot<const N: usize>(a: &[Ball; N], b: &[Ball; N]) -> Ball {
-    let mut sum = &a[0] * &b[0];
-    for axis in 1..N {
-        sum = &sum + &(&a[axis] * &b[axis]);
-    }
-    sum
 }
 
 impl<const N: usize> Straight<N> {

@@ -487,7 +487,9 @@ impl<'a, 'm> Areas<'a, 'm> {
                 dot(self.calm[a as usize], n).total_cmp(&dot(self.calm[b as usize], n))
             })
             .expect("a piece has triangles");
-        if dot(self.calm[worst as usize], n) < LEAN {
+        let away = |t: &u32| dot(self.calm[*t as usize], n) < LEAN;
+        let away: Vec<u32> = members.iter().copied().filter(away).collect();
+        if self.many(&away, members) {
             return Err(worst);
         }
         // Averaged normals hide a wall that stands straight up or leans over.

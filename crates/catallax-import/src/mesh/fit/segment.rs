@@ -217,14 +217,14 @@ impl<'a> Shape<'a> {
     }
 
     /// A triangle so thin that its normal says nothing at this vertex limit.
-    fn thin(&self, t: u32, limit: f64) -> bool {
+    pub fn thin(&self, t: u32, limit: f64) -> bool {
         let [a, b, c] = self.corners(t);
         let longest = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
         2.0 * self.areas[t as usize] <= 20.0 * limit * longest
     }
 
     /// Whether the triangle lies on the surface within both limits, facing `side`.
-    fn fits(&self, t: u32, surface: &FittedSurface, limits: Limits, side: f64) -> bool {
+    pub fn fits(&self, t: u32, surface: &FittedSurface, limits: Limits, side: f64) -> bool {
         let corners = self.corners(t);
         if corners
             .iter()

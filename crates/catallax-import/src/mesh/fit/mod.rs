@@ -942,6 +942,12 @@ fn assemble(
             triangles,
         });
     }
+    for &(t, r) in &free.back {
+        regions[r].triangles.push(t);
+    }
+    for &r in free.back.iter().map(|(_, r)| r).collect::<BTreeSet<_>>() {
+        regions[r].triangles.sort_unstable();
+    }
     let mut index = 0;
     regions.retain(|_| {
         index += 1;

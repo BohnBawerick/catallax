@@ -24,6 +24,8 @@ pub(super) struct Free {
     /// Flat regions amid them that are faces of their own.
     pub kept: BTreeSet<usize>,
     pub triangles: Vec<u32>,
+    /// Slivers amid them that belong to a region that stays, with that region.
+    pub back: Vec<(u32, usize)>,
     /// Simple faces were asked about wherever they are.
     pub all: bool,
 }
@@ -127,6 +129,13 @@ struct Beside {
 /// the usual miss of a point from the smooth surface through the points about it. None
 /// where there are too few points to say.
 pub(super) fn roughness(shape: &Shape, triangles: &[u32]) -> Option<f64> {
+    rough(shape, triangles, 0.0)
+}
+
+/// The same from patches with at least so many triangles for each point. One with no
+/// point inside it has about one. Its points lie along a line, and a smooth surface
+/// through a line can take up what noise they have.
+fn rough(shape: &Shape, triangles: &[u32], least: f64) -> Option<f64> {
     const PATCHES: usize = 200;
     let mesh = shape.mesh.triangles();
     let step = triangles.len().div_ceil(PATCHES).max(1);
@@ -151,7 +160,7 @@ pub(super) fn roughness(shape: &Shape, triangles: &[u32]) -> Option<f64> {
             }
             let near: BTreeSet<u32> = patch.iter().flat_map(|&t| mesh[t as usize]).collect();
             let points: Vec<V> = near.iter().map(|&u| shape.points[u as usize]).collect();
-            miss(&points)
+            (patch.len() as f64 >= least * points.len() as f64).then(|| miss(&points))?
         })
         .collect();
     if found.len() < 5 {
@@ -269,8 +278,16 @@ fn off(shape: &Shape, triangles: &[u32], surface: &FittedSurface) -> bool {
         .sum();
     let usual = (square / ids.len() as f64).sqrt();
     usual > 1e-6 * shape.extent
-        && roughness(shape, triangles)
-            .is_some_and(|rough| usual > 2.0 * rough + 1e-6 * shape.extent)
+        && rough(
+            shape,
+            triangles,
+            if matches!(surface, FittedSurface::Plane { .. }) {
+                1.2
+            } else {
+                0.0
+            },
+        )
+        .is_some_and(|rough| usual > 2.0 * rough + 1e-6 * shape.extent)
 }
 
 /// Whether the mesh shows nothing that a region's simple surface says and its neighbours
@@ -469,12 +486,61 @@ pub(super) fn areas(
         .flat_map(|&r| regions[r].triangles.iter().copied())
         .collect();
     triangles.sort_unstable();
+    let back = if all {
+        slivers(&meeting, &gone, &triangles)
+    } else {
+        Vec::new()
+    };
+    let given: HashSet<u32> = back.iter().map(|&(t, _)| t).collect();
+    triangles.retain(|t| !given.contains(t));
     Ok(Free {
         gone,
         kept,
         triangles,
+        back,
         all,
     })
+}
+
+/// The slivers of the free areas that lie on a region beside them. Noise turns a thin
+/// triangle any way, so a few along the border of a face are not read as part of it. They
+/// face another way than the area they are left to.
+fn slivers(meeting: &Meeting, gone: &BTreeSet<usize>, free: &[u32]) -> Vec<(u32, usize)> {
+    let (shape, limits) = (meeting.shape, meeting.limits);
+    let mut left: HashSet<u32> = free
+        .iter()
+        .copied()
+        .filter(|&t| shape.thin(t, limits.vertex))
+        .collect();
+    let mut out = Vec::new();
+    for (r, region) in meeting.regions.iter().enumerate() {
+        if region.facet || gone.contains(&r) || region.triangles.len() < FEWEST {
+            continue;
+        }
+        let surface = &region.surface;
+        let facing = |t: u32| {
+            let [a, b, c] = shape.corners(t);
+            let middle = mul(add(add(a, b), c), 1.0 / 3.0);
+            dot(shape.normals[t as usize], surface.gradient(middle))
+        };
+        let size = |&t: &u32| shape.areas[t as usize] * facing(t);
+        let side = region.triangles.iter().map(size).sum::<f64>().signum();
+        let mut open = region.triangles.clone();
+        while let Some(t) = open.pop() {
+            for slot in 0..3 {
+                let u = shape.mesh.twin(t, slot);
+                if left.contains(&u)
+                    && side * facing(u) > 0.5
+                    && shape.fits(u, surface, limits, side)
+                {
+                    left.remove(&u);
+                    out.push((u, r));
+                    open.push(u);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A simple face that holds all of these triangles as well as the mesh is rough.

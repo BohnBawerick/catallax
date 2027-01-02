@@ -2,6 +2,7 @@
 
 use super::*;
 use catallax_numbers::Ball;
+use catallax_numbers::vector::cross2 as cross;
 use catallax_recipe::LoftShape;
 use catallax_shapes::{BSplineSurface, Point3, Vector3};
 
@@ -43,9 +44,6 @@ fn local(h: &[Real; 4], origin: &Point3, frame: &[Vector3; 3]) -> [Real; 2] {
         &h[2] - &(&origin.z * &h[3]),
     );
     [v.dot(&frame[0]), v.dot(&frame[1])]
-}
-fn cross(a: &[Real; 2], b: &[Real; 2]) -> Real {
-    &a[0] * &b[1] - &a[1] * &b[0]
 }
 
 // Fit from controls only proposes the map. Every homogeneous coefficient of

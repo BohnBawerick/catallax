@@ -1,5 +1,6 @@
 //! Exact Jordan-loop checks and odd-nesting regions in sketch coordinates.
 
+use catallax_numbers::vector::{cross2 as cross, dot, sub};
 use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign};
 use catallax_recipe::{ElementId, Loop, Point2, Segment, Turn};
 use catallax_shapes::{Pose, RPoint3, RVector3, Rotation};
@@ -57,15 +58,6 @@ pub(crate) fn point(p: &Point2) -> P {
     [p.0[0].value().clone(), p.0[1].value().clone()]
 }
 
-fn sub(a: &P, b: &P) -> P {
-    [&a[0] - &b[0], &a[1] - &b[1]]
-}
-fn cross(a: &P, b: &P) -> Rational {
-    &a[0] * &b[1] - &a[1] * &b[0]
-}
-fn dot(a: &P, b: &P) -> Rational {
-    &a[0] * &b[0] + &a[1] * &b[1]
-}
 fn real(p: &P) -> X {
     p.clone().map(Real::from)
 }

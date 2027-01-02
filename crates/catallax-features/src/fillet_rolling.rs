@@ -14,6 +14,7 @@ use crate::{
     fillet_build::chains::{self, ChainEdge},
     numerical_embedding,
 };
+use catallax_numbers::vector::{cross, dot};
 
 #[derive(Debug)]
 pub(crate) struct RolledStrip {
@@ -60,18 +61,6 @@ struct SideSeed {
 
 fn bad(detail: impl Into<String>) -> Refusal {
     Refusal::new("fillet.numerical-contact", detail)
-}
-
-fn cross(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
-}
-
-fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
 }
 
 fn separated_sign(value: &Ball, detail: &str) -> Result<Sign, Refusal> {

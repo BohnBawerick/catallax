@@ -8,6 +8,7 @@
 //! intersection curve.
 
 use crate::{Profile, chamfer::root, draft::DraftDefinition, profile::Arc};
+use catallax_numbers::vector::{cross2 as cross, dot, sub};
 use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal, Sign};
 use catallax_recipe::{Origin, Role, StepId, Turn};
 use catallax_shapes::{
@@ -33,18 +34,6 @@ fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
 
 fn real(p: &P) -> X {
     [Real::from(p[0].clone()), Real::from(p[1].clone())]
-}
-
-fn sub(a: &P, b: &P) -> P {
-    [&a[0] - &b[0], &a[1] - &b[1]]
-}
-
-fn cross(a: &P, b: &P) -> Rational {
-    &a[0] * &b[1] - &a[1] * &b[0]
-}
-
-fn dot(a: &P, b: &P) -> Rational {
-    &a[0] * &b[0] + &a[1] * &b[1]
 }
 
 fn xadd(a: &X, b: &X) -> X {

@@ -14,6 +14,7 @@ use catallax_recipe::{ElementId, Number, PathSegment, Point3, Vector3};
 use catallax_shapes::curve_offset::{self, OffsetSpan};
 
 use crate::sweep::{Path, PathCurve};
+use catallax_numbers::vector::{add, cross, dot, scale, sub};
 
 type P = [Rational; 3];
 
@@ -68,25 +69,6 @@ fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal::new(code, detail)
 }
 
-fn sub(a: &P, b: &P) -> P {
-    std::array::from_fn(|i| &a[i] - &b[i])
-}
-fn add(a: &P, b: &P) -> P {
-    std::array::from_fn(|i| &a[i] + &b[i])
-}
-fn scale(a: &P, k: &Rational) -> P {
-    std::array::from_fn(|i| &a[i] * k)
-}
-fn dot(a: &P, b: &P) -> Rational {
-    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
-}
-fn cross(a: &P, b: &P) -> P {
-    [
-        &(&a[1] * &b[2]) - &(&a[2] * &b[1]),
-        &(&a[2] * &b[0]) - &(&a[0] * &b[2]),
-        &(&a[0] * &b[1]) - &(&a[1] * &b[0]),
-    ]
-}
 fn f64s(a: &P) -> [f64; 3] {
     a.each_ref().map(Rational::to_f64_nearest)
 }

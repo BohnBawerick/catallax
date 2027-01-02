@@ -7,6 +7,7 @@
 //! rational controls and weights, so each patch is an exact rational patch
 //! whose boundary rows are the curves themselves.
 
+use catallax_numbers::vector::{add, scale, sub};
 use catallax_numbers::{Decider, MarkLog, Rational, Refusal, Sign};
 use catallax_recipe::{ElementId, Origin, OriginPattern, PathSegment, Role, StepId};
 use catallax_shapes::{
@@ -35,18 +36,6 @@ fn homogeneous(p: &RPoint3, w: &Rational) -> H {
 fn lerp(a: &H, b: &H, t: &Rational) -> H {
     let s = &q(1) - t;
     std::array::from_fn(|k| &(&a[k] * &s) + &(&b[k] * t))
-}
-
-fn add(a: &H, b: &H) -> H {
-    std::array::from_fn(|k| &a[k] + &b[k])
-}
-
-fn sub(a: &H, b: &H) -> H {
-    std::array::from_fn(|k| &a[k] - &b[k])
-}
-
-fn scale(a: &H, c: &Rational) -> H {
-    std::array::from_fn(|k| &a[k] * c)
 }
 
 fn point(h: &H) -> RPoint3 {

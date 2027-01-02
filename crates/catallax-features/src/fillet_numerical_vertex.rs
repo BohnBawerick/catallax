@@ -12,6 +12,7 @@ use catallax_shapes::{
 use catallax_topology::{FaceId, Model, Sense, VertexId};
 
 use super::rolling::{RolledChain, RolledStrip};
+use catallax_numbers::vector::cross;
 
 const BITS: u32 = 128;
 
@@ -70,13 +71,6 @@ struct FaceSeed {
 
 fn bad(detail: impl Into<String>) -> Refusal {
     Refusal::new("fillet.numerical-vertex", detail)
-}
-
-fn cross(a: &[Ball; 3], b: &[Ball; 3]) -> [Ball; 3] {
-    std::array::from_fn(|i| {
-        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-        &(&a[j] * &b[k]) - &(&a[k] * &b[j])
-    })
 }
 
 fn dot(a: &[Ball; 3], b: &[Ball; 3]) -> Ball {

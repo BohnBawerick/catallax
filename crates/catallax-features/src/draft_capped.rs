@@ -2,6 +2,7 @@
 //! The carrier, cap definitions and source origins are retained exactly.
 
 use super::{reduced, sign, unit};
+use catallax_numbers::vector::dot;
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::Origin;
 use catallax_shapes::{Cylinder, Isometry, Plane, Point3, Surface, Vector3};
@@ -10,10 +11,6 @@ use catallax_shapes::{Cylinder, Isometry, Plane, Point3, Surface, Vector3};
 struct Height {
     offset: Real,
     linear: [Real; 2],
-}
-
-fn dot(a: &[Real; 2], b: &[Real; 2]) -> Real {
-    &a[0] * &b[0] + &a[1] * &b[1]
 }
 
 /// Circle-domain topology after intersecting the two cap height laws.

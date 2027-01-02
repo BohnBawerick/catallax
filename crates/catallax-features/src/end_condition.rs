@@ -6,6 +6,7 @@ use crate::{
     Profile,
     profile::{Arc, sign},
 };
+use catallax_numbers::vector::{cross2 as cross, dot, sub};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{
     BooleanKind, FaceRef, Operation, Origin, Recipe, Role, StepId, ThroughSide, Turn,
@@ -27,15 +28,6 @@ fn sqrt(value: &Real) -> Real {
         .and_then(crate::extrude::sqrt)
         .map(Real::from)
         .unwrap_or_else(|| value.sqrt())
-}
-fn cross(a: &P, b: &P) -> Real {
-    &a[0] * &b[1] - &a[1] * &b[0]
-}
-fn sub(a: &P, b: &P) -> P {
-    [&a[0] - &b[0], &a[1] - &b[1]]
-}
-fn dot(a: &P, b: &P) -> Real {
-    &a[0] * &b[0] + &a[1] * &b[1]
 }
 fn midpoint(a: &P, b: &P) -> P {
     std::array::from_fn(|i| &(&a[i] + &b[i]) / &r(2))

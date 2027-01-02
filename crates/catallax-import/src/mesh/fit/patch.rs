@@ -95,6 +95,9 @@ impl Frame {
 /// How wide the narrowest span over a rectangle of the plane is, each way.
 pub(super) type Spans<'a> = &'a dyn Fn([[f64; 2]; 2]) -> [f64; 2];
 
+/// The samples for spans this wide.
+pub(super) type Places<'a> = &'a dyn Fn(Spans) -> Vec<Sample>;
+
 fn narrowest(cells: &Cells, [low, high]: [[f64; 2]; 2]) -> [f64; 2] {
     let (first, last) = (cells.cell(low), cells.cell(high));
     std::array::from_fn(|i| {
@@ -200,7 +203,7 @@ impl FreeFormSurface {
         frame: Frame,
         [all, judged]: [&[Sample]; 2],
         ties: &[Tie],
-        start: Option<(&Self, &dyn Fn(Spans) -> Vec<Sample>)>,
+        start: Option<(&Self, Places)>,
         goal: Goal,
         dec: &mut Decider,
     ) -> Result<Result<Self, f64>, Refusal> {

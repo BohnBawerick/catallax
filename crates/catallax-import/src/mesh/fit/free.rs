@@ -148,15 +148,16 @@ fn rough(shape: &Shape, triangles: &[u32], least: f64) -> Option<f64> {
             let mut patch = vec![start];
             let mut from = 0;
             for _ in 0..4 {
-                for k in from..patch.len() {
+                let end = patch.len();
+                for k in from..end {
                     for slot in 0..3 {
                         let u = shape.mesh.twin(patch[k], slot);
                         if own.contains(&u) && !patch.contains(&u) {
                             patch.push(u);
                         }
                     }
-                    from = k + 1;
                 }
+                from = end;
             }
             let near: BTreeSet<u32> = patch.iter().flat_map(|&t| mesh[t as usize]).collect();
             let points: Vec<V> = near.iter().map(|&u| shape.points[u as usize]).collect();

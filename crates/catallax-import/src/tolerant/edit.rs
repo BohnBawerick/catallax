@@ -1158,7 +1158,15 @@ fn weigh_body(
         names.borrow_mut().push(name.to_owned());
         Vec::new()
     };
-    let (mut solid, sources) = opened_body_named(opened, index, &named, dec)?;
+    if opened.kind(index) != Some(BodyKind::Solid) {
+        return Err(refuse(
+            "tolerant.open",
+            "the imported body is not a closed solid",
+        ));
+    }
+    // The weight is kept, and the copies of the edges that it is read over are not.
+    let filled = opened.followed_once(index, dec).map_err(from_import)?;
+    let (mut solid, sources) = body_of(opened, index, &filled, false, &named, dec)?;
     // A file states one accuracy, and a result states its own widest gap. That is no
     // accuracy of the other edges, each of which was measured, nor of their faces. One
     // that no gap explains says how near the shapes are to what they stand for, and holds
@@ -1174,7 +1182,7 @@ fn weigh_body(
         let stated = opened.stated_accuracy_mm();
         let stated = stated.map_or(0.0, |stated| stated.to_f64_nearest());
         if (most..=ROOM * most).contains(&stated) {
-            let edges = &opened.followed(index, dec).map_err(from_import)?.edges;
+            let edges = &filled.edges;
             let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
             // How far repair took an edge is no gap any more, and counts still.
             let repaired = |gap: &EdgeGap| found.repaired.get(&gap.edge).copied();
@@ -1341,6 +1349,18 @@ fn whole_body(
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let filled = opened.followed(index, dec).map_err(from_import)?;
+    body_of(opened, index, filled, sheet, origin, dec)
+}
+
+/// [`whole_body`] of a body whose edges are followed on its faces.
+fn body_of(
+    opened: &OpenedStep,
+    index: usize,
+    filled: &super::filled::Filled,
+    sheet: bool,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let names: BTreeMap<_, _> = filled
         .faces
         .iter()

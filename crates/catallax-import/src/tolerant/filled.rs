@@ -530,10 +530,13 @@ impl Filled {
         let old = &self.model;
         let mut copies: BTreeMap<CoedgeId, Followed> = BTreeMap::new();
         let mut gaps: BTreeMap<EdgeId, Reach> = BTreeMap::new();
+        // The surfaces are searched here, point by point, and what the searches keep of them
+        // is not kept for as long as the body.
+        let searched = old.geom().with_forms_apart();
         for face in old.faces_of_body(self.body) {
             dec.check_deadline()?;
             let face = old.face(face);
-            let surface = old.geom().surface_form(face.surface, dec)?;
+            let surface = searched.surface_form(face.surface, dec)?;
             for ring in &face.loops {
                 let Loop::Coedges(ring) = old.loop_(*ring) else {
                     continue;

@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, DerefMut};
+use std::sync::OnceLock;
 
 use crate::ImportRefusal;
 
@@ -80,7 +82,106 @@ impl Entity {
     }
 }
 
-pub(crate) type Graph = BTreeMap<u64, Entity>;
+/// The entity instances of a file by their numbers.
+#[derive(Clone, Default)]
+pub(crate) struct Graph {
+    entities: BTreeMap<u64, Entity>,
+    /// What holds what, once it was asked for. A change takes it away.
+    holding: OnceLock<Holding>,
+}
+
+/// What of a file is found only by reading all of it, and is asked for body by body.
+#[derive(Clone, Default)]
+pub(crate) struct Holding {
+    /// The contexts of the representations that hold each item.
+    pub contexts: BTreeMap<u64, BTreeSet<u64>>,
+    /// The geometric contexts of space.
+    pub spatial: BTreeSet<u64>,
+}
+
+impl Graph {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// What holds what, as `find` reads it from these entities.
+    pub fn holding(&self, find: impl FnOnce(&BTreeMap<u64, Entity>) -> Holding) -> &Holding {
+        self.holding.get_or_init(|| find(&self.entities))
+    }
+}
+
+impl Deref for Graph {
+    type Target = BTreeMap<u64, Entity>;
+    fn deref(&self) -> &Self::Target {
+        &self.entities
+    }
+}
+
+impl DerefMut for Graph {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.holding = OnceLock::new();
+        &mut self.entities
+    }
+}
+
+impl From<BTreeMap<u64, Entity>> for Graph {
+    fn from(entities: BTreeMap<u64, Entity>) -> Self {
+        Self {
+            entities,
+            holding: OnceLock::new(),
+        }
+    }
+}
+
+impl<const N: usize> From<[(u64, Entity); N]> for Graph {
+    fn from(entities: [(u64, Entity); N]) -> Self {
+        BTreeMap::from(entities).into()
+    }
+}
+
+impl FromIterator<(u64, Entity)> for Graph {
+    fn from_iter<T: IntoIterator<Item = (u64, Entity)>>(entities: T) -> Self {
+        BTreeMap::from_iter(entities).into()
+    }
+}
+
+impl IntoIterator for Graph {
+    type Item = (u64, Entity);
+    type IntoIter = std::collections::btree_map::IntoIter<u64, Entity>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entities.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Graph {
+    type Item = (&'a u64, &'a Entity);
+    type IntoIter = std::collections::btree_map::Iter<'a, u64, Entity>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entities.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Graph {
+    type Item = (&'a u64, &'a mut Entity);
+    type IntoIter = std::collections::btree_map::IterMut<'a, u64, Entity>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.holding = OnceLock::new();
+        self.entities.iter_mut()
+    }
+}
+
+impl PartialEq for Graph {
+    fn eq(&self, other: &Self) -> bool {
+        self.entities == other.entities
+    }
+}
+
+impl Eq for Graph {}
+
+impl std::fmt::Debug for Graph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.entities.fmt(f)
+    }
+}
 
 pub(crate) struct Document {
     pub graph: Graph,

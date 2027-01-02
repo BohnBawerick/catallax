@@ -55,17 +55,9 @@ fn drilled() -> Arc<ModelBody> {
     made
 }
 
-/// The file is written with its seams, which the seam contract asks for, and
-/// no two of its vertices lie closer than a reader resolves. Laid where the
-/// surface begins, the seam had a piece of 3e-10 mm between the hole and the
-/// rim, the writer fell back to a wall with no seam, and OpenCASCADE, laying
-/// its own seam in that same place, read two shells with a negative volume.
-#[test]
-fn the_seam_of_a_wall_keeps_clear_of_a_hole_that_ends_a_hair_under_its_rim() {
-    let made = drilled();
+/// The body as a file under the seam contract.
+fn written(made: &ModelBody) -> Vec<u8> {
     let (model, body) = (made.model().unwrap(), made.body().unwrap());
-    let exact = model.counts(body);
-    assert_eq!((exact.faces, exact.ring_edges), (4, 4));
     let options = StepOptions {
         seams: Seams::Required,
         ..StepOptions::default()
@@ -80,9 +72,21 @@ fn the_seam_of_a_wall_keeps_clear_of_a_hole_that_ends_a_hair_under_its_rim() {
             &mut bytes,
         )
     });
-    let report = answer.unwrap().value;
-    assert!(report.regularizations.is_empty());
-    let file = Step::parse(&bytes, "catallax");
+    assert!(answer.unwrap().value.regularizations.is_empty());
+    bytes
+}
+
+/// The file is written with its seams, which the seam contract asks for, and
+/// no two of its vertices lie closer than a reader resolves. Laid where the
+/// surface begins, the seam had a piece of 3e-10 mm between the hole and the
+/// rim, the writer fell back to a wall with no seam, and OpenCASCADE, laying
+/// its own seam in that same place, read two shells with a negative volume.
+#[test]
+fn the_seam_of_a_wall_keeps_clear_of_a_hole_that_ends_a_hair_under_its_rim() {
+    let made = drilled();
+    let exact = made.model().unwrap().counts(made.body().unwrap());
+    assert_eq!((exact.faces, exact.ring_edges), (4, 4));
+    let file = Step::parse(&written(&made), "catallax");
     // Both cylinders carry a seam, and every vertex is clear of every other.
     assert!(
         file.count("SEAM_CURVE") >= 2,
@@ -99,7 +103,15 @@ fn the_seam_of_a_wall_keeps_clear_of_a_hole_that_ends_a_hair_under_its_rim() {
             assert!(dot(&d, &d) > &clear * &clear, "{a:?} {b:?}");
         }
     }
-    // The file holds the body the model holds.
+}
+
+/// The file holds the body the model holds, and the plain options write the
+/// same bytes as the seam contract.
+#[test]
+fn the_file_of_a_wall_with_a_hole_under_its_rim_reads_back_as_the_body() {
+    let made = drilled();
+    let (model, body) = (made.model().unwrap(), made.body().unwrap());
+    let bytes = written(&made);
     let dec = &mut Decider::default();
     let weighed = catallax_measure::weigh::weigh_body(model, body, 1e-9, dec).unwrap();
     let sha = sha256_hex(&bytes);
@@ -121,7 +133,6 @@ fn the_seam_of_a_wall_keeps_clear_of_a_hole_that_ends_a_hair_under_its_rim() {
         (read - volume).abs() < 1e-6 * volume,
         "{read} read, {volume} made"
     );
-    // The plain options write the same bytes.
     let mut plain = Vec::new();
     let (answer, _) = with_operation_budget(WORK, || {
         let options = StepOptions::default();

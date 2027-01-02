@@ -6747,45 +6747,61 @@ fn a_block_level_with_the_end_of_a_loose_rod_is_cut() {
     }
 }
 
-/// A part that is not exact and stands 150 m from the origin, as its file has it. Its sides
-/// are looked at on a copy brought home, and what was stored of that copy is not the body
-/// where it stands: taken for it, every edge was as loose as the part is far.
+/// The file of a part with every place of it moved along x, in the unit of the file.
+fn moved_along_x(text: &str, by: f64) -> &'static [u8] {
+    const POINT: &str = "CARTESIAN_POINT";
+    let mut parts = text.split(POINT);
+    let mut moved = parts.next().unwrap().to_owned();
+    for rest in parts {
+        moved.push_str(POINT);
+        let (point, after) = rest.split_once(')').unwrap();
+        let (name, numbers) = point.rsplit_once('(').unwrap();
+        let mut numbers: Vec<String> = numbers.split(',').map(str::to_owned).collect();
+        // A point of a path in a surface has two.
+        if numbers.len() == 3 {
+            let x = numbers[0].trim().parse::<f64>().unwrap();
+            numbers[0] = format!("{:?}", x + by);
+        }
+        moved.push_str(&format!("{name}({}){after}", numbers.join(",")));
+    }
+    Box::leak(moved.into_bytes().into_boxed_slice())
+}
+
+/// Parts that are not exact and stand 150 m from the origin, as their files have them. The
+/// sides of their faces are looked at on a copy brought home, and what was stored of that
+/// copy is not the body where it stands: taken for it, every edge was as loose as the part
+/// is far.
 #[test]
 fn a_part_150_m_off_opens_closed_takes_a_hole_and_is_saved() {
-    const OFF: f64 = 150_000.0;
-    const POINT: &str = "CARTESIAN_POINT('',(";
-    let text = std::str::from_utf8(NUMERICAL).unwrap();
-    let mut moved = String::new();
-    for (i, rest) in text.split(POINT).enumerate() {
-        if i == 0 {
-            moved.push_str(rest);
-            continue;
-        }
-        let (x, after) = rest.split_once(',').unwrap();
-        let x = x.trim().parse::<f64>().unwrap() + OFF;
-        moved.push_str(&format!("{POINT}{x:?},{after}"));
-    }
-    let far = part(Box::leak(moved.into_bytes().into_boxed_slice()));
     let right = |name: &str, opened: &OpenedStep, volume: f64| {
         let dec = &mut Decider::default();
         assert!(opened.exact(0).is_none(), "{name}");
         assert_eq!(opened.bodies().len(), 1, "{name}");
         let loose = known_mm(opened.solid(0, dec).unwrap());
-        assert!(loose < STATED.end, "{name}: {loose} mm");
+        assert!(loose < 1e-4, "{name}: {loose} mm");
         assert_eq!(open_edges_of(opened), 0, "{name}");
         let found = weigh_opened(opened, 0, 1e-6, dec).unwrap().0.volume.value;
         assert!(
-            (found - volume).abs() < 0.01,
+            (found - volume).abs() < 0.001,
             "{name}: {found} for {volume}"
         );
     };
-    right("opened", &far.opened, BLOCK);
-    let hole = drilled(["149993", "4", "6"], "2", json!("through"));
-    let result = far.tolerant("a hole far off", &[hole]);
-    let drilled = result.opened().unwrap();
-    let left = BLOCK - 6.0 * std::f64::consts::PI;
-    right("drilled", drilled, left);
-    let written = write_opened(drilled, 0, &mut Decider::default()).unwrap();
+    let pair = |text: &'static str| {
+        let home = part(text.as_bytes());
+        let dec = &mut Decider::default();
+        let weight = weigh_opened(&home.opened, 0, 1e-6, dec).unwrap().0;
+        (part(moved_along_x(text, 150_000.0)), weight.volume.value)
+    };
+    let (cone, volume) = pair(include_str!("fixtures/cone-on-a-peg.step"));
+    right("a cone", &cone.opened, volume);
+    let (ring, volume) = pair(include_str!("fixtures/slit-ring.step"));
+    right("a ring", &ring.opened, volume);
+    // The ring is 8 mm high, and the hole stays between its walls.
+    let hole = drilled(["149992", "0", "8"], "2", json!("through"));
+    let result = ring.tolerant("a hole far off", &[hole]);
+    let left = volume - 8.0 * std::f64::consts::PI;
+    right("drilled", result.opened().unwrap(), left);
+    let written = write_opened(result.opened().unwrap(), 0, &mut Decider::default()).unwrap();
     let again = part(Box::leak(written.bytes.into_boxed_slice()));
     right("saved", &again.opened, left);
 }

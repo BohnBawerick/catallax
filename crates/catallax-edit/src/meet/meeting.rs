@@ -10,7 +10,7 @@
 use catallax_shapes::binary64::carried_along;
 use catallax_topology::numerical::tolerance::along_mm;
 
-use crate::geom::{Curve, Surface, V, dot, mul, norm, sub, unit};
+use crate::geom::{Curve, Surface, V, dot, mul, sub, unit};
 
 /// Rule T8: the length along a curve over which a distance `tol` across cannot
 /// be told, for a crossing at the sine `sine` between two things that bend from
